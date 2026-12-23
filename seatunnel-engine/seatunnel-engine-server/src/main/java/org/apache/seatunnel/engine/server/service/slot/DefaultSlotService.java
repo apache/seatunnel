@@ -42,6 +42,7 @@ import oshi.hardware.HardwareAbstractionLayer;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryMXBean;
 import java.lang.management.MemoryUsage;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -181,24 +182,45 @@ public class DefaultSlotService implements SlotService {
                     profile.getResourceProfile(), ResourceProfile::subtract);
             unassignedSlots.remove(profile.getSlotID());
             assignedSlots.put(profile.getSlotID(), profile);
-            contexts.computeIfAbsent(
+            // Create a fresh SlotContext per allocation so releasing an older allocation can never
+            // affect or accept a delayed deployment for a reassigned slot ID.
+            contexts.put(
                     profile.getSlotID(),
-                    p -> new SlotContext(profile.getSlotID(), taskExecutionService));
+                    new SlotContext(
+                            profile.getSlotID(),
+                            jobId,
+                            profile.getSequence(),
+                            taskExecutionService));
         }
         LOGGER.fine(
                 String.format(
                         "received slot request, jobID: %d, resource profile: %s, return: %s",
                         jobId, resourceProfile, profile));
-        return new SlotAndWorkerProfile(getWorkerProfile(), profile);
+        return new SlotAndWorkerProfile(
+                getWorkerProfile(), profile == null ? null : copySlotProfile(profile));
     }
 
     @Override
     public SlotContext getSlotContext(SlotProfile slotProfile) {
-        if (!contexts.containsKey(slotProfile.getSlotID())) {
-            throw new WrongTargetSlotException(
-                    "Unknown slot in slot service, slot profile: " + slotProfile);
+        if (slotProfile == null) {
+            throw new WrongTargetSlotException("Slot profile must not be null");
         }
-        return contexts.get(slotProfile.getSlotID());
+        synchronized (this) {
+            SlotProfile assignedSlot =
+                    requireAssignedSlot(slotProfile.getOwnerJobID(), slotProfile);
+            SlotContext context = contexts.get(assignedSlot.getSlotID());
+            if (context == null
+                    || context.isReleased()
+                    || !context.matchesAllocation(
+                            assignedSlot.getOwnerJobID(),
+                            assignedSlot.getSlotID(),
+                            assignedSlot.getSequence())) {
+                throw new WrongTargetSlotException(
+                        "Unknown or stale slot context in slot service, slot profile: "
+                                + slotProfile);
+            }
+            return context;
+        }
     }
 
     @Override
@@ -209,23 +231,7 @@ public class DefaultSlotService implements SlotService {
             LOGGER.info(
                     String.format(
                             "received slot release request, jobID: %d, slot: %s", jobId, profile));
-            SlotProfile assignedSlot = assignedSlots.get(profile.getSlotID());
-            if (assignedSlot == null) {
-                throw new WrongTargetSlotException(
-                        "Not exist this slot in slot service, slot profile: " + profile);
-            }
-
-            if (!assignedSlot.getSequence().equals(profile.getSequence())) {
-                throw new WrongTargetSlotException(
-                        "Wrong slot sequence in profile, slot profile: " + profile);
-            }
-
-            if (assignedSlot.getOwnerJobID() != jobId) {
-                throw new WrongTargetSlotException(
-                        String.format(
-                                "The profile %s not belong with job %d", assignedSlot, jobId));
-            }
-
+            SlotProfile assignedSlot = requireAssignedSlot(jobId, profile);
             releasedSlotId = assignedSlot.getSlotID();
             releasedSequence = assignedSlot.getSequence();
             assignedResource.accumulateAndGet(
@@ -237,13 +243,53 @@ public class DefaultSlotService implements SlotService {
                 unassignedSlots.put(assignedSlot.getSlotID(), assignedSlot);
             }
             assignedSlots.remove(assignedSlot.getSlotID());
-            contexts.remove(assignedSlot.getSlotID());
+            SlotContext releasedContext = contexts.remove(assignedSlot.getSlotID());
+            if (releasedContext != null) {
+                // Fence in-flight deployments before releasing the slot-service monitor so no late
+                // publication for this allocation can become active even after the slot ID is
+                // reassigned. markReleased() only flips a boolean under the SlotContext leaf lock;
+                // cancellation still executes outside the slot-service monitor.
+                releasedContext.markReleased();
+            }
         }
         // Cancel only task groups bound to this exact allocation outside the slot-service monitor
         // so lock ordering with TaskExecutionService cannot invert.
         if (taskExecutionService != null) {
             taskExecutionService.cancelTaskGroupsForSlot(jobId, releasedSlotId, releasedSequence);
         }
+    }
+
+    private SlotProfile requireAssignedSlot(long expectedJobId, SlotProfile profile) {
+        if (profile == null) {
+            throw new WrongTargetSlotException("Slot profile must not be null");
+        }
+        SlotProfile assignedSlot = assignedSlots.get(profile.getSlotID());
+        if (assignedSlot == null) {
+            throw new WrongTargetSlotException(
+                    "Not exist this slot in slot service, slot profile: " + profile);
+        }
+        if (profile.getSequence() == null
+                || !Objects.equals(assignedSlot.getSequence(), profile.getSequence())) {
+            throw new WrongTargetSlotException(
+                    "Wrong slot sequence in profile, slot profile: " + profile);
+        }
+        if (assignedSlot.getOwnerJobID() != expectedJobId) {
+            throw new WrongTargetSlotException(
+                    String.format(
+                            "The profile %s not belong with job %d", assignedSlot, expectedJobId));
+        }
+        return assignedSlot;
+    }
+
+    private static SlotProfile copySlotProfile(SlotProfile source) {
+        SlotProfile copy =
+                new SlotProfile(
+                        source.getWorker(),
+                        source.getSlotID(),
+                        source.getResourceProfile(),
+                        source.getSequence());
+        copy.assign(source.getOwnerJobID(), source.getSequence());
+        return copy;
     }
 
     @Override

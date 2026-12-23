@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server;
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
 import org.apache.seatunnel.common.utils.ReflectionUtils;
+import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
@@ -43,8 +44,10 @@ import org.apache.seatunnel.engine.server.execution.TestTask;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
+import org.apache.seatunnel.engine.server.service.slot.SlotContext;
 import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
+import org.apache.seatunnel.engine.server.task.operation.DeployTaskOperation;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -56,6 +59,7 @@ import org.mockito.Mockito;
 
 import com.hazelcast.flakeidgen.FlakeIdGenerator;
 import com.hazelcast.internal.serialization.Data;
+import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.NonNull;
 
 import java.io.File;
@@ -73,6 +77,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -1110,8 +1115,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                 taskExecutionService.getActiveExecutionContext(location).getExecutionId());
 
         // Cancelling the released old slot removes only the stale context; retry then succeeds.
-        assertEquals(
-                1, taskExecutionService.cancelTaskGroupsForSlot(testJobId, 11, "seq-old"));
+        assertEquals(1, taskExecutionService.cancelTaskGroupsForSlot(testJobId, 11, "seq-old"));
         firstStop.set(true);
         await().atMost(5, TimeUnit.SECONDS)
                 .until(
@@ -1258,6 +1262,535 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                         });
     }
 
+    @Test
+    public void testGetSlotContextValidatesOwnerSequenceAndReleasedState() {
+        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
+        DefaultSlotService slotService = newFixedSlotService(1, taskExecutionService);
+        try {
+            long firstJobId = FLAKE_ID_GENERATOR.newId();
+            long secondJobId = FLAKE_ID_GENERATOR.newId();
+
+            SlotProfile firstSlot =
+                    slotService.requestSlot(firstJobId, new ResourceProfile()).getSlotProfile();
+            Assertions.assertNotNull(firstSlot);
+            SlotContext firstContext = slotService.getSlotContext(firstSlot);
+            assertEquals(firstSlot.getSlotID(), firstContext.getSlotID());
+            assertEquals(firstJobId, firstContext.getOwnerJobId());
+            assertEquals(firstSlot.getSequence(), firstContext.getSlotSequence());
+
+            // Null profile, wrong sequence, and wrong owner must all be rejected.
+            Assertions.assertThrows(
+                    WrongTargetSlotException.class, () -> slotService.getSlotContext(null));
+            SlotProfile wrongSequence =
+                    newSlotProfile(firstJobId, firstSlot.getSlotID(), "wrong-seq");
+            Assertions.assertThrows(
+                    WrongTargetSlotException.class,
+                    () -> slotService.getSlotContext(wrongSequence));
+            SlotProfile wrongOwner =
+                    newSlotProfile(secondJobId, firstSlot.getSlotID(), firstSlot.getSequence());
+            Assertions.assertThrows(
+                    WrongTargetSlotException.class, () -> slotService.getSlotContext(wrongOwner));
+
+            slotService.releaseSlot(firstJobId, firstSlot);
+            assertTrue(firstContext.isReleased());
+            Assertions.assertThrows(
+                    WrongTargetSlotException.class, () -> slotService.getSlotContext(firstSlot));
+
+            // Reassign the same fixed slot ID to another job; the stale profile must stay rejected
+            // and keep its original sequence snapshot.
+            String firstSequence = firstSlot.getSequence();
+            SlotProfile secondSlot =
+                    slotService.requestSlot(secondJobId, new ResourceProfile()).getSlotProfile();
+            Assertions.assertNotNull(secondSlot);
+            assertEquals(firstSlot.getSlotID(), secondSlot.getSlotID());
+            assertEquals(firstSequence, firstSlot.getSequence());
+            Assertions.assertNotEquals(firstSequence, secondSlot.getSequence());
+            Assertions.assertThrows(
+                    WrongTargetSlotException.class, () -> slotService.getSlotContext(firstSlot));
+            SlotContext secondContext = slotService.getSlotContext(secondSlot);
+            assertEquals(secondJobId, secondContext.getOwnerJobId());
+            assertEquals(secondSlot.getSequence(), secondContext.getSlotSequence());
+            Assertions.assertFalse(secondContext.isReleased());
+            slotService.releaseSlot(secondJobId, secondSlot);
+        } finally {
+            slotService.close();
+        }
+    }
+
+    @Test
+    public void testDeployTaskOperationRefusesPublishWhenSlotReleasedBeforePublication()
+            throws Exception {
+        TaskExecutionService spiedService = Mockito.spy(server.getTaskExecutionService());
+        Mockito.doNothing()
+                .when(spiedService)
+                .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
+        DefaultSlotService slotService = newFixedSlotService(1, spiedService);
+        SeaTunnelServer testServer = Mockito.mock(SeaTunnelServer.class);
+        Mockito.when(testServer.getSlotService()).thenReturn(slotService);
+        DefaultClassLoaderService classLoaderService =
+                (DefaultClassLoaderService) server.getClassLoaderService();
+
+        File testJar = File.createTempFile("release-before-publish", ".jar");
+        testJar.deleteOnExit();
+        Set<URL> testJars = Collections.singleton(testJar.toURI().toURL());
+
+        CountDownLatch reachedBeforePublish = new CountDownLatch(1);
+        CountDownLatch resumePublish = new CountDownLatch(1);
+        AtomicBoolean pausedOnce = new AtomicBoolean(false);
+        Mockito.doAnswer(
+                        invocation -> {
+                            if (pausedOnce.compareAndSet(false, true)) {
+                                reachedBeforePublish.countDown();
+                                assertTrue(resumePublish.await(5, TimeUnit.SECONDS));
+                            }
+                            return invocation.callRealMethod();
+                        })
+                .when(spiedService)
+                .deployLocalTask(
+                        Mockito.anyLong(),
+                        Mockito.any(),
+                        Mockito.any(),
+                        Mockito.any(),
+                        Mockito.any(),
+                        Mockito.any(),
+                        Mockito.any(),
+                        Mockito.any());
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            long testJobId = FLAKE_ID_GENERATOR.newId();
+            TaskGroupLocation location = new TaskGroupLocation(testJobId, 1, 1);
+            long executionId = FLAKE_ID_GENERATOR.newId();
+            AtomicBoolean stop = new AtomicBoolean(false);
+            SlotProfile slotA =
+                    slotService.requestSlot(testJobId, new ResourceProfile()).getSlotProfile();
+            Assertions.assertNotNull(slotA);
+            Data deployData = newTestDeployData(testJobId, location, executionId, stop, testJars);
+
+            DeployTaskOperation deployOp = new DeployTaskOperation(slotA, deployData);
+            deployOp.setService(testServer);
+
+            Future<TaskDeployState> deployFuture =
+                    executor.submit(
+                            () -> {
+                                deployOp.runInternal();
+                                return (TaskDeployState) deployOp.getResponse();
+                            });
+
+            assertTrue(
+                    reachedBeforePublish.await(5, TimeUnit.SECONDS),
+                    "deployment must reach publication boundary after slot lookup");
+
+            // Release the owning allocation while deployment holds its resolved SlotContext.
+            slotService.releaseSlot(testJobId, slotA);
+            resumePublish.countDown();
+
+            TaskDeployState result = deployFuture.get(5, TimeUnit.SECONDS);
+            Assertions.assertFalse(
+                    result.isSuccess(), "stale deployment after release must not report success");
+            assertTrue(result.getThrowableMsg().contains("WrongTargetSlotException"));
+            Assertions.assertThrows(
+                    TaskGroupContextNotFoundException.class,
+                    () -> spiedService.getActiveExecutionContext(location));
+            Assertions.assertEquals(
+                    0, classLoaderService.queryClassLoaderReferenceCount(testJobId, testJars));
+            Mockito.verify(spiedService, Mockito.never())
+                    .notifyTaskStatusToMaster(Mockito.eq(location), Mockito.any());
+        } finally {
+            resumePublish.countDown();
+            executor.shutdownNow();
+            slotService.close();
+            testJar.delete();
+        }
+    }
+
+    @Test
+    public void testDelayedDeployTaskOperationRejectedAfterSlotIdReassignment() throws Exception {
+        TaskExecutionService spiedService = Mockito.spy(server.getTaskExecutionService());
+        Mockito.doNothing()
+                .when(spiedService)
+                .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
+        DefaultSlotService slotService = newFixedSlotService(1, spiedService);
+        SeaTunnelServer testServer = Mockito.mock(SeaTunnelServer.class);
+        Mockito.when(testServer.getSlotService()).thenReturn(slotService);
+        DefaultClassLoaderService classLoaderService =
+                (DefaultClassLoaderService) server.getClassLoaderService();
+
+        File jobAJar = File.createTempFile("delayed-job-a", ".jar");
+        jobAJar.deleteOnExit();
+        Set<URL> jobAJars = Collections.singleton(jobAJar.toURI().toURL());
+
+        long jobA = FLAKE_ID_GENERATOR.newId();
+        long jobB = FLAKE_ID_GENERATOR.newId();
+        TaskGroupLocation locationA = new TaskGroupLocation(jobA, 1, 1);
+        TaskGroupLocation locationB = new TaskGroupLocation(jobB, 1, 1);
+        long executionA = FLAKE_ID_GENERATOR.newId();
+        long executionB = FLAKE_ID_GENERATOR.newId();
+        AtomicBoolean stopA = new AtomicBoolean(false);
+        AtomicBoolean stopB = new AtomicBoolean(false);
+
+        CountDownLatch jobAReachedAfterLookup = new CountDownLatch(1);
+        CountDownLatch resumeJobA = new CountDownLatch(1);
+        Mockito.doAnswer(
+                        invocation -> {
+                            TaskGroupImmutableInformation info = invocation.getArgument(0);
+                            if (info.getExecutionId() == executionA) {
+                                jobAReachedAfterLookup.countDown();
+                                assertTrue(resumeJobA.await(5, TimeUnit.SECONDS));
+                            }
+                            return invocation.callRealMethod();
+                        })
+                .when(spiedService)
+                .deployTask(
+                        Mockito.any(TaskGroupImmutableInformation.class),
+                        Mockito.any(),
+                        Mockito.any());
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            SlotProfile slotA =
+                    slotService.requestSlot(jobA, new ResourceProfile()).getSlotProfile();
+            Assertions.assertNotNull(slotA);
+            DeployTaskOperation opA =
+                    new DeployTaskOperation(
+                            slotA,
+                            newTestDeployData(jobA, locationA, executionA, stopA, jobAJars));
+            opA.setService(testServer);
+
+            Future<TaskDeployState> futureA =
+                    executor.submit(
+                            () -> {
+                                opA.runInternal();
+                                return (TaskDeployState) opA.getResponse();
+                            });
+
+            assertTrue(jobAReachedAfterLookup.await(5, TimeUnit.SECONDS));
+
+            // Release allocation A and reassign the exact same fixed slot ID to job B.
+            slotService.releaseSlot(jobA, slotA);
+            SlotProfile slotB =
+                    slotService.requestSlot(jobB, new ResourceProfile()).getSlotProfile();
+            Assertions.assertNotNull(slotB);
+            assertEquals(slotA.getSlotID(), slotB.getSlotID());
+            Assertions.assertNotEquals(slotA.getSequence(), slotB.getSequence());
+
+            DeployTaskOperation opB =
+                    new DeployTaskOperation(
+                            slotB, newTestDeployData(jobB, locationB, executionB, stopB));
+            opB.setService(testServer);
+            opB.runInternal();
+            assertEquals(TaskDeployState.success(), opB.getResponse());
+
+            ConcurrentMap<TaskGroupContext, CompletableFuture<Void>> cancellationFutures =
+                    getField(spiedService, "cancellationFutures");
+            TaskGroupContext contextB = spiedService.getActiveExecutionContext(locationB);
+            CompletableFuture<Void> cancelFutureB = cancellationFutures.get(contextB);
+
+            // Resume delayed deployment A; it must fail without disturbing allocation B.
+            resumeJobA.countDown();
+            TaskDeployState resultA = futureA.get(5, TimeUnit.SECONDS);
+            Assertions.assertFalse(resultA.isSuccess());
+            assertTrue(resultA.getThrowableMsg().contains("WrongTargetSlotException"));
+            Assertions.assertThrows(
+                    TaskGroupContextNotFoundException.class,
+                    () -> spiedService.getActiveExecutionContext(locationA));
+            Assertions.assertEquals(
+                    0, classLoaderService.queryClassLoaderReferenceCount(jobA, jobAJars));
+            assertEquals(
+                    executionB, spiedService.getActiveExecutionContext(locationB).getExecutionId());
+            Assertions.assertFalse(cancelFutureB.isCancelled());
+            assertEquals(slotB.getSequence(), slotService.getSlotContext(slotB).getSlotSequence());
+            Assertions.assertThrows(
+                    WrongTargetSlotException.class, () -> slotService.getSlotContext(slotA));
+
+            // Releasing slot B cancels allocation B cleanly.
+            slotService.releaseSlot(jobB, slotB);
+            assertTrue(cancelFutureB.isCancelled());
+            stopB.set(true);
+            await().atMost(5, TimeUnit.SECONDS)
+                    .until(
+                            () -> {
+                                try {
+                                    spiedService.getActiveExecutionContext(locationB);
+                                    return false;
+                                } catch (TaskGroupContextNotFoundException e) {
+                                    return true;
+                                }
+                            });
+        } finally {
+            resumeJobA.countDown();
+            executor.shutdownNow();
+            slotService.close();
+            jobAJar.delete();
+        }
+    }
+
+    @Test
+    public void testSlotPublicationBeforeReleaseIsCancelledAndRepeatedReleaseIsRejected()
+            throws Exception {
+        TaskExecutionService realService = server.getTaskExecutionService();
+        TaskExecutionService spiedService = Mockito.spy(realService);
+        Mockito.doNothing()
+                .when(spiedService)
+                .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
+        DefaultSlotService slotService = newFixedSlotService(1, spiedService);
+        SeaTunnelServer testServer = Mockito.mock(SeaTunnelServer.class);
+        Mockito.when(testServer.getSlotService()).thenReturn(slotService);
+        DefaultClassLoaderService classLoaderService =
+                (DefaultClassLoaderService) server.getClassLoaderService();
+
+        File testJar = File.createTempFile("publish-before-release", ".jar");
+        testJar.deleteOnExit();
+        Set<URL> testJars = Collections.singleton(testJar.toURI().toURL());
+
+        CountDownLatch contextPublished = new CountDownLatch(1);
+        CountDownLatch resumeAfterPublish = new CountDownLatch(1);
+        Mockito.doAnswer(
+                        invocation -> {
+                            Runnable originalCallback = invocation.getArgument(4);
+                            Runnable gatedCallback =
+                                    () -> {
+                                        originalCallback.run();
+                                        contextPublished.countDown();
+                                        try {
+                                            assertTrue(
+                                                    resumeAfterPublish.await(5, TimeUnit.SECONDS));
+                                        } catch (InterruptedException e) {
+                                            Thread.currentThread().interrupt();
+                                            throw new RuntimeException(e);
+                                        }
+                                    };
+                            return realService.deployLocalTask(
+                                    invocation.getArgument(0),
+                                    invocation.getArgument(1),
+                                    invocation.getArgument(2),
+                                    invocation.getArgument(3),
+                                    gatedCallback,
+                                    invocation.getArgument(5),
+                                    invocation.getArgument(6),
+                                    invocation.getArgument(7));
+                        })
+                .when(spiedService)
+                .deployLocalTask(
+                        Mockito.anyLong(),
+                        Mockito.any(),
+                        Mockito.any(),
+                        Mockito.any(),
+                        Mockito.any(),
+                        Mockito.any(),
+                        Mockito.any(),
+                        Mockito.any());
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            long testJobId = FLAKE_ID_GENERATOR.newId();
+            TaskGroupLocation location = new TaskGroupLocation(testJobId, 1, 1);
+            long executionId = FLAKE_ID_GENERATOR.newId();
+            AtomicBoolean stop = new AtomicBoolean(false);
+            SlotProfile slot =
+                    slotService.requestSlot(testJobId, new ResourceProfile()).getSlotProfile();
+            Assertions.assertNotNull(slot);
+            DeployTaskOperation deployOp =
+                    new DeployTaskOperation(
+                            slot,
+                            newTestDeployData(testJobId, location, executionId, stop, testJars));
+            deployOp.setService(testServer);
+
+            Future<TaskDeployState> deployFuture =
+                    executor.submit(
+                            () -> {
+                                deployOp.runInternal();
+                                return (TaskDeployState) deployOp.getResponse();
+                            });
+
+            assertTrue(contextPublished.await(5, TimeUnit.SECONDS));
+            ConcurrentMap<TaskGroupContext, CompletableFuture<Void>> cancellationFutures =
+                    getField(spiedService, "cancellationFutures");
+            TaskGroupContext publishedContext = spiedService.getActiveExecutionContext(location);
+            CompletableFuture<Void> cancelFuture = cancellationFutures.get(publishedContext);
+
+            // Release wins right after publication and before tasks are submitted.
+            slotService.releaseSlot(testJobId, slot);
+            assertTrue(cancelFuture.isCancelled());
+
+            // Repeating the same release fails and does not duplicate release accounting.
+            Assertions.assertThrows(
+                    WrongTargetSlotException.class,
+                    () -> slotService.releaseSlot(testJobId, slot));
+
+            resumeAfterPublish.countDown();
+            deployFuture.get(5, TimeUnit.SECONDS);
+            stop.set(true);
+
+            await().atMost(5, TimeUnit.SECONDS)
+                    .until(
+                            () -> {
+                                try {
+                                    spiedService.getActiveExecutionContext(location);
+                                    return false;
+                                } catch (TaskGroupContextNotFoundException e) {
+                                    return true;
+                                }
+                            });
+            Assertions.assertEquals(
+                    0, classLoaderService.queryClassLoaderReferenceCount(testJobId, testJars));
+        } finally {
+            resumeAfterPublish.countDown();
+            executor.shutdownNow();
+            slotService.close();
+            testJar.delete();
+        }
+    }
+
+    @Test
+    public void testConcurrentDeploymentsAtSameLocationAllowOnlyOneActiveContext()
+            throws Exception {
+        TaskExecutionService spiedService = Mockito.spy(server.getTaskExecutionService());
+        DefaultSlotService slotService = newFixedSlotService(2, spiedService);
+        SeaTunnelServer testServer = Mockito.mock(SeaTunnelServer.class);
+        Mockito.when(testServer.getSlotService()).thenReturn(slotService);
+
+        CyclicBarrier barrier = new CyclicBarrier(2);
+        Mockito.doAnswer(
+                        invocation -> {
+                            barrier.await(5, TimeUnit.SECONDS);
+                            return invocation.callRealMethod();
+                        })
+                .when(spiedService)
+                .deployTask(
+                        Mockito.any(TaskGroupImmutableInformation.class),
+                        Mockito.any(),
+                        Mockito.any());
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            long testJobId = FLAKE_ID_GENERATOR.newId();
+            TaskGroupLocation location = new TaskGroupLocation(testJobId, 1, 1);
+            AtomicBoolean stop = new AtomicBoolean(false);
+            SlotProfile slotA =
+                    slotService.requestSlot(testJobId, new ResourceProfile()).getSlotProfile();
+            SlotProfile slotB =
+                    slotService.requestSlot(testJobId, new ResourceProfile()).getSlotProfile();
+            Assertions.assertNotNull(slotA);
+            Assertions.assertNotNull(slotB);
+
+            DeployTaskOperation opA =
+                    new DeployTaskOperation(
+                            slotA,
+                            newTestDeployData(
+                                    testJobId, location, FLAKE_ID_GENERATOR.newId(), stop));
+            DeployTaskOperation opB =
+                    new DeployTaskOperation(
+                            slotB,
+                            newTestDeployData(
+                                    testJobId, location, FLAKE_ID_GENERATOR.newId(), stop));
+            opA.setService(testServer);
+            opB.setService(testServer);
+
+            Future<TaskDeployState> futureA =
+                    executor.submit(
+                            () -> {
+                                opA.runInternal();
+                                return (TaskDeployState) opA.getResponse();
+                            });
+            Future<TaskDeployState> futureB =
+                    executor.submit(
+                            () -> {
+                                opB.runInternal();
+                                return (TaskDeployState) opB.getResponse();
+                            });
+
+            TaskDeployState stateA = futureA.get(5, TimeUnit.SECONDS);
+            TaskDeployState stateB = futureB.get(5, TimeUnit.SECONDS);
+            int successCount = (stateA.isSuccess() ? 1 : 0) + (stateB.isSuccess() ? 1 : 0);
+            int failureCount = (!stateA.isSuccess() ? 1 : 0) + (!stateB.isSuccess() ? 1 : 0);
+            assertEquals(1, successCount, "exactly one allocation must publish");
+            assertEquals(1, failureCount, "the conflicting allocation must fail");
+
+            SlotProfile winner = stateA.isSuccess() ? slotA : slotB;
+            SlotProfile loser = stateA.isSuccess() ? slotB : slotA;
+            slotService.releaseSlot(testJobId, loser);
+            // Releasing the losing slot must not cancel the winning context.
+            TaskGroupContext active = spiedService.getActiveExecutionContext(location);
+            assertEquals(winner.getSlotID(), active.getSlotId());
+            assertEquals(winner.getSequence(), active.getSlotSequence());
+
+            slotService.releaseSlot(testJobId, winner);
+            stop.set(true);
+            await().atMost(5, TimeUnit.SECONDS)
+                    .until(
+                            () -> {
+                                try {
+                                    spiedService.getActiveExecutionContext(location);
+                                    return false;
+                                } catch (TaskGroupContextNotFoundException e) {
+                                    return true;
+                                }
+                            });
+        } finally {
+            executor.shutdownNow();
+            slotService.close();
+        }
+    }
+
+    @Test
+    public void testReattachRejectedWhenSlotContextAlreadyReleased() {
+        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
+        DefaultSlotService slotService = newFixedSlotService(1, taskExecutionService);
+        try {
+            long testJobId = FLAKE_ID_GENERATOR.newId();
+            TaskGroupLocation location = new TaskGroupLocation(testJobId, 1, 1);
+            AtomicBoolean stop = new AtomicBoolean(false);
+            SlotProfile slot =
+                    slotService.requestSlot(testJobId, new ResourceProfile()).getSlotProfile();
+            SlotContext context = slotService.getSlotContext(slot);
+            Data firstDeploy =
+                    newTestDeployData(testJobId, location, FLAKE_ID_GENERATOR.newId(), stop);
+            Data secondDeploy =
+                    newTestDeployData(testJobId, location, FLAKE_ID_GENERATOR.newId(), stop);
+
+            assertEquals(
+                    TaskDeployState.success(),
+                    taskExecutionService.deployTask(firstDeploy, slot, context));
+            // Active context with valid allocation still reattaches idempotently.
+            assertEquals(
+                    TaskDeployState.success(),
+                    taskExecutionService.deployTask(secondDeploy, slot, context));
+
+            // Once released, reattach with the stale SlotContext must fail loudly.
+            slotService.releaseSlot(testJobId, slot);
+            TaskDeployState staleReattach =
+                    taskExecutionService.deployTask(secondDeploy, slot, context);
+            Assertions.assertFalse(staleReattach.isSuccess());
+            assertTrue(staleReattach.getThrowableMsg().contains("WrongTargetSlotException"));
+
+            stop.set(true);
+            await().atMost(5, TimeUnit.SECONDS)
+                    .until(
+                            () -> {
+                                try {
+                                    taskExecutionService.getActiveExecutionContext(location);
+                                    return false;
+                                } catch (TaskGroupContextNotFoundException e) {
+                                    return true;
+                                }
+                            });
+        } finally {
+            slotService.close();
+        }
+    }
+
+    private DefaultSlotService newFixedSlotService(
+            int slotNum, TaskExecutionService taskExecutionService) {
+        SlotServiceConfig config = new SlotServiceConfig();
+        config.setDynamicSlot(false);
+        config.setSlotNum(slotNum);
+        DefaultSlotService slotService =
+                new DefaultSlotService((NodeEngineImpl) nodeEngine, taskExecutionService, config);
+        slotService.init();
+        return slotService;
+    }
+
     private SlotProfile newSlotProfile(long ownerJobId, int slotId, String sequence) {
         SlotProfile profile =
                 new SlotProfile(
@@ -1268,6 +1801,15 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
 
     private Data newTestDeployData(
             long testJobId, TaskGroupLocation location, long executionId, AtomicBoolean stop) {
+        return newTestDeployData(testJobId, location, executionId, stop, emptySet());
+    }
+
+    private Data newTestDeployData(
+            long testJobId,
+            TaskGroupLocation location,
+            long executionId,
+            AtomicBoolean stop,
+            Set<URL> jars) {
         TestTask testTask1 = new TestTask(stop, 500, true);
         TestTask testTask2 = new TestTask(stop, 500, false);
         TaskGroupImmutableInformation info =
@@ -1280,7 +1822,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                         Arrays.asList(
                                 nodeEngine.getSerializationService().toData(testTask1),
                                 nodeEngine.getSerializationService().toData(testTask2)),
-                        Arrays.asList(emptySet(), emptySet()),
+                        Arrays.asList(jars, jars),
                         Arrays.asList(emptySet(), emptySet()));
         return nodeEngine.getSerializationService().toData(info);
     }

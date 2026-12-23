@@ -19,12 +19,42 @@ package org.apache.seatunnel.engine.server.service.slot;
 
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 
+import java.util.Objects;
+
+/**
+ * Worker-local handle for one slot allocation.
+ *
+ * <p>Each {@code DefaultSlotService.requestSlot} call creates a distinct {@code SlotContext}
+ * carrying the allocation's {@code (ownerJobId, slotID, slotSequence)} identity and a one-way
+ * {@code released} fence. Lock ordering is strictly:
+ *
+ * <ul>
+ *   <li>{@code DefaultSlotService -> SlotContext} (only flipping {@code released})
+ *   <li>{@code TaskExecutionService -> SlotContext} (only publishing active context maps)
+ * </ul>
+ *
+ * <p>{@code DefaultSlotService} and {@code TaskExecutionService} never acquire each other's
+ * monitors, so release and publication cannot deadlock or invert lock order.
+ */
 public class SlotContext {
     private final TaskExecutionService taskExecutionService;
     private final int slotID;
+    private final Long ownerJobId;
+    private final String slotSequence;
+    private boolean released;
 
     public SlotContext(int slotID, TaskExecutionService taskExecutionService) {
+        this(slotID, null, null, taskExecutionService);
+    }
+
+    public SlotContext(
+            int slotID,
+            Long ownerJobId,
+            String slotSequence,
+            TaskExecutionService taskExecutionService) {
         this.slotID = slotID;
+        this.ownerJobId = ownerJobId;
+        this.slotSequence = slotSequence;
         this.taskExecutionService = taskExecutionService;
     }
 
@@ -32,7 +62,58 @@ public class SlotContext {
         return slotID;
     }
 
+    public Long getOwnerJobId() {
+        return ownerJobId;
+    }
+
+    public String getSlotSequence() {
+        return slotSequence;
+    }
+
     public TaskExecutionService getTaskExecutionService() {
         return taskExecutionService;
+    }
+
+    public synchronized boolean isReleased() {
+        return released;
+    }
+
+    public synchronized void markReleased() {
+        released = true;
+    }
+
+    /**
+     * Atomically verifies that this allocation has not been released and runs {@code action} while
+     * fencing concurrent {@link #markReleased()}.
+     *
+     * <p>The action must be short and non-blocking, and must not acquire {@code DefaultSlotService}
+     * or {@code TaskExecutionService} monitors.
+     *
+     * @param action publication step to run only if this allocation is still active
+     * @return {@code true} if the allocation was active and {@code action} ran; {@code false} if
+     *     the allocation had already been released
+     */
+    public synchronized boolean runIfActive(Runnable action) {
+        if (released) {
+            return false;
+        }
+        action.run();
+        return true;
+    }
+
+    /**
+     * Returns whether this context belongs to the given job, slot ID, and allocation sequence.
+     * Legacy contexts created without owner/sequence metadata match by slot ID only.
+     */
+    public boolean matchesAllocation(long jobId, int targetSlotId, String targetSlotSequence) {
+        if (slotID != targetSlotId) {
+            return false;
+        }
+        if (ownerJobId == null && slotSequence == null) {
+            return true;
+        }
+        return Objects.equals(ownerJobId, jobId)
+                && targetSlotSequence != null
+                && Objects.equals(slotSequence, targetSlotSequence);
     }
 }

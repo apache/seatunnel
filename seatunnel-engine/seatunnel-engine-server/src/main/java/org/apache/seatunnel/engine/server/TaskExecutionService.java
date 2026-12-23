@@ -53,6 +53,8 @@ import org.apache.seatunnel.engine.server.execution.TaskTracker;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
+import org.apache.seatunnel.engine.server.service.slot.SlotContext;
+import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.NotifyTaskStatusOperation;
@@ -108,7 +110,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
-import java.util.stream.Stream;
 
 import static com.hazelcast.jet.impl.util.ExceptionUtil.withTryCatch;
 import static com.hazelcast.jet.impl.util.Util.uncheckRun;
@@ -371,26 +372,25 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      */
     private void submitThreadShareTask(
             TaskGroupExecutionTracker taskGroupExecutionTracker, List<Task> tasks) {
-        Stream<TaskTracker> taskTrackerStream =
-                tasks.stream()
-                        .map(
-                                t -> {
-                                    if (!taskGroupExecutionTracker
-                                            .executionCompletedExceptionally()) {
-                                        try {
-                                            TaskTracker taskTracker =
-                                                    new TaskTracker(t, taskGroupExecutionTracker);
-                                            taskTracker.task.init();
-                                            return taskTracker;
-                                        } catch (Exception e) {
-                                            taskGroupExecutionTracker.exception(e);
-                                            taskGroupExecutionTracker.taskDone(t);
-                                        }
-                                    }
-                                    return null;
-                                });
-        if (!taskGroupExecutionTracker.executionCompletedExceptionally()) {
-            taskTrackerStream.forEach(threadShareTaskQueue::add);
+        for (Task t : tasks) {
+            if (!taskGroupExecutionTracker.executionCompletedExceptionally()) {
+                try {
+                    TaskTracker taskTracker = new TaskTracker(t, taskGroupExecutionTracker);
+                    taskTracker.task.init();
+                    if (!taskGroupExecutionTracker.executionCompletedExceptionally()) {
+                        threadShareTaskQueue.add(taskTracker);
+                    } else {
+                        taskGroupExecutionTracker.taskDone(t);
+                    }
+                } catch (Exception e) {
+                    taskGroupExecutionTracker.exception(e);
+                    taskGroupExecutionTracker.taskDone(t);
+                }
+            } else {
+                // Ensure completionLatch reaches zero if cancellation won right after context
+                // publication and before cooperative tasks were enqueued.
+                taskGroupExecutionTracker.taskDone(t);
+            }
         }
     }
 
@@ -461,9 +461,27 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      */
     public TaskDeployState deployTask(
             @NonNull Data taskImmutableInformation, SlotProfile slotProfile) {
+        return deployTask(taskImmutableInformation, slotProfile, null);
+    }
+
+    /**
+     * Deploys a task from serialized data bound to the given worker slot allocation and fenced
+     * against concurrent release via {@code slotContext}.
+     *
+     * @param taskImmutableInformation serialized task information
+     * @param slotProfile slot allocation profile owning this deployment, or {@code null} for legacy
+     *     callers without slot metadata
+     * @param slotContext worker-local allocation handle returned by {@code SlotService}, or {@code
+     *     null} for legacy callers
+     * @return the deployment state indicating success or failure
+     */
+    public TaskDeployState deployTask(
+            @NonNull Data taskImmutableInformation,
+            SlotProfile slotProfile,
+            SlotContext slotContext) {
         TaskGroupImmutableInformation taskImmutableInfo =
                 nodeEngine.getSerializationService().toObject(taskImmutableInformation);
-        return deployTask(taskImmutableInfo, slotProfile);
+        return deployTask(taskImmutableInfo, slotProfile, slotContext);
     }
 
     /**
@@ -507,6 +525,30 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      */
     public TaskDeployState deployTask(
             @NonNull TaskGroupImmutableInformation taskImmutableInfo, SlotProfile slotProfile) {
+        return deployTask(taskImmutableInfo, slotProfile, null);
+    }
+
+    /**
+     * Deploys a task group from TaskGroupImmutableInformation bound to the given worker slot
+     * allocation and fenced against concurrent slot release via {@code slotContext}.
+     *
+     * <p>When {@code slotContext} is supplied, publication into {@code executionContexts} and its
+     * execution-scoped maps executes atomically inside {@link SlotContext#runIfActive(Runnable)}.
+     * Lock ordering is strictly {@code TaskExecutionService -> SlotContext}; {@code
+     * DefaultSlotService} uses {@code DefaultSlotService -> SlotContext} and runs task
+     * cancellation outside its monitor.
+     *
+     * @param taskImmutableInfo the task group information
+     * @param slotProfile slot allocation profile owning this deployment, or {@code null} for legacy
+     *     callers without slot metadata
+     * @param slotContext worker-local allocation handle returned by {@code SlotService}, or {@code
+     *     null} for legacy callers
+     * @return the deployment state indicating success or failure
+     */
+    public TaskDeployState deployTask(
+            @NonNull TaskGroupImmutableInformation taskImmutableInfo,
+            SlotProfile slotProfile,
+            SlotContext slotContext) {
         logger.info(
                 String.format(
                         "received deploying task executionId [%s]",
@@ -515,6 +557,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         // References owned by this deployment attempt until TaskGroupContext is published.
         List<Collection<URL>> acquiredClassLoaderJars = new ArrayList<>();
         try {
+            validateSlotAllocation(taskImmutableInfo.getJobId(), slotProfile, slotContext);
             List<Set<ConnectorJarIdentifier>> connectorJarIdentifiersList =
                     taskImmutableInfo.getConnectorJarIdentifiers();
             List<Data> taskData = taskImmutableInfo.getTasksData();
@@ -571,6 +614,18 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 if (executionContexts.containsKey(taskGroup.getTaskGroupLocation())) {
                     TaskGroupContext existingContext =
                             executionContexts.get(taskGroup.getTaskGroupLocation());
+                    if (slotContext != null && slotContext.isReleased()) {
+                        WrongTargetSlotException released =
+                                releasedSlotException(
+                                        slotContext,
+                                        taskGroup.getTaskGroupLocation(),
+                                        taskImmutableInfo.getExecutionId());
+                        releaseClassLoadersAfterFailedDeployment(
+                                taskImmutableInfo.getJobId(), acquiredClassLoaderJars, released);
+                        acquiredClassLoaderJars.clear();
+                        logger.warning(released.getMessage());
+                        return TaskDeployState.failed(released);
+                    }
                     if (isDifferentSlotAllocation(existingContext, slotProfile)) {
                         IllegalStateException conflict =
                                 new IllegalStateException(
@@ -598,6 +653,18 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     // restores state and tries to re-deploy tasks that never stopped on the worker,
                     // possibly with a newly generated executionId. Return success so the master
                     // reconnects without interrupting the running task.
+                    if (slotContext != null && !slotContext.runIfActive(() -> {})) {
+                        WrongTargetSlotException released =
+                                releasedSlotException(
+                                        slotContext,
+                                        taskGroup.getTaskGroupLocation(),
+                                        taskImmutableInfo.getExecutionId());
+                        releaseClassLoadersAfterFailedDeployment(
+                                taskImmutableInfo.getJobId(), acquiredClassLoaderJars, released);
+                        acquiredClassLoaderJars.clear();
+                        logger.warning(released.getMessage());
+                        return TaskDeployState.failed(released);
+                    }
                     logger.warning(
                             String.format(
                                     "TaskGroupLocation %s already exists and is active"
@@ -628,7 +695,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                     taskImmutableInfo.getJobId(), acquiredClassLoaderJars, failure);
                             acquiredClassLoaderJars.clear();
                         },
-                        slotProfile);
+                        slotProfile,
+                        slotContext);
                 // Publication is a monotonic ownership transfer. The context may already have
                 // completed and left executionContexts by the time deployment returns.
                 if (classLoaderOwnershipTransferred.get()) {
@@ -729,6 +797,67 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 null);
     }
 
+    private static void validateSlotAllocation(
+            long jobId, SlotProfile slotProfile, SlotContext slotContext) {
+        if (slotContext == null) {
+            if (slotProfile != null
+                    && slotProfile.getSequence() != null
+                    && slotProfile.getOwnerJobID() != jobId) {
+                throw new WrongTargetSlotException(
+                        String.format(
+                                "Slot profile %s does not belong to job %d", slotProfile, jobId));
+            }
+            return;
+        }
+        if (slotProfile != null
+                && !slotContext.matchesAllocation(
+                        slotProfile.getOwnerJobID(),
+                        slotProfile.getSlotID(),
+                        slotProfile.getSequence())) {
+            throw new WrongTargetSlotException(
+                    String.format(
+                            "Slot context (jobId=%s, slotId=%d, sequence=%s) does not match slot"
+                                    + " profile %s",
+                            slotContext.getOwnerJobId(),
+                            slotContext.getSlotID(),
+                            slotContext.getSlotSequence(),
+                            slotProfile));
+        }
+        if (!slotContext.matchesAllocation(
+                jobId, slotContext.getSlotID(), slotContext.getSlotSequence())) {
+            throw new WrongTargetSlotException(
+                    String.format(
+                            "Slot context (jobId=%s, slotId=%d, sequence=%s) does not belong to"
+                                    + " job %d",
+                            slotContext.getOwnerJobId(),
+                            slotContext.getSlotID(),
+                            slotContext.getSlotSequence(),
+                            jobId));
+        }
+        if (slotContext.isReleased()) {
+            throw new WrongTargetSlotException(
+                    String.format(
+                            "Slot allocation (jobId=%s, slotId=%d, sequence=%s) is already"
+                                    + " released",
+                            slotContext.getOwnerJobId(),
+                            slotContext.getSlotID(),
+                            slotContext.getSlotSequence()));
+        }
+    }
+
+    private static WrongTargetSlotException releasedSlotException(
+            SlotContext slotContext, TaskGroupLocation taskGroupLocation, long executionId) {
+        return new WrongTargetSlotException(
+                String.format(
+                        "Slot allocation (jobId=%s, slotId=%d, sequence=%s) was released before"
+                                + " task group %s (executionId=%d) could be published",
+                        slotContext.getOwnerJobId(),
+                        slotContext.getSlotID(),
+                        slotContext.getSlotSequence(),
+                        taskGroupLocation,
+                        executionId));
+    }
+
     PassiveCompletableFuture<TaskExecutionState> deployLocalTask(
             long executionId,
             @NonNull TaskGroup taskGroup,
@@ -737,6 +866,26 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             Runnable onContextPublished,
             Consumer<Throwable> onFailureBeforeContextPublished,
             SlotProfile slotProfile) {
+        return deployLocalTask(
+                executionId,
+                taskGroup,
+                classLoaders,
+                jars,
+                onContextPublished,
+                onFailureBeforeContextPublished,
+                slotProfile,
+                null);
+    }
+
+    PassiveCompletableFuture<TaskExecutionState> deployLocalTask(
+            long executionId,
+            @NonNull TaskGroup taskGroup,
+            @NonNull ConcurrentHashMap<Long, ClassLoader> classLoaders,
+            ConcurrentHashMap<Long, Collection<URL>> jars,
+            Runnable onContextPublished,
+            Consumer<Throwable> onFailureBeforeContextPublished,
+            SlotProfile slotProfile,
+            SlotContext slotContext) {
         CompletableFuture<TaskExecutionState> resultFuture = new CompletableFuture<>();
         resultFuture.whenCompleteAsync(
                 withTryCatch(
@@ -804,14 +953,22 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                                 return true;
                                             }));
             TaskGroupLocation taskGroupLocation = taskGroup.getTaskGroupLocation();
+            Integer boundSlotId =
+                    slotProfile != null
+                            ? Integer.valueOf(slotProfile.getSlotID())
+                            : (slotContext == null ? null : slotContext.getSlotID());
+            String boundSlotSequence =
+                    slotProfile != null
+                            ? slotProfile.getSequence()
+                            : (slotContext == null ? null : slotContext.getSlotSequence());
             TaskGroupContext context =
                     new TaskGroupContext(
                             executionId,
                             taskGroup,
                             classLoaders,
                             jars,
-                            slotProfile == null ? null : slotProfile.getSlotID(),
-                            slotProfile == null ? null : slotProfile.getSequence());
+                            boundSlotId,
+                            boundSlotSequence);
             TaskGroupExecutionTracker executionTracker =
                     new TaskGroupExecutionTracker(cancellationFuture, context, resultFuture);
 
@@ -827,13 +984,28 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             // context through ConcurrentHashMap#get, the preceding resource registrations are also
             // visible to that thread. Reversing the order would allow cancelTaskGroup() to observe
             // an active context before its cancellation future exists and lose the cancel request.
-            // No service-wide lock is required: publication is one-way, and cleanup uses the
-            // context's execution ID rather than TaskGroupLocation to address the exact deployment.
-            cancellationFutures.put(context, cancellationFuture);
-            taskAsyncFunctionFuture.put(context, new ConcurrentHashMap<>());
-            timerFlushFutures.put(context, new ConcurrentHashMap<>());
-            executionContexts.put(taskGroupLocation, context);
-            contextPublished = true;
+            // When a SlotContext is present, SlotContext#runIfActive serializes this publication
+            // against DefaultSlotService#releaseSlot marking that allocation released:
+            // - If release wins first, publication is refused with WrongTargetSlotException.
+            // - If publication wins first, release's subsequent cancelTaskGroupsForSlot scan is
+            //   guaranteed by happens-before to observe and cancel this context.
+            AtomicBoolean published = new AtomicBoolean(false);
+            Runnable publishContext =
+                    () -> {
+                        cancellationFutures.put(context, cancellationFuture);
+                        taskAsyncFunctionFuture.put(context, new ConcurrentHashMap<>());
+                        timerFlushFutures.put(context, new ConcurrentHashMap<>());
+                        executionContexts.put(taskGroupLocation, context);
+                        published.set(true);
+                    };
+            if (slotContext != null) {
+                if (!slotContext.runIfActive(publishContext)) {
+                    throw releasedSlotException(slotContext, taskGroupLocation, executionId);
+                }
+            } else {
+                publishContext.run();
+            }
+            contextPublished = published.get();
             onContextPublished.run();
             submitThreadShareTask(executionTracker, byCooperation.get(true));
             submitBlockingTask(executionTracker, byCooperation.get(false));
@@ -842,10 +1014,15 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     String.format(
                             "deploying TaskGroup %s success", taskGroup.getTaskGroupLocation()));
         } catch (Throwable t) {
-            logger.severe(ExceptionUtils.getMessage(t));
             if (!contextPublished) {
                 onFailureBeforeContextPublished.accept(t);
+                if (t instanceof WrongTargetSlotException) {
+                    // Allocation was released before publication; propagate so deployTask returns
+                    // TaskDeployState.failed(...) without reporting a bogus FAILED task status.
+                    throw (WrongTargetSlotException) t;
+                }
             }
+            logger.severe(ExceptionUtils.getMessage(t));
             resultFuture.completeExceptionally(t);
         }
         return new PassiveCompletableFuture<>(resultFuture);
