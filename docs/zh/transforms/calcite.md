@@ -72,7 +72,7 @@ Transform 公共参数，请参考 [Transform 插件公共参数](common-options
 
 #### MASK
 
-```MASK(value, start, end, maskChar) -> STRING```
+`MASK(value, start, end, maskChar) -> STRING`
 
 将 `[start, end)` 范围内的字符替换为 `maskChar`。范围无效时返回原值。maskChar 为 null 或空时默认 `*`。
 
@@ -84,7 +84,7 @@ SELECT MASK(phone, 3, 7, '*') AS masked_phone FROM t
 
 #### MASK_HASH
 
-```MASK_HASH(value) -> STRING```
+`MASK_HASH(value) -> STRING`
 
 返回输入的 SHA-256 十六进制哈希（64 字符）。确定性——相同输入总是产生相同哈希。
 
@@ -96,7 +96,7 @@ SELECT MASK_HASH(phone) AS phone_hash FROM t
 
 #### DES_ENCRYPT
 
-```DES_ENCRYPT(password, data) -> STRING```
+`DES_ENCRYPT(password, data) -> STRING`
 
 使用 `password`（不少于 8 字符）对 `data` 进行 DES 加密（CBC/PKCS5Padding），返回 Base64 编码密文。
 
@@ -108,7 +108,7 @@ SELECT DES_ENCRYPT('12345678', secret) AS encrypted FROM t
 
 #### DES_DECRYPT
 
-```DES_DECRYPT(password, data) -> STRING```
+`DES_DECRYPT(password, data) -> STRING`
 
 使用相同密码解密 Base64 编码的密文。
 
@@ -122,7 +122,7 @@ SELECT DES_DECRYPT('12345678', encrypted_secret) AS original FROM t
 
 #### GET_JSON_OBJECT
 
-```GET_JSON_OBJECT(json, path) -> STRING```
+`GET_JSON_OBJECT(json, path) -> STRING`
 
 使用 JSON 路径从 JSON 字符串中提取值并返回字符串。任一参数为 `NULL` 时返回 `NULL`。该函数与 Zeta 实现共享，路径语法与示例参见 [GET_JSON_OBJECT](sql-functions.md#get_json_object)。
 
@@ -140,7 +140,7 @@ SELECT GET_JSON_OBJECT('{"a":{"b":[1,2,3]}}', '$.a.b[1]') AS value FROM t
 
 #### COSINE_DISTANCE
 
-```COSINE_DISTANCE(vector1, vector2) -> DOUBLE```
+`COSINE_DISTANCE(vector1, vector2) -> DOUBLE`
 
 返回介于 0 和 1 之间的 DOUBLE 值：0 表示完全相同的向量，1 表示完全正交的向量。
 
@@ -152,7 +152,7 @@ SELECT COSINE_DISTANCE(vec1, vec2) AS distance FROM t
 
 #### L1_DISTANCE
 
-```L1_DISTANCE(vector1, vector2) -> DOUBLE```
+`L1_DISTANCE(vector1, vector2) -> DOUBLE`
 
 计算两个向量之间的曼哈顿（L1）距离。
 
@@ -164,7 +164,7 @@ SELECT L1_DISTANCE(vec1, vec2) AS dist FROM t
 
 #### L2_DISTANCE
 
-```L2_DISTANCE(vector1, vector2) -> DOUBLE```
+`L2_DISTANCE(vector1, vector2) -> DOUBLE`
 
 计算两个向量之间的欧几里得（L2）距离。
 
@@ -176,7 +176,7 @@ SELECT L2_DISTANCE(vec1, vec2) AS dist FROM t
 
 #### VECTOR_DIMS
 
-```VECTOR_DIMS(vector) -> INT```
+`VECTOR_DIMS(vector) -> INT`
 
 返回一个 INT 值，表示向量中的维数（元素数量）。
 
@@ -188,7 +188,7 @@ SELECT VECTOR_DIMS(embedding) AS dims FROM t
 
 #### VECTOR_NORM
 
-```VECTOR_NORM(vector) -> DOUBLE```
+`VECTOR_NORM(vector) -> DOUBLE`
 
 计算向量的 L2 范数（欧几里得范数），表示向量的长度或大小。
 
@@ -200,7 +200,7 @@ SELECT VECTOR_NORM(embedding) AS norm FROM t
 
 #### INNER_PRODUCT
 
-```INNER_PRODUCT(vector1, vector2) -> DOUBLE```
+`INNER_PRODUCT(vector1, vector2) -> DOUBLE`
 
 计算两个向量的内积（点积），用于测量向量之间的相似性和投影。
 
@@ -212,7 +212,7 @@ SELECT INNER_PRODUCT(vec1, vec2) AS ip FROM t
 
 #### VECTOR_REDUCE
 
-```VECTOR_REDUCE(vector_field, target_dimension, method)```
+`VECTOR_REDUCE(vector_field, target_dimension, method)`
 
 通用向量降维函数，支持多种降维方法。
 
@@ -236,7 +236,7 @@ SELECT id, VECTOR_REDUCE(embedding, 64, 'SPARSE_RANDOM_PROJECTION') AS reduced F
 
 #### VECTOR_NORMALIZE
 
-```VECTOR_NORMALIZE(vector_field)```
+`VECTOR_NORMALIZE(vector_field)`
 
 将向量归一化为单位长度（模长 = 1）。对于计算余弦相似度很有用。
 

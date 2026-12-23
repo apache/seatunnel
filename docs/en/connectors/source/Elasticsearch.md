@@ -21,36 +21,36 @@ support version >= 2.x and <= 9.x.
 
 ## Options
 
-| name                    | type    | required | default value                                                  |
-|-------------------------|---------|----------|----------------------------------------------------------------|
-| hosts                   | array   | yes      | -                                                              |
-| auth_type               | enum    | no       | basic                                                          |
-| username                | string  | no       | -                                                              |
-| password                | string  | no       | -                                                              |
-| auth.api_key_id         | string  | no       | -                                                              |
-| auth.api_key            | string  | no       | -                                                              |
-| auth.api_key_encoded    | string  | no       | -                                                              |
-| index                   | string  | no       | Required when `index_list` is not configured                    |
-| index_list              | array   | no       | Used to define a multi-index task                              |
-| source                  | array   | no       | -                                                              |
-| query                   | json    | no       | {"match_all": {}}                                              |
-| search_type             | enum    | no       | Query type, SQL or DSL, default DSL                            |
-| search_api_type         | enum    | no       | Pagination API type, SCROLL or PIT, default SCROLL             |
-| sql_query               | string  | no       | SQL query, required when search_type is SQL                    |
-| scroll_time             | string  | no       | 1m                                                             |
-| scroll_size             | int     | no       | 100                                                            |
-| tls_verify_certificate  | boolean | no       | true                                                           |
-| tls_verify_hostname     | boolean | no       | true                                                           |
-| array_column            | map     | no       |                                                                |
-| tls_keystore_path       | string  | no       | -                                                              |
-| tls_keystore_password   | string  | no       | -                                                              |
-| tls_truststore_path     | string  | no       | -                                                              |
-| tls_truststore_password | string  | no       | -                                                              |
-| pit_keep_alive          | long    | no       | 60000 (1 minute)                                               |
-| pit_batch_size          | int     | no       | 100                                                            |
-| runtime_fields          | array   | no       | -                                                              |
-| slice_max               | int     | no       | 1 (SCROLL: ES >= 5.0, PIT: ES >= 7.10)                        |
-| common-options          |         | no       | -                                                              |
+| name                    | type    | required | default value       | description                                                                 |
+|-------------------------|---------|----------|---------------------|-----------------------------------------------------------------------------|
+| hosts                   | array   | yes      | -                   | Elasticsearch cluster HTTP addresses, e.g. `["host1:9200", "host2:9200"]` |
+| auth_type               | enum    | no       | basic               | Authentication type: `basic`, `api_key` or `api_key_encoded`              |
+| username                | string  | no       | -                   | X-pack username                                                            |
+| password                | string  | no       | -                   | X-pack password                                                            |
+| auth.api_key_id         | string  | no       | -                   | Elasticsearch API key ID for authentication                                |
+| auth.api_key            | string  | no       | -                   | Elasticsearch API key secret for authentication                            |
+| auth.api_key_encoded    | string  | no       | -                   | Base64 encoded Elasticsearch API key (`id:key` format)                     |
+| index                   | string  | no       | -                   | Elasticsearch index name. Required when `index_list` is not configured    |
+| index_list              | array   | no       | -                   | Multi-index synchronization task list; each item carries its own options such as `query`, `source`, `schema`, `scroll_size`, `scroll_time` |
+| source                  | array   | no       | -                   | Fields of the index to read; specify `_id` to obtain the document id       |
+| query                   | json    | no       | {"match_all": {}}   | Elasticsearch DSL query controlling the range of data read                 |
+| search_type             | enum    | no       | DSL                 | Query type: `DSL` or `SQL`                                                 |
+| search_api_type         | enum    | no       | SCROLL              | Pagination API type: `SCROLL` or `PIT` (Point in Time)                     |
+| sql_query               | string  | no       | -                   | X-pack SQL query; required when `search_type` is `SQL`                     |
+| scroll_time             | string  | no       | 1m                  | Amount of time Elasticsearch keeps the search context alive for scroll requests |
+| scroll_size             | int     | no       | 100                 | Maximum number of hits returned per scroll request                         |
+| tls_verify_certificate  | boolean | no       | true                | Enable certificates validation for HTTPS endpoints                         |
+| tls_verify_hostname     | boolean | no       | true                | Enable hostname validation for HTTPS endpoints                             |
+| array_column            | map     | no       | {}                  | Declare array-typed fields, because Elasticsearch has no array type        |
+| tls_keystore_path       | string  | no       | -                   | Path of the key store for TLS client authentication                        |
+| tls_keystore_password   | string  | no       | -                   | Key password of the key store specified                                    |
+| tls_truststore_path     | string  | no       | -                   | Path of the trust store for TLS server certificate verification            |
+| tls_truststore_password | string  | no       | -                   | Key password of the trust store specified                                  |
+| pit_keep_alive          | long    | no       | 60000               | Time (in milliseconds) the PIT should be kept alive                        |
+| pit_batch_size          | int     | no       | 100                 | Maximum number of hits per PIT search request                              |
+| runtime_fields          | array   | no       | -                   | Runtime fields computed at query time; each item contains `name`, `type` and `script` |
+| slice_max               | int     | no       | 1                   | Split a single index into multiple slices for parallel reads; set `> 1` to enable slicing (SCROLL requires ES >= 5.0, PIT requires ES >= 7.10) |
+| common-options          |         | no       | -                   | Source plugin common parameters, see [source common options](../common-options/source-common-options.md) |
 
 
 

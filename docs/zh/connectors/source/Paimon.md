@@ -102,6 +102,20 @@ Hive metastore URI 或 REST catalog 端点。当 `catalog_type` 为 `hive` 或 `
 
 `Paimon` 表名列表。当一个 Source 需要读取多张 Paimon 表时，使用此配置代替 `table`。`table` 和 `table_list` 必须二选一配置。每个配置项必须包含 `database` 和 `table`，也可以配置该表自己的 `query`。
 
+```hocon
+table_list = [
+  {
+    database = "default"
+    table = "table1"
+    query = "select * from table1 where id > 100"
+  },
+  {
+    database = "default"
+    table = "table2"
+  }
+]
+```
+
 ### user [string]
 
 用于访问 Paimon 表的用户名。需与 `password` 一起配置。当底层 catalog 开启认证时通常必须配置。
