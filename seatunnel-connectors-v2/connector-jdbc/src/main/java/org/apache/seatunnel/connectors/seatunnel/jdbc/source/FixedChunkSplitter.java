@@ -38,6 +38,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.Serializable;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.math.MathContext;
 import java.sql.Array;
 import java.sql.Date;
 import java.sql.PreparedStatement;
@@ -51,6 +52,8 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+
+import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkArgument;
 
 @Slf4j
 public class FixedChunkSplitter extends ChunkSplitter {
@@ -216,6 +219,10 @@ public class FixedChunkSplitter extends ChunkSplitter {
         if (partitionStart == null || partitionEnd == null) {
             JdbcSourceSplit split = createSingleSplit(table);
             return Collections.singletonList(split);
+        }
+        if (isFloatingPoint(splitKeyType)) {
+            return createFloatingPointColumnSplits(
+                    table, splitKeyName, splitKeyType, partitionStart, partitionEnd);
         }
 
         return createNumberColumnSplits(
@@ -432,17 +439,77 @@ public class FixedChunkSplitter extends ChunkSplitter {
         return splits;
     }
 
+    private static boolean isFloatingPoint(SeaTunnelDataType splitKeyType) {
+        return SqlType.DOUBLE.equals(splitKeyType.getSqlType())
+                || SqlType.FLOAT.equals(splitKeyType.getSqlType());
+    }
+
+    /**
+     * Splits a FLOAT or DOUBLE column into ranges that touch. Each split but the last excludes its
+     * end, which is the start of the next one, so no value is skipped or read twice. The bounds are
+     * bound as doubles, because some drivers reject a BigDecimal such as 1.0E+7.
+     */
+    private Collection<JdbcSourceSplit> createFloatingPointColumnSplits(
+            JdbcSourceTable table,
+            String splitKeyName,
+            SeaTunnelDataType splitKeyType,
+            BigDecimal partitionStart,
+            BigDecimal partitionEnd) {
+        checkArgument(
+                partitionStart.compareTo(partitionEnd) <= 0,
+                "partition_lower_bound must not be larger than partition_upper_bound");
+        int partitionNumber = table.getPartitionNumber();
+        checkArgument(partitionNumber > 0, "partition_num must be positive");
+        BigDecimal range = partitionEnd.subtract(partitionStart);
+        List<JdbcSourceSplit> splits = new ArrayList<>(partitionNumber);
+        double lastEnd = partitionEnd.doubleValue();
+        double start = partitionStart.doubleValue();
+        for (int i = 1; i <= partitionNumber; i++) {
+            boolean lastSplit = i == partitionNumber;
+            double end = lastEnd;
+            if (!lastSplit) {
+                end =
+                        partitionStart
+                                .add(
+                                        range.multiply(BigDecimal.valueOf(i))
+                                                .divide(
+                                                        BigDecimal.valueOf(partitionNumber),
+                                                        MathContext.DECIMAL128))
+                                .doubleValue();
+                if (end <= start || end >= lastEnd) {
+                    // The range is too small for this many splits
+                    continue;
+                }
+            }
+            log.info("Floating point column split - start: {}, end: {}", start, end);
+            splits.add(
+                    new JdbcSourceSplit(
+                            table.getTablePath(),
+                            createSplitId(table.getTablePath(), splits.size()),
+                            table.getQuery(),
+                            splitKeyName,
+                            splitKeyType,
+                            start,
+                            end,
+                            !lastSplit));
+            start = end;
+        }
+        return splits;
+    }
+
     private PreparedStatement createNumberColumnSplitStatement(JdbcSourceSplit split)
             throws SQLException {
         String splitQuery;
+        String endOperator = split.isSplitEndExclusive() ? "<" : "<=";
         String splitKeyName = jdbcDialect.quoteIdentifier(split.getSplitKeyName());
         if (StringUtils.isNotBlank(split.getSplitQuery())) {
             splitQuery =
                     String.format(
-                            "SELECT * FROM (%s) st_jdbc_splitter WHERE %s >= ? AND %s <= ?",
+                            "SELECT * FROM (%s) st_jdbc_splitter WHERE %s >= ? AND %s %s ?",
                             applyUserWhereCondition(split.getSplitQuery()),
                             splitKeyName,
-                            splitKeyName);
+                            splitKeyName,
+                            endOperator);
         } else {
             if (StringUtils.isNotBlank(config.getWhereConditionClause())) {
                 String userQuery =
@@ -451,15 +518,19 @@ public class FixedChunkSplitter extends ChunkSplitter {
                                 jdbcDialect.tableIdentifier(split.getTablePath()));
                 splitQuery =
                         String.format(
-                                "SELECT * FROM (%s) st_jdbc_splitter WHERE %s >= ? AND %s <= ?",
-                                applyUserWhereCondition(userQuery), splitKeyName, splitKeyName);
+                                "SELECT * FROM (%s) st_jdbc_splitter WHERE %s >= ? AND %s %s ?",
+                                applyUserWhereCondition(userQuery),
+                                splitKeyName,
+                                splitKeyName,
+                                endOperator);
             } else {
                 splitQuery =
                         String.format(
-                                "SELECT * FROM %s WHERE %s >= ? AND %s <= ?",
+                                "SELECT * FROM %s WHERE %s >= ? AND %s %s ?",
                                 jdbcDialect.tableIdentifier(split.getTablePath()),
                                 splitKeyName,
-                                splitKeyName);
+                                splitKeyName,
+                                endOperator);
             }
         }
         PreparedStatement statement = createPreparedStatement(splitQuery);
@@ -537,7 +608,23 @@ public class FixedChunkSplitter extends ChunkSplitter {
         if (max != null) {
             max = convertToBigDecimal(max, splitKeyType);
         }
+        if (min != null && max != null && SqlType.FLOAT.equals(splitKeyType.getSqlType())) {
+            // The text form of a FLOAT is rounded, so it can lie just inside the real range
+            min = ((BigDecimal) min).subtract(floatMargin((BigDecimal) min));
+            max = ((BigDecimal) max).add(floatMargin((BigDecimal) max));
+        } else if (min != null && max != null && SqlType.DOUBLE.equals(splitKeyType.getSqlType())) {
+            // DB2 DECFLOAT is mapped to DOUBLE and can have more digits than a double
+            double lower = Math.nextDown(((BigDecimal) min).doubleValue());
+            double upper = Math.nextUp(((BigDecimal) max).doubleValue());
+            min = BigDecimal.valueOf(Math.max(-Double.MAX_VALUE, lower));
+            max = BigDecimal.valueOf(Math.min(Double.MAX_VALUE, upper));
+        }
         return Pair.of(((BigDecimal) min), ((BigDecimal) max));
+    }
+
+    /** Returns more than the rounding error of a FLOAT printed with 6 significant digits. */
+    private static BigDecimal floatMargin(BigDecimal value) {
+        return value.abs().movePointLeft(5);
     }
 
     /**

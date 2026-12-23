@@ -378,6 +378,8 @@ CockroachDB 不支持 PostgreSQL 的 `HASHTEXT` 函数。本方言使用 `FNV32`
 
 对 BIGINT、零标度 DECIMAL 等整数键使用固定分片时，各分片完整覆盖数值范围，不产生间隙或重叠。范围不能被 `partition_num` 整除时，剩余值仍会保留，各区间均位于上下界之内。
 
+对于 FLOAT 和 DOUBLE 键，每个分片的终点就是下一个分片的起点，因此分片之间的小数值会被且仅被读取一次。带小数位的 DECIMAL 列不支持作为分区列。
+
 `table_list` 中的条目即使配置了 `query` 或分区参数，仍然使用动态分片。`split.size` 不影响顶层 fixed partition 模式。
 
 ### Query 与主键注意事项
