@@ -53,7 +53,7 @@ If you use SeaTunnel Engine, It automatically integrated the hadoop jar when you
 | password                              | string  | no       | -                                          | Required when `keyfile` is not set.                                                                                                                                             |
 | keyfile                               | string  | no       | -                                          | Private key file path used for SFTP public key authentication.                                                                                                                   |
 | path                                  | string  | yes      | -                                          |                                                                                                                                                                                 |
-| tmp_path                              | string  | no       | /tmp/seatunnel                             | The result file will write to a tmp path first and then use `mv` to submit tmp dir to target dir. Need a FTP dir.                                                               |
+| tmp_path                              | string  | no       | /tmp/seatunnel                             | The result file will write to a tmp path first and then use `mv` to submit tmp dir to target dir. Need a SFTP dir.                                                              |
 | custom_filename                       | boolean | no       | false                                      | Whether you need custom the filename                                                                                                                                            |
 | file_name_expression                  | string  | no       | "${transactionId}"                         | Only used when custom_filename is true                                                                                                                                          |
 | filename_time_format                  | string  | no       | "yyyy.MM.dd"                               | Only used when custom_filename is true                                                                                                                                          |
@@ -76,7 +76,7 @@ If you use SeaTunnel Engine, It automatically integrated the hadoop jar when you
 | csv_string_quote_mode                 | enum    | no       | MINIMAL                                    | Only used when file_format is csv.                                                                                                                                              |
 | xml_root_tag                          | string  | no       | RECORDS                                    | Only used when file_format is xml.                                                                                                                                              |
 | xml_row_tag                           | string  | no       | RECORD                                     | Only used when file_format is xml.                                                                                                                                              |
-| xml_use_attr_format                   | boolean | no       | -                                          | Only used when file_format is xml.                                                                                                                                              |
+| xml_use_attr_format | boolean | conditional | - | Only used when file_format is xml. Required when writing `xml` files. |
 | single_file_mode                      | boolean | no       | false                                      | Each parallelism will only output one file. When this parameter is turned on, batch_size will not take effect. The output file name does not have a file block suffix.          |
 | create_empty_file_when_no_data        | boolean | no       | false                                      | When there is no data synchronization upstream, the corresponding data files are still generated.                                                                               |
 | parquet_avro_write_timestamp_as_int96 | boolean | no       | false                                      | Only used when file_format is parquet.                                                                                                                                          |
@@ -249,7 +249,7 @@ Specifies the tag name of the data rows within the XML file.
 
 ### xml_use_attr_format [boolean]
 
-Specifies Whether to process data using the tag attribute format.
+Specifies Whether to process data using the tag attribute format. Required when writing `xml` files.
 
 ### parquet_avro_write_timestamp_as_int96 [boolean]
 
