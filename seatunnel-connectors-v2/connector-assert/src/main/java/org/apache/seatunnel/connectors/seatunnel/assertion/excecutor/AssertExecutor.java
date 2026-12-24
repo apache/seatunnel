@@ -199,6 +199,9 @@ public class AssertExecutor {
     }
 
     private boolean compareValue(Object value, SeaTunnelDataType<?> type, Object confValue) {
+        if (value == null || confValue == null) {
+            return value == confValue;
+        }
         switch (type.getSqlType()) {
             case ROW:
                 {
@@ -218,7 +221,7 @@ public class AssertExecutor {
                             (Map<?, ?>) value, (MapType<?, ?>) type, (Map<?, ?>) confValue);
                 }
             case NULL:
-                return value == null && confValue == null;
+                return false;
             case BYTES:
                 {
                     return Arrays.equals((byte[]) value, (byte[]) confValue);

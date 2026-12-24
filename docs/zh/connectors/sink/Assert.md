@@ -107,6 +107,8 @@ Assert 是一个用于校验任务输出结果的数据接收器。它可以按�
 `equals_to`用于比较字段值是否等于配置的预期值。用户可以将所有类型的值分配给`equals_to`。这些类型在[这里](../../introduction/concepts/schema-feature.md#目前支持哪些类型)有详细说明。
 例如，如果一个字段是一个包含三个字段的行，行类型的声明是`{a = array<string>, b = map<string, decimal(30, 2)>, c={c_0 = int, b = string}}`，用户可以将值`[["a", "b"], { k0 = 9999.99, k1 = 111.11 }, [123, "abcd"]]`分配给`equals_to`。
 
+比较 `ROW` 的子字段、`ARRAY` 的元素或 `MAP` 的值时，嵌套的 `null` 只匹配相同位置或相同键下的 `null`。例如，`equals_to = [1, null]` 匹配 `[1, null]`，不匹配 `[1, 2]`。
+
 > 定义字段值的方式与[FakeSource](../source/FakeSource.md#自定义数据内容简单示例)一致。
 > 
 > `equals_to`不能应用于`null`类型字段。但是，用户可以使用规则类型`NULL`进行验证，例如`{rule_type = NULL}`。
