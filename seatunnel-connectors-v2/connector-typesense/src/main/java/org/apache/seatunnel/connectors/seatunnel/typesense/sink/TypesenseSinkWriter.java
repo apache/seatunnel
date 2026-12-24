@@ -28,6 +28,7 @@ import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.common.utils.RetryUtils.RetryMaterial;
 import org.apache.seatunnel.connectors.seatunnel.typesense.client.TypesenseClient;
 import org.apache.seatunnel.connectors.seatunnel.typesense.dto.CollectionInfo;
+import org.apache.seatunnel.connectors.seatunnel.typesense.exception.TypesenseBulkImportException;
 import org.apache.seatunnel.connectors.seatunnel.typesense.exception.TypesenseConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.typesense.serialize.sink.SeaTunnelRowSerializer;
 import org.apache.seatunnel.connectors.seatunnel.typesense.serialize.sink.TypesenseRowSerializer;
@@ -77,7 +78,13 @@ public class TypesenseSinkWriter
 
         this.requestEsList = new ArrayList<>(maxBatchSize);
         this.retryMaterial =
-                new RetryMaterial(maxRetryCount, true, exception -> true, DEFAULT_SLEEP_TIME_MS);
+                new RetryMaterial(
+                        maxRetryCount,
+                        true,
+                        exception ->
+                                !(exception instanceof TypesenseBulkImportException)
+                                        || ((TypesenseBulkImportException) exception).isRetryable(),
+                        DEFAULT_SLEEP_TIME_MS);
     }
 
     @Override
@@ -114,10 +121,19 @@ public class TypesenseSinkWriter
     }
 
     private void insert(String collection, List<String> requestEsList) {
+        if (requestEsList.isEmpty()) {
+            return;
+        }
+        List<String> documentsToInsert = new ArrayList<>(requestEsList);
         try {
             RetryUtils.retryWithException(
                     () -> {
-                        typesenseClient.insert(collection, requestEsList);
+                        try {
+                            typesenseClient.insert(collection, documentsToInsert);
+                        } catch (TypesenseBulkImportException e) {
+                            replaceWithFailedDocuments(documentsToInsert, e);
+                            throw e;
+                        }
                         return null;
                     },
                     retryMaterial);
@@ -125,8 +141,21 @@ public class TypesenseSinkWriter
         } catch (Exception e) {
             log.error(INSERT_DOC_ERROR.getDescription());
             throw new TypesenseConnectorException(
-                    INSERT_DOC_ERROR, INSERT_DOC_ERROR.getDescription());
+                    INSERT_DOC_ERROR, INSERT_DOC_ERROR.getDescription(), e);
         }
+    }
+
+    private void replaceWithFailedDocuments(
+            List<String> documentsToInsert, TypesenseBulkImportException exception) {
+        if (exception.getFailedDocumentIndexes().isEmpty()) {
+            return;
+        }
+        List<String> failedDocuments = new ArrayList<>(exception.getFailedDocumentIndexes().size());
+        for (Integer index : exception.getFailedDocumentIndexes()) {
+            failedDocuments.add(documentsToInsert.get(index));
+        }
+        documentsToInsert.clear();
+        documentsToInsert.addAll(failedDocuments);
     }
 
     @Override

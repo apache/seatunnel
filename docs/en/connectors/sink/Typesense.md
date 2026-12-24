@@ -74,7 +74,14 @@ The `api_key` for secure access to Typesense. Treat this value as a secret and p
 
 ### max_retry_count [int]
 
-The maximum number of retry attempts for one batch request. The retry predicate is `exception -> true`, so the connector retries on every exception thrown by `typesenseClient.insert(...)` (network errors, timeouts, and Typesense error responses alike) up to `max_retry_count` times with a fixed 200 ms backoff; it does not currently distinguish transient from permanent failures.
+The maximum number of retry attempts for one batch request. Network errors, timeouts, and
+identified Typesense document failures are retried up to `max_retry_count` times with a fixed
+200 ms backoff.
+
+The connector validates the line-delimited result for every document in a bulk import. An HTTP
+200 response containing `success: false` is treated as a failed write. When Typesense identifies
+the failed rows, retries contain those rows only. A response with missing, extra, or malformed
+results fails the batch without clearing the buffered documents.
 
 ### max_batch_size [int]
 
