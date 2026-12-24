@@ -36,8 +36,6 @@ import com.hazelcast.spi.impl.operationservice.OperationAccessor;
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
-import java.io.FileDescriptor;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -110,17 +108,12 @@ final class JobProcessMain implements TaskGateway, CounterStateStore<String> {
                 };
     }
 
-    /** Reserve stdout for the inherited pipe before loading the logging system or any plugins. */
+    /** Keep Java logging on stderr as well as native launcher diagnostics. */
     public static void main(String[] args) throws Exception {
         System.setOut(System.err);
         InternalSerializationService serializer =
                 (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
-        // The Linux cgroup launcher keeps native JVM diagnostics (including SIGQUIT dumps)
-        // off the binary response pipe. System.setOut alone only redirects Java output.
-        OutputStream replies =
-                args.length == 2 && "--ipc-fd3".equals(args[1])
-                        ? new FileOutputStream("/proc/self/fd/3")
-                        : new FileOutputStream(FileDescriptor.out);
+        OutputStream replies = JobProcessReplies.child();
         JobProcessMain runtime = new JobProcessMain(Long.parseLong(args[0]), serializer, replies);
         runtime.channel.start(runtime::handle);
         runtime.tasks.start();

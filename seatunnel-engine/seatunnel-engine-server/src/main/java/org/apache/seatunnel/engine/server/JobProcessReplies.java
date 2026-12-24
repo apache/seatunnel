@@ -1,0 +1,156 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.server;
+
+import org.apache.seatunnel.common.utils.function.SupplierWithException;
+
+import lombok.extern.slf4j.Slf4j;
+
+import java.io.Closeable;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.List;
+
+/** Keep JVM startup logs, native stdout and thread dumps out of the binary reply stream. */
+@Slf4j
+final class JobProcessReplies {
+    private static final boolean WINDOWS = File.separatorChar == '\\';
+    // The parent and child can have different java.net.preferIPv6Addresses settings.
+    private static final String LOOPBACK = "127.0.0.1";
+    private static final int TIMEOUT_MS = 60_000;
+    private static final int TOKEN_BYTES = 32;
+
+    private JobProcessReplies() {}
+
+    static void configure(ProcessBuilder builder, Path leaf) {
+        if (WINDOWS) {
+            builder.redirectOutput(ProcessBuilder.Redirect.INHERIT);
+            return;
+        }
+        // Pass paths positionally. Move into the cgroup before exec, and preserve the PID and
+        // inherited stdout pipe on fd 3 before the JVM can write even its first byte.
+        builder.command()
+                .addAll(
+                        0,
+                        List.of(
+                                "/bin/sh",
+                                "-ec",
+                                "if [ -n \"$1\" ]; then echo $$ > \"$1/cgroup.procs\" || exit 125; fi; "
+                                        + "shift; exec \"$@\" 3>&1 1>&2",
+                                "seatunnel-job",
+                                leaf == null ? "" : leaf.toString()));
+    }
+
+    static SupplierWithException<InputStream, IOException> worker(Process process)
+            throws IOException {
+        return WINDOWS ? listen(process) : process::getInputStream;
+    }
+
+    static OutputStream child() throws IOException {
+        if (WINDOWS) {
+            return connect(System.in);
+        }
+        return new FileOutputStream(
+                Files.isDirectory(Path.of("/proc/self/fd")) ? "/proc/self/fd/3" : "/dev/fd/3");
+    }
+
+    /**
+     * Windows has no /dev/fd. Bootstrap one loopback reply stream over the inherited stdin. Only
+     * the child receives the random token. Do not parse any object before validating it.
+     */
+    static SupplierWithException<InputStream, IOException> listen(Process process)
+            throws IOException {
+        byte[] token = new byte[TOKEN_BYTES];
+        new SecureRandom().nextBytes(token);
+        ServerSocket listener = new ServerSocket(0, 1, InetAddress.getByName(LOOPBACK));
+        closeOnExit(process, listener);
+        try {
+            listener.setSoTimeout(TIMEOUT_MS);
+            DataOutputStream out = new DataOutputStream(process.getOutputStream());
+            out.writeInt(listener.getLocalPort());
+            out.write(token);
+            out.flush();
+        } catch (IOException e) {
+            listener.close();
+            throw e;
+        }
+        return () -> {
+            try (listener) {
+                Socket peer = listener.accept();
+                closeOnExit(process, peer);
+                try {
+                    peer.setSoTimeout(TIMEOUT_MS);
+                    InputStream input = peer.getInputStream();
+                    if (!MessageDigest.isEqual(token, input.readNBytes(TOKEN_BYTES))) {
+                        throw new IOException("Unexpected job reply peer");
+                    }
+                    peer.setSoTimeout(0);
+                    return input;
+                } catch (IOException e) {
+                    peer.close();
+                    throw e;
+                }
+            }
+        };
+    }
+
+    /** Unblock accept or a partial handshake even if the child never reaches main(). */
+    private static void closeOnExit(Process process, Closeable endpoint) {
+        process.onExit()
+                .thenRun(
+                        () -> {
+                            try {
+                                endpoint.close();
+                            } catch (IOException e) {
+                                log.warn("Cannot close job reply endpoint", e);
+                            }
+                        });
+    }
+
+    static OutputStream connect(InputStream settings) throws IOException {
+        DataInputStream in = new DataInputStream(settings);
+        int port = in.readInt();
+        byte[] token = new byte[TOKEN_BYTES];
+        in.readFully(token);
+        Socket peer = new Socket();
+        try {
+            peer.connect(new InetSocketAddress(LOOPBACK, port), TIMEOUT_MS);
+            peer.setTcpNoDelay(true);
+            OutputStream out = peer.getOutputStream();
+            out.write(token);
+            out.flush();
+            return out;
+        } catch (IOException e) {
+            peer.close();
+            throw e;
+        }
+    }
+}

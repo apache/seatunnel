@@ -74,8 +74,8 @@ final class JobProcessCgroup {
         }
     }
 
-    /** Move the launcher itself before exec so even JVM initialization is charged to this leaf. */
-    Path prepare(long jobId, ProcessBuilder builder) throws IOException {
+    /** Configure the leaf before starting the launcher so JVM initialization is also charged. */
+    Path prepare(long jobId) throws IOException {
         Path leaf =
                 Files.createDirectory(root.resolve("seatunnel-" + jobId + "-" + UUID.randomUUID()));
         try {
@@ -86,16 +86,6 @@ final class JobProcessCgroup {
             if (!Files.isWritable(leaf.resolve("cgroup.kill"))) {
                 throw new IOException("Missing writable cgroup.kill in " + leaf);
             }
-            // Pass all paths and arguments positionally. No job data is evaluated by the shell.
-            builder.command()
-                    .addAll(
-                            0,
-                            List.of(
-                                    "/bin/sh",
-                                    "-ec",
-                                    "echo $$ > \"$1/cgroup.procs\" || exit 125; shift; exec \"$@\" --ipc-fd3 3>&1 1>&2",
-                                    "seatunnel-job",
-                                    leaf.toString()));
             log.info(
                     "Job {} prepared {} with cpu.max={} and memory.max={}",
                     jobId,

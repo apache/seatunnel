@@ -32,6 +32,9 @@ import org.apache.seatunnel.engine.e2e.jobisolation.CheckpointIsolationProbeLog;
 import org.apache.seatunnel.engine.e2e.jobisolation.CheckpointIsolationProbeLog.Event;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
@@ -46,6 +49,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -193,8 +197,25 @@ public class JobCheckpointIsolationIT {
                                                     && event.getCheckpointId() > checkpointId)
                             .anyMatch(event -> probeRows(event) > rows),
                     observed.toString());
+            // Check the replacement worker, not just the master's view of cancellation.
+            SeaTunnelServer replacementServer =
+                    replacement.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+            TaskExecutionService tasks = replacementServer.getTaskExecutionService();
+            List<TaskGroupLocation> groups = new ArrayList<>();
+            for (SubPlan pipeline :
+                    server.getCoordinatorService()
+                            .getJobMaster(job.getJobId())
+                            .getPhysicalPlan()
+                            .getPipelineList()) {
+                pipeline.getCoordinatorVertexList()
+                        .forEach(v -> groups.add(v.getTaskGroupLocation()));
+                pipeline.getPhysicalVertexList().forEach(v -> groups.add(v.getTaskGroupLocation()));
+            }
+            Assertions.assertFalse(groups.isEmpty());
+            Assertions.assertTrue(groups.stream().allMatch(tasks::isGroupActive));
             job.cancelJob();
             awaitJobStatus(job, JobStatus.CANCELED);
+            Assertions.assertTrue(groups.stream().noneMatch(tasks::isGroupActive));
         } finally {
             cancelQuietly(job);
             if (client != null) {

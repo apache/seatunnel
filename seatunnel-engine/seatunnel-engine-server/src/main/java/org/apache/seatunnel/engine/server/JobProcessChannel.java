@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.common.utils.function.SupplierWithException;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 
 import com.hazelcast.internal.serialization.InternalSerializationService;
@@ -43,8 +44,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 /**
- * Bidirectional RPC over a job's inherited pipes. Only the owning worker holds the input pipe's
- * write end. Each direction has its own request IDs. No endpoint listens on a network port.
+ * Bidirectional RPC with independent request IDs in each direction. Only the owning worker holds
+ * the write end of the child's input pipe.
  */
 final class JobProcessChannel implements AutoCloseable {
     private static final int MAX_FRAME = 64 * 1024 * 1024;
@@ -53,7 +54,7 @@ final class JobProcessChannel implements AutoCloseable {
     private static final String FAILURE = "failure";
 
     private final InternalSerializationService serializer;
-    private final DataInputStream input;
+    private final SupplierWithException<InputStream, IOException> openInput;
     private final DataOutputStream output;
     private final Consumer<Throwable> disconnected;
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -95,8 +96,16 @@ final class JobProcessChannel implements AutoCloseable {
             InputStream input,
             OutputStream output,
             Consumer<Throwable> disconnected) {
+        this(serializer, () -> input, output, disconnected);
+    }
+
+    JobProcessChannel(
+            InternalSerializationService serializer,
+            SupplierWithException<InputStream, IOException> openInput,
+            OutputStream output,
+            Consumer<Throwable> disconnected) {
         this.serializer = serializer;
-        this.input = new DataInputStream(input);
+        this.openInput = openInput;
         this.output = new DataOutputStream(output);
         this.disconnected = disconnected;
     }
@@ -206,7 +215,8 @@ final class JobProcessChannel implements AutoCloseable {
     }
 
     private void readLoop(Handler handler) {
-        try {
+        // Open on the reader thread so the worker registry lock never waits for child startup.
+        try (DataInputStream input = new DataInputStream(openInput.get())) {
             while (!closed.get()) {
                 int length = input.readInt();
                 checkSize(length);

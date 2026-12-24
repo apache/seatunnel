@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.api.common.metrics.MetricTags;
+import org.apache.seatunnel.common.utils.function.SupplierWithException;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
@@ -51,6 +52,7 @@ import com.hazelcast.spi.impl.operationservice.Operation;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -143,24 +145,29 @@ final class JobProcessManager implements AutoCloseable {
         try {
             result = child.channel.<TaskDeployState>request("deploy", info).join();
         } catch (CompletionException e) {
+            // A lost reply does not prove that the child rejected the deployment. Keep the
+            // reservation until the exit callback has fenced every writer in this generation.
+            child.channel.close();
             result = TaskDeployState.failed(e);
+            deployment.result.complete(result);
+            return result;
         }
         if (!result.isSuccess()) {
-            release(child, location, null);
+            release(child, location, deployment, null);
         }
         deployment.result.complete(result);
         return result;
     }
 
+    /**
+     * The master skips cancellation when this returns false. A reserved group can already be
+     * writing before the deploy reply, and the last group's descendants can outlive its JVM. Only
+     * the exit callback may clear that final reservation after successful cleanup.
+     */
     synchronized boolean active(TaskGroupLocation location) {
         Child child = children.get(location.getJobId());
-        if (child == null || !child.process.isAlive()) {
-            return false;
-        }
-        Deployment deployment = child.groups.get(location);
-        return deployment != null
-                && deployment.result.isDone()
-                && deployment.result.join().isSuccess();
+        return child != null
+                && (child.groups.containsKey(location) || location.equals(child.lastGroup));
     }
 
     void invoke(TaskLocation target, TracingOperation operation) {
@@ -179,21 +186,39 @@ final class JobProcessManager implements AutoCloseable {
             child = lookup(location);
             deployment = child == null ? null : child.groups.get(location);
         }
-        if (deployment != null && deployment.result.join().isSuccess()) {
-            synchronized (this) {
-                if (lookup(location) != child || child.groups.get(location) != deployment) {
-                    return;
-                }
-            }
-            child.channel.request("cancel", location, deployment.executionId).join();
+        if (deployment == null) {
+            return;
         }
+        // Deployment may itself be waiting for a worker callback. Do not block the Hazelcast
+        // operation thread while waiting for the acknowledgement.
+        deployment.result.thenAccept(
+                result -> {
+                    synchronized (this) {
+                        if (!result.isSuccess()
+                                || lookup(location) != child
+                                || child.groups.get(location) != deployment
+                                || !child.process.isAlive()) {
+                            return;
+                        }
+                    }
+                    child.channel
+                            .request("cancel", location, deployment.executionId)
+                            .whenComplete(
+                                    (ignored, error) -> {
+                                        if (error != null) {
+                                            // The master is now waiting for a terminal report.
+                                            // Fence this generation if delivery is uncertain.
+                                            child.channel.close();
+                                        }
+                                    });
+                });
     }
 
     void clean(TaskGroupLocation location) {
         Child child;
         synchronized (this) {
             child = lookup(location);
-            if (child == null || child.groups.containsKey(location)) {
+            if (child == null || child.lastGroup != null || child.groups.containsKey(location)) {
                 return;
             }
         }
@@ -205,8 +230,8 @@ final class JobProcessManager implements AutoCloseable {
         List<Child> remaining;
         synchronized (this) {
             stopped = true;
+            // Keep ownership visible to concurrent probes until each exit is confirmed.
             remaining = new ArrayList<>(children.values());
-            children.clear();
         }
         remaining.forEach(Child::stop);
     }
@@ -216,16 +241,23 @@ final class JobProcessManager implements AutoCloseable {
     }
 
     /** A callback from an old process must never release a replacement's groups. */
-    private void release(Child child, TaskGroupLocation group, TaskExecutionState terminal) {
+    private void release(
+            Child child,
+            TaskGroupLocation group,
+            Deployment deployment,
+            TaskExecutionState terminal) {
         boolean last;
         synchronized (this) {
-            if (children.get(child.jobId) != child || child.groups.remove(group) == null) {
+            if (stopped
+                    || children.get(child.jobId) != child
+                    || !child.groups.remove(group, deployment)) {
                 return;
             }
             last = child.groups.isEmpty();
             if (last) {
                 // A bounded stop may time out or be interrupted. The exit callback owns the
                 // reservation and final notification even when stop returns before OS exit.
+                child.lastGroup = group;
                 child.finalState = terminal;
             }
         }
@@ -240,7 +272,7 @@ final class JobProcessManager implements AutoCloseable {
     private void exited(Child child) {
         List<TaskGroupLocation> lost;
         synchronized (this) {
-            if (!children.remove(child.jobId, child)) {
+            if (!children.remove(child.jobId, child) || stopped) {
                 return;
             }
             lost = new ArrayList<>(child.groups.keySet());
@@ -326,6 +358,8 @@ final class JobProcessManager implements AutoCloseable {
         private volatile Map<TaskLocation, SeaTunnelMetricsContext> metrics = Map.of();
         private volatile Map<TaskLocation, String> taskNames = Map.of();
         private final Map<TaskGroupLocation, Deployment> groups = new HashMap<>();
+        // Even a rejected final deployment (no terminal report) must finish cleanup.
+        private TaskGroupLocation lastGroup;
         private TaskExecutionState finalState;
         private final Process process;
         private final CompletionStage<Boolean> terminated;
@@ -360,8 +394,9 @@ final class JobProcessManager implements AutoCloseable {
                 }
             }
             builder.redirectError(ProcessBuilder.Redirect.INHERIT);
-            Path leaf = limits == null ? null : limits.prepare(jobId, builder);
+            Path leaf = limits == null ? null : limits.prepare(jobId);
             try {
+                JobProcessReplies.configure(builder, leaf);
                 process = builder.start();
             } catch (IOException | RuntimeException e) {
                 if (leaf != null) {
@@ -373,16 +408,18 @@ final class JobProcessManager implements AutoCloseable {
             terminated =
                     process.onExit()
                             .thenApply(ignored -> leaf == null || JobProcessCgroup.remove(leaf));
+            SupplierWithException<InputStream, IOException> replies;
             try {
+                replies = JobProcessReplies.worker(process);
                 JobProcessMain.writeSettings(config, process.getOutputStream());
-            } catch (IOException error) {
+            } catch (IOException | RuntimeException error) {
                 process.destroyForcibly();
                 throw error;
             }
             channel =
                     new JobProcessChannel(
                             (InternalSerializationService) node.getSerializationService(),
-                            process.getInputStream(),
+                            replies,
                             process.getOutputStream(),
                             failure -> {
                                 if (process.isAlive()) {
@@ -433,13 +470,18 @@ final class JobProcessManager implements AutoCloseable {
             }
             if (!process.isAlive()) {
                 // During worker shutdown the executor may be stopped as soon as close returns.
-                terminated.toCompletableFuture().join();
+                boolean clean = terminated.toCompletableFuture().join();
+                synchronized (JobProcessManager.this) {
+                    if (stopped && clean) {
+                        children.remove(jobId, this);
+                    }
+                }
             }
         }
 
         private Object handle(String command, ObjectDataInput data) throws Exception {
             synchronized (JobProcessManager.this) {
-                if (children.get(jobId) != this) {
+                if (stopped || children.get(jobId) != this) {
                     throw new IOException("Stale job process " + jobId);
                 }
             }
@@ -480,7 +522,7 @@ final class JobProcessManager implements AutoCloseable {
                     deployed.result.thenAcceptAsync(
                             result -> {
                                 if (result.isSuccess()) {
-                                    release(this, group, state);
+                                    release(this, group, deployed, state);
                                 }
                             },
                             executor);

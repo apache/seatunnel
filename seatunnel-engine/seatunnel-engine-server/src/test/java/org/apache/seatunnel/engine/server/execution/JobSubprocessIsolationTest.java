@@ -38,6 +38,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.io.Serializable;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -69,21 +70,28 @@ class JobSubprocessIsolationTest {
 
     private void runWorker(Path output, String cgroupRoot) throws Exception {
         Path trace = output.resolve("worker.log");
-        Process worker =
+        ProcessBuilder builder =
                 new ProcessBuilder(
                                 Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                                 "-Xmx512m",
+                                "-Dfile.encoding=UTF-8",
                                 "-Dseatunnel.logs.path=" + output,
                                 "-cp",
                                 System.getProperty(
                                         "surefire.real.class.path",
                                         System.getProperty("java.class.path")),
                                 JobSubprocessIsolationTest.class.getName(),
-                                output.toString(),
-                                cgroupRoot)
+                                output.toString())
                         .redirectErrorStream(true)
-                        .redirectOutput(trace.toFile())
-                        .start();
+                        .redirectOutput(trace.toFile());
+        if (!cgroupRoot.isEmpty()) {
+            builder.command().add(cgroupRoot);
+        }
+        // Exercise native output before main() as well as normal Console output. Set this on
+        // the isolated worker so that its children inherit it without changing Surefire.
+        builder.environment()
+                .merge("JAVA_TOOL_OPTIONS", "-Xlog:gc:stdout", (old, flag) -> old + " " + flag);
+        Process worker = builder.start();
         List<ProcessHandle> jobs = List.of();
         try {
             Path proof = output.resolve("recovered");
@@ -106,12 +114,7 @@ class JobSubprocessIsolationTest {
                 Files.delete(orphan);
             }
         } catch (Throwable error) {
-            List<String> lines = Files.readAllLines(trace);
-            log.error(
-                    "Worker trace: {}",
-                    String.join(
-                            System.lineSeparator(),
-                            lines.subList(Math.max(0, lines.size() - 60), lines.size())));
+            logWorkerFailure(trace, error);
             throw error;
         } finally {
             jobs.forEach(ProcessHandle::destroyForcibly);
@@ -121,9 +124,41 @@ class JobSubprocessIsolationTest {
         }
     }
 
+    /** Native output can use the Windows console code page or end mid-character on a crash. */
+    private static String readTrace(Path trace) throws IOException {
+        return new String(Files.readAllBytes(trace), StandardCharsets.UTF_8);
+    }
+
+    private static void logWorkerFailure(Path trace, Throwable original) {
+        try {
+            List<String> lines = readTrace(trace).lines().collect(Collectors.toList());
+            log.error(
+                    "Worker trace: {}",
+                    String.join(
+                            System.lineSeparator(),
+                            lines.subList(Math.max(0, lines.size() - 60), lines.size())));
+        } catch (IOException | RuntimeException diagnostic) {
+            original.addSuppressed(diagnostic);
+        }
+    }
+
+    @Test
+    void traceErrorsPreserveWorkerFailure(@TempDir Path output) throws Exception {
+        Path trace = output.resolve("worker.log");
+        Files.write(trace, new byte[] {'o', 'k', (byte) 0xc3});
+        AssertionError original = new AssertionError("worker exited");
+        assertEquals("ok\uFFFD", readTrace(trace));
+        logWorkerFailure(trace, original);
+        assertEquals(0, original.getSuppressed().length);
+        Files.delete(trace);
+        logWorkerFailure(trace, original);
+        assertEquals(1, original.getSuppressed().length);
+        assertTrue(original.getSuppressed()[0] instanceof IOException);
+    }
+
     /** Start a single Hazelcast member and let its normal scheduler deploy both jobs. */
     public static void main(String[] args) throws Exception {
-        Worker worker = new Worker(Path.of(args[0]), args[1]);
+        Worker worker = new Worker(Path.of(args[0]), args.length > 1 ? args[1] : "");
         worker.before();
         try {
             worker.verifyRecovery();
@@ -222,7 +257,7 @@ class JobSubprocessIsolationTest {
                 await().atMost(20, TimeUnit.SECONDS)
                         .until(
                                 () ->
-                                        Files.readString(trace).contains("Full thread dump")
+                                        readTrace(trace).contains("Full thread dump")
                                                 && rows(101) > beforeDump);
                 assertEquals(a, job(101));
                 // Keep rmdir busy beyond the old one-second retry window after a real OOM.
@@ -230,7 +265,14 @@ class JobSubprocessIsolationTest {
                 try {
                     exhaustMemory(group);
                     a.onExit().get(10, TimeUnit.SECONDS);
+                    // The JVM is gone, but the busy leaf still owns both groups.
+                    assertTrue(
+                            server.getTaskExecutionService()
+                                    .isGroupActive(new TaskGroupLocation(101, 1, 1)));
                     TimeUnit.SECONDS.sleep(2);
+                    assertTrue(
+                            server.getTaskExecutionService()
+                                    .isGroupActive(new TaskGroupLocation(101, 1, 1)));
                 } finally {
                     Files.delete(blocker);
                 }
@@ -238,7 +280,7 @@ class JobSubprocessIsolationTest {
                         .until(
                                 () ->
                                         !Files.exists(group)
-                                                && Files.readString(trace)
+                                                && readTrace(trace)
                                                         .lines()
                                                         .anyMatch(
                                                                 line ->
@@ -249,7 +291,7 @@ class JobSubprocessIsolationTest {
             int before = rows(102);
             CompletedCheckpoint checkpoint = checkpoints().get(0);
             String expected = nextSplit(checkpoint);
-            assertNotEquals(firstSplit(Files.readString(trace)), expected);
+            assertNotEquals(firstSplit(readTrace(trace)), expected);
             await().atMost(40, TimeUnit.SECONDS)
                     .until(
                             () ->
@@ -268,7 +310,7 @@ class JobSubprocessIsolationTest {
             assertEquals(b, job(102));
             assertTrue(b.isAlive());
             assertEquals(1, instance.getCluster().getMembers().size());
-            String text = Files.readString(trace);
+            String text = readTrace(trace);
             assertEquals(
                     expected,
                     firstSplit(text.substring(text.lastIndexOf("launched job 101 JVM "))));
@@ -327,7 +369,7 @@ class JobSubprocessIsolationTest {
                 await().atMost(30, TimeUnit.SECONDS)
                         .until(
                                 () ->
-                                        Files.readString(trace)
+                                        readTrace(trace)
                                                         .lines()
                                                         .filter(
                                                                 line ->
@@ -438,7 +480,7 @@ class JobSubprocessIsolationTest {
 
         private int rows(long id) throws IOException {
             return (int)
-                    Files.readString(trace)
+                    readTrace(trace)
                             .lines()
                             .filter(
                                     line ->
@@ -449,7 +491,7 @@ class JobSubprocessIsolationTest {
         }
 
         private boolean restoredOutput() throws IOException {
-            String text = Files.readString(trace);
+            String text = readTrace(trace);
             String prefix = "launched job 101 JVM ";
             int start = text.lastIndexOf(prefix);
             return start > text.indexOf(prefix)
@@ -460,7 +502,7 @@ class JobSubprocessIsolationTest {
         }
 
         private ProcessHandle job(long id) throws IOException {
-            String text = Files.readString(trace);
+            String text = readTrace(trace);
             String prefix = "launched job " + id + " JVM ";
             long pid =
                     Long.parseLong(

@@ -628,6 +628,18 @@ checkpoint policy. Keep checkpoint storage accessible to every worker. Non-trans
 such as Console can replay output after the last completed checkpoint. The last group exiting
 releases its JVM. Loss of the parent closes the inherited pipe and stops the child.
 
+The worker keeps a task group active from deployment until it receives a terminal report.
+Cancellation during deployment waits for the same deployment to succeed. For the last group,
+the worker waits for JVM exit and, when enabled, successful cgroup cleanup before reporting
+termination. A missing deployment reply causes the worker to stop that job's JVM.
+
+The child reads requests from its inherited standard input. Replies are separate from JVM
+diagnostics, including startup GC logs and thread dumps. Linux and macOS require `/bin/sh`
+and a pipe accessible at `/proc/self/fd/3` or `/dev/fd/3`. On Windows, allow a local loopback
+connection per child. The worker opens a temporary loopback listener on an ephemeral port
+and passes the port and a single-use token through the inherited pipe. It checks the token
+before reading any replies.
+
 Use this mode only for testing. Each direction of the local control channel has a 64 MiB budget
 for pending payloads and a 60-second request timeout. Exceeding the byte budget or timing out
 closes the channel and stops that job process. Validate your plugins, state sizes and restore behavior before rollout.
@@ -647,7 +659,7 @@ Use a dedicated, writable subtree for each worker. An administrator must enable 
 The worker needs permission to create and remove child cgroups, set the limits below, use
 `cgroup.kill` and move processes between leaves, including write access to `cgroup.procs`
 at their common ancestor. The engine does not mount filesystems or enable controllers.
-A read-only container mount is insufficient. The launcher requires `/bin/sh` and access to `/proc/self/fd/3` for the response pipe. Native JVM output goes to the worker’s standard error so thread dumps cannot corrupt job messages.
+A read-only container mount is insufficient.
 
 ```yaml
 seatunnel:
