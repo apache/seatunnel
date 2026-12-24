@@ -20,17 +20,11 @@ package org.apache.seatunnel.core.starter.flink.execution;
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 
-import org.apache.seatunnel.api.common.metrics.MetricNames;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.lineage.LineageConfig;
 import org.apache.seatunnel.lineage.LineageDataset;
 import org.apache.seatunnel.lineage.LineageDatasetFactory;
-import org.apache.seatunnel.lineage.LineageOutputStatistics;
 
-import org.apache.flink.api.common.JobExecutionResult;
-import org.apache.flink.api.common.JobID;
-import org.apache.flink.core.execution.DetachedJobExecutionResult;
-import org.apache.flink.util.OptionalFailure;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LogEvent;
@@ -47,7 +41,6 @@ import org.mockito.Mockito;
 import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -214,47 +207,22 @@ class FlinkLineageSupportTest {
     }
 
     @Test
-    void singleOutputStatisticsReadSinkCountersAndSkipMultiOutputTotals() {
-        Map<String, OptionalFailure<Object>> counters = new HashMap<>();
-        counters.put(MetricNames.SINK_WRITE_COUNT, OptionalFailure.of((Object) 3L));
-        counters.put(MetricNames.SINK_WRITE_BYTES, OptionalFailure.of((Object) 12L));
-        JobExecutionResult attached = new JobExecutionResult(new JobID(), 1L, counters);
-
-        LineageOutputStatistics statistics =
-                FlinkLineageSupport.singleOutputStatistics(attached, true);
-        Assertions.assertNotNull(statistics);
-        Assertions.assertEquals(3L, statistics.rowCount());
-        Assertions.assertEquals(12L, statistics.size());
-
-        Assertions.assertNull(FlinkLineageSupport.singleOutputStatistics(attached, false));
-        Assertions.assertNull(FlinkLineageSupport.singleOutputStatistics(attached, 2));
-        Assertions.assertNull(
-                FlinkLineageSupport.singleOutputStatistics(
-                        new DetachedJobExecutionResult(new JobID()), 1));
-    }
-
-    @Test
-    void sinkLineageOmitsStatisticsWhenConsoleAlsoWritesInEitherOrder() {
+    void sinkDatasetsStillExtractWhenConsoleAlsoWritesInEitherOrder() {
         Config lineage =
                 ConfigFactory.parseString(
                         "plugin_name = paimon, catalog_name = test, database = dw, table = orders");
         Config console = ConfigFactory.parseString("plugin_name = Console");
 
-        FlinkExecution.SinkLineage first =
-                FlinkExecution.collectSinkLineage(Arrays.asList(lineage, console));
-        FlinkExecution.SinkLineage second =
-                FlinkExecution.collectSinkLineage(Arrays.asList(console, lineage));
-        FlinkExecution.SinkLineage control =
-                FlinkExecution.collectSinkLineage(Collections.singletonList(lineage));
+        List<LineageDataset> first =
+                FlinkExecution.collectLineageDatasets(Arrays.asList(lineage, console), "sink");
+        List<LineageDataset> second =
+                FlinkExecution.collectLineageDatasets(Arrays.asList(console, lineage), "sink");
+        List<LineageDataset> control =
+                FlinkExecution.collectLineageDatasets(Collections.singletonList(lineage), "sink");
 
-        Assertions.assertEquals(1, first.datasets.size());
-        Assertions.assertFalse(
-                first.statisticsAttributable,
-                "Console writes still contribute to job-wide counters");
-        Assertions.assertEquals(1, second.datasets.size());
-        Assertions.assertFalse(second.statisticsAttributable);
-        Assertions.assertEquals(1, control.datasets.size());
-        Assertions.assertTrue(control.statisticsAttributable);
+        Assertions.assertEquals(1, first.size());
+        Assertions.assertEquals(1, second.size());
+        Assertions.assertEquals(1, control.size());
     }
 
     @Test
@@ -334,20 +302,6 @@ class FlinkLineageSupportTest {
         Assertions.assertFalse(
                 FlinkLineageSupport.isSupported(),
                 "a starter compiled against Flink 1.15 cannot register a job status hook");
-    }
-
-    @Test
-    void shouldDetectAttachedExecutionResult() {
-        JobExecutionResult attached =
-                new JobExecutionResult(new JobID(), 1L, Collections.emptyMap());
-        DetachedJobExecutionResult detached = new DetachedJobExecutionResult(new JobID());
-
-        Assertions.assertTrue(FlinkLineageSupport.isAttachedJobExecutionResult(attached, null));
-        Assertions.assertFalse(FlinkLineageSupport.isAttachedJobExecutionResult(detached, null));
-        Assertions.assertFalse(
-                FlinkLineageSupport.isAttachedJobExecutionResult(
-                        attached, new IllegalStateException("job failed")));
-        Assertions.assertFalse(FlinkLineageSupport.isAttachedJobExecutionResult(null, null));
     }
 
     /**

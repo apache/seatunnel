@@ -18,17 +18,14 @@
 package org.apache.seatunnel.core.starter.flink.execution;
 
 import org.apache.seatunnel.api.common.JobContext;
-import org.apache.seatunnel.api.common.metrics.MetricNames;
 import org.apache.seatunnel.lineage.LineageConfig;
 import org.apache.seatunnel.lineage.LineageDataset;
 import org.apache.seatunnel.lineage.LineageEvent;
 import org.apache.seatunnel.lineage.LineageEventType;
-import org.apache.seatunnel.lineage.LineageOutputStatistics;
 import org.apache.seatunnel.lineage.LineageRunIds;
 import org.apache.seatunnel.lineage.LineageRuntime;
 import org.apache.seatunnel.lineage.flink.FlinkClusterOptions;
 
-import org.apache.flink.api.common.JobExecutionResult;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.streaming.api.graph.StreamGraph;
 
@@ -148,7 +145,7 @@ public final class FlinkLineageSupport {
     }
 
     /**
-     * Registers the 1.20-only status hook and the attached-mode terminal listener.
+     * Registers the 1.20-only status hook and the client-side submission listener.
      *
      * @return the stream graph the caller must submit, or null when lineage was not registered and
      *     the caller must fall back to its own submission path
@@ -160,32 +157,6 @@ public final class FlinkLineageSupport {
             List<LineageDataset> inputs,
             List<LineageDataset> outputs,
             String jobName) {
-        return register(
-                environment,
-                config,
-                jobContext,
-                inputs,
-                outputs,
-                jobName,
-                outputs != null && outputs.size() == 1);
-    }
-
-    /**
-     * Registers lineage and records whether job-wide sink counters may be attached to the single
-     * output.
-     *
-     * <p>{@code statisticsAttributable} must be decided from the sink configs, not from {@code
-     * outputs.size()}. A Console sink or a failed extractor can leave one extracted dataset while
-     * another writer still contributes to {@code SinkWriteCount} and {@code SinkWriteBytes}.
-     */
-    public static StreamGraph register(
-            StreamExecutionEnvironment environment,
-            LineageConfig config,
-            JobContext jobContext,
-            List<LineageDataset> inputs,
-            List<LineageDataset> outputs,
-            String jobName,
-            boolean statisticsAttributable) {
         try {
             if (config == null || !config.enabled()) {
                 return null;
@@ -223,11 +194,7 @@ public final class FlinkLineageSupport {
             StreamGraph streamGraph = environment.getStreamGraph(false);
             streamGraph.setJobName(jobName);
             if (!FlinkLineageHooks.register(
-                    streamGraph,
-                    environment,
-                    config.withAuthToken(null),
-                    events,
-                    statisticsAttributable && outputs.size() == 1)) {
+                    streamGraph, environment, config.withAuthToken(null), events)) {
                 return null;
             }
             // Stated before submission because the JobManager-side failure that follows a missing
@@ -345,107 +312,6 @@ public final class FlinkLineageSupport {
         return message.contains(ClassNotFoundException.class.getName() + ": " + binaryName)
                 || message.contains(NoClassDefFoundError.class.getName() + ": " + binaryName)
                 || message.contains(NoClassDefFoundError.class.getName() + ": " + internalName);
-    }
-
-    /** Returns whether a completed result came from an attached client execution. */
-    public static boolean isAttachedJobExecutionResult(
-            JobExecutionResult result, Throwable executionError) {
-        try {
-            return executionError == null && result != null && result.isJobExecutionResult();
-        } catch (Throwable error) {
-            LOGGER.warn("Unable to determine whether Flink execution was attached", error);
-            return false;
-        }
-    }
-
-    /**
-     * Reads job-wide sink counters from an attached execution result.
-     *
-     * <p>The counters are returned only when every contributing write can be attributed to one
-     * output dataset, because {@code SinkWriteCount} and {@code SinkWriteBytes} are job totals.
-     * Copying those totals onto a table while another sink also wrote would report the wrong row
-     * and byte counts. A missing counter stays {@code null} so the event can still carry the other
-     * value.
-     *
-     * @param result the attached Flink execution result
-     * @param statisticsAttributable whether every sink write belongs to the single output dataset
-     * @return statistics for the single output, or {@code null} when they cannot be attributed
-     */
-    public static LineageOutputStatistics singleOutputStatistics(
-            JobExecutionResult result, boolean statisticsAttributable) {
-        if (!statisticsAttributable || result == null) {
-            return null;
-        }
-        try {
-            if (!result.isJobExecutionResult()) {
-                return null;
-            }
-            Map<String, Object> accumulators = result.getAllAccumulatorResults();
-            Long rowCount = readAccumulator(accumulators, MetricNames.SINK_WRITE_COUNT);
-            Long size = readAccumulator(accumulators, MetricNames.SINK_WRITE_BYTES);
-            if (rowCount == null && size == null) {
-                return null;
-            }
-            return new LineageOutputStatistics(rowCount, size, "attempted");
-        } catch (Throwable error) {
-            LOGGER.warn("Unable to read Flink sink counters for lineage output statistics", error);
-            return null;
-        }
-    }
-
-    /**
-     * Reads sink counters using an extracted-dataset count.
-     *
-     * <p>A count of one is treated as attributable. Callers that know a Console sink or a failed
-     * extractor also wrote must pass {@code false} through {@link
-     * #singleOutputStatistics(JobExecutionResult, boolean)}.
-     */
-    public static LineageOutputStatistics singleOutputStatistics(
-            JobExecutionResult result, int outputCount) {
-        return singleOutputStatistics(result, outputCount == 1);
-    }
-
-    /**
-     * Reads one sink accumulator. Exact names win; otherwise values whose keys contain the metric
-     * name are summed, skipping rate metrics such as {@code SinkWriteBytesPerSeconds}.
-     */
-    private static Long readAccumulator(Map<String, Object> accumulators, String metricName) {
-        if (accumulators == null || accumulators.isEmpty()) {
-            return null;
-        }
-        if (accumulators.containsKey(metricName)) {
-            return asLong(accumulators.get(metricName));
-        }
-        Long total = null;
-        for (Map.Entry<String, Object> entry : accumulators.entrySet()) {
-            String key = entry.getKey();
-            if (key == null
-                    || !key.contains(metricName)
-                    || key.contains("PerSeconds")
-                    || key.contains("QPS")) {
-                continue;
-            }
-            Long value = asLong(entry.getValue());
-            if (value == null) {
-                continue;
-            }
-            total = total == null ? value : total + value;
-        }
-        return total;
-    }
-
-    private static Long asLong(Object value) {
-        if (value instanceof Number) {
-            return ((Number) value).longValue();
-        }
-        if (value == null) {
-            return null;
-        }
-        try {
-            return Long.parseLong(value.toString());
-        } catch (NumberFormatException ignored) {
-            return null;
-        }
     }
 
     private static List<LineageEvent> createEvents(

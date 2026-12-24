@@ -61,15 +61,6 @@ final class FlinkLineageHooks {
             StreamExecutionEnvironment environment,
             LineageConfig config,
             List<LineageEvent> events) {
-        return register(streamGraph, environment, config, events, false);
-    }
-
-    static boolean register(
-            StreamGraph streamGraph,
-            StreamExecutionEnvironment environment,
-            LineageConfig config,
-            List<LineageEvent> events,
-            boolean statisticsAttributable) {
         return false;
     }
 

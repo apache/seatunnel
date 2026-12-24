@@ -95,6 +95,12 @@ class TestLineageSubmitIT {
             String delivered = first + "\n" + second;
             Assertions.assertTrue(delivered.contains("\"START\""), delivered);
             Assertions.assertTrue(delivered.contains("\"COMPLETE\""), delivered);
+            Assertions.assertFalse(
+                    delivered.contains("\"rowCount\""),
+                    "hook COMPLETE must not carry output statistics: " + delivered);
+            Assertions.assertNull(
+                    bodies.poll(2, TimeUnit.SECONDS),
+                    "the JobManager hook must emit exactly one COMPLETE");
         } finally {
             server.stop(0);
             deleteRecursively(flinkHome);
@@ -146,9 +152,10 @@ class TestLineageSubmitIT {
                 StreamExecutionEnvironment.createLocalEnvironment(1);
         org.apache.flink.configuration.Configuration overrides =
                 new org.apache.flink.configuration.Configuration();
-        // The child process is the JobManager only. Detached submission keeps COMPLETE on the
-        // status hook, which is the path this IT proves can be loaded from lib/.
-        overrides.set(DeploymentOptions.ATTACHED, false);
+        // The child process is the JobManager only. Successful COMPLETE is owned by the status
+        // hook, which is the path this IT proves can be loaded from lib/. Attached submission is
+        // used here so the JobManager still closes the run when no client remains to observe it.
+        overrides.set(DeploymentOptions.ATTACHED, true);
         environment.configure(overrides);
         environment.fromElements(1).print();
         Map<String, Object> options = new LinkedHashMap<>();

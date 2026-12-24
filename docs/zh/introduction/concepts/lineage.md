@@ -185,11 +185,11 @@ SeaTunnel starter jar 代替它 —— 后者携带的是未 relocate 的同名�
 SeaTunnel starter 中对应 Flink 1.20 路径，Flink 1.13 和 1.15 starter 不注册该 hook，作业行为
 保持不变。
 
-attached 且成功结束的作业（不带 `-d` 的 `flink run`）由提交客户端发送恰好一次 `COMPLETE`。只有当每一个 sink 的写入都能归属到这一个输出 dataset，并且 Flink 提供了 `SinkWriteCount` 和/或 `SinkWriteBytes` 时，该 `COMPLETE` 才会带上这些计数的 `outputStatistics`。如果同时存在 Console sink、extractor 失败，或还有第二张表，即使只抽出一个 lineage dataset，这些作业级计数也不会写入事件。detached 作业（`flink run -d`）仍由 JobManager 的 status hook 发送恰好一次 `COMPLETE`，不带统计，因为已经没有客户端可以读取 accumulators。attached 作业的 JobManager hook 不再发送 `COMPLETE`，因此两侧不会同时关闭同一次 run。
+attached 且成功结束的作业（不带 `-d` 的 `flink run`）和 detached 作业（`flink run -d`）都由 JobManager 的 status hook 发送恰好一次 `COMPLETE`。该 `COMPLETE` 不包含 `outputStatistics`。提交客户端无法把 Flink sink 计数交给提交前已经序列化进 JobGraph 的 hook，因此客户端不再发送成功终态事件。只保留一个发送方，attached 客户端和 hook 就不会同时关闭同一次 run。
 
-如果 attached 客户端仍然存活，但读不到 execution result，并且作业已经是 `FINISHED`，客户端仍会发送这一次不带统计的 `COMPLETE`。如果客户端进程在发出 `COMPLETE` 之前已经退出，JobManager hook 仍然不会补发：hook 只能看到 job ID，看不到客户端是否已经关闭这次 run，因此服务端再发一次 `COMPLETE` 可能造成重复终态。接受这一剩余的 run 保持打开的情况，是为了保证恰好一次终态事件。
+如果 attached 客户端仍然存活，但读不到 execution result，作业结束时 hook 仍会发送这一次 `COMPLETE`。如果客户端进程在提交之后退出，而 JobManager 仍然存活，作业结束时 hook 仍会发送恰好一次不带统计的 `COMPLETE`。本地 MiniCluster，包括对 local executor 的 `flink run`，会把客户端和 JobManager 放在同一个进程里：结束该进程也会停掉 JobManager，因此客户端消失后 hook 无法再发送 `COMPLETE`。
 
-客户端用自己的配置目录和环境解析 `START`、attached 的 `COMPLETE`，以及“作业根本没有启动”时的 `FAIL`。JobManager 再用自己的配置目录和环境重新解析 `RUNNING`、detached 的 `COMPLETE`、`FAIL` 和 `ABORT`。接收端 URL 要在两边都配置。接收端要求 token 时，token 也要在两边都配置；它不会写进提交的作业。
+客户端用自己的配置目录和环境解析 `START`，以及“作业根本没有启动”时的 `FAIL`。JobManager 再用自己的配置目录和环境重新解析 `RUNNING`、`COMPLETE`、`FAIL` 和 `ABORT`。接收端 URL 要在两边都配置。接收端要求 token 时，token 也要在两边都配置；它不会写进提交的作业。
 
 Token 保护不是集群级总开关。Flink 作业显式开启上报之后，JobManager 仍然按现有优先级解析其余非敏感字段：作业 `env {}`，然后是进程环境，然后是集群配置，因此作业仍然可以覆盖目标 URL。是否启用本身不会从进程环境或集群配置读取。这里不增加作业无法覆盖其余字段的集群侧设置。
 
@@ -199,7 +199,7 @@ Token 保护不是集群级总开关。Flink 作业显式开启上报之后，Jo
 当 Flink 把失败报告为已完成的 submission future 时，客户端在 `onJobSubmitted` 中发送该
 `FAIL`；当 executor 在该回调之前同步抛出异常时，由 starter 的 catch 路径发送。
 
-Flink 的作业级 accumulators 只会在每一个 sink 都解析到这一个输出 dataset 时写入 `outputStatistics`。多输出作业，或存在没有产生 dataset 的 sink 时，会省略这些计数，而不会把作业总数写到已上报的表上。detached 结果不暴露 accumulators，因此 detached 的 `COMPLETE` 不包含 `outputStatistics`。
+Flink 的 `COMPLETE` 事件不包含 `outputStatistics`。作业结束时 JobManager hook 只能看到 job ID，而客户端在提交之后没有通道可以把可归属的 sink 计数交给该 hook。因此作业级的 `SinkWriteCount` 和 `SinkWriteBytes` 不会写到已上报的表上。
 
 run facet 除 `engine` 外还携带 `flink_job_id` 属性。runId 在作业提交前就已生成，那时还没有
 Flink job ID，因此 `flink_job_id` 是把血缘 run 关联回 Flink UI 与 REST API 中那个作业的唯一
