@@ -236,6 +236,37 @@ public class DorisIT extends AbstractDorisIT {
     }
 
     @TestTemplate
+    public void testChunkedLoadWaitsForDorisAssignedLabel(TestContainer container)
+            throws IOException, InterruptedException, SQLException {
+        initializeJdbcTable();
+        String table = "doris_response_label";
+        try {
+            Container.ExecResult result =
+                    container.executeJob("/fake_to_doris_response_label.conf");
+            Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+            // The 2PC committer must have observed VISIBLE before the job returned.
+            try (Statement statement = conn.createStatement();
+                    ResultSet rows =
+                            statement.executeQuery(
+                                    "SELECT F_ID, F_MESSAGE FROM "
+                                            + sinkDB
+                                            + "."
+                                            + table
+                                            + " ORDER BY F_ID")) {
+                Assertions.assertTrue(rows.next());
+                Assertions.assertEquals(7L, rows.getLong(1));
+                Assertions.assertEquals("first", rows.getString(2));
+                Assertions.assertTrue(rows.next());
+                Assertions.assertEquals(8L, rows.getLong(1));
+                Assertions.assertEquals("second", rows.getString(2));
+                Assertions.assertFalse(rows.next());
+            }
+        } finally {
+            dropTable(sinkDB, table);
+        }
+    }
+
+    @TestTemplate
     public void testCustomSql(TestContainer container) throws IOException, InterruptedException {
         initializeJdbcTable();
         try {
