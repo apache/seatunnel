@@ -77,6 +77,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
@@ -381,6 +382,36 @@ public class ElasticsearchIT extends TestSuiteBase implements TestResource {
         esRestClient.createIndex(indexName, mapping);
     }
 
+    /**
+     * A filtered Bulk response must keep a failed item's error and omit successful item metadata.
+     *
+     * <p>The real server accepts one action and rejects the other as part of the same response.
+     */
+    @Test
+    public void testFilteredBulkPreservesPartialFailure() {
+        String index = "filtered_bulk_" + UUID.randomUUID();
+        esRestClient.createIndex(
+                index, "{\"mappings\":{\"properties\":{\"number\":{\"type\":\"integer\"}}}}");
+        try {
+            String action = "{\"index\":{\"_index\":\"" + index + "\"}}\n";
+            BulkResponse response =
+                    esRestClient.bulkForSink(
+                            action
+                                    + "{\"number\":7}\n"
+                                    + action
+                                    + "{\"number\":\"not_an_integer\"}\n");
+            Assertions.assertTrue(response.isErrors(), response.getResponse());
+            Assertions.assertTrue(
+                    response.getResponse().contains("\"error\""), response.getResponse());
+            Assertions.assertTrue(
+                    response.getResponse().contains("not_an_integer"), response.getResponse());
+            Assertions.assertFalse(
+                    response.getResponse().contains("\"_shards\""), response.getResponse());
+        } finally {
+            esRestClient.dropIndex(index);
+        }
+    }
+
     @TestTemplate
     public void testElasticsearchWithSchema(TestContainer container)
             throws IOException, InterruptedException {
@@ -505,6 +536,11 @@ public class ElasticsearchIT extends TestSuiteBase implements TestResource {
     @TestTemplate
     public void testElasticsearchWithPITSliceQueued(TestContainer container)
             throws IOException, InterruptedException {
+        // Clear previous results so stale documents cannot hide missing splits.
+        String targetIndex = "st_index_pit_slice_queued";
+        if (esRestClient.checkIndexExist(targetIndex)) {
+            esRestClient.dropIndex(targetIndex);
+        }
         Container.ExecResult execResult =
                 container.executeJob(
                         "/elasticsearch/elasticsearch_source_with_pit_slice_queued.conf");
@@ -518,7 +554,7 @@ public class ElasticsearchIT extends TestSuiteBase implements TestResource {
                         () ->
                                 Assertions.assertIterableEquals(
                                         mapTestDatasetForDSL(),
-                                        readSinkDataWithSchema("st_index_pit_slice_queued")));
+                                        readSinkDataWithSchema(targetIndex)));
     }
 
     @TestTemplate
