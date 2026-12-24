@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.jdbc.utils;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.options.ConnectorCommonOptions;
+import org.apache.seatunnel.api.options.MultiTableFailurePolicy;
 import org.apache.seatunnel.api.table.catalog.Catalog;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.Column;
@@ -35,10 +36,18 @@ import org.apache.seatunnel.api.table.catalog.exception.TableAlreadyExistExcepti
 import org.apache.seatunnel.api.table.catalog.exception.TableNotExistException;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcConnectionConfig;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcSourceTableConfig;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.source.JdbcSourceTable;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -804,6 +813,55 @@ public class JdbcCatalogUtilsTest {
             Assertions.assertTrue(
                     actualTablePathSet.isEmpty(),
                     "Expected empty result for pattern: " + databasePattern + "." + tablePattern);
+        }
+    }
+
+    @Test
+    public void testGetTablesWithExplicitQueryUsesDefaultDialectMetadataAfterClose()
+            throws Exception {
+        Path databaseFile = Files.createTempFile("seatunnel-jdbc-query-catalog-", ".db");
+        String url = "jdbc:sqlite:" + databaseFile.toAbsolutePath();
+        try {
+            try (Connection connection = DriverManager.getConnection(url);
+                    Statement statement = connection.createStatement()) {
+                statement.execute(
+                        "CREATE TABLE query_table (name VARCHAR(10), price DECIMAL(10, 2))");
+            }
+
+            JdbcConnectionConfig connectionConfig =
+                    JdbcConnectionConfig.builder()
+                            .url(url)
+                            .driverName("org.sqlite.JDBC")
+                            .username("")
+                            .password("")
+                            .build();
+            JdbcSourceTableConfig tableConfig =
+                    JdbcSourceTableConfig.builder()
+                            .query("SELECT * FROM query_table")
+                            .useSelectCount(false)
+                            .build();
+
+            Map<TablePath, JdbcSourceTable> tables =
+                    JdbcCatalogUtils.getTables(
+                            connectionConfig,
+                            Collections.singletonList(tableConfig),
+                            MultiTableFailurePolicy.FAIL_FAST);
+
+            Assertions.assertEquals(1, tables.size());
+            List<Column> columns =
+                    tables.values()
+                            .iterator()
+                            .next()
+                            .getCatalogTable()
+                            .getTableSchema()
+                            .getColumns();
+            Assertions.assertEquals(2, columns.size());
+            Assertions.assertEquals("name", columns.get(0).getName());
+            Assertions.assertEquals(BasicType.STRING_TYPE, columns.get(0).getDataType());
+            Assertions.assertEquals("price", columns.get(1).getName());
+            Assertions.assertEquals(BasicType.DOUBLE_TYPE, columns.get(1).getDataType());
+        } finally {
+            Files.deleteIfExists(databaseFile);
         }
     }
 
