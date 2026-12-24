@@ -488,6 +488,9 @@ The encoding of the file to read. This param will be parsed by `Charset.forName(
 ### null_format [string]
 
 Used when `file_format_type` is `text` or `csv`. Defines which field value represents null.
+
+For `text`, an exact match produces `null` before type conversion. This applies to top-level fields, `ARRAY` elements, `MAP` values and nested `ROW` fields. `MAP` keys are parsed literally. For example, with `null_format = "NA"`, a `MAP<STRING, INT>` entry with key `NA` and value `NA` becomes `{"NA": null}`.
+
 For CSV with a configured `schema.columns[].defaultValue`, a matching `null_format` value or a column absent from the file header uses that default. An empty CSV field still produces null unless it matches `null_format`; columns without a default keep their existing behavior.
 CSV defaults are validated when the reader is created. DATE and TIMESTAMP defaults may use a different supported format from the file data.
 

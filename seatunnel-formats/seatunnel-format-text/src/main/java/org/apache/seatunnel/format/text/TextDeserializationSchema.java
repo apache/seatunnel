@@ -180,13 +180,9 @@ public class TextDeserializationSchema implements DeserializationSchema<SeaTunne
         Map<Integer, String> splitsMap = splitLineBySeaTunnelRowType(content, seaTunnelRowType, 0);
         Object[] objects = new Object[seaTunnelRowType.getTotalFields()];
         for (int i = 0; i < objects.length; i++) {
-            String fieldValue = splitsMap.get(i);
-            if (StringUtils.equals(fieldValue, nullFormat)) {
-                continue;
-            }
             objects[i] =
                     convert(
-                            fieldValue,
+                            splitsMap.get(i),
                             seaTunnelRowType.getFieldType(i),
                             0,
                             seaTunnelRowType.getFieldNames()[i]);
@@ -223,6 +219,14 @@ public class TextDeserializationSchema implements DeserializationSchema<SeaTunne
     }
 
     private Object convert(
+            String field, SeaTunnelDataType<?> fieldType, int level, String fieldName) {
+        if (StringUtils.equals(field, nullFormat)) {
+            return null;
+        }
+        return convertRaw(field, fieldType, level, fieldName);
+    }
+
+    private Object convertRaw(
             String field, SeaTunnelDataType<?> fieldType, int level, String fieldName) {
         if (StringUtils.isEmpty(field)) {
             return null;
@@ -276,13 +280,13 @@ public class TextDeserializationSchema implements DeserializationSchema<SeaTunne
                 String[] kvs = field.split(separators[level + 1]);
                 for (String kv : kvs) {
                     String[] splits = kv.split(separators[level + 2]);
-                    if (splits.length < 2) {
-                        objectMap.put(convert(splits[0], keyType, level + 1, fieldName), null);
-                    } else {
-                        objectMap.put(
-                                convert(splits[0], keyType, level + 1, fieldName),
-                                convert(splits[1], valueType, level + 1, fieldName));
-                    }
+                    // A map key can literally equal the configured null marker.
+                    Object key = convertRaw(splits[0], keyType, level + 1, fieldName);
+                    Object value =
+                            splits.length < 2
+                                    ? null
+                                    : convert(splits[1], valueType, level + 1, fieldName);
+                    objectMap.put(key, value);
                 }
                 return objectMap;
             case STRING:

@@ -164,6 +164,60 @@ public class TextFormatSchemaTest {
     }
 
     @Test
+    void testNullFormatInNestedValues() throws IOException {
+        SeaTunnelRowType nestedType =
+                new SeaTunnelRowType(
+                        new String[] {"count", "labels"},
+                        new SeaTunnelDataType<?>[] {INT_TYPE, ArrayType.STRING_ARRAY_TYPE});
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "numbers", "scores", "details"},
+                        new SeaTunnelDataType<?>[] {
+                            INT_TYPE,
+                            ArrayType.INT_ARRAY_TYPE,
+                            new MapType<>(STRING_TYPE, INT_TYPE),
+                            nestedType
+                        });
+        TextDeserializationSchema schema =
+                TextDeserializationSchema.builder()
+                        .seaTunnelRowType(rowType)
+                        .separators(new String[] {",", ";", ":"})
+                        .nullFormat("NA")
+                        .build();
+
+        SeaTunnelRow row =
+                schema.deserialize(
+                        "NA,10;NA;30,NA:7;other:NA,NA;NA:na: NA:NAA"
+                                .getBytes(StandardCharsets.UTF_8));
+
+        Assertions.assertNull(row.getField(0));
+        Assertions.assertArrayEquals(new Integer[] {10, null, 30}, (Integer[]) row.getField(1));
+        Map<?, ?> scores = (Map<?, ?>) row.getField(2);
+        assertEquals(7, scores.get("NA"));
+        Assertions.assertTrue(scores.containsKey("other"));
+        Assertions.assertNull(scores.get("other"));
+        SeaTunnelRow details = (SeaTunnelRow) row.getField(3);
+        Assertions.assertNull(details.getField(0));
+        Assertions.assertArrayEquals(
+                new String[] {null, "na", " NA", "NAA"}, (String[]) details.getField(1));
+    }
+
+    @Test
+    void testNestedStringsWithoutNullFormat() throws IOException {
+        TextDeserializationSchema schema =
+                TextDeserializationSchema.builder()
+                        .seaTunnelRowType(
+                                new SeaTunnelRowType(
+                                        new String[] {"labels"},
+                                        new SeaTunnelDataType<?>[] {ArrayType.STRING_ARRAY_TYPE}))
+                        .separators(new String[] {",", ";"})
+                        .build();
+
+        SeaTunnelRow row = schema.deserialize("NA;;null".getBytes(StandardCharsets.UTF_8));
+        Assertions.assertArrayEquals(new String[] {"NA", null, "null"}, (String[]) row.getField(0));
+    }
+
+    @Test
     public void testParseUnsupportedDateTimeFormat() throws IOException {
         SeaTunnelRowType rowType =
                 new SeaTunnelRowType(
