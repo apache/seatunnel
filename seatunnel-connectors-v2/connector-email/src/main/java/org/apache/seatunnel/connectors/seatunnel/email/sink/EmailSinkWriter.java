@@ -250,8 +250,14 @@ public class EmailSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
     }
 
     private void cleanupAttachmentFile(String fileName) {
+        if (!attachmentFileCreated) {
+            return;
+        }
+        Path path = Paths.get(fileName);
         try {
-            Files.deleteIfExists(Paths.get(fileName));
+            if (Files.isRegularFile(path)) {
+                Files.deleteIfExists(path);
+            }
         } catch (IOException e) {
             log.warn("Failed to delete email attachment temporary file {}", fileName, e);
         }

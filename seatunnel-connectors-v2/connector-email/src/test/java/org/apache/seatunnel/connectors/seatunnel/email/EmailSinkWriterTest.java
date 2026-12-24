@@ -31,14 +31,11 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import javax.mail.Session;
-
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
-import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -49,7 +46,9 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 public class EmailSinkWriterTest {
@@ -118,42 +117,61 @@ public class EmailSinkWriterTest {
     }
 
     @Test
-    void testWritersUseIndependentMailSessions() throws Exception {
-        EmailSinkWriter writerA =
-                new EmailSinkWriter(
-                        rowType(),
-                        sinkConfig(baseConfig("a.csv", "127.0.0.1", 2525, true, "smtp", ",")));
-        EmailSinkWriter writerB =
-                new EmailSinkWriter(
-                        rowType(),
-                        sinkConfig(baseConfig("b.csv", "127.0.0.2", 2526, false, "smtp", ",")));
+    void testWritersUseIndependentMailSessions(@TempDir Path tempDir) throws Exception {
+        Path attachmentA = tempDir.resolve("a.csv");
+        Path attachmentB = tempDir.resolve("b.csv");
+        try (FakeSmtpServer serverA = new FakeSmtpServer();
+                FakeSmtpServer serverB = new FakeSmtpServer()) {
+            Map<String, Object> configA =
+                    baseConfig(
+                            attachmentA.toString(),
+                            "127.0.0.1",
+                            serverA.port(),
+                            false,
+                            "smtp",
+                            ",");
+            configA.put("email_message_content", "body-from-a");
+            Map<String, Object> configB =
+                    baseConfig(
+                            attachmentB.toString(),
+                            "127.0.0.1",
+                            serverB.port(),
+                            false,
+                            "smtp",
+                            ",");
+            configB.put("email_message_content", "body-from-b");
 
-        Properties propertiesA = new Properties();
-        propertiesA.setProperty("mail.host", "127.0.0.1");
-        propertiesA.setProperty("mail.smtp.port", "2525");
-        propertiesA.setProperty("mail.smtp.auth", "true");
+            EmailSinkWriter writerA = new EmailSinkWriter(rowType(), sinkConfig(configA));
+            EmailSinkWriter writerB = new EmailSinkWriter(rowType(), sinkConfig(configB));
 
-        Properties propertiesB = new Properties();
-        propertiesB.setProperty("mail.host", "127.0.0.2");
-        propertiesB.setProperty("mail.smtp.port", "2526");
-        propertiesB.setProperty("mail.smtp.auth", "false");
+            writerA.write(new SeaTunnelRow(new Object[] {"row-a", "value", "a"}));
+            writerB.write(new SeaTunnelRow(new Object[] {"row-b", "value", "b"}));
 
-        Session sessionA = invokeCreateSession(writerA, propertiesA);
-        Session sessionB = invokeCreateSession(writerB, propertiesB);
+            Assertions.assertDoesNotThrow(writerA::close);
+            Assertions.assertDoesNotThrow(writerB::close);
 
-        Assertions.assertNotSame(sessionA, sessionB);
-        Assertions.assertEquals("127.0.0.1", sessionA.getProperty("mail.host"));
-        Assertions.assertEquals("127.0.0.2", sessionB.getProperty("mail.host"));
-        Assertions.assertEquals("2525", sessionA.getProperty("mail.smtp.port"));
-        Assertions.assertEquals("2526", sessionB.getProperty("mail.smtp.port"));
-        Assertions.assertEquals("true", sessionA.getProperty("mail.smtp.ssl.enable"));
-        Assertions.assertNull(sessionB.getProperty("mail.smtp.ssl.enable"));
-        Assertions.assertNotNull(sessionA.getProperty("mail.smtp.auth"));
-        Assertions.assertNotNull(sessionB.getProperty("mail.smtp.auth"));
-
-        // Creating writer sessions must not initialize or pollute the JVM-wide default session.
-        Assertions.assertNull(
-                Session.getDefaultInstance(new Properties()).getProperty("mail.host"));
+            // Each writer must deliver to the SMTP server it was configured with, in close order.
+            String messageA = serverA.awaitMessage();
+            String messageB = serverB.awaitMessage();
+            Assertions.assertTrue(
+                    messageA.contains("body-from-a"),
+                    "First writer's email should be delivered to its own SMTP server");
+            Assertions.assertTrue(
+                    messageA.contains("row-a,value,a"),
+                    "First writer's email should carry its own attachment");
+            Assertions.assertTrue(
+                    messageB.contains("body-from-b"),
+                    "Second writer's email should be delivered to its own SMTP server");
+            Assertions.assertTrue(
+                    messageB.contains("row-b,value,b"),
+                    "Second writer's email should carry its own attachment");
+            Assertions.assertEquals(
+                    1,
+                    serverA.messageCount(),
+                    "Second writer's email must not be sent to the first writer's SMTP server");
+            Assertions.assertFalse(Files.exists(attachmentA));
+            Assertions.assertFalse(Files.exists(attachmentB));
+        }
     }
 
     @Test
@@ -282,8 +300,7 @@ public class EmailSinkWriterTest {
             writer.write(new SeaTunnelRow(new Object[] {"value1", "value2", "value3"}));
 
             Assertions.assertDoesNotThrow(writer::close);
-            server.await();
-            Assertions.assertTrue(server.receivedData().contains("Subject: Test"));
+            Assertions.assertTrue(server.awaitMessage().contains("Subject: Test"));
             Assertions.assertFalse(Files.exists(attachment));
         }
     }
@@ -322,21 +339,16 @@ public class EmailSinkWriterTest {
         return new SeaTunnelRowType(fieldNames, fieldTypes);
     }
 
-    private static Session invokeCreateSession(EmailSinkWriter writer, Properties properties)
-            throws Exception {
-        Method method = EmailSinkWriter.class.getDeclaredMethod("createSession", Properties.class);
-        method.setAccessible(true);
-        return (Session) method.invoke(writer, properties);
-    }
-
     private static final class FakeSmtpServer implements AutoCloseable {
         private final ServerSocket serverSocket;
         private final Thread worker;
         private final AtomicReference<Throwable> failure = new AtomicReference<>();
         private final StringBuilder receivedData = new StringBuilder();
+        private final CountDownLatch messageReceived = new CountDownLatch(1);
+        private final AtomicInteger messageCount = new AtomicInteger();
 
         private FakeSmtpServer() throws IOException {
-            this.serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+            this.serverSocket = new ServerSocket(0, 4, InetAddress.getLoopbackAddress());
             this.worker = new Thread(this::serve, "fake-smtp-server");
             this.worker.setDaemon(true);
             this.worker.start();
@@ -346,13 +358,36 @@ public class EmailSinkWriterTest {
             return serverSocket.getLocalPort();
         }
 
-        private String receivedData() {
+        private int messageCount() {
+            return messageCount.get();
+        }
+
+        private String awaitMessage() throws Exception {
+            Assertions.assertTrue(
+                    messageReceived.await(20, TimeUnit.SECONDS),
+                    "No email was delivered to this SMTP server");
+            if (failure.get() != null) {
+                Assertions.fail("Fake SMTP server failed", failure.get());
+            }
             return receivedData.toString();
         }
 
         private void serve() {
-            try (Socket socket = serverSocket.accept();
-                    BufferedReader reader =
+            try {
+                while (!serverSocket.isClosed()) {
+                    try (Socket socket = serverSocket.accept()) {
+                        handleConnection(socket);
+                    }
+                }
+            } catch (Throwable t) {
+                if (!serverSocket.isClosed()) {
+                    failure.set(t);
+                }
+            }
+        }
+
+        private void handleConnection(Socket socket) throws IOException {
+            try (BufferedReader reader =
                             new BufferedReader(
                                     new InputStreamReader(
                                             socket.getInputStream(), StandardCharsets.US_ASCII));
@@ -362,16 +397,21 @@ public class EmailSinkWriterTest {
                                             socket.getOutputStream(), StandardCharsets.US_ASCII))) {
                 socket.setSoTimeout(15000);
                 writeLine(writer, "220 localhost ESMTP");
+                StringBuilder message = new StringBuilder();
                 boolean inData = false;
                 String line;
                 while ((line = reader.readLine()) != null) {
                     if (inData) {
                         if (".".equals(line)) {
                             inData = false;
-                            receivedData.append("\r\n");
+                            synchronized (receivedData) {
+                                receivedData.append(message).append("\r\n");
+                            }
+                            messageCount.incrementAndGet();
+                            messageReceived.countDown();
                             writeLine(writer, "250 OK");
                         } else {
-                            receivedData.append(line).append('\n');
+                            message.append(line).append('\n');
                         }
                     } else if (line.startsWith("EHLO") || line.startsWith("HELO")) {
                         writeLine(writer, "250 localhost");
@@ -382,21 +422,11 @@ public class EmailSinkWriterTest {
                         writeLine(writer, "354 End data with <CR><LF>.<CR><LF>");
                     } else if (line.startsWith("QUIT")) {
                         writeLine(writer, "221 Bye");
-                        break;
+                        return;
                     } else {
                         writeLine(writer, "250 OK");
                     }
                 }
-            } catch (Throwable t) {
-                failure.set(t);
-            }
-        }
-
-        private void await() throws Exception {
-            worker.join(15000);
-            Assertions.assertFalse(worker.isAlive(), "Fake SMTP server did not stop in time");
-            if (failure.get() != null) {
-                Assertions.fail("Fake SMTP server failed", failure.get());
             }
         }
 

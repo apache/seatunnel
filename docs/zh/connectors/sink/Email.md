@@ -86,7 +86,7 @@ SMTP 服务器端口，取值必须在 `1` 到 `65535` 之间（包含边界值�
 
 ### email_attachment_name [string]
 
-邮件附件的文件名。默认为 `emailsink.csv`。连接器会先把数据写到本地这个文件里，再作为附件发送。
+邮件附件的文件名。默认为 `emailsink.csv`。连接器会先把数据写到本地这个文件里，再作为附件发送，发送成功或失败后都会删除这个临时文件。
 
 ### email_field_delimiter [string]
 
@@ -261,7 +261,7 @@ sink {
 
 ### Email Sink 如何格式化邮件附件？
 
-连接器会将每张表接收到的数据行缓冲到带分隔符的 CSV 附件文件中（通过 `email_attachment_name` 配置，默认为 `emailsink.csv`），并在 Writer 关闭时将附件随邮件发出。
+连接器会将每张表接收到的数据行缓冲到带分隔符的 CSV 附件文件中（通过 `email_attachment_name` 配置，默认为 `emailsink.csv`），并在 Writer 关闭时将附件随邮件发出。临时附件文件会在发送尝试结束后删除，无论成功还是失败。
 
 ### 如果没有接收到任何数据行，还会发送邮件吗？
 

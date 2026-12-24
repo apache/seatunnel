@@ -95,7 +95,8 @@ The body of the entire message.
 ### email_attachment_name [string]
 
 The name of the email attachment file. Default is `emailsink.csv`. The connector writes the rows to
-this local file before sending the email.
+this local file before sending the email, then deletes this temporary file after the email is sent
+or the send fails.
 
 ### email_field_delimiter [string]
 
@@ -281,7 +282,7 @@ sink {
 
 ### How does Email sink format outgoing attachments?
 
-The connector buffers rows per table into a delimited CSV attachment file (`email_attachment_name`, default `emailsink.csv`) and attaches it to an email dispatched upon writer close.
+The connector buffers rows per table into a delimited CSV attachment file (`email_attachment_name`, default `emailsink.csv`) and attaches it to an email dispatched upon writer close. The temporary attachment file is deleted after the send attempt, whether it succeeds or fails.
 
 ### Does Email sink send an email if no rows were received?
 
