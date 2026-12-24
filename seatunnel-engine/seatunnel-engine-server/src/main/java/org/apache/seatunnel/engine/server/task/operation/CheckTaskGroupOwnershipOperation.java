@@ -28,10 +28,12 @@ import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 import com.hazelcast.spi.impl.operationservice.Operation;
+import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -41,8 +43,11 @@ import java.util.Set;
  * so one IMap read covers every parallel group of that pipeline, and missing jobs or revoked slots
  * return false immediately without retrying.
  */
+@Slf4j
 public class CheckTaskGroupOwnershipOperation extends Operation
         implements IdentifiedDataSerializable {
+
+    static final int MAX_GROUPS = 100_000;
 
     private List<TaskGroupLocation> taskGroups;
     private boolean[] response;
@@ -70,27 +75,43 @@ public class CheckTaskGroupOwnershipOperation extends Operation
                             .add(i);
                 }
                 Map<Long, JobMaster> masters = new HashMap<>();
+                Set<Long> failedJobs = new HashSet<>();
                 for (Map.Entry<PipelineLocation, List<Integer>> entry : byPipeline.entrySet()) {
                     PipelineLocation pipeline = entry.getKey();
-                    JobMaster master =
-                            masters.computeIfAbsent(
-                                    pipeline.getJobId(),
-                                    jobId -> server.getCoordinatorService().getJobMaster(jobId));
-                    if (master == null) {
+                    long jobId = pipeline.getJobId();
+                    if (failedJobs.contains(jobId)) {
                         continue;
                     }
-                    List<Integer> indices = entry.getValue();
-                    List<TaskGroupLocation> pipelineGroups = new ArrayList<>(indices.size());
-                    for (int idx : indices) {
-                        pipelineGroups.add(taskGroups.get(idx));
-                    }
-                    Set<TaskGroupLocation> pipelineOwned =
-                            master.filterOwnedTaskGroups(
-                                    pipeline.getPipelineId(), pipelineGroups, caller);
-                    for (int idx : indices) {
-                        if (pipelineOwned.contains(taskGroups.get(idx))) {
-                            owned[idx] = true;
+                    try {
+                        JobMaster master =
+                                masters.computeIfAbsent(
+                                        jobId,
+                                        id -> server.getCoordinatorService().getJobMaster(id));
+                        if (master == null) {
+                            continue;
                         }
+                        List<Integer> indices = entry.getValue();
+                        List<TaskGroupLocation> pipelineGroups = new ArrayList<>(indices.size());
+                        for (int idx : indices) {
+                            pipelineGroups.add(taskGroups.get(idx));
+                        }
+                        Set<TaskGroupLocation> pipelineOwned =
+                                master.filterOwnedTaskGroups(
+                                        pipeline.getPipelineId(), pipelineGroups, caller);
+                        for (int idx : indices) {
+                            if (pipelineOwned.contains(taskGroups.get(idx))) {
+                                owned[idx] = true;
+                            }
+                        }
+                    } catch (RuntimeException e) {
+                        // Fail closed for this job only so one broken job cannot expire healthy
+                        // jobs sharing the same worker batch.
+                        failedJobs.add(jobId);
+                        log.warn(
+                                "Ownership check failed for job {} pipeline {}; marking unowned",
+                                jobId,
+                                pipeline.getPipelineId(),
+                                e);
                     }
                 }
             }
@@ -125,6 +146,9 @@ public class CheckTaskGroupOwnershipOperation extends Operation
     protected void readInternal(ObjectDataInput in) throws IOException {
         super.readInternal(in);
         int size = in.readInt();
+        if (size < 0 || size > MAX_GROUPS) {
+            throw new IOException("Invalid ownership check batch size: " + size);
+        }
         List<TaskGroupLocation> groups = new ArrayList<>(size);
         for (int i = 0; i < size; i++) {
             groups.add(new TaskGroupLocation(in.readLong(), in.readInt(), in.readLong()));

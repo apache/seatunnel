@@ -632,12 +632,16 @@ final class JobProcessManager implements AutoCloseable {
             if (requested.isEmpty()) {
                 return Set.of();
             }
+            java.util.concurrent.CompletableFuture<Set<TaskGroupLocation>> future =
+                    ownershipBatcher.check(requested);
             try {
-                return ownershipBatcher.check(requested).get(leaseMillis, TimeUnit.MILLISECONDS);
+                return future.get(leaseMillis, TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) {
+                future.cancel(false);
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException(e);
             } catch (ExecutionException | TimeoutException e) {
+                future.cancel(false);
                 throw new IllegalStateException("Cannot verify owner for " + requested, e);
             }
         }

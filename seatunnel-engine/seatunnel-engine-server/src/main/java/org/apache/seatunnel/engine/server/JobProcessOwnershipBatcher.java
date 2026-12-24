@@ -82,28 +82,72 @@ final class JobProcessOwnershipBatcher {
         return batch;
     }
 
-    private void dispatch(List<Waiter> batch) {
-        Map<TaskGroupLocation, Integer> indexByGroup = new LinkedHashMap<>();
+    private static List<Waiter> dropDone(List<Waiter> batch) {
+        List<Waiter> active = new ArrayList<>(batch.size());
         for (Waiter waiter : batch) {
-            for (TaskGroupLocation group : waiter.requested) {
-                indexByGroup.putIfAbsent(group, indexByGroup.size());
+            if (!waiter.future.isDone()) {
+                active.add(waiter);
             }
         }
-        List<TaskGroupLocation> union = new ArrayList<>(indexByGroup.keySet());
-        CompletableFuture<boolean[]> rpc;
-        try {
-            rpc = sender.apply(union);
-            if (batchTimeoutMs > 0) {
-                rpc = rpc.orTimeout(batchTimeoutMs, TimeUnit.MILLISECONDS);
-            }
-        } catch (Throwable error) {
-            finish(batch, indexByGroup, null, error);
-            return;
-        }
-        rpc.whenComplete((result, error) -> finish(batch, indexByGroup, result, error));
+        return active;
     }
 
-    private void finish(
+    private void dispatch(List<Waiter> initial) {
+        List<Waiter> batch = initial;
+        while (batch != null) {
+            batch = dropDone(batch);
+            if (batch.isEmpty()) {
+                synchronized (this) {
+                    if (waiting.isEmpty()) {
+                        inFlight = false;
+                        return;
+                    }
+                    batch = drainWaitingLocked();
+                }
+                continue;
+            }
+            Map<TaskGroupLocation, Integer> indexByGroup = new LinkedHashMap<>();
+            for (Waiter waiter : batch) {
+                for (TaskGroupLocation group : waiter.requested) {
+                    indexByGroup.putIfAbsent(group, indexByGroup.size());
+                }
+            }
+            List<TaskGroupLocation> union = new ArrayList<>(indexByGroup.keySet());
+            CompletableFuture<boolean[]> rpc;
+            try {
+                rpc = sender.apply(union);
+                if (batchTimeoutMs > 0 && !rpc.isDone()) {
+                    rpc = rpc.orTimeout(batchTimeoutMs, TimeUnit.MILLISECONDS);
+                }
+            } catch (Throwable error) {
+                batch = finish(batch, indexByGroup, null, error);
+                continue;
+            }
+            if (rpc.isDone()) {
+                // Handle already-completed or failed futures iteratively to avoid deep recursion.
+                boolean[] result = null;
+                Throwable error = null;
+                try {
+                    result = rpc.join();
+                } catch (Throwable t) {
+                    error = t;
+                }
+                batch = finish(batch, indexByGroup, result, error);
+                continue;
+            }
+            final List<Waiter> pendingBatch = batch;
+            rpc.whenComplete(
+                    (result, error) -> {
+                        List<Waiter> next = finish(pendingBatch, indexByGroup, result, error);
+                        if (next != null) {
+                            dispatch(next);
+                        }
+                    });
+            return;
+        }
+    }
+
+    private List<Waiter> finish(
             List<Waiter> batch,
             Map<TaskGroupLocation, Integer> indexByGroup,
             boolean[] owned,
@@ -125,6 +169,9 @@ final class JobProcessOwnershipBatcher {
             }
         } else {
             for (Waiter waiter : batch) {
+                if (waiter.future.isDone()) {
+                    continue;
+                }
                 Set<TaskGroupLocation> result = new HashSet<>();
                 for (TaskGroupLocation group : waiter.requested) {
                     Integer idx = indexByGroup.get(group);
@@ -135,8 +182,6 @@ final class JobProcessOwnershipBatcher {
                 waiter.future.complete(result);
             }
         }
-        if (next != null) {
-            dispatch(next);
-        }
+        return next;
     }
 }

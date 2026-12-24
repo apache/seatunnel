@@ -29,8 +29,10 @@ import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
+import com.hazelcast.internal.serialization.impl.HeapData;
 import com.hazelcast.spi.impl.operationservice.OperationAccessor;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -38,6 +40,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -161,5 +164,97 @@ class CheckTaskGroupOwnershipOperationTest {
         assertThrows(ExecutionException.class, () -> failedAfter.get(3, TimeUnit.SECONDS));
         assertEquals(Set.of(g), batcher.check(Set.of(g)).get(3, TimeUnit.SECONDS));
         assertEquals(3, calls.get());
+    }
+
+    @Test
+    void oneFailingJobDoesNotPoisonHealthyJobsInSameBatch() throws Exception {
+        Address worker = new Address("127.0.0.1", 5801);
+        TaskGroupLocation brokenP1 = new TaskGroupLocation(10L, 1, 1L);
+        TaskGroupLocation brokenP2 = new TaskGroupLocation(10L, 2, 1L);
+        TaskGroupLocation healthy = new TaskGroupLocation(20L, 1, 1L);
+
+        CheckTaskGroupOwnershipOperation op =
+                new CheckTaskGroupOwnershipOperation(List.of(brokenP1, brokenP2, healthy));
+        SeaTunnelServer server = Mockito.mock(SeaTunnelServer.class);
+        CoordinatorService coordinator = Mockito.mock(CoordinatorService.class);
+        JobMaster healthyMaster = Mockito.mock(JobMaster.class);
+        when(server.getCoordinatorService()).thenReturn(coordinator);
+        when(coordinator.getJobMaster(10L))
+                .thenThrow(new IllegalStateException("IMap unavailable"));
+        when(coordinator.getJobMaster(20L)).thenReturn(healthyMaster);
+        when(healthyMaster.filterOwnedTaskGroups(eq(1), any(), eq(worker)))
+                .thenReturn(Set.of(healthy));
+
+        op.setService(server);
+        OperationAccessor.setCallerAddress(op, worker);
+        op.run();
+
+        assertArrayEquals(new boolean[] {false, false, true}, (boolean[]) op.getResponse());
+        verify(coordinator, times(1)).getJobMaster(10L);
+        verify(coordinator, times(1)).getJobMaster(20L);
+    }
+
+    @Test
+    void rejectsMalformedBatchSize() {
+        InternalSerializationService serializer =
+                (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
+        byte[] validEmpty =
+                serializer.toData(new CheckTaskGroupOwnershipOperation(List.of())).toByteArray();
+        for (int badSize : new int[] {-1, 100_001}) {
+            byte[] tampered = validEmpty.clone();
+            int off = tampered.length - 4;
+            tampered[off] = (byte) (badSize >>> 24);
+            tampered[off + 1] = (byte) (badSize >>> 16);
+            tampered[off + 2] = (byte) (badSize >>> 8);
+            tampered[off + 3] = (byte) badSize;
+            Data data = new HeapData(tampered);
+            RuntimeException ex =
+                    assertThrows(RuntimeException.class, () -> serializer.toObject(data));
+            assertTrue(ex.getCause() instanceof IOException);
+        }
+    }
+
+    @Test
+    @Timeout(10)
+    void batcherSkipsCanceledWaitersAndHandlesSynchronousFailureStorm() throws Exception {
+        TaskGroupLocation g = new TaskGroupLocation(1L, 1, 1L);
+        CompletableFuture<boolean[]> first = new CompletableFuture<>();
+        AtomicInteger calls = new AtomicInteger();
+        JobProcessOwnershipBatcher batcher =
+                new JobProcessOwnershipBatcher(
+                        groups -> {
+                            if (calls.incrementAndGet() == 1) {
+                                return first;
+                            }
+                            return CompletableFuture.completedFuture(new boolean[] {true});
+                        },
+                        5000);
+
+        CompletableFuture<Set<TaskGroupLocation>> active = batcher.check(Set.of(g));
+        CompletableFuture<Set<TaskGroupLocation>> canceled = batcher.check(Set.of(g));
+        canceled.cancel(false);
+        first.complete(new boolean[] {true});
+        assertEquals(Set.of(g), active.get(3, TimeUnit.SECONDS));
+        assertEquals(1, calls.get());
+
+        // Trigger a synchronous chain of 5000 already-failed futures via re-entrant check().
+        AtomicInteger stormCalls = new AtomicInteger();
+        AtomicReference<JobProcessOwnershipBatcher> ref = new AtomicReference<>();
+        JobProcessOwnershipBatcher storm =
+                new JobProcessOwnershipBatcher(
+                        groups -> {
+                            int n = stormCalls.incrementAndGet();
+                            if (n < 5000) {
+                                ref.get().check(Set.of(g));
+                                return CompletableFuture.failedFuture(
+                                        new IllegalStateException("fail-" + n));
+                            }
+                            return CompletableFuture.completedFuture(new boolean[] {true});
+                        },
+                        5000);
+        ref.set(storm);
+        storm.check(Set.of(g));
+        assertEquals(5000, stormCalls.get());
+        assertEquals(Set.of(g), storm.check(Set.of(g)).get(3, TimeUnit.SECONDS));
     }
 }
