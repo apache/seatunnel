@@ -106,10 +106,10 @@ public class SystemFunction {
     }
 
     /**
-     * Preserves CASE conversion semantics until its inferred DECIMAL precision accounts for all
-     * branch expressions. Explicit CAST expressions inside a branch still validate their target.
+     * Preserves IF and CASE values when inferred DECIMAL precision does not account for all branch
+     * expressions. Explicit CAST expressions inside a branch still validate their target.
      */
-    public static Object castCaseResult(Object arg, SeaTunnelDataType<?> type) {
+    public static Object castBranchResult(Object arg, SeaTunnelDataType<?> type) {
         return castAs(arg, type, false);
     }
 

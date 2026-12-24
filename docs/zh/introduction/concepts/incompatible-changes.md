@@ -4,6 +4,14 @@
 
 ## dev
 
+### IoTDB 与 IoTDBv2：`zone_id` 应用于时间戳转换
+
+- **行为变更**：显式配置的 Sink `zone_id` 现在既设置 IoTDB 客户端会话时区，也决定如何将 SeaTunnel `TIMESTAMP`（`LocalDateTime`）转换为纪元毫秒值。此前，即使客户端配置了其他时区，转换也始终使用 UTC。影响范围包括两个连接器的时间戳键，以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。两个 Source 现在都支持可选的 `zone_id`，按该时区将纪元毫秒值转换为 `TIMESTAMP`，并设置客户端会话时区。
+- **影响**：已有 Sink 如果配置了非 UTC 的 `zone_id`，同一个 `LocalDateTime` 可能写为不同的纪元毫秒值。例如，配置 `zone_id = "Asia/Shanghai"` 时，`1970-01-01T08:00:00` 现在写为 `0`，此前为 `28800000`。未配置 `zone_id` 时，转换仍使用 UTC，客户端保留原有默认时区。Source 的 `BIGINT` 值、`BIGINT` 和数字 `STRING` 类型的时间戳键，以及 IoTDB 中已有的数据均保持不变。
+- **夏令时安全处理**：Source 转换为 `TIMESTAMP` 时，如果得到的本地时间存在多个有效偏移量，会报错。Sink 转换时，如果本地时间存在多个有效偏移量（重叠）或没有有效偏移量（空缺），也会报错，不会静默选择偏移量或调整时间。此规则影响两个连接器以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。例如，`America/New_York` 会将 `2024-11-03T05:30:00Z` 和 `2024-11-03T06:30:00Z` 都映射为本地时间 `2024-11-03T01:30:00`，经过 `LocalDateTime` 后无法区分原始时间点。已有作业遇到这些值时，现在会明确失败，避免写入错误的时间点。
+- **迁移指南**：对于无歧义本地时间，请在 Source 和 Sink 两端配置相同的 `zone_id`。需要在夏令时切换期间保留每一个时间点时，请在整个作业中将树模型时间键或表模型 TIME 键保持为 `BIGINT` 纪元毫秒值，或在两端都配置 `zone_id = "UTC"`。如需保留表模型 TIMESTAMP FIELD 列的时间点和目标类型，请在两端使用 UTC；数字时间戳键的支持不适用于这类 FIELD 列。如需保留原有 Sink 时间戳转换结果，请将 Sink 的 `zone_id` 设置为 `"UTC"`；这也会改变原先非 UTC 的客户端会话时区，需要检查会话和查询行为。改用预期的本地时区时，请移除此前为补偿 UTC 转换而添加的时间偏移，例如为 `Asia/Shanghai` 减去八小时。本次变更不会重写已有数据；如需修正此前发生偏移的数据，请另行处理。
+
+
 ### Paimon source：稳定的分片标识
 
 Paimon source 改用已有生成 ID，而非底层 Paimon split 的字符串表示来分配 reader。
@@ -422,12 +430,12 @@ Zeta SQL ARRAY 函数现在将 TINYINT 元素声明为 `ARRAY<TINYINT>`，与实
 
 - **行为变更：DECIMAL/STRING 舍入与所有 CAST 来源类型的精度校验**
   - **影响组件**：`Sql` Transform（`engine = ZETA` 或 `INTERNAL`）
-  - **描述**：此前 DECIMAL 或 STRING 来源按 `CEILING` 舍入到目标小数位数 `s`，被舍弃的位会让正数向上取、负数向零取：将值为 `1.21` 的 DECIMAL 或 STRING 列转换为 `DECIMAL(10,1)` 得到 `1.3`，值为 `-1.25` 时得到 `-1.2`。而 FLOAT 或 DOUBLE 来源已经按四舍五入（远离零方向）处理，得到 `1.2` 和 `-1.3`，同一个值会因来源类型不同而得到不同的 DECIMAL。数值型 SQL 字面量（如 `CAST(1.21 AS DECIMAL(10,1))`）属于 DOUBLE 来源，此前就得到 `1.2`；带引号的字面量（如 `CAST('1.21' AS DECIMAL(10,1))`）属于 STRING 来源。现在所有来源类型都按四舍五入（远离零方向）舍入。FLOAT 或 DOUBLE 来源仍先按其精确的二进制值转换，因此在舍入边界附近，结果可能与相同数字的 STRING 或 DECIMAL 来源不同，也可能与数据库中的 `CAST` 不同：值为 `1.15` 的 STRING 或 DECIMAL 列在小数位数为 1 时得到 `1.2`，而值为 `1.15` 的 DOUBLE 列，或数值字面量 `CAST(1.15 AS DECIMAL(10,1))`，得到 `1.1`，因为其精确值是 `1.149999999999999911...`。`COALESCE` 或 `IFNULL` 将结果转换为由第一个参数推断出的 DECIMAL 类型时，也按同样的方式舍入：当 `dec2_col` 为 `DECIMAL(20,2)` 且为 NULL 时，`COALESCE(dec2_col, dec4_col)` 对 `1.2345` 此前得到 `1.24`，现在得到 `1.23`。`CASE` 也使用同一转换，但其结果类型取各分支中最大的小数位数，因此只有当某个分支的值的小数位数多于推断出的结果类型时才会舍弃位数，例如 DOUBLE 分支，或 `MOD(a, b)` 这类实际值的小数位数多于其推断类型的函数结果；这些值现在同样按四舍五入（远离零方向）舍入：当 `a` 为 `DECIMAL(3,2)` 且值为 `1.21`、`b` 为 `DECIMAL(2,1)` 且值为 `2.0` 时，`CASE WHEN 1=1 THEN MOD(a, b) ELSE b END` 此前得到 `1.3`，现在得到 `1.2`。
+  - **描述**：此前 DECIMAL 或 STRING 来源按 `CEILING` 舍入到目标小数位数 `s`，被舍弃的位会让正数向上取、负数向零取：将值为 `1.21` 的 DECIMAL 或 STRING 列转换为 `DECIMAL(10,1)` 得到 `1.3`，值为 `-1.25` 时得到 `-1.2`。而 FLOAT 或 DOUBLE 来源已经按四舍五入（远离零方向）处理，得到 `1.2` 和 `-1.3`，同一个值会因来源类型不同而得到不同的 DECIMAL。数值型 SQL 字面量（如 `CAST(1.21 AS DECIMAL(10,1))`）属于 DOUBLE 来源，此前就得到 `1.2`；带引号的字面量（如 `CAST('1.21' AS DECIMAL(10,1))`）属于 STRING 来源。现在所有来源类型都按四舍五入（远离零方向）舍入。FLOAT 或 DOUBLE 来源仍先按其精确的二进制值转换，因此在舍入边界附近，结果可能与相同数字的 STRING 或 DECIMAL 来源不同，也可能与数据库中的 `CAST` 不同：值为 `1.15` 的 STRING 或 DECIMAL 列在小数位数为 1 时得到 `1.2`，而值为 `1.15` 的 DOUBLE 列，或数值字面量 `CAST(1.15 AS DECIMAL(10,1))`，得到 `1.1`，因为其精确值是 `1.149999999999999911...`。`COALESCE` 或 `IFNULL` 将结果转换为由第一个参数推断出的 DECIMAL 类型时，也按同样的方式舍入：当 `dec2_col` 为 `DECIMAL(20,2)` 且为 NULL 时，`COALESCE(dec2_col, dec4_col)` 对 `1.2345` 此前得到 `1.24`，现在得到 `1.23`。`IF`、`CASE` 也使用同一转换，但其结果类型取各分支中最大的小数位数，因此只有当某个分支的值的小数位数多于推断出的结果类型时才会舍弃位数，例如 DOUBLE 分支，或 `MOD(a, b)` 这类实际值的小数位数多于其推断类型的函数结果；这些值现在同样按四舍五入（远离零方向）舍入：当 `a` 为 `DECIMAL(3,2)` 且值为 `1.21`、`b` 为 `DECIMAL(2,1)` 且值为 `2.0` 时，`CASE WHEN 1=1 THEN MOD(a, b) ELSE b END` 此前得到 `1.3`，现在得到 `1.2`。
   - **影响**：将 DECIMAL 或 STRING 列转换为更小小数位数的作业（无论是通过 `CAST` 显式转换，还是通过 `COALESCE` 或 `IFNULL` 隐式转换）可能得到不同的值：被舍弃部分小于一半的正数现在向下舍入，被舍弃部分大于等于一半的负数现在向远离零的方向舍入。不舍弃位数的转换仅在结果符合目标精度时保持不变；例如 `CAST(10 AS DECIMAL(2,1))` 不舍弃位数，但会失败，因为 `10.0` 需要三位精度。
-  - **迁移指南**：请检查减少小数位数的 DECIMAL/STRING 转换，包括 `CASE`、`COALESCE`、`IFNULL` 的隐式转换。同时检查所有显式 DECIMAL CAST（包括整型、FLOAT、DOUBLE 来源）：即使不舍弃位数，超出目标精度也会失败。如需保留原值，请扩大声明的目标类型；如需转换失败时返回 NULL，请使用 `TRY_CAST`。请核对升级前已写入的舍入结果。
-  - **范围校验**：舍入后的值必须符合精度 `p`。例如，`CAST('-9.95' AS DECIMAL(2,1))` 会失败，因为 `-10.0` 需要三位精度；`TRY_CAST` 返回 `NULL`，而 `CAST('-9.94' AS DECIMAL(2,1))` 返回 `-9.9`。`CASE`、`COALESCE`、`IFNULL` 的隐式 DECIMAL 转换保留原有行为：按推断的小数位数舍入，但不校验推断精度，因为类型推断可能低估算术进位或更宽的备用值。参数内的显式 CAST 仍校验声明的目标类型。例如，两个值为 `999.99` 的 `DECIMAL(5,2)` 字段执行 `IFNULL(a + b, 0)` 返回 `1999.98`；值为 NULL 的 `DECIMAL(3,2)` 字段执行 `COALESCE(rate, 100)` 返回 `100.00`。输出类型推断保持不变；下游 Sink 仍可能拒绝超过该 Schema 精度的值。若 Sink 要求精度匹配，请显式 CAST 为足够宽的类型。如需保留舍入后的值，请增大目标精度。
+  - **迁移指南**：请检查减少小数位数的 DECIMAL/STRING 转换，包括 `IF`、`CASE`、`COALESCE`、`IFNULL` 的隐式转换。同时检查所有显式 DECIMAL CAST（包括整型、FLOAT、DOUBLE 来源）：即使不舍弃位数，超出目标精度也会失败。如需保留原值，请扩大声明的目标类型；如需转换失败时返回 NULL，请使用 `TRY_CAST`。请核对升级前已写入的舍入结果。
+  - **范围校验**：舍入后的值必须符合精度 `p`。例如，`CAST('-9.95' AS DECIMAL(2,1))` 会失败，因为 `-10.0` 需要三位精度；`TRY_CAST` 返回 `NULL`，而 `CAST('-9.94' AS DECIMAL(2,1))` 返回 `-9.9`。`IF`、`CASE`、`COALESCE`、`IFNULL` 的隐式 DECIMAL 转换保留原有行为：按推断的小数位数舍入，但不校验推断精度，因为类型推断可能低估算术进位或更宽的备用值。参数内的显式 CAST 仍校验声明的目标类型。例如，两个值为 `999.99` 的 `DECIMAL(5,2)` 字段执行 `IFNULL(a + b, 0)` 返回 `1999.98`；值为 NULL 的 `DECIMAL(3,2)` 字段执行 `COALESCE(rate, 100)` 返回 `100.00`。输出类型推断保持不变；下游 Sink 仍可能拒绝超过该 Schema 精度的值。若 Sink 要求精度匹配，请显式 CAST 为足够宽的类型。如需保留舍入后的值，请增大目标精度。
 
-  - **资源上限**：为限制指数展开的资源消耗，DECIMAL 转换拒绝需要调整超过 10,000 位小数位数的非零值；此限制也适用于 `CASE`、`COALESCE`、`IFNULL` 的隐式转换。这是资源上限，不是声明精度的上限。零和足够小、可以直接舍入为零的值无需展开。例如，DECIMAL 值 `1E+500000000` 会在展开前失败。请在上游规范化此类指数；外层 `TRY_CAST` 无法捕获其参数求值时的错误。
+  - **资源上限**：为限制指数展开的资源消耗，DECIMAL 转换拒绝需要调整超过 10,000 位小数位数的非零值；此限制也适用于 `IF`、`CASE`、`COALESCE`、`IFNULL` 的隐式转换。这是资源上限，不是声明精度的上限。零和足够小、可以直接舍入为零的值无需展开。例如，DECIMAL 值 `1E+500000000` 会在展开前失败。请在上游规范化此类指数；外层 `TRY_CAST` 无法捕获其参数求值时的错误。
 
 ### Zeta SQL Transform：数值来源转换为 INT 时拒绝超出范围的值
 
@@ -738,6 +746,19 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
   - **迁移指南**：如果下游环节会比较这类数值的文本，请按精确数位重新评估这些比较逻辑，或让来源为承载裸数字的 `STRING` 列提供带引号的 JSON 字符串。存放在 `STRING` 列中的 JSON 对象或数组也属于同一类：请先核对它们序列化后的文本（数位与指数写法）再依赖该文本，或让来源以带引号的 JSON 字符串提供这些值。`DECIMAL` 列无需修改配置即可保留声明的数值精度。
 
 ### 引擎行为变更
+
+- **行为变更：来源作业尚未结束时，REST 恢复请求会被拒绝**
+  - **受影响组件**：`seatunnel-engine-server`，REST v2 `POST /submit-job`、`POST /submit-job/upload` 和
+    `POST /submit-jobs`，包括显式 `restoreMode=CHECKPOINT|SAVEPOINT` 和旧版
+    `isStartWithSavePoint=true` 的 savepoint 恢复请求。
+  - **说明**：提交时会在 Master 上查询来源作业状态。已知来源仍处于 `RUNNING`、`DOING_SAVEPOINT`、
+    `CANCELING` 等未结束状态时，返回 HTTP `400`。未知来源 ID 仍按原流程查找 checkpoint，非数字来源 ID
+    则返回 HTTP `400`。原有请求格式继续支持：savepoint 恢复省略 `restoreSourceJobId` 时仍可使用
+    `jobId` 作为来源，包括使用旧版参数的请求。
+  - **影响**：针对仍在运行的作业提交恢复请求的脚本或客户端，现在会收到 `400` 而不是一个新作业。从已完成、
+    失败、已取消或 savepoint 停止的作业恢复的行为与之前一致。
+  - **迁移指南**：先停止来源作业，例如通过 `POST /stop-job`（savepoint 恢复使用 `isStopWithSavePoint: true`，
+    checkpoint 恢复使用普通停止），等待作业进入结束状态后再重试恢复请求。(#13008)
 
 - **文件型 IMap 存储：启动时自动重映射 WAL 文件中的旧版作业模型类名**
   - **受影响组件**：`seatunnel-engine/seatunnel-engine-storage/imap-storage-plugins/imap-storage-file`

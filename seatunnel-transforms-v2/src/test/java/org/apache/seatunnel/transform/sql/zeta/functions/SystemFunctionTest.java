@@ -429,6 +429,31 @@ public class SystemFunctionTest {
     }
 
     @Test
+    public void testIfDecimalCarryAndExplicitCast() {
+        SeaTunnelRowType type =
+                new SeaTunnelRowType(
+                        new String[] {"a", "b"},
+                        new SeaTunnelDataType[] {new DecimalType(5, 2), new DecimalType(5, 2)});
+        BigDecimal value = new BigDecimal("999.99");
+        Assertions.assertEquals(
+                new BigDecimal("1999.980"),
+                runSql(
+                                "SELECT IF(TRUE, a + b, CAST(0 AS DECIMAL(6,3))) AS r FROM dual",
+                                type,
+                                value,
+                                value)
+                        .getField(0));
+        Assertions.assertThrows(
+                TransformException.class,
+                () ->
+                        runSql(
+                                "SELECT IF(TRUE, CAST(a + b AS DECIMAL(6,3)), 0) AS r FROM dual",
+                                type,
+                                value,
+                                value));
+    }
+
+    @Test
     public void testImplicitDecimalArithmeticCarryAndFallbackViaSqlEngine() {
         SeaTunnelRowType type =
                 new SeaTunnelRowType(
@@ -463,7 +488,7 @@ public class SystemFunctionTest {
         DecimalType target = new DecimalType(5, 2);
         BigDecimal enormous = new BigDecimal("1E+500000000");
         Assertions.assertThrows(
-                TransformException.class, () -> SystemFunction.castCaseResult(enormous, target));
+                TransformException.class, () -> SystemFunction.castBranchResult(enormous, target));
         Assertions.assertThrows(
                 TransformException.class,
                 () -> SystemFunction.coalesce(Arrays.asList(null, enormous), target));
@@ -471,18 +496,18 @@ public class SystemFunctionTest {
                 TransformException.class,
                 () -> SystemFunction.ifnull(Arrays.asList(null, enormous), target));
         BigDecimal boundary =
-                (BigDecimal) SystemFunction.castCaseResult(new BigDecimal("1E+9998"), target);
+                (BigDecimal) SystemFunction.castBranchResult(new BigDecimal("1E+9998"), target);
         Assertions.assertEquals(2, boundary.scale());
         Assertions.assertEquals(10001, boundary.precision());
         Assertions.assertThrows(
                 TransformException.class,
-                () -> SystemFunction.castCaseResult(new BigDecimal("1E+9999"), target));
+                () -> SystemFunction.castBranchResult(new BigDecimal("1E+9999"), target));
         Assertions.assertEquals(
                 new BigDecimal("0.00"),
-                SystemFunction.castCaseResult(new BigDecimal("1E-2147483647"), target));
+                SystemFunction.castBranchResult(new BigDecimal("1E-2147483647"), target));
         Assertions.assertEquals(
                 new BigDecimal("0.00"),
-                SystemFunction.castCaseResult(new BigDecimal("0E+2147483647"), target));
+                SystemFunction.castBranchResult(new BigDecimal("0E+2147483647"), target));
     }
 
     @Test
