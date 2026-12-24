@@ -101,6 +101,7 @@ import lombok.NonNull;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -1101,6 +1102,25 @@ public class JobMaster {
         }
         throw new IllegalArgumentException(
                 "can't find task group address from taskGroupLocation: " + taskGroupLocation);
+    }
+
+    /** Returns the subset of taskGroups in pipelineId currently assigned to worker. */
+    public Set<TaskGroupLocation> filterOwnedTaskGroups(
+            int pipelineId, Collection<TaskGroupLocation> taskGroups, Address worker) {
+        PipelineLocation pipelineLocation =
+                new PipelineLocation(jobImmutableInformation.getJobId(), pipelineId);
+        Map<TaskGroupLocation, SlotProfile> profiles = ownedSlotProfilesIMap.get(pipelineLocation);
+        if (profiles == null || profiles.isEmpty()) {
+            return Collections.emptySet();
+        }
+        Set<TaskGroupLocation> owned = new HashSet<>();
+        for (TaskGroupLocation taskGroup : taskGroups) {
+            SlotProfile slotProfile = profiles.get(taskGroup);
+            if (slotProfile != null && worker.equals(slotProfile.getWorker())) {
+                owned.add(taskGroup);
+            }
+        }
+        return owned;
     }
 
     public synchronized void cancelJob() {

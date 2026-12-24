@@ -168,6 +168,7 @@ final class JobProcessReplies {
         }
         return () -> {
             long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MS);
+            int rejected = 0;
             try (listener) {
                 while (true) {
                     long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
@@ -201,7 +202,18 @@ final class JobProcessReplies {
                         if (!process.isAlive() || System.nanoTime() >= deadline) {
                             throw e;
                         }
-                        log.warn("Rejected unexpected job reply connection", e);
+                        rejected++;
+                        if (rejected <= 3) {
+                            log.warn(
+                                    "Rejected unexpected job reply connection ({}): {}",
+                                    rejected,
+                                    e.toString());
+                        } else if (rejected % 50 == 0) {
+                            log.warn(
+                                    "Rejected {} unexpected job reply connections so far (latest: {})",
+                                    rejected,
+                                    e.toString());
+                        }
                     }
                 }
             }

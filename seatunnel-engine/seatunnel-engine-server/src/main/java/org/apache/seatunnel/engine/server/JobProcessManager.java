@@ -36,6 +36,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
+import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupOwnershipOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupAddressOperation;
 import org.apache.seatunnel.engine.server.task.operation.ReportMetricsOperation;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
@@ -93,6 +94,7 @@ final class JobProcessManager implements AutoCloseable {
     private final EngineConfig config;
     private final Executor executor;
     private final JobProcessCgroup limits;
+    private final JobProcessOwnershipBatcher ownershipBatcher;
     private boolean stopped;
 
     JobProcessManager(
@@ -107,6 +109,18 @@ final class JobProcessManager implements AutoCloseable {
         this.stores = stores;
         this.config = config;
         this.executor = executor;
+        long leaseTimeoutMs =
+                Math.min(
+                        5000L,
+                        node.getProperties().getMillis(ClusterProperty.MAX_NO_HEARTBEAT_SECONDS)
+                                / 2);
+        this.ownershipBatcher =
+                new JobProcessOwnershipBatcher(
+                        groups ->
+                                NodeEngineUtil.<boolean[]>sendOperationToMasterNode(
+                                                node, new CheckTaskGroupOwnershipOperation(groups))
+                                        .toCompletableFuture(),
+                        Math.max(1000L, leaseTimeoutMs));
     }
 
     /**
@@ -607,28 +621,29 @@ final class JobProcessManager implements AutoCloseable {
         }
 
         // A member can retain a stale view of its own slots during a partition. Ask the
-        // coordinator over the existing task routing RPC, never a local slot cache.
-        private boolean owns(TaskGroupLocation group) {
+        // coordinator via the worker-level batched ownership RPC, never a local slot cache.
+        private Set<TaskGroupLocation> verifyOwned(Set<TaskGroupLocation> requested) {
             if (!node.isRunning()) {
-                return false;
+                return Set.of();
             }
             if (localMaster && node.getThisAddress().equals(node.getMasterAddress())) {
-                return true;
+                return requested;
+            }
+            if (requested.isEmpty()) {
+                return Set.of();
             }
             try {
-                Address worker =
-                        NodeEngineUtil.<Address>sendOperationToMasterNode(
-                                        node,
-                                        new GetTaskGroupAddressOperation(
-                                                new TaskLocation(group, 0, 0)))
-                                .get(leaseMillis, TimeUnit.MILLISECONDS);
-                return node.getThisAddress().equals(worker);
+                return ownershipBatcher.check(requested).get(leaseMillis, TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException(e);
             } catch (ExecutionException | TimeoutException e) {
-                throw new IllegalStateException("Cannot verify owner for " + group, e);
+                throw new IllegalStateException("Cannot verify owner for " + requested, e);
             }
+        }
+
+        private boolean owns(TaskGroupLocation group) {
+            return verifyOwned(Set.of(group)).contains(group);
         }
 
         private boolean renewLease() {
@@ -650,40 +665,15 @@ final class JobProcessManager implements AutoCloseable {
             if (active.isEmpty()) {
                 return true;
             }
-            // Issue ownership checks concurrently against one shared deadline so a job with
-            // multiple task groups on this worker does not multiply RPC latency linearly.
-            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(leaseMillis);
-            Map<TaskGroupLocation, java.util.concurrent.CompletableFuture<Address>> checks =
-                    new HashMap<>(active.size());
-            for (TaskGroupLocation group : active.keySet()) {
-                checks.put(
-                        group,
-                        NodeEngineUtil.<Address>sendOperationToMasterNode(
-                                        node,
-                                        new GetTaskGroupAddressOperation(
-                                                new TaskLocation(group, 0, 0)))
-                                .toCompletableFuture());
-            }
+            Set<TaskGroupLocation> owned = verifyOwned(active.keySet());
             for (Map.Entry<TaskGroupLocation, Deployment> entry : active.entrySet()) {
                 TaskGroupLocation group = entry.getKey();
-                long remaining = deadline - System.nanoTime();
-                if (remaining <= 0) {
-                    throw new IllegalStateException("Cannot verify owner for " + group);
-                }
-                try {
-                    Address worker = checks.get(group).get(remaining, TimeUnit.NANOSECONDS);
-                    if (!node.getThisAddress().equals(worker)) {
-                        synchronized (JobProcessManager.this) {
-                            if (groups.get(group) == entry.getValue()) {
-                                return false;
-                            }
+                if (!owned.contains(group)) {
+                    synchronized (JobProcessManager.this) {
+                        if (groups.get(group) == entry.getValue()) {
+                            return false;
                         }
                     }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException(e);
-                } catch (ExecutionException | TimeoutException e) {
-                    throw new IllegalStateException("Cannot verify owner for " + group, e);
                 }
             }
             return true;
