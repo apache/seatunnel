@@ -103,15 +103,26 @@ class JobSubprocessIsolationTest {
             log.info("Worker {} verified {}", worker.pid(), Files.readString(proof));
             Path orphan =
                     cgroupRoot.isEmpty() ? null : Worker.jobCgroup(cgroupRoot, 102, jobs.get(0));
-            long start = System.nanoTime();
-            worker.destroyForcibly();
-            assertTrue(worker.waitFor(5, TimeUnit.SECONDS));
-            jobs.get(0).onExit().get(5, TimeUnit.SECONDS);
-            assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(5));
-            if (orphan != null) {
-                // SIGKILL prevents the worker from running its cleanup hook.
-                assertTrue(Files.readString(orphan.resolve("cgroup.procs")).isBlank());
-                Files.delete(orphan);
+            // Make sure a connector helper cannot keep writing after the worker disappears.
+            Process helper = orphan == null ? null : startHelper(orphan);
+            try {
+                long start = System.nanoTime();
+                worker.destroyForcibly();
+                assertTrue(worker.waitFor(5, TimeUnit.SECONDS));
+                jobs.get(0).onExit().get(5, TimeUnit.SECONDS);
+                assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(5));
+                if (helper != null) {
+                    assertTrue(
+                            helper.waitFor(5, TimeUnit.SECONDS), "Live helper after worker loss");
+                    assertEquals(137, helper.exitValue());
+                    assertTrue(Files.readString(orphan.resolve("cgroup.procs")).isBlank());
+                    // SIGKILL prevents the worker from removing the now empty directory.
+                    Files.delete(orphan);
+                }
+            } finally {
+                if (helper != null) {
+                    helper.destroyForcibly();
+                }
             }
         } catch (Throwable error) {
             logWorkerFailure(trace, error);
@@ -121,6 +132,29 @@ class JobSubprocessIsolationTest {
             worker.children().forEach(ProcessHandle::destroyForcibly);
             worker.destroyForcibly();
             worker.waitFor(10, TimeUnit.SECONDS);
+        }
+    }
+
+    private static Process startHelper(Path group) throws Exception {
+        Process helper =
+                new ProcessBuilder(
+                                "/bin/sh",
+                                "-ec",
+                                "echo $$ > \"$1/cgroup.procs\" || exit 125; exec sleep 90",
+                                "helper",
+                                group.toString())
+                        .start();
+        try {
+            await().atMost(5, TimeUnit.SECONDS)
+                    .until(
+                            () ->
+                                    Files.readString(group.resolve("cgroup.procs"))
+                                            .lines()
+                                            .anyMatch(Long.toString(helper.pid())::equals));
+            return helper;
+        } catch (Throwable failure) {
+            helper.destroyForcibly();
+            throw failure;
         }
     }
 
@@ -352,21 +386,8 @@ class JobSubprocessIsolationTest {
         /** Leave a helper in the leaf when only the JVM dies. A retry must get a fresh leaf. */
         private ProcessHandle killWithHelper(ProcessHandle previous) throws Exception {
             Path group = jobCgroup(cgroupRoot, 101, previous);
-            Process helper =
-                    new ProcessBuilder(
-                                    "/bin/sh",
-                                    "-ec",
-                                    "echo $$ > \"$1/cgroup.procs\" || exit 125; exec sleep 90",
-                                    "helper",
-                                    group.toString())
-                            .start();
+            Process helper = startHelper(group);
             try {
-                await().atMost(5, TimeUnit.SECONDS)
-                        .until(
-                                () ->
-                                        Files.readString(group.resolve("cgroup.procs"))
-                                                .lines()
-                                                .anyMatch(Long.toString(helper.pid())::equals));
                 assertTrue(previous.destroyForcibly());
                 previous.onExit().get(10, TimeUnit.SECONDS);
                 await().atMost(30, TimeUnit.SECONDS)

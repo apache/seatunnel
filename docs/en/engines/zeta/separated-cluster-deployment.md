@@ -628,10 +628,13 @@ checkpoint policy. Keep checkpoint storage accessible to every worker. Non-trans
 such as Console can replay output after the last completed checkpoint. The last group exiting
 releases its JVM. Loss of the parent closes the inherited pipe and stops the child.
 
-The worker keeps a task group active from deployment until it receives a terminal report.
-Cancellation during deployment waits for the same deployment to succeed. For the last group,
-the worker waits for JVM exit and, when enabled, successful cgroup cleanup before reporting
-termination. A missing deployment reply causes the worker to stop that job's JVM.
+The worker marks a task group active before resolving local connector JARs. Cancellation
+during lookup prevents dispatch. After dispatch, cancellation waits for the same deployment's
+acknowledgement. A missing reply stops the job JVM. The deployment call waits up to 15 seconds
+for exit and cleanup before returning the failure. An unconfirmed cleanup keeps the local
+reservation. When the last group finishes, the worker requests normal JVM shutdown and allows
+three seconds for shutdown hooks before forcing exit. It reports the final state after JVM exit
+and, when enabled, successful cgroup cleanup.
 
 The child reads requests from its inherited standard input. Replies are separate from JVM
 diagnostics, including startup GC logs and thread dumps. Linux and macOS require `/bin/sh`
@@ -685,8 +688,10 @@ An OOM kills the group (`memory.oom.group` = `1`). The worker logs OOM events, r
 leaf on exit and gives retries fresh limits. The worker retries removal for up to 10 seconds
 while the group drains. If cleanup fails, the worker retains the
 reservation and blocks local redeployment. Drain the worker, check the logged leaf and
-its remaining processes, and restart it after cleanup. If the worker itself is killed, its service
-manager must reap the delegated subtree after all processes exit.
+its remaining processes, and restart it after cleanup. If the worker disappears, the job JVM
+checks that it still belongs to its original leaf and attempts to stop the entire group, including
+connector helpers. The service manager must still reap the delegated subtree, especially if both
+JVMs die together. Without cgroups, arrange separate supervision for external connector processes.
 
 ## 8. Submit And Manage Jobs
 

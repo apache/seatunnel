@@ -110,6 +110,19 @@ final class JobProcessCgroup {
         }
     }
 
+    /** The worker supplied this generation's path over stdin before starting any connector. */
+    static void killOwnGroup(Path leaf, long jobId) {
+        try {
+            String pid = Long.toString(ProcessHandle.current().pid());
+            if (leaf.getFileName().toString().startsWith("seatunnel-" + jobId + "-")
+                    && read(leaf, "cgroup.procs").lines().anyMatch(pid::equals)) {
+                Files.writeString(leaf.resolve("cgroup.kill"), "1", StandardOpenOption.WRITE);
+            }
+        } catch (IOException ignored) {
+            // Never delay the emergency halt for logging or retries on a broken worker pipe.
+        }
+    }
+
     /** A connector may have forked descendants. Only kill processes in this unique generation. */
     static boolean remove(Path leaf) {
         try {

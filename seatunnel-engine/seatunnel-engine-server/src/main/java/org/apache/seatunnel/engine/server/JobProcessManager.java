@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.common.metrics.MetricTags;
 import org.apache.seatunnel.common.utils.function.SupplierWithException;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
@@ -53,6 +54,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URL;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -61,8 +63,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * A worker owns at most one live process per job. Only this side has a NodeEngine. All ownership
@@ -141,13 +145,70 @@ final class JobProcessManager implements AutoCloseable {
         if (previous != null) {
             return previous.result.join();
         }
+        return deployReserved(child, location, deployment, info);
+    }
+
+    private TaskDeployState deployReserved(
+            Child child,
+            TaskGroupLocation location,
+            Deployment deployment,
+            TaskGroupImmutableInformation info) {
+        // Resolve local paths only after publishing the reservation, outside the registry lock.
+        // A repeated deploy must share both the lookup and the original execution ID.
+        TaskGroupImmutableInformation local;
+        try {
+            local = resolveJars(info);
+        } catch (RuntimeException e) {
+            TaskDeployState failed = TaskDeployState.failed(e);
+            release(child, location, deployment, null);
+            deployment.result.complete(failed);
+            return failed;
+        }
+        synchronized (this) {
+            if (stopped || children.get(child.jobId) != child || !child.process.isAlive()) {
+                TaskDeployState failed =
+                        TaskDeployState.failed(
+                                new IOException(
+                                        "Job process stopped before dispatch for " + location));
+                deployment.result.complete(failed);
+                return failed;
+            }
+            deployment.dispatched = !deployment.cancelRequested;
+        }
+        if (!deployment.dispatched) {
+            // Cancellation won before dispatch. Never start connector code just to cancel it.
+            TaskDeployState accepted = TaskDeployState.success();
+            deployment.result.complete(accepted);
+            executor.execute(
+                    () ->
+                            release(
+                                    child,
+                                    location,
+                                    deployment,
+                                    new TaskExecutionState(location, ExecutionState.CANCELED)));
+            return accepted;
+        }
         TaskDeployState result;
         try {
-            result = child.channel.<TaskDeployState>request("deploy", info).join();
+            result = child.channel.<TaskDeployState>request("deploy", local).join();
         } catch (CompletionException e) {
             // A lost reply does not prove that the child rejected the deployment. Keep the
             // reservation until the exit callback has fenced every writer in this generation.
             child.channel.close();
+            // PhysicalVertex also initiates recovery on a synchronous deployment failure.
+            // Wait for the same cleanup as exited(), never for its executor or a master RPC.
+            try {
+                // Allow the ten-second drain plus time for OS exit, without pinning a
+                // deployment thread forever if the operating system cannot reap the JVM.
+                if (!child.terminated.toCompletableFuture().get(15, TimeUnit.SECONDS)) {
+                    e.addSuppressed(new IOException("Cannot confirm cleanup for " + location));
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                e.addSuppressed(interrupted);
+            } catch (ExecutionException | TimeoutException cleanupError) {
+                e.addSuppressed(cleanupError);
+            }
             result = TaskDeployState.failed(e);
             deployment.result.complete(result);
             return result;
@@ -157,6 +218,25 @@ final class JobProcessManager implements AutoCloseable {
         }
         deployment.result.complete(result);
         return result;
+    }
+
+    private TaskGroupImmutableInformation resolveJars(TaskGroupImmutableInformation info) {
+        List<Set<URL>> local = new ArrayList<>(info.getJars());
+        for (int i = 0; i < info.getTasksData().size(); i++) {
+            Set<ConnectorJarIdentifier> ids = info.getConnectorJarIdentifiers().get(i);
+            if (ids != null && !ids.isEmpty()) {
+                local.set(i, owner.getServerConnectorPackageClient().getConnectorJarFromLocal(ids));
+            }
+        }
+        return new TaskGroupImmutableInformation(
+                info.getJobId(),
+                info.getExecutionId(),
+                info.getTaskGroupType(),
+                info.getTaskGroupLocation(),
+                info.getTaskGroupName(),
+                info.getTasksData(),
+                local,
+                info.getConnectorJarIdentifiers());
     }
 
     /**
@@ -185,9 +265,20 @@ final class JobProcessManager implements AutoCloseable {
         synchronized (this) {
             child = lookup(location);
             deployment = child == null ? null : child.groups.get(location);
-        }
-        if (deployment == null) {
-            return;
+            if (deployment == null) {
+                if (child != null && location.equals(child.lastGroup) && child.finalState == null) {
+                    // Deployment was rejected, but the master saw an active group during cleanup.
+                    child.finalState = new TaskExecutionState(location, ExecutionState.CANCELED);
+                }
+                return;
+            }
+            if (deployment.cancelRequested) {
+                return;
+            }
+            deployment.cancelRequested = true;
+            if (!deployment.dispatched) {
+                return;
+            }
         }
         // Deployment may itself be waiting for a worker callback. Do not block the Hazelcast
         // operation thread while waiting for the acknowledgement.
@@ -247,11 +338,15 @@ final class JobProcessManager implements AutoCloseable {
             Deployment deployment,
             TaskExecutionState terminal) {
         boolean last;
+        boolean rejected = terminal == null;
         synchronized (this) {
             if (stopped
                     || children.get(child.jobId) != child
                     || !child.groups.remove(group, deployment)) {
                 return;
+            }
+            if (terminal == null && deployment.cancelRequested) {
+                terminal = new TaskExecutionState(group, ExecutionState.CANCELED);
             }
             last = child.groups.isEmpty();
             if (last) {
@@ -264,7 +359,13 @@ final class JobProcessManager implements AutoCloseable {
         if (last) {
             child.stop();
         } else if (terminal != null) {
-            owner.notifyTaskStatusToMaster(group, terminal);
+            if (rejected) {
+                // A synchronous deploy caller can still hold the master's vertex lock.
+                TaskExecutionState cancellation = terminal;
+                executor.execute(() -> owner.notifyTaskStatusToMaster(group, cancellation));
+            } else {
+                owner.notifyTaskStatusToMaster(group, terminal);
+            }
         }
     }
 
@@ -346,6 +447,9 @@ final class JobProcessManager implements AutoCloseable {
     private static final class Deployment {
         private final long executionId;
         private final CompletableFuture<TaskDeployState> result = new CompletableFuture<>();
+        // The manager lock orders the first cancellation against dispatch.
+        private boolean cancelRequested;
+        private boolean dispatched;
 
         Deployment(long executionId) {
             this.executionId = executionId;
@@ -405,14 +509,17 @@ final class JobProcessManager implements AutoCloseable {
                 }
                 throw e;
             }
-            // Both normal release and crash recovery must wait for connector descendants to exit.
+            // Draining a busy cgroup can take ten seconds. Keep this off the JDK process
+            // completion thread so a single failed job cannot stall unrelated process exits.
             terminated =
                     process.onExit()
-                            .thenApply(ignored -> leaf == null || JobProcessCgroup.remove(leaf));
+                            .thenApplyAsync(
+                                    ignored -> leaf == null || JobProcessCgroup.remove(leaf),
+                                    CompletableFuture.EXECUTOR);
             SupplierWithException<InputStream, IOException> replies;
             try {
                 replies = JobProcessReplies.worker(process);
-                JobProcessMain.writeSettings(config, process.getOutputStream());
+                JobProcessMain.writeSettings(config, leaf, process.getOutputStream());
             } catch (IOException | RuntimeException error) {
                 process.destroyForcibly();
                 throw error;
@@ -458,16 +565,19 @@ final class JobProcessManager implements AutoCloseable {
         }
 
         void stop() {
-            // destroy() also closes the pipes. The reader must not mistake that EOF for a
-            // crash and forcibly kill a JVM that is still running its shutdown hooks.
+            // Process.destroy() closes stdin, which the child treats as worker loss and
+            // handles with halt(). Request a normal exit while keeping the pipe open instead.
             stopping = true;
-            process.destroy();
             try {
+                if (process.isAlive()) {
+                    channel.request("shutdown");
+                }
                 if (!process.waitFor(3, TimeUnit.SECONDS)) {
-                    process.destroyForcibly().waitFor(3, TimeUnit.SECONDS);
+                    process.toHandle().destroyForcibly();
+                    process.waitFor(3, TimeUnit.SECONDS);
                 }
             } catch (InterruptedException e) {
-                process.destroyForcibly();
+                process.toHandle().destroyForcibly();
                 Thread.currentThread().interrupt();
             } finally {
                 channel.close();

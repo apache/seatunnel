@@ -119,6 +119,10 @@ final class JobProcessChannel implements AutoCloseable {
         daemon(() -> readLoop(handler), "job-ipc-reader").start();
     }
 
+    private static boolean isControl(String command) {
+        return "cancel".equals(command) || "status".equals(command) || "shutdown".equals(command);
+    }
+
     /** An ambiguous timeout fences the whole job process to prevent a late, untracked deploy. */
     <T> CompletableFuture<T> request(String command, Object... args) {
         long id = sequence.incrementAndGet();
@@ -132,10 +136,7 @@ final class JobProcessChannel implements AutoCloseable {
                                 fail(error);
                             }
                         });
-        int limit =
-                "status".equals(command) || "cancel".equals(command)
-                        ? MAX_PENDING
-                        : MAX_PENDING - 8;
+        int limit = isControl(command) ? MAX_PENDING : MAX_PENDING - 8;
         if (closed.get() || pending.size() > limit) {
             future.completeExceptionally(
                     new IOException("Job channel closed or overloaded: " + command));
@@ -240,10 +241,7 @@ final class JobProcessChannel implements AutoCloseable {
                         }
                     }
                 } else {
-                    ThreadPoolExecutor pool =
-                            "cancel".equals(command) || "status".equals(command)
-                                    ? control
-                                    : handlers;
+                    ThreadPoolExecutor pool = isControl(command) ? control : handlers;
                     try {
                         pool.execute(
                                 () -> {

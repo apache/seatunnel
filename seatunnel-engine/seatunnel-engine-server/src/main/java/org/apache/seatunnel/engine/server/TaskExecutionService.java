@@ -581,25 +581,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         taskImmutableInfo.getExecutionId()));
         if (processes != null) {
             try {
-                // Resolve uploaded jars on the cluster member before serializing the local paths.
-                List<Set<URL>> local = new ArrayList<>(taskImmutableInfo.getJars());
-                for (int i = 0; i < taskImmutableInfo.getTasksData().size(); i++) {
-                    Set<ConnectorJarIdentifier> ids =
-                            taskImmutableInfo.getConnectorJarIdentifiers().get(i);
-                    if (!CollectionUtils.isEmpty(ids)) {
-                        local.set(i, serverConnectorPackageClient.getConnectorJarFromLocal(ids));
-                    }
-                }
-                return processes.deploy(
-                        new TaskGroupImmutableInformation(
-                                taskImmutableInfo.getJobId(),
-                                taskImmutableInfo.getExecutionId(),
-                                taskImmutableInfo.getTaskGroupType(),
-                                taskImmutableInfo.getTaskGroupLocation(),
-                                taskImmutableInfo.getTaskGroupName(),
-                                taskImmutableInfo.getTasksData(),
-                                local,
-                                taskImmutableInfo.getConnectorJarIdentifiers()));
+                return processes.deploy(taskImmutableInfo);
             } catch (Exception failure) {
                 return TaskDeployState.failed(failure);
             }

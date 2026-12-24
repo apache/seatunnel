@@ -39,6 +39,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.Path;
 import java.util.concurrent.CountDownLatch;
 
 /**
@@ -54,8 +55,10 @@ final class JobProcessMain implements TaskGateway, CounterStateStore<String> {
     /**
      * Send only settings used by task execution. Keep credentials and cluster config out of IPC.
      */
-    static void writeSettings(EngineConfig config, OutputStream stream) throws IOException {
+    static void writeSettings(EngineConfig config, Path leaf, OutputStream stream)
+            throws IOException {
         DataOutputStream out = new DataOutputStream(stream);
+        out.writeUTF(leaf == null ? "" : leaf.toString());
         out.writeUTF(config.getTaskExecutionThreadShareMode().name());
         out.writeInt(config.getTimerFlushPoolSize());
         out.writeInt(config.getJobMetricsBackupInterval());
@@ -87,11 +90,24 @@ final class JobProcessMain implements TaskGateway, CounterStateStore<String> {
             long jobId, InternalSerializationService serializer, OutputStream replies)
             throws IOException {
         this.jobId = jobId;
-        // Parent loss is a fencing event. Do not leave connector threads writing after EOF.
+        DataInputStream requests = new DataInputStream(System.in);
+        String leaf = requests.readUTF();
+        SeaTunnelConfig config = readSettings(requests);
+        // A killed worker cannot reap connector helpers. Only the job's own leaf may be killed.
         channel =
                 new JobProcessChannel(
-                        serializer, System.in, replies, failure -> Runtime.getRuntime().halt(1));
-        SeaTunnelConfig config = readSettings(new DataInputStream(System.in));
+                        serializer,
+                        requests,
+                        replies,
+                        failure -> {
+                            try {
+                                if (!leaf.isEmpty()) {
+                                    JobProcessCgroup.killOwnGroup(Path.of(leaf), jobId);
+                                }
+                            } finally {
+                                Runtime.getRuntime().halt(1);
+                            }
+                        });
         System.setIn(InputStream.nullInputStream());
         tasks = new TaskExecutionService(this, config, serializer);
         service =
@@ -162,6 +178,10 @@ final class JobProcessMain implements TaskGateway, CounterStateStore<String> {
 
     private Object handle(String command, ObjectDataInput input) throws Exception {
         switch (command) {
+            case "shutdown":
+                // Only this dedicated JVM exits. Parent loss still halts immediately on EOF.
+                System.exit(0);
+                return null;
             case "deploy":
                 TaskGroupImmutableInformation info = input.readObject();
                 if (info.getJobId() != jobId || info.getTaskGroupLocation().getJobId() != jobId) {
