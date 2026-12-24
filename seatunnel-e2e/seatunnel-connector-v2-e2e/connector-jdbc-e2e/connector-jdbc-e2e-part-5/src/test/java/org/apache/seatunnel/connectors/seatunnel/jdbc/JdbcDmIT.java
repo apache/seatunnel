@@ -315,7 +315,7 @@ public class JdbcDmIT extends AbstractJdbcIT {
                         DRIVER_CLASS);
         catalog.open();
         try {
-            // An existing schema: absent from v$database, present in ALL_USERS.
+            // An existing schema: absent from v$database, present in the schema catalog.
             Assertions.assertTrue(catalog.databaseExists(DM_USERNAME));
             // The instance database name still resolves, so existing configs keep working.
             List<String> instanceDatabases = catalog.listDatabases();
@@ -393,6 +393,48 @@ public class JdbcDmIT extends AbstractJdbcIT {
                 }
             } finally {
                 statement.execute("DROP USER IF EXISTS " + owner + " CASCADE");
+            }
+        }
+    }
+
+    /**
+     * {@code CREATE SCHEMA ... AUTHORIZATION ...} creates a schema owned by a different user, with
+     * no homonymous user in {@code ALL_USERS}. The existence probe must consult the schema catalog
+     * ({@code ALL_OBJECTS} with {@code OBJECT_TYPE = 'SCH'}), not the user list, or the save-mode
+     * pre-check reports this valid schema as missing and attempts to create a database.
+     */
+    @Test
+    public void testDatabaseExistsAcceptsASchemaOwnedByAnotherUser() throws Exception {
+        String jdbcUrl = jdbcCase.getJdbcUrl().replace(HOST, dbServer.getHost());
+        String schema = "E2E_DM_IND";
+        try (Connection conn = connect(jdbcUrl, DM_USERNAME, DM_PASSWORD);
+                Statement statement = conn.createStatement()) {
+            statement.execute("CREATE SCHEMA " + schema + " AUTHORIZATION " + DM_USERNAME);
+            try {
+                // No homonymous user exists: a user-list probe would miss this schema.
+                try (ResultSet rs =
+                        statement.executeQuery(
+                                "SELECT USERNAME FROM ALL_USERS WHERE USERNAME = '" + schema + "'")) {
+                    Assertions.assertFalse(rs.next());
+                }
+                DamengCatalog catalog =
+                        new DamengCatalog(
+                                "dameng",
+                                DM_USERNAME,
+                                DM_PASSWORD,
+                                JdbcUrlUtil.getUrlInfo(jdbcUrl),
+                                null,
+                                DRIVER_CLASS);
+                catalog.open();
+                try {
+                    Assertions.assertTrue(
+                            catalog.databaseExists(schema),
+                            "An independently owned schema must be recognized as existing");
+                } finally {
+                    catalog.close();
+                }
+            } finally {
+                statement.execute("DROP SCHEMA " + schema + " CASCADE");
             }
         }
     }

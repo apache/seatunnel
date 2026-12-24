@@ -58,7 +58,7 @@ public class DamengCatalog extends AbstractJdbcCatalog {
             "SELECT name FROM v$database WHERE name = ?";
 
     private static final String SCHEMA_EXISTS_SQL =
-            "SELECT USERNAME FROM ALL_USERS WHERE USERNAME = ?";
+            "SELECT OBJECT_NAME FROM ALL_OBJECTS WHERE OBJECT_TYPE = 'SCH' AND OBJECT_NAME = ?";
 
     private static final String SELECT_COLUMNS_SQL =
             "SELECT COLUMNS.COLUMN_NAME, COLUMNS.DATA_TYPE, COLUMNS.DATA_LENGTH, COLUMNS.DATA_PRECISION, COLUMNS.DATA_SCALE "
@@ -119,12 +119,15 @@ public class DamengCatalog extends AbstractJdbcCatalog {
      * name this method reports as missing.
      *
      * <p>A Dameng instance exposes exactly one database ({@code v$database} always has a single
-     * row) and does not support {@code CREATE DATABASE}; schemas are users listed in {@code
-     * ALL_USERS}. The JDBC sink resolves the configured {@code database} option into {@link
-     * TablePath#getDatabaseName()} while {@link DmdbDialect#tableIdentifier(String, String)} quotes
-     * it as a schema, so a schema name arrives here and a {@code v$database} lookup alone reports
-     * it as missing. The pre-check then reaches {@link #createDatabaseInternal}, which throws
-     * {@link UnsupportedOperationException} because a database cannot be created.
+     * row) and does not support {@code CREATE DATABASE}. Schemas are listed in {@code ALL_OBJECTS}
+     * with {@code OBJECT_TYPE = 'SCH'}: creating a user creates a homonymous schema, but {@code
+     * CREATE SCHEMA ... AUTHORIZATION ...} can also create a schema owned by a different user, so
+     * a user lookup ({@code ALL_USERS}) would miss it. The JDBC sink resolves the configured
+     * {@code database} option into {@link TablePath#getDatabaseName()} while {@link
+     * DmdbDialect#tableIdentifier(String, String)} quotes it as a schema, so a schema name arrives
+     * here and a {@code v$database} lookup alone reports it as missing. The pre-check then reaches
+     * {@link #createDatabaseInternal}, which throws {@link UnsupportedOperationException} because a
+     * database cannot be created.
      *
      * <p>Accept both the instance database name and an existing schema so a valid schema name is no
      * longer routed into {@link #createDatabaseInternal}. A name matching neither stays
@@ -133,7 +136,7 @@ public class DamengCatalog extends AbstractJdbcCatalog {
      *
      * <p>A denied instance probe must not block the schema lookup: an account that may create the
      * target table can still be restricted from the dynamic view, so a failure of {@code
-     * v$database} falls through to {@code ALL_USERS}. If both probes fail, the exception is
+     * v$database} falls through to the schema lookup. If both probes fail, the exception is
      * reported with the instance probe failure attached.
      *
      * <p>Both probes bind the name as a statement parameter, so the configured value is never
@@ -153,7 +156,7 @@ public class DamengCatalog extends AbstractJdbcCatalog {
             instanceProbeFailure = e;
             log.warn(
                     "Catalog {} could not query v$database to check whether {} exists; "
-                            + "falling back to the ALL_USERS schema lookup",
+                            + "falling back to the schema lookup",
                     catalogName,
                     databaseName,
                     e);

@@ -171,7 +171,8 @@ class DamengCatalogTest {
         Assertions.assertEquals(
                 Arrays.asList(
                         "SELECT name FROM v$database WHERE name = ?",
-                        "SELECT USERNAME FROM ALL_USERS WHERE USERNAME = ?"),
+                        "SELECT OBJECT_NAME FROM ALL_OBJECTS WHERE OBJECT_TYPE = 'SCH'"
+                                + " AND OBJECT_NAME = ?"),
                 catalog.executedSql);
         // The name is bound, never concatenated into the statement.
         Assertions.assertEquals(Arrays.asList("MYDB", "MYDB"), catalog.boundNames);
@@ -195,7 +196,8 @@ class DamengCatalogTest {
         Assertions.assertEquals(
                 Arrays.asList(
                         "SELECT name FROM v$database WHERE name = ?",
-                        "SELECT USERNAME FROM ALL_USERS WHERE USERNAME = ?"),
+                        "SELECT OBJECT_NAME FROM ALL_OBJECTS WHERE OBJECT_TYPE = 'SCH'"
+                                + " AND OBJECT_NAME = ?"),
                 catalog.executedSql);
         Assertions.assertEquals(Arrays.asList("MYDB", "MYDB"), catalog.boundNames);
     }
