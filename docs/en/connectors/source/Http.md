@@ -755,15 +755,15 @@ source {
         name=string
       }
     }
-   json_field = {
-    content = "$.data[*].content"
-    id = "$.data[*].id"
-    name = "$.data[*].name"
-   }
   }
 }
 
 ```
+
+> Note: `json_field` is ignored when `content_field` is configured — the reader applies
+> `content_field` first and parses the selected fragment with `schema`. Configure either
+> `content_field` (fields are extracted from the selected fragment) or `json_field`
+> (each field has its own JSONPath), not both.
 
 ## Streaming Mode
 
