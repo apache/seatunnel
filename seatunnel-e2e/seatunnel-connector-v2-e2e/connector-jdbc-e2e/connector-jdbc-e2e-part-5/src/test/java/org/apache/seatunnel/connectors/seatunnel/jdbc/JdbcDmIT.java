@@ -414,7 +414,9 @@ public class JdbcDmIT extends AbstractJdbcIT {
                 // No homonymous user exists: a user-list probe would miss this schema.
                 try (ResultSet rs =
                         statement.executeQuery(
-                                "SELECT USERNAME FROM ALL_USERS WHERE USERNAME = '" + schema + "'")) {
+                                "SELECT USERNAME FROM ALL_USERS WHERE USERNAME = '"
+                                        + schema
+                                        + "'")) {
                     Assertions.assertFalse(rs.next());
                 }
                 DamengCatalog catalog =
