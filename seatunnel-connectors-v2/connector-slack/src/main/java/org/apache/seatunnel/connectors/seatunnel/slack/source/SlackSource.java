@@ -80,7 +80,9 @@ public class SlackSource extends AbstractSingleSplitSource<SeaTunnelRow> {
             addColumn(schema, "num_members", BasicType.INT_TYPE, true);
             addColumn(schema, "topic", BasicType.STRING_TYPE, true);
             addColumn(schema, "purpose", BasicType.STRING_TYPE, true);
-            addColumn(schema, "raw_json", BasicType.STRING_TYPE, false);
+            if (config.includeRawJson) {
+                addColumn(schema, "raw_json", BasicType.STRING_TYPE, false);
+            }
         } else {
             addColumn(schema, "id", BasicType.STRING_TYPE, false);
             addColumn(schema, "team_id", BasicType.STRING_TYPE, true);
@@ -94,7 +96,9 @@ public class SlackSource extends AbstractSingleSplitSource<SeaTunnelRow> {
             addColumn(schema, "deleted", BasicType.BOOLEAN_TYPE, true);
             addColumn(schema, "tz", BasicType.STRING_TYPE, true);
             addColumn(schema, "updated", BasicType.LONG_TYPE, true);
-            addColumn(schema, "raw_json", BasicType.STRING_TYPE, false);
+            if (config.includeRawJson) {
+                addColumn(schema, "raw_json", BasicType.STRING_TYPE, false);
+            }
         }
         return Collections.singletonList(
                 CatalogTable.of(

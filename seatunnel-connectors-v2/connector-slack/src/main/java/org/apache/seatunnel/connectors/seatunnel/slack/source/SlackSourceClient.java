@@ -120,7 +120,7 @@ final class SlackSourceClient implements AutoCloseable {
                                 + reply.status
                                 + "; check endpoint, token and read scopes (response withheld)");
             }
-            return new SlackPage(reply.body, config.resource);
+            return new SlackPage(reply.body, config.resource, config.includeRawJson);
         }
     }
 

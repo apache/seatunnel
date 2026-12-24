@@ -53,6 +53,7 @@ public class SlackSourceFactory implements TableSourceFactory {
                         SlackSourceOptions.RETRY_DELAY_MS,
                         SlackSourceOptions.REQUEST_TIMEOUT_MS,
                         SlackSourceOptions.MAX_RESPONSE_BYTES,
+                        SlackSourceOptions.INCLUDE_RAW_JSON,
                         SlackSourceOptions.MOCK_MODE)
                 .build();
     }

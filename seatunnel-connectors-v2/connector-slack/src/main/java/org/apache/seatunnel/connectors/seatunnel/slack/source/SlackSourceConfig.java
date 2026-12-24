@@ -72,6 +72,7 @@ final class SlackSourceConfig implements Serializable {
     final Resource resource;
     final String types;
     final boolean excludeArchived;
+    final boolean includeRawJson;
     final String endpoint;
     final int pageSize;
     final int maxPages;
@@ -119,6 +120,7 @@ final class SlackSourceConfig implements Serializable {
         resource = Resource.from(get(options, SlackSourceOptions.RESOURCE));
         types = validateTypes(get(options, SlackSourceOptions.TYPES));
         excludeArchived = Boolean.TRUE.equals(get(options, SlackSourceOptions.EXCLUDE_ARCHIVED));
+        includeRawJson = Boolean.TRUE.equals(get(options, SlackSourceOptions.INCLUDE_RAW_JSON));
         String baseUrl = validateBaseUrl(get(options, SlackSourceOptions.API_BASE_URL), mock);
         endpoint = baseUrl + "/" + resource.apiMethod;
         pageSize = range(get(options, SlackSourceOptions.PAGE_SIZE), 1, 1000, "page_size");

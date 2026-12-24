@@ -37,7 +37,7 @@ final class SlackPage {
     final List<SeaTunnelRow> rows;
     final String nextCursor;
 
-    SlackPage(byte[] body, SlackSourceConfig.Resource resource) {
+    SlackPage(byte[] body, SlackSourceConfig.Resource resource, boolean includeRawJson) {
         JsonNode root;
         try {
             root = MAPPER.readTree(body);
@@ -66,6 +66,9 @@ final class SlackPage {
         }
 
         String rawCursor = text(root.path("response_metadata"), "next_cursor");
+        if (rawCursor != null && rawCursor.trim().length() > 4096) {
+            throw SlackSourceClient.failure("Slack API returned oversized pagination cursor");
+        }
         this.nextCursor = (rawCursor != null && !rawCursor.trim().isEmpty()) ? rawCursor.trim() : null;
 
         String arrayField =
@@ -84,59 +87,61 @@ final class SlackPage {
             }
             parsed.add(
                     resource == SlackSourceConfig.Resource.CONVERSATIONS
-                            ? parseConversation(item)
-                            : parseUser(item));
+                            ? parseConversation(item, includeRawJson)
+                            : parseUser(item, includeRawJson));
         }
         this.rows = parsed;
     }
 
-    private static SeaTunnelRow parseConversation(JsonNode item) {
+    private static SeaTunnelRow parseConversation(JsonNode item, boolean includeRawJson) {
         String id = text(item, "id");
         if (id == null || id.isEmpty()) {
             throw SlackSourceClient.failure("Slack channel object missing non-empty 'id'");
         }
-        return new SeaTunnelRow(
-                new Object[] {
-                    id,
-                    text(item, "name"),
-                    bool(item, "is_channel"),
-                    bool(item, "is_group"),
-                    bool(item, "is_im"),
-                    bool(item, "is_mpim"),
-                    bool(item, "is_private"),
-                    bool(item, "is_archived"),
-                    longVal(item, "created"),
-                    longVal(item, "updated"),
-                    text(item, "creator"),
-                    intVal(item, "num_members"),
-                    text(item.path("topic"), "value"),
-                    text(item.path("purpose"), "value"),
-                    rawJson(item)
-                });
+        Object[] fields = new Object[includeRawJson ? 15 : 14];
+        fields[0] = id;
+        fields[1] = text(item, "name");
+        fields[2] = bool(item, "is_channel");
+        fields[3] = bool(item, "is_group");
+        fields[4] = bool(item, "is_im");
+        fields[5] = bool(item, "is_mpim");
+        fields[6] = bool(item, "is_private");
+        fields[7] = bool(item, "is_archived");
+        fields[8] = longVal(item, "created");
+        fields[9] = longVal(item, "updated");
+        fields[10] = text(item, "creator");
+        fields[11] = intVal(item, "num_members");
+        fields[12] = text(item.path("topic"), "value");
+        fields[13] = text(item.path("purpose"), "value");
+        if (includeRawJson) {
+            fields[14] = rawJson(item);
+        }
+        return new SeaTunnelRow(fields);
     }
 
-    private static SeaTunnelRow parseUser(JsonNode item) {
+    private static SeaTunnelRow parseUser(JsonNode item, boolean includeRawJson) {
         String id = text(item, "id");
         if (id == null || id.isEmpty()) {
             throw SlackSourceClient.failure("Slack user object missing non-empty 'id'");
         }
         JsonNode profile = item.path("profile");
-        return new SeaTunnelRow(
-                new Object[] {
-                    id,
-                    text(item, "team_id"),
-                    text(item, "name"),
-                    text(item, "real_name"),
-                    text(profile, "display_name"),
-                    text(profile, "email"),
-                    bool(item, "is_admin"),
-                    bool(item, "is_owner"),
-                    bool(item, "is_bot"),
-                    bool(item, "deleted"),
-                    text(item, "tz"),
-                    longVal(item, "updated"),
-                    rawJson(item)
-                });
+        Object[] fields = new Object[includeRawJson ? 13 : 12];
+        fields[0] = id;
+        fields[1] = text(item, "team_id");
+        fields[2] = text(item, "name");
+        fields[3] = text(item, "real_name");
+        fields[4] = text(profile, "display_name");
+        fields[5] = text(profile, "email");
+        fields[6] = bool(item, "is_admin");
+        fields[7] = bool(item, "is_owner");
+        fields[8] = bool(item, "is_bot");
+        fields[9] = bool(item, "deleted");
+        fields[10] = text(item, "tz");
+        fields[11] = longVal(item, "updated");
+        if (includeRawJson) {
+            fields[12] = rawJson(item);
+        }
+        return new SeaTunnelRow(fields);
     }
 
     private static String text(JsonNode node, String field) {

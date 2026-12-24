@@ -122,7 +122,7 @@ class SlackSourceTest {
         SlackSource conversations = source(options());
         Assertions.assertEquals(SlackSource.class, new SlackSourceFactory().getSourceClass());
         Assertions.assertEquals(
-                15,
+                14,
                 conversations
                         .getProducedCatalogTables()
                         .get(0)
@@ -141,6 +141,7 @@ class SlackSourceTest {
 
         Map<String, Object> usersOpts = options();
         usersOpts.put("resource", "users");
+        usersOpts.put("include_raw_json", true);
         SlackSource users = source(usersOpts);
         Assertions.assertEquals(
                 13, users.getProducedCatalogTables().get(0).getTableSchema().getColumns().size());
@@ -244,6 +245,7 @@ class SlackSourceTest {
         Map<String, Object> opts = localOptions();
         opts.put("types", "public_channel, private_channel");
         opts.put("exclude_archived", true);
+        opts.put("include_raw_json", true);
         SourceReader.Context context = mock(SourceReader.Context.class);
         AbstractSingleSplitReader<SeaTunnelRow> reader = reader(opts, context);
         List<SeaTunnelRow> rows = new ArrayList<>();
@@ -316,6 +318,38 @@ class SlackSourceTest {
         Assertions.assertEquals("B01", rows.get(1).getField(0));
         Assertions.assertNull(rows.get(1).getField(5));
         Assertions.assertEquals(Boolean.TRUE, rows.get(1).getField(8));
+        verify(context).signalNoMoreElement();
+    }
+
+    @Test
+    void emptyPageWithContinuationCursorContinuesToNextPage() throws Exception {
+        AtomicInteger requests = new AtomicInteger();
+        start(
+                "/api/conversations.list",
+                exchange -> {
+                    int page = requests.incrementAndGet();
+                    if (page == 1) {
+                        replyJson(
+                                exchange,
+                                200,
+                                "{\"ok\":true,\"channels\":[],\"response_metadata\":{\"next_cursor\":\"p2\"}}");
+                    } else {
+                        replyJson(
+                                exchange,
+                                200,
+                                "{\"ok\":true,\"channels\":[{\"id\":\"C99\",\"name\":\"alerts\"}],\"response_metadata\":{\"next_cursor\":\"\"}}");
+                    }
+                });
+        SourceReader.Context context = mock(SourceReader.Context.class);
+        AbstractSingleSplitReader<SeaTunnelRow> reader = reader(localOptions(), context);
+        List<SeaTunnelRow> rows = new ArrayList<>();
+        Collector<SeaTunnelRow> collector = collector(rows);
+        reader.pollNext(collector);
+        reader.pollNext(collector);
+        Assertions.assertEquals(2, requests.get());
+        Assertions.assertEquals(1, rows.size());
+        Assertions.assertEquals(14, rows.get(0).getArity());
+        Assertions.assertEquals("C99", rows.get(0).getField(0));
         verify(context).signalNoMoreElement();
     }
 

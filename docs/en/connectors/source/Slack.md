@@ -28,10 +28,10 @@ TLS certificate verification remains enabled. HTTP is supported only for test fi
 
 ## Reading and Recovery Contract
 
-- Pagination uses Slack's `limit` (`page_size`, 1–1000) and `response_metadata.next_cursor`. An empty or absent `next_cursor` completes the read.
+- Pagination uses Slack's `limit` (`page_size`, 1–1000) and `response_metadata.next_cursor`. An empty or absent `next_cursor` completes the read; an empty page with a non-empty `next_cursor` continues to the next page.
 - Repeated non-empty cursors, `ok: false` API errors (`missing_scope`, `invalid_auth`, etc.), oversized responses, and exceeding `max_pages` fail fast instead of silently truncating results.
 - HTTP `429`, `500`, `502`, `503`, `504` and transport errors are retried up to `max_retries`. `Retry-After` (seconds or HTTP-date, up to 60 seconds) is respected.
-- Recovery replays the full snapshot from page 0 (`at-least-once`). Configure downstream deduplication on `id` if writing to a non-transactional sink.
+- Recovery replays the full snapshot from page 0 (`at-least-once`). Slack workspace listings may change during a scan (no snapshot-consistency guarantee). Configure downstream deduplication on `id` if writing to a non-transactional sink.
 
 ## Output Schema
 
@@ -55,7 +55,7 @@ The schema is fixed; custom `schema` is not supported.
 | num_members | INT | yes | Member count |
 | topic | STRING | yes | `topic.value` |
 | purpose | STRING | yes | `purpose.value` |
-| raw_json | STRING | no | Full channel object serialized as JSON |
+| raw_json | STRING | no | Full channel object serialized as JSON (only when `include_raw_json = true`) |
 
 ### `resource = "users"`
 
@@ -73,7 +73,7 @@ The schema is fixed; custom `schema` is not supported.
 | deleted | BOOLEAN | yes | Deactivated user flag |
 | tz | STRING | yes | Timezone identifier |
 | updated | BIGINT | yes | Last update Unix epoch seconds |
-| raw_json | STRING | no | Full user object serialized as JSON |
+| raw_json | STRING | no | Full user object serialized as JSON (only when `include_raw_json = true`) |
 
 ## Options
 
@@ -90,6 +90,7 @@ The schema is fixed; custom `schema` is not supported.
 | retry_delay_ms | INT | no | 1000 | Minimum retry delay in ms, 1–60000 |
 | request_timeout_ms | INT | no | 30000 | Per-attempt HTTP timeout in ms, 1–120000 |
 | max_response_bytes | INT | no | 8388608 | Maximum response size in bytes, 1024–16777216 |
+| include_raw_json | BOOLEAN | no | false | Append `raw_json` column (opt-in to limit personal data exposure) |
 | mock_mode | BOOLEAN | no | false | Allow HTTP fixtures only with `token = "mock-token"` |
 
 ## Example

@@ -95,6 +95,13 @@ public final class SlackSourceOptions {
                     .withDescription(
                             "Maximum uncompressed response size in bytes, 1024 to 16777216.");
 
+    public static final Option<Boolean> INCLUDE_RAW_JSON =
+            Options.key("include_raw_json")
+                    .booleanType()
+                    .defaultValue(false)
+                    .withDescription(
+                            "Whether to append the raw_json column containing the full API object (opt-in to limit personal data exposure).");
+
     public static final Option<Boolean> MOCK_MODE =
             Options.key("mock_mode")
                     .booleanType()

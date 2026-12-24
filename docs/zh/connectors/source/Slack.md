@@ -26,10 +26,10 @@ import ChangeLog from '../changelog/connector-slack.md';
 
 ## 读取与恢复语义
 
-- 分页使用 Slack 的 `limit`（`page_size`，1–1000）与 `response_metadata.next_cursor`，当 `next_cursor` 为空或缺失时结束读取。
+- 分页使用 Slack 的 `limit`（`page_size`，1–1000）与 `response_metadata.next_cursor`，当 `next_cursor` 为空或缺失时结束读取；空页但带有非空 `next_cursor` 时会继续请求下一页。
 - 重复非空游标、`ok: false` 业务错误（如 `missing_scope`、`invalid_auth`）、响应体超限或超过 `max_pages` 时将直接失败，不会静默截断数据。
 - 对 HTTP `429`、`500`、`502`、`503`、`504` 和传输异常在 `max_retries` 内重试，遵守 `Retry-After`（秒数或 HTTP 日期，上限 60 秒）。
-- 恢复时从第 0 页重新读取完整快照（`at-least-once`）。若写入非事务 Sink，请在下游基于 `id` 去重。
+- 恢复时从第 0 页重新读取完整快照（`at-least-once`）。扫描期间工作区列表可能发生变化（不保证快照一致性）。若写入非事务 Sink，请在下游基于 `id` 去重。
 
 ## 输出结构
 
@@ -53,7 +53,7 @@ import ChangeLog from '../changelog/connector-slack.md';
 | num_members | INT | 是 | 成员数 |
 | topic | STRING | 是 | `topic.value` |
 | purpose | STRING | 是 | `purpose.value` |
-| raw_json | STRING | 否 | 完整频道对象序列化后的 JSON |
+| raw_json | STRING | 否 | 完整频道对象序列化后的 JSON（仅在 `include_raw_json = true` 时输出） |
 
 ### `resource = "users"`
 
@@ -71,7 +71,7 @@ import ChangeLog from '../changelog/connector-slack.md';
 | deleted | BOOLEAN | 是 | 是否已停用 |
 | tz | STRING | 是 | 时区标识 |
 | updated | BIGINT | 是 | 更新时间（Unix 秒） |
-| raw_json | STRING | 否 | 完整用户对象序列化后的 JSON |
+| raw_json | STRING | 否 | 完整用户对象序列化后的 JSON（仅在 `include_raw_json = true` 时输出） |
 
 ## 参数
 
@@ -88,6 +88,7 @@ import ChangeLog from '../changelog/connector-slack.md';
 | retry_delay_ms | INT | 否 | 1000 | 最小重试间隔（毫秒），1–60000 |
 | request_timeout_ms | INT | 否 | 30000 | 单次 HTTP 请求超时（毫秒），1–120000 |
 | max_response_bytes | INT | 否 | 8388608 | 响应体字节上限，1024–16777216 |
+| include_raw_json | BOOLEAN | 否 | false | 是否追加 `raw_json` 列（默认关闭以减少个人数据暴露） |
 | mock_mode | BOOLEAN | 否 | false | 仅允许与 `token = "mock-token"` 配合使用 HTTP 测试服务 |
 
 ## 示例
