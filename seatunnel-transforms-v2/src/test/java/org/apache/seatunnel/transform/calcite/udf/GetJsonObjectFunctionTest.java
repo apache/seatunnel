@@ -64,6 +64,45 @@ class GetJsonObjectFunctionTest {
     }
 
     @Test
+    void testExtremeExponentStaysBounded() {
+        // Past Jackson's plain-writing scale limit of +/-9999, use the short scientific form.
+        assertBoundedText(
+                "-1E-100000000", GetJsonObjectFunction.eval("{\"a\":-1e-100000000}", "$.a"));
+        assertBoundedText("1E+100000000", GetJsonObjectFunction.eval("{\"a\":1e100000000}", "$.a"));
+        assertBoundedText(
+                "[0.00000015,1E+100000000]",
+                GetJsonObjectFunction.eval("{\"a\":[0.00000015,1e100000000]}", "$.a"));
+    }
+
+    @Test
+    void testDecimalAtScaleLimitStaysPlain() {
+        Assertions.assertEquals(
+                "0." + "0".repeat(9998) + "1",
+                GetJsonObjectFunction.eval("{\"a\":1e-9999}", "$.a"));
+        Assertions.assertEquals(
+                "[1" + "0".repeat(9999) + "]",
+                GetJsonObjectFunction.eval("{\"a\":[1e9999]}", "$.a"));
+        assertBoundedText("1E-10000", GetJsonObjectFunction.eval("{\"a\":1e-10000}", "$.a"));
+        assertBoundedText("[1E+10000]", GetJsonObjectFunction.eval("{\"a\":[1e10000]}", "$.a"));
+    }
+
+    @Test
+    void testDecimalBeyondDoubleRangeKeepsItsValue() {
+        // 1e400 does not fit a double; it must not come back as Infinity.
+        Assertions.assertEquals(
+                "1" + "0".repeat(400), GetJsonObjectFunction.eval("{\"a\":1e400}", "$.a"));
+        Assertions.assertEquals(
+                "[-1" + "0".repeat(400) + "]",
+                GetJsonObjectFunction.eval("{\"a\":[-1e400]}", "$.a"));
+    }
+
+    private static void assertBoundedText(String expected, String actual) {
+        // Check the length first so that a failure does not print a huge string.
+        Assertions.assertTrue(actual.length() <= 64, () -> "result length " + actual.length());
+        Assertions.assertEquals(expected, actual);
+    }
+
+    @Test
     void testExtractsBooleanValue() {
         Assertions.assertEquals("true", GetJsonObjectFunction.eval("{\"a\":true}", "$.a"));
         Assertions.assertEquals("false", GetJsonObjectFunction.eval("{\"a\":false}", "$.a"));

@@ -1230,8 +1230,8 @@ Return semantics:
 - Path does not match / array index out of bounds → `null`
 - A JSON `null` value → `null`
 - A string value → the unquoted string content
-- A number or boolean → the value rendered as text. A decimal number keeps all of its digits and the scale it was written with, in plain notation: `19.90` → `19.90`, `0.00000015` → `0.00000015`, `1e5` → `100000`
-- An object or array → the raw (compact) JSON text of that node; decimal numbers inside it are written in the same plain notation
+- A number or boolean → the value rendered as text. A decimal number keeps all of its digits and the scale it was written with, in plain notation: `19.90` → `19.90`, `0.00000015` → `0.00000015`, `1e5` → `100000`. Plain notation is used while the number's `BigDecimal` scale is between -9999 and 9999, the same limit Jackson applies to plain output; outside that range the number is written in scientific notation so that the text stays short: `1e-10000` → `1E-10000`, `1e100000000` → `1E+100000000`
+- An object or array → the raw (compact) JSON text of that node; decimal numbers inside it follow the same rule, including the scientific notation outside that range: `[0.00000015,1e100000000]` → `[0.00000015,1E+100000000]`
 
 Example:
 

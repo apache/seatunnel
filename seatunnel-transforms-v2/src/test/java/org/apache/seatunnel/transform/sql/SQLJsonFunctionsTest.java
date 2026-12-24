@@ -159,6 +159,53 @@ public class SQLJsonFunctionsTest {
     }
 
     @Test
+    public void testExtremeExponentStaysBounded() {
+        // Plain notation of 1e100000000 has about 100 million digits. Past Jackson's plain-writing
+        // scale limit of +/-9999, scalars and containers use the short scientific form instead.
+        SeaTunnelRowType rowType = stringRowType("name");
+        String query = "select GET_JSON_OBJECT(name, '$.a') as r from dual";
+        assertBoundedText(
+                "-1E-100000000", runSql(query, rowType, "{\"a\":-1e-100000000}").getField(0));
+        assertBoundedText(
+                "1E+100000000", runSql(query, rowType, "{\"a\":1e100000000}").getField(0));
+        assertBoundedText(
+                "[0.00000015,1E+100000000]",
+                runSql(query, rowType, "{\"a\":[0.00000015,1e100000000]}").getField(0));
+    }
+
+    @Test
+    public void testDecimalAtScaleLimitStaysPlain() {
+        // A scale of exactly +/-9999 is still written in plain notation; one more is not.
+        SeaTunnelRowType rowType = stringRowType("name");
+        String query = "select GET_JSON_OBJECT(name, '$.a') as r from dual";
+        String smallest = "0." + "0".repeat(9998) + "1";
+        String largest = "1" + "0".repeat(9999);
+        Assertions.assertEquals(smallest, runSql(query, rowType, "{\"a\":1e-9999}").getField(0));
+        Assertions.assertEquals(
+                "[" + largest + "]", runSql(query, rowType, "{\"a\":[1e9999]}").getField(0));
+        assertBoundedText("1E-10000", runSql(query, rowType, "{\"a\":1e-10000}").getField(0));
+        assertBoundedText("[1E+10000]", runSql(query, rowType, "{\"a\":[1e10000]}").getField(0));
+    }
+
+    @Test
+    public void testDecimalBeyondDoubleRangeKeepsItsValue() {
+        // 1e400 does not fit a double; it must not come back as Infinity.
+        SeaTunnelRowType rowType = stringRowType("name");
+        String query = "select GET_JSON_OBJECT(name, '$.a') as r from dual";
+        String value = "1" + "0".repeat(400);
+        Assertions.assertEquals(value, runSql(query, rowType, "{\"a\":1e400}").getField(0));
+        Assertions.assertEquals(
+                "[-" + value + "]", runSql(query, rowType, "{\"a\":[-1e400]}").getField(0));
+    }
+
+    private static void assertBoundedText(String expected, Object actual) {
+        // Check the length first so that a failure does not print a huge string.
+        String text = (String) actual;
+        Assertions.assertTrue(text.length() <= 64, () -> "result length " + text.length());
+        Assertions.assertEquals(expected, text);
+    }
+
+    @Test
     public void testExtractsBooleanValue() {
         SeaTunnelRow out =
                 runSql(
