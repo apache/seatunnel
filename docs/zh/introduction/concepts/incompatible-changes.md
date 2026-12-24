@@ -141,6 +141,12 @@ checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求�
   同一主键事件只按各自 worker 的时钟排序。
 - **迁移方式**：无需修改配置。依赖 INSERT 不改变已有行的作业，需要在 Sink 之前过滤这些事件。
 
+### Jms Source：Qpid JMS 轮询时只读取本地缓冲
+
+当 `connection_factory_class` 为 `org.apache.qpid.jms.JmsConnectionFactory` 时，`Jms` Source 现在会在应用 `connection_factory_properties` 之前设置 `receiveNoWaitLocalOnly = true`。此前，只要没有已缓冲的消息，该客户端每次都会向代理发出请求；如果 ActiveMQ Artemis 不响应该请求，作业可能失败。
+
+如需保留旧行为，请在 `connection_factory_properties` 中设置 `receiveNoWaitLocalOnly = false`。从 JNDI 获取的连接工厂和其他 JMS 客户端不受影响。
+
 ### JDBC Source：可空的键列不再被选为分片键
 
 - **行为变化：自动选择分片键时跳过可空列**

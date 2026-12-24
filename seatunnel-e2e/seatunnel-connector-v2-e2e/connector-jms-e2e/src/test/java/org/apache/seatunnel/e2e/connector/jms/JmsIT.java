@@ -70,8 +70,8 @@ import java.util.concurrent.TimeoutException;
 import static org.awaitility.Awaitility.await;
 
 /**
- * Runs the Jms source against an ActiveMQ Artemis broker with the Artemis JMS client placed in
- * {@code plugins/connector-jms/}, as the documentation tells users to install a client.
+ * Runs the Jms source against an ActiveMQ Artemis broker with the Artemis and Qpid JMS clients
+ * placed in {@code plugins/connector-jms/}, as the documentation tells users to install a client.
  */
 @Slf4j
 public class JmsIT extends TestSuiteBase implements TestResource {
@@ -121,6 +121,10 @@ public class JmsIT extends TestSuiteBase implements TestResource {
                     "netty-transport-native-unix-common-4.1.73.Final.jar",
                     "netty-tcnative-classes-2.0.46.Final.jar");
 
+    /** Qpid JMS 0.61.0. It uses the JMS API and Netty jars of the Artemis client. */
+    private static final List<String> QPID_CLIENT_JARS =
+            Arrays.asList("qpid-jms-client-0.61.0.jar", "proton-j-0.33.10.jar");
+
     private GenericContainer<?> broker;
     private ActiveMQConnectionFactory factory;
 
@@ -130,13 +134,18 @@ public class JmsIT extends TestSuiteBase implements TestResource {
                 Container.ExecResult mkdir =
                         container.execInContainer("bash", "-c", "mkdir -p " + PLUGIN_DIR);
                 Assertions.assertEquals(0, mkdir.getExitCode(), mkdir.getStderr());
-                for (String jar : ARTEMIS_CLIENT_JARS) {
-                    container.copyFileToContainer(
-                            MountableFile.forHostPath(
-                                    DependencyJar.staged("artemis-jms-client/" + jar).path()),
-                            PLUGIN_DIR + "/" + jar);
-                }
+                copyClient(container, "artemis-jms-client", ARTEMIS_CLIENT_JARS);
+                copyClient(container, "qpid-jms-client", QPID_CLIENT_JARS);
             };
+
+    private static void copyClient(
+            GenericContainer<?> container, String directory, List<String> jars) {
+        for (String jar : jars) {
+            container.copyFileToContainer(
+                    MountableFile.forHostPath(DependencyJar.staged(directory + "/" + jar).path()),
+                    PLUGIN_DIR + "/" + jar);
+        }
+    }
 
     @BeforeAll
     @Override
@@ -194,20 +203,44 @@ public class JmsIT extends TestSuiteBase implements TestResource {
             String value = "committed-" + UUID.randomUUID();
             publish(queue, value);
             awaitServerLog(container, value, job);
-            long completed = container.getCompletedCheckpointCount(jobId);
-            await().atMost(2, TimeUnit.MINUTES)
-                    .untilAsserted(
-                            () -> {
-                                assertRunning(job);
-                                Assertions.assertTrue(
-                                        container.getCompletedCheckpointCount(jobId) > completed);
-                            });
+            awaitCheckpoints(container, jobId, 1, job);
             await().atMost(1, TimeUnit.MINUTES)
                     .untilAsserted(() -> Assertions.assertEquals(0, messageCount(queue)));
         } finally {
             cancel(container, jobId, job);
         }
         Assertions.assertNull(receive(queue), "the committed message was redelivered");
+    }
+
+    /**
+     * Zeta with the Qpid JMS client: the reader keeps polling an empty queue while checkpoints
+     * complete, and then still reads and commits new messages.
+     */
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.FLINK, EngineType.SPARK},
+            disabledReason = "Uses the Zeta job status, checkpoint and cancel APIs")
+    public void testQpidClientReadsAfterPollingAnEmptyQueue(TestContainer container)
+            throws Exception {
+        String queue = "zeta-qpid-" + UUID.randomUUID();
+        String jobId = String.valueOf(JobIdGenerator.newJobId());
+        CompletableFuture<Container.ExecResult> job =
+                runAsync(container, "/jms_qpid_source_to_console.conf", jobId, queue);
+        try {
+            awaitConsumers(queue, 2, job);
+            for (int i = 0; i < 2; i++) {
+                awaitCheckpoints(container, jobId, 3, job);
+                String value = "qpid-" + i + "-" + UUID.randomUUID();
+                publish(queue, value);
+                awaitServerLog(container, value, job);
+                await().atMost(1, TimeUnit.MINUTES)
+                        .untilAsserted(() -> Assertions.assertEquals(0, messageCount(queue)));
+            }
+        } finally {
+            cancel(container, jobId, job);
+        }
+        Assertions.assertNull(receive(queue), "a committed message was redelivered");
     }
 
     /**
@@ -295,6 +328,22 @@ public class JmsIT extends TestSuiteBase implements TestResource {
                         () -> {
                             assertRunning(job);
                             Assertions.assertTrue(container.getServerLogs().contains(value));
+                        });
+    }
+
+    /** Waits until the given number of further checkpoints have completed. */
+    private static void awaitCheckpoints(
+            TestContainer container,
+            String jobId,
+            int checkpoints,
+            CompletableFuture<Container.ExecResult> job) {
+        long expected = container.getCompletedCheckpointCount(jobId) + checkpoints;
+        await().atMost(2, TimeUnit.MINUTES)
+                .untilAsserted(
+                        () -> {
+                            assertRunning(job);
+                            Assertions.assertTrue(
+                                    container.getCompletedCheckpointCount(jobId) >= expected);
                         });
     }
 

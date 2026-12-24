@@ -115,7 +115,7 @@ netty-transport-native-unix-common-4.1.72.Final.jar
 netty-tcnative-classes-2.0.46.Final.jar
 ```
 
-The ActiveMQ Classic and Qpid JMS clients are tested with brokers embedded in the connector's unit tests; the ActiveMQ Artemis client is also tested in the end-to-end test against an `apache/activemq-artemis` container.
+The ActiveMQ Classic and Qpid JMS clients are tested with brokers embedded in the connector's unit tests; the ActiveMQ Artemis and Qpid JMS clients are also tested in the end-to-end test against an `apache/activemq-artemis` container.
 
 ## Options
 

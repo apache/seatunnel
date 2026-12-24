@@ -173,6 +173,12 @@ for connector requirements and the restrictions on shared physical destinations.
 - **Migration**: no configuration change is required. Jobs that relied on an INSERT leaving an
   existing row unchanged need to filter those events before the sink.
 
+### Jms source: Qpid JMS reads only the local buffer when it polls
+
+When `connection_factory_class` is `org.apache.qpid.jms.JmsConnectionFactory`, the `Jms` source now sets `receiveNoWaitLocalOnly = true` before it applies `connection_factory_properties`. Before, the client asked the broker each time no message was buffered, and the job could fail when ActiveMQ Artemis left that request unanswered.
+
+To keep the old behavior, set `receiveNoWaitLocalOnly = false` in `connection_factory_properties`. A connection factory from JNDI and other JMS clients are not affected.
+
 ### JDBC source: a nullable key column is no longer chosen as the split key
 
 - **Behavior change: the automatic split key selection skips nullable columns**

@@ -115,7 +115,7 @@ netty-transport-native-unix-common-4.1.72.Final.jar
 netty-tcnative-classes-2.0.46.Final.jar
 ```
 
-ActiveMQ Classic 和 Qpid JMS 客户端在连接器单元测试中使用内嵌代理测试；ActiveMQ Artemis 客户端还在端到端测试中针对 `apache/activemq-artemis` 容器测试。
+ActiveMQ Classic 和 Qpid JMS 客户端在连接器单元测试中使用内嵌代理测试；ActiveMQ Artemis 和 Qpid JMS 客户端还在端到端测试中针对 `apache/activemq-artemis` 容器测试。
 
 ## 配置项
 
