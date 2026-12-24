@@ -489,6 +489,7 @@ final class JobProcessManager implements AutoCloseable {
                             Long.toString(jobId));
             for (String key :
                     List.of(
+                            "file.encoding",
                             "seatunnel.config",
                             "SEATUNNEL_HOME",
                             "seatunnel.home",
@@ -501,8 +502,7 @@ final class JobProcessManager implements AutoCloseable {
             builder.redirectError(ProcessBuilder.Redirect.INHERIT);
             Path leaf = limits == null ? null : limits.prepare(jobId);
             try {
-                JobProcessReplies.configure(builder, leaf);
-                process = builder.start();
+                process = JobProcessReplies.start(builder, leaf);
             } catch (IOException | RuntimeException e) {
                 if (leaf != null) {
                     JobProcessCgroup.remove(leaf);

@@ -33,6 +33,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -50,10 +51,9 @@ final class JobProcessReplies {
 
     private JobProcessReplies() {}
 
-    static void configure(ProcessBuilder builder, Path leaf) {
+    static Process start(ProcessBuilder builder, Path leaf) throws IOException {
         if (WINDOWS) {
-            builder.redirectOutput(ProcessBuilder.Redirect.INHERIT);
-            return;
+            return startWindows(builder);
         }
         // Pass paths positionally. Move into the cgroup before exec, and preserve the PID and
         // inherited stdout pipe on fd 3 before the JVM can write even its first byte.
@@ -67,6 +67,52 @@ final class JobProcessReplies {
                                         + "shift; exec \"$@\" 3>&1 1>&2",
                                 "seatunnel-job",
                                 leaf == null ? "" : leaf.toString()));
+        return builder.start();
+    }
+
+    /** Keep a long expanded driver/connector class path below the Windows command line limit. */
+    static Process startWindows(ProcessBuilder builder) throws IOException {
+        builder.redirectOutput(ProcessBuilder.Redirect.INHERIT);
+        List<String> command = builder.command();
+        if (String.join(" ", command).length() < 30_000) {
+            return builder.start();
+        }
+        int index = command.indexOf("-cp") + 1;
+        if (index == 0 || index >= command.size()) {
+            throw new IOException("Missing job JVM class path");
+        }
+        Path args = Files.createTempFile("seatunnel-job-classpath-", ".args");
+        try {
+            // The native launcher, not the JVM's file.encoding, reads this single quoted value.
+            Charset encoding =
+                    Charset.forName(
+                            System.getProperty(
+                                    "native.encoding",
+                                    System.getProperty(
+                                            "sun.jnu.encoding", Charset.defaultCharset().name())));
+            String classPath =
+                    command.get(index)
+                            .replace("\\", "\\\\")
+                            .replace("\"", "\\\"")
+                            .replace("\r", "\\r")
+                            .replace("\n", "\\n");
+            Files.writeString(args, "\"" + classPath + "\"", encoding);
+            command.set(index, "@" + args);
+            Process process = builder.start();
+            process.onExit().thenRun(() -> removeArgs(args));
+            return process;
+        } catch (IOException | RuntimeException error) {
+            removeArgs(args);
+            throw error;
+        }
+    }
+
+    private static void removeArgs(Path args) {
+        try {
+            Files.deleteIfExists(args);
+        } catch (IOException e) {
+            log.warn("Cannot remove job class path file {}", args, e);
+        }
     }
 
     static SupplierWithException<InputStream, IOException> worker(Process process)

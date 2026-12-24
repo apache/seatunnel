@@ -641,7 +641,8 @@ diagnostics, including startup GC logs and thread dumps. Linux and macOS require
 and a pipe accessible at `/proc/self/fd/3` or `/dev/fd/3`. On Windows, allow a local loopback
 connection per child. The worker opens a temporary loopback listener on an ephemeral port
 and passes the port and a single-use token through the inherited pipe. It checks the token
-before reading any replies.
+before reading any replies. For long Windows command lines the Java launcher reads the class path
+from a temporary argument file. The worker needs a writable JVM temporary directory.
 
 Use this mode only for testing. Each direction of the local control channel has a 64 MiB budget
 for pending payloads and a 60-second request timeout. Exceeding the byte budget or timing out

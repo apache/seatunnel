@@ -352,6 +352,54 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         next.run();
     }
 
+    public static final class ClassPathProbe {
+        public static void main(String[] args) throws IOException {
+            Files.writeString(Path.of(args[0]), System.getProperty("java.class.path"));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void windowsJobLauncherHandlesLongClassPaths(boolean failToStart, @TempDir Path temp)
+            throws Exception {
+        Path observed = temp.resolve("classpath.txt");
+        String path =
+                Path.of(
+                                ClassPathProbe.class
+                                        .getProtectionDomain()
+                                        .getCodeSource()
+                                        .getLocation()
+                                        .toURI())
+                        + (File.pathSeparator + "C:\\test folder\\lib #1\\driver.jar").repeat(1200);
+        String java =
+                failToStart
+                        ? temp.resolve("missing-java").toString()
+                        : Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        ProcessBuilder builder =
+                new ProcessBuilder(
+                                java,
+                                "-cp",
+                                path,
+                                ClassPathProbe.class.getName(),
+                                observed.toString())
+                        .redirectError(ProcessBuilder.Redirect.INHERIT);
+        if (failToStart) {
+            assertThrows(IOException.class, () -> JobProcessReplies.startWindows(builder));
+        } else {
+            Process probe = JobProcessReplies.startWindows(builder);
+            try {
+                assertTrue(probe.waitFor(10, TimeUnit.SECONDS));
+                assertEquals(0, probe.exitValue());
+                assertEquals(path, Files.readString(observed));
+            } finally {
+                probe.destroyForcibly();
+            }
+        }
+        assertTrue(builder.command().get(2).startsWith("@"));
+        Path argsFile = Path.of(builder.command().get(2).substring(1));
+        await().atMost(5, TimeUnit.SECONDS).until(() -> !Files.exists(argsFile));
+    }
+
     /** Exercise the Windows reply path even on builders that use the inherited descriptor. */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
