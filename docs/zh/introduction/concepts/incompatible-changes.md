@@ -107,7 +107,8 @@ checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求�
 - **影响范围**：使用 RocketMQ Sink 且 `producer.send.sync = false`（默认值）的作业。
 - **行为变化**：RocketMQ 未接受的消息以前只会记录日志，作业会在缺少该消息的情况下正常结束。现在 Sink 在每次 checkpoint
   以及关闭时，都会等待此前发送的消息得到响应；发送失败的消息会使作业失败，错误码为 `ROCKETMQ-05`。每个 writer 最多有 1000
-  条消息同时等待响应，因此读取较快的 Source 不再触发发送超时。
+  条消息同时等待响应，因此读取较快的 Source 不再触发发送超时。`FLUSH_DISK_TIMEOUT`、`FLUSH_SLAVE_TIMEOUT` 和
+  `SLAVE_NOT_AVAILABLE` 响应（仅在 Broker 使用同步刷盘或同步复制时出现）也视为发送失败。
 - **迁移方式**：无需修改配置。以前在丢失消息的情况下仍成功结束的作业，现在会失败；请根据 RocketMQ 返回的错误处理原因，例如消息超过
   `max.message.size`。恢复后的作业可能会再次发送上次 checkpoint 之后的消息。
 

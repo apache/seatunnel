@@ -28,6 +28,7 @@ import org.apache.rocketmq.client.producer.DefaultMQProducer;
 import org.apache.rocketmq.client.producer.MessageQueueSelector;
 import org.apache.rocketmq.client.producer.SendCallback;
 import org.apache.rocketmq.client.producer.SendResult;
+import org.apache.rocketmq.client.producer.SendStatus;
 import org.apache.rocketmq.common.message.Message;
 
 import org.junit.jupiter.api.AfterEach;
@@ -35,6 +36,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.InOrder;
 
 import java.time.Duration;
@@ -44,6 +47,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -90,7 +94,7 @@ class RocketMqNoTransactionSenderTest {
         RocketMqNoTransactionSender sender = asyncSender(10_000);
         sender.send(message(null));
         sender.send(message("key"));
-        openSends.remove().onSuccess(new SendResult());
+        openSends.remove().onSuccess(result(SendStatus.SEND_OK));
         openSends.remove().onException(BROKER_BUSY);
 
         assertSame(BROKER_BUSY, failure(() -> sender.send(message(null))).getCause());
@@ -106,15 +110,15 @@ class RocketMqNoTransactionSenderTest {
         sender.send(message(null));
 
         CompletableFuture<Void> checkpoint = CompletableFuture.runAsync(sender::flush);
-        openSends.remove().onSuccess(new SendResult());
+        openSends.remove().onSuccess(result(SendStatus.SEND_OK));
         Thread.sleep(200);
         assertFalse(checkpoint.isDone());
 
-        openSends.remove().onSuccess(new SendResult());
+        openSends.remove().onSuccess(result(SendStatus.SEND_OK));
         checkpoint.get(20, TimeUnit.SECONDS);
         // The sender can be used again after a checkpoint
         sender.send(message(null));
-        openSends.remove().onSuccess(new SendResult());
+        openSends.remove().onSuccess(result(SendStatus.SEND_OK));
         assertDoesNotThrow(sender::close);
     }
 
@@ -128,7 +132,7 @@ class RocketMqNoTransactionSenderTest {
                         () -> {
                             sleep(200);
                             callback.onSuccess(null);
-                            openSends.remove().onSuccess(new SendResult());
+                            openSends.remove().onSuccess(result(SendStatus.SEND_OK));
                         });
 
         sender.close();
@@ -150,8 +154,48 @@ class RocketMqNoTransactionSenderTest {
         Thread.sleep(200);
         assertFalse(next.isDone());
 
-        openSends.remove().onSuccess(new SendResult());
+        openSends.remove().onSuccess(result(SendStatus.SEND_OK));
         next.get(20, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void waitingSendFailsWhenAnOpenSendFails() throws Exception {
+        RocketMqNoTransactionSender sender = asyncSender(30_000);
+        for (int i = 0; i < RocketMqNoTransactionSender.MAX_PENDING_SENDS; i++) {
+            sender.send(message(null));
+        }
+        CompletableFuture<RocketMqConnectorException> next =
+                CompletableFuture.supplyAsync(() -> failure(() -> sender.send(message(null))));
+        Thread.sleep(200);
+        assertFalse(next.isDone());
+
+        openSends.remove().onException(BROKER_BUSY);
+
+        assertSame(BROKER_BUSY, next.get(20, TimeUnit.SECONDS).getCause());
+        assertEquals(RocketMqNoTransactionSender.MAX_PENDING_SENDS - 1, openSends.size());
+    }
+
+    @Test
+    void sendReportedTwiceIsCountedOnce() {
+        RocketMqNoTransactionSender sender = asyncSender(0);
+        sender.send(message(null));
+        sender.send(message(null));
+        SendCallback first = openSends.remove();
+        first.onSuccess(result(SendStatus.SEND_OK));
+        first.onSuccess(result(SendStatus.SEND_OK));
+
+        // The second send is still open
+        assertTrue(failure(sender::flush).getMessage().contains("within 200 ms"));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = SendStatus.class, names = "SEND_OK", mode = EnumSource.Mode.EXCLUDE)
+    void answerWithoutSuccessFailsTheCheckpoint(SendStatus status) {
+        RocketMqNoTransactionSender sender = asyncSender(10_000);
+        sender.send(message(null));
+        openSends.remove().onSuccess(result(status));
+
+        assertTrue(failure(sender::flush).getCause().getMessage().contains(status.name()));
     }
 
     @Test
@@ -226,6 +270,12 @@ class RocketMqNoTransactionSenderTest {
 
     private static RocketMqConnectorException failure(Executable executable) {
         return assertThrows(RocketMqConnectorException.class, executable);
+    }
+
+    private static SendResult result(SendStatus status) {
+        SendResult result = new SendResult();
+        result.setSendStatus(status);
+        return result;
     }
 
     private static Message message(String key) {

@@ -135,6 +135,8 @@ for connector requirements and the restrictions on shared physical destinations.
   without it. Now the sink waits for the messages sent so far at every checkpoint and when it closes,
   and a failed message fails the job with error `ROCKETMQ-05`. At most 1000 messages per writer wait
   for an answer at the same time, so a fast source no longer runs into send timeouts.
+  The answers `FLUSH_DISK_TIMEOUT`, `FLUSH_SLAVE_TIMEOUT` and `SLAVE_NOT_AVAILABLE`, which only brokers
+  with synchronous flush or replication send, count as failed too.
 - **Migration**: no configuration change is required. A job that finished while losing messages now
   fails; fix the cause that RocketMQ reports, for example a message above `max.message.size`. A
   restored job may send the messages since the last checkpoint again.

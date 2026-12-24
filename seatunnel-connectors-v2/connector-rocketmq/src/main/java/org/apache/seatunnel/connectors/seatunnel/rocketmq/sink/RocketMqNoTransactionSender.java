@@ -28,6 +28,7 @@ import org.apache.rocketmq.client.exception.MQClientException;
 import org.apache.rocketmq.client.producer.DefaultMQProducer;
 import org.apache.rocketmq.client.producer.SendCallback;
 import org.apache.rocketmq.client.producer.SendResult;
+import org.apache.rocketmq.client.producer.SendStatus;
 import org.apache.rocketmq.client.producer.selector.SelectMessageQueueByHash;
 import org.apache.rocketmq.common.message.Message;
 import org.apache.rocketmq.remoting.exception.RemotingException;
@@ -36,6 +37,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.apache.seatunnel.connectors.seatunnel.rocketmq.exception.RocketMqConnectorErrorCode.PRODUCER_SEND_MESSAGE_ERROR;
@@ -104,22 +106,11 @@ public class RocketMqNoTransactionSender implements RocketMqProducerSender {
             throws MQClientException, RemotingException, InterruptedException {
         checkSendError();
         acquirePermits(1);
-        SendCallback callback =
-                new SendCallback() {
-                    @Override
-                    public void onSuccess(SendResult sendResult) {
-                        sendPermits.release();
-                    }
-
-                    @Override
-                    public void onException(Throwable e) {
-                        log.error("Failed to send data to rocketmq", e);
-                        sendError.compareAndSet(null, e);
-                        sendPermits.release();
-                    }
-                };
+        PendingSend callback = new PendingSend();
         boolean accepted = false;
         try {
+            // An open send can fail while this one waits for its permit
+            checkSendError();
             if (StringUtils.isEmpty(message.getKeys())) {
                 this.rocketMqProducer.send(message, callback);
             } else {
@@ -129,7 +120,7 @@ public class RocketMqNoTransactionSender implements RocketMqProducerSender {
             accepted = true;
         } finally {
             if (!accepted) {
-                sendPermits.release();
+                callback.finish();
             }
         }
     }
@@ -164,6 +155,40 @@ public class RocketMqNoTransactionSender implements RocketMqProducerSender {
         Throwable error = sendError.get();
         if (error != null) {
             throw new RocketMqConnectorException(PRODUCER_SEND_MESSAGE_ERROR, error);
+        }
+    }
+
+    /**
+     * One open send. The client can report the same send twice, when writing to the channel fails
+     * and the request times out later, so the permit is released only once.
+     */
+    private class PendingSend implements SendCallback {
+        private final AtomicBoolean finished = new AtomicBoolean();
+
+        @Override
+        public void onSuccess(SendResult sendResult) {
+            if (sendResult.getSendStatus() == SendStatus.SEND_OK) {
+                finish();
+            } else {
+                // The broker has the message, but did not flush or replicate it as configured
+                onException(
+                        new MQClientException(
+                                "RocketMq answered with status " + sendResult.getSendStatus(),
+                                null));
+            }
+        }
+
+        @Override
+        public void onException(Throwable e) {
+            log.error("Failed to send data to rocketmq", e);
+            sendError.compareAndSet(null, e);
+            finish();
+        }
+
+        private void finish() {
+            if (finished.compareAndSet(false, true)) {
+                sendPermits.release();
+            }
         }
     }
 
