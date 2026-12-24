@@ -151,6 +151,9 @@ workflow 按下面的规则选择 jobs：
 - 推送到 Apache 仓库的 `dev`、`main`、`master` 和数字版本发布分支（例如 `2.3.13-release`）时，强制运行由 API 变更触发的完整后端矩阵
 - 修改 API、core、common、format、transform、translation 和根构建文件等具有广泛 API 影响的范围时，运行完整 API 矩阵
 - 仅修改 connector 时，通过 changed-module 判断选择集成测试分片；如果命中 unit-test job，该 job 仍会验证所有模块
+- connector 集成测试统一由单个 `connector-it` matrix job 运行（覆盖 all-connectors、JDBC、专用 connector 和 updated-modules 分片）；`changes` job 只输出被选中的 leg，未选中的分片不会占用 runner，且任一 leg 失败仍会使 `Build` 检查失败
+- 定时运行使用两个 JDK，而由 push 触发及手动触发的完整运行只保留 JDK 17 leg，因为受限的完整矩阵无法在相互取消的多次 push 之间（`cancel-in-progress`）完成；按范围选择的 connector 变更始终保留两个 JDK
+- 每个 matrix job 都设置了 `max-parallel`，以遵守 ASF GitHub Actions 的并发限制（工作流同时运行的 job 数不超过 20，matrix 维度建议不超过 15）：在 `apache/seatunnel` 的完整运行中，`sanity-check` 之后的 job 峰值并发为 20（7 个 singleton job 加 13 个 matrix 上限 leg，其中上限限制的是同时运行的 leg 数，而非创建的 leg 数）。`connector-it` 在 `apache/seatunnel` 上限为 4，在不共享 ASF runner 池的 fork 中为 20，`tools/update_modules_check` 的测试会强制执行这一预算
 - 修改 engine 时，沿用现有的 engine 和 connector 集成测试路径
 - fork 分支仅修改 `.github/workflows/**`、`tools/update_modules_check/**`、`seatunnel-dist/**` 或 `bin/install-plugin.sh` 时，这些文件本身不会触发所有 connector 集成测试分片；如果变更模块要求运行单元测试，完整 unit-test job 仍可能执行
 - 如果 CI 范围判断工具执行失败或返回非法结果，workflow 会回退到完整 API 覆盖
