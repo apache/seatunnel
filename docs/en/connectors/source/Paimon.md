@@ -64,11 +64,11 @@ Read data from Apache Paimon.
 | dlf.access-key-secret   | String   | Yes when `token.provider` is `dlf` | -             | DLF access key secret. |
 | dlf.security-token      | String   | No             | -             | Optional temporary DLF security token. |
 | dlf.region              | String   | No             | -             | DLF region. Inferred from `catalog_uri` when omitted. |
-| database                | String   | Yes            | -             | The database you want to access.                                                                                             |
+| database                | String   | Yes when `table_list` is absent | -             | The database you want to access. Not used when reading via `table_list`; each `table_list` item carries its own `database`.  |
 | table                   | String   | Yes when `table_list` is absent | -             | The table you want to access. Configure exactly one of `table` and `table_list`.                                              |
 | table_list              | array    | Yes when `table` is absent | -             | The list of tables to read. Each item must contain `database` and `table`, and may contain its own `query`.                                  |
 | user                    | String   | No             | -             | The Paimon user used to access the table (for example, with a `hive` catalog that enables authentication).                   |
-| password                | String   | No             | -             | The Paimon user password. Required when `user` is configured.                                                                 |
+| password                | String   | No             | -             | The Paimon user password. Set it when the underlying catalog enforces authentication; the connector does not enforce a pairing with `user`. |
 | hdfs_site_path          | String   | No             | -             | The file path of `hdfs-site.xml`. Deprecated; prefer `paimon.hadoop.conf` or `paimon.hadoop.conf-path` for new jobs.        |
 | query                   | String   | No             | -             | The filter condition applied to the table read. If not specified, all rows are read.                                         |
 | paimon.hadoop.conf      | Map      | No             | -             | Properties applied to the Hadoop configuration.                                                                              |
@@ -122,7 +122,7 @@ The Paimon user used to access the table. Use it together with `password`. This 
 
 ### password [string]
 
-The Paimon user password. Required when `user` is configured.
+The Paimon user password. Set it when the underlying catalog enforces authentication; the connector does not enforce a pairing with `user`.
 
 ### hdfs_site_path [string]
 

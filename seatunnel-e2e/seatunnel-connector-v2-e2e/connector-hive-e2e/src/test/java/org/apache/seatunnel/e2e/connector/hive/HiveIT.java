@@ -31,6 +31,16 @@ import org.apache.hadoop.fs.Path;
 import org.apache.orc.CompressionKind;
 import org.apache.orc.OrcFile;
 import org.apache.orc.Reader;
+import org.apache.parquet.example.data.Group;
+import org.apache.parquet.example.data.simple.SimpleGroup;
+import org.apache.parquet.hadoop.ParquetFileReader;
+import org.apache.parquet.hadoop.ParquetFileWriter;
+import org.apache.parquet.hadoop.ParquetWriter;
+import org.apache.parquet.hadoop.example.ExampleParquetWriter;
+import org.apache.parquet.hadoop.metadata.CompressionCodecName;
+import org.apache.parquet.hadoop.util.HadoopInputFile;
+import org.apache.parquet.schema.MessageType;
+import org.apache.parquet.schema.MessageTypeParser;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
@@ -38,7 +48,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.TestTemplate;
 import org.testcontainers.containers.Container;
+import org.testcontainers.containers.ExecConfig;
 import org.testcontainers.lifecycle.Startables;
+import org.testcontainers.utility.MountableFile;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -269,6 +281,84 @@ public class HiveIT extends TestSuiteBase implements TestResource {
     }
 
     @TestTemplate
+    public void testSingleParquetFileSplit(TestContainer container) throws Exception {
+        String source = "test_hive_parquet_split";
+        String target = "test_hive_parquet_split_result";
+        String location = "/opt/hive/data/warehouse/" + source;
+        java.nio.file.Path file = Files.createTempFile("hive-parquet-split-", ".parquet");
+        try (Statement statement = hiveConnection.createStatement()) {
+            statement.execute("DROP TABLE IF EXISTS default." + source);
+            statement.execute("DROP TABLE IF EXISTS default." + target);
+            try {
+                MessageType schema =
+                        MessageTypeParser.parseMessageType(
+                                "message fixture { required int64 id; required binary name (UTF8); }");
+                try (ParquetWriter<Group> writer =
+                        ExampleParquetWriter.builder(new Path(file.toUri()))
+                                .withType(schema)
+                                .withRowGroupSize(8192)
+                                .withDictionaryEncoding(false)
+                                .withWriteMode(ParquetFileWriter.Mode.OVERWRITE)
+                                .build()) {
+                    for (int id = 0; id < 20000; id++) {
+                        writer.write(
+                                new SimpleGroup(schema)
+                                        .append("id", (long) id)
+                                        .append("name", "value-" + id));
+                    }
+                }
+                try (ParquetFileReader reader =
+                        ParquetFileReader.open(
+                                HadoopInputFile.fromPath(
+                                        new Path(file.toUri()), new Configuration()))) {
+                    Assertions.assertTrue(reader.getFooter().getBlocks().size() > 4);
+                }
+                statement.execute(
+                        "CREATE TABLE default."
+                                + source
+                                + " (id BIGINT, name STRING) STORED AS PARQUET LOCATION '"
+                                + location
+                                + "'");
+                // The bind-mounted warehouse is not writable by the image's default user.
+                Container.ExecResult mkdir =
+                        hiveServerContainer.execInContainer(
+                                ExecConfig.builder()
+                                        .user("root")
+                                        .command(
+                                                new String[] {
+                                                    "mkdir", "-p", "-m", "0755", location
+                                                })
+                                        .build());
+                Assertions.assertEquals(0, mkdir.getExitCode(), mkdir.getStderr());
+                hiveServerContainer.copyFileToContainer(
+                        MountableFile.forHostPath(file), location + "/single.parquet");
+                statement.execute(
+                        "CREATE TABLE default."
+                                + target
+                                + " (id BIGINT, name STRING) STORED AS ORC");
+                Container.ExecResult result =
+                        container.executeJob("/hive_parquet_split_to_hive.conf");
+                Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+                try (ResultSet rows =
+                        statement.executeQuery(
+                                "SELECT id, name FROM default." + target + " ORDER BY id")) {
+                    for (int id = 0; id < 20000; id++) {
+                        Assertions.assertTrue(rows.next(), "Missing row " + id);
+                        Assertions.assertEquals(id, rows.getLong(1));
+                        Assertions.assertEquals("value-" + id, rows.getString(2));
+                    }
+                    Assertions.assertFalse(rows.next(), "Unexpected duplicate rows");
+                }
+            } finally {
+                statement.execute("DROP TABLE IF EXISTS default." + target);
+                statement.execute("DROP TABLE IF EXISTS default." + source);
+            }
+        } finally {
+            Files.deleteIfExists(file);
+        }
+    }
+
+    @TestTemplate
     public void testHiveSourceEmptyParquetTableToHive(TestContainer container) throws Exception {
         Container.ExecResult execResult = container.executeJob("/hive_empty_parquet_to_hive.conf");
         Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
@@ -366,6 +456,10 @@ public class HiveIT extends TestSuiteBase implements TestResource {
         verifyExistingOrcTableCompression(container, "override", CompressionKind.NONE);
     }
 
+    /**
+     * Waits for the sink job to finish before inspecting published file codecs and exact Hive rows.
+     * Drops the test table and removes copied files in finally, including after assertion failures.
+     */
     private void verifyExistingOrcTableCompression(
             TestContainer container, String scenario, CompressionKind expectedCodec)
             throws Exception {
@@ -404,6 +498,91 @@ public class HiveIT extends TestSuiteBase implements TestResource {
                             Assertions.assertEquals(
                                     expectedCodec, reader.getCompressionKind(), file);
                             rows += reader.getNumberOfRows();
+                        }
+                    } finally {
+                        Files.deleteIfExists(copy);
+                    }
+                }
+                Assertions.assertEquals(3, rows);
+                try (ResultSet resultSet =
+                        statement.executeQuery(
+                                "SELECT pk_id, name, score FROM default."
+                                        + table
+                                        + " ORDER BY pk_id")) {
+                    for (int id = 1; id <= 3; id++) {
+                        Assertions.assertTrue(resultSet.next());
+                        Assertions.assertEquals(id, resultSet.getLong(1));
+                        Assertions.assertEquals(
+                                String.valueOf((char) ('A' + id - 1)), resultSet.getString(2));
+                        Assertions.assertEquals(100, resultSet.getInt(3));
+                    }
+                    Assertions.assertFalse(resultSet.next());
+                }
+            } finally {
+                statement.execute("DROP TABLE IF EXISTS default." + table);
+            }
+        }
+    }
+
+    @TestTemplate
+    public void testExistingParquetTableCompression(TestContainer container) throws Exception {
+        verifyExistingParquetTableCompression(container, "inherited", CompressionCodecName.SNAPPY);
+        verifyExistingParquetTableCompression(
+                container, "override", CompressionCodecName.UNCOMPRESSED);
+    }
+
+    /**
+     * Waits for the sink job to finish before inspecting published file codecs and exact Hive rows.
+     * Drops the test table and removes copied files in finally, including after assertion failures.
+     */
+    private void verifyExistingParquetTableCompression(
+            TestContainer container, String scenario, CompressionCodecName expectedCodec)
+            throws Exception {
+        String table = "test_parquet_compression_" + scenario;
+        String location = "/opt/hive/data/warehouse/" + table;
+        try (Statement statement = hiveConnection.createStatement()) {
+            statement.execute("DROP TABLE IF EXISTS default." + table);
+            statement.execute(
+                    "CREATE TABLE default."
+                            + table
+                            + " (pk_id BIGINT, name STRING, score INT) STORED AS PARQUET"
+                            + " LOCATION '"
+                            + location
+                            + "'"
+                            + " TBLPROPERTIES ('parquet.compression'='SNAPPY')");
+            try {
+                Container.ExecResult result =
+                        container.executeJob("/fake_to_hive_parquet_" + scenario + ".conf");
+                Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+                Container.ExecResult files =
+                        hiveServerContainer.execInContainer(
+                                "find", location, "-type", "f", "!", "-name", ".*", "!", "-name",
+                                "_*");
+                Assertions.assertEquals(0, files.getExitCode(), files.getStderr());
+                Assertions.assertFalse(
+                        files.getStdout().trim().isEmpty(), "No published Parquet files");
+                long rows = 0;
+                for (String file : files.getStdout().trim().split("\\R")) {
+                    java.nio.file.Path copy =
+                            Files.createTempFile("hive-parquet-compression-", ".parquet");
+                    try {
+                        hiveServerContainer.copyFileFromContainer(file, copy.toString());
+                        try (ParquetFileReader reader =
+                                ParquetFileReader.open(
+                                        HadoopInputFile.fromPath(
+                                                new Path(copy.toUri()), new Configuration()))) {
+                            Assertions.assertFalse(
+                                    reader.getFooter().getBlocks().isEmpty(),
+                                    "No Parquet row groups");
+                            for (org.apache.parquet.hadoop.metadata.BlockMetaData rowGroup :
+                                    reader.getFooter().getBlocks()) {
+                                Assertions.assertFalse(rowGroup.getColumns().isEmpty());
+                                for (org.apache.parquet.hadoop.metadata.ColumnChunkMetaData column :
+                                        rowGroup.getColumns()) {
+                                    Assertions.assertEquals(expectedCodec, column.getCodec(), file);
+                                }
+                                rows += rowGroup.getRowCount();
+                            }
                         }
                     } finally {
                         Files.deleteIfExists(copy);

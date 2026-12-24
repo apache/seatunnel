@@ -47,7 +47,7 @@ import ChangeLog from '../changelog/connector-file-oss.md';
 
 ## Data Type Mapping
 
-If write to `csv`, `text`, `json` file type, All column will be string.
+If write to `csv` or `text` file type, all columns are written as strings.
 
 ### Orc File Type
 
@@ -125,7 +125,7 @@ If write to `csv`, `text`, `json` file type, All column will be string.
 | csv_string_quote_mode                 | enum    | no       | MINIMAL                                    | Only used when file_format is csv.                                                                                                                                              |
 | xml_root_tag                          | string  | no       | RECORDS                                    | Only used when file_format is xml.                                                                                                                                              |
 | xml_row_tag                           | string  | no       | RECORD                                     | Only used when file_format is xml.                                                                                                                                              |
-| xml_use_attr_format                   | boolean | no       | -                                          | Only used when file_format is xml.                                                                                                                                              |
+| xml_use_attr_format                   | boolean | conditional | -                                       | Required when writing `xml` files. Specifies whether to process data using the tag attribute format.                                                            |
 | single_file_mode                      | boolean | no       | false                                      | Each parallelism will only output one file. When this parameter is turned on, batch_size will not take effect. The output file name does not have a file block suffix.          |
 | create_empty_file_when_no_data        | boolean | no       | false                                      | When there is no data synchronization upstream, the corresponding data files are still generated.                                                                               |
 | parquet_avro_write_timestamp_as_int96 | boolean | no       | false                                      | Only used when file_format is parquet.                                                                                                                                          |
@@ -136,6 +136,10 @@ If write to `csv`, `text`, `json` file type, All column will be string.
 | data_save_mode                        | Enum    | no       | APPEND_DATA                                | Controls how existing data files in the target directory are processed before the synchronization task starts.                                                                 |
 | merge_update_event                    | boolean | no       | false                                      | Only used when file_format_type is canal_json,debezium_json or maxwell_json. When value is true, the UPDATE_AFTER and UPDATE_BEFORE event will be merged into UPDATE event data |
 | schema_evolution_enabled              | boolean | no       | false                                      | Enable schema evolution support for CDC pipelines. When true, ADD/DROP/RENAME/MODIFY column events from the source are applied to the sink without a job restart. Not supported for binary format. |
+| date_format                           | string  | no       | yyyy-MM-dd                                 | Only used when file_format_type is `text`, `csv`, `excel` or `xml`. Date type format, used to tell connector how to write date values. Supported formats (examples): `yyyy-MM-dd`, `yyyy.MM.dd`, `yyyy/MM/dd`. |
+| datetime_format                       | string  | no       | yyyy-MM-dd HH:mm:ss                        | Only used when file_format_type is `text`, `csv`, `excel` or `xml`. Datetime type format, used to tell connector how to write datetime values. Supported formats (examples): `yyyy-MM-dd HH:mm:ss`, `yyyy.MM.dd HH:mm:ss`, `yyyy/MM/dd HH:mm:ss`, `yyyyMMddHHmmss`. |
+| time_format                           | string  | no       | HH:mm:ss                                   | Only used when file_format_type is `text`, `csv`, `excel` or `xml`. Time type format, used to tell connector how to write time values. Supported formats (examples): `HH:mm:ss`, `HH:mm:ss.SSS`. |
+| multi_table_sink_replica              | int     | no       | 1                                          | The replica number of multi table sink writer. Must be at least 1.                                                                                                              |
 
 ### path [string]
 
@@ -253,7 +257,7 @@ The compress codec of files and the details that supported as the following show
 - txt: `lzo` `none`
 - json: `lzo` `none`
 - csv: `lzo` `none`
-- orc: `lzo` `snappy` `lz4` `zlib` `none`
+- orc: `lzo` `snappy` `lz4` `zlib` `zstd` `none`
 - parquet: `lzo` `snappy` `lz4` `gzip` `brotli` `zstd` `none`
 
 Tips: excel type does not support any compression format
@@ -292,7 +296,7 @@ Specifies the tag name of the data rows within the XML file.
 
 ### xml_use_attr_format [boolean]
 
-Specifies Whether to process data using the tag attribute format.
+Required when writing `xml` files. Specifies whether to process data using the tag attribute format.
 
 ### parquet_avro_write_timestamp_as_int96 [boolean]
 

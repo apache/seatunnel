@@ -71,7 +71,7 @@ import ChangeLog from '../changelog/connector-file-obs.md';
 | file_format_type          | string  | 是  | -                   | 文件类型，支持以下文件类型：`text` `csv` `parquet` `orc` `json` `excel` `xml` `binary` `markdown` `pdf`                                    |
 | bucket                    | string  | 是  | -                   | OBS 文件系统的桶地址，例如：`obs://obs-bucket-name` |
 | access_key                | string  | 是  | -                   | OBS 文件系统的访问密钥                           |
-| access_secret             | string  | 是  | -                   | OBS 文件系统的访问密钥                           |
+| access_secret             | string  | 是  | -                   | OBS 文件系统的访问密钥对应的密码（secret）                |
 | endpoint                  | string  | 是  | -                   | OBS 文件系统的端点                             |
 | read_columns              | list    | 否  | -                   | 数据源的读取列列表                               |
 | read_partitions | list | 否 | - | 用户希望读取的分区列表，例如 `["year=2024"]`。设置后仅读取这些分区。 |
@@ -86,9 +86,9 @@ import ChangeLog from '../changelog/connector-file-obs.md';
 | datetime_format           | string  | 否  | yyyy-MM-dd HH:mm:ss | 日期时间类型格式                                |
 | time_format               | string  | 否  | HH:mm:ss            | 时间类型格式                                  |
 | filename_extension        | string  | 否  | -                   | 使用指定的文件扩展名筛选文件，例如 `csv`、`.txt`、`json` 或 `.xml`。 |
-| schema                    | config  | 否  | -                   | 读取 JSON、文本等格式时的字段定义。详见 [Schema 特性](../../introduction/concepts/schema-feature.md)。 |
-| xml_row_tag | string | 否 | - | 指定XML文件中数据行的标签名称，仅在file_format为xml时使用。 |
-| xml_use_attr_format | boolean | 否 | - | 指定是否使用标签属性格式处理数据，仅在file_format为xml时使用。 |
+| schema                    | config  | 条件必填 | -                 | 当 `file_format_type` 为 `text`、`json`、`excel` 或 `csv` 时必填；其他格式（如 `parquet`、`orc`）连接器可自动推断 schema。详见 [Schema 特性](../../introduction/concepts/schema-feature.md)。 |
+| xml_row_tag | string | 条件必填 | - | 指定XML文件中数据行的标签名称，仅在file_format为xml时使用。读取 `xml` 文件时必填。 |
+| xml_use_attr_format | boolean | 条件必填 | - | 指定是否使用标签属性格式处理数据，仅在file_format为xml时使用。读取 `xml` 文件时必填。 |
 | csv_use_header_line | boolean | 否 | false | 是否使用标题行来解析文件，仅在file_format为`csv`且文件包含符合RFC 4180的标题行时使用 |
 | compress_codec | string | 否 | none | 文件使用的压缩编解码器。 |
 | archive_compress_codec | string | 否 | none | 文件使用的归档压缩编解码器。支持：`none` `zip` `tar` `tar.gz` `gz`。 |
@@ -104,6 +104,20 @@ import ChangeLog from '../changelog/connector-file-obs.md';
 | escape_char               | string  | 否  | -                   | 用于在 CSV 字段内转义引号或其他特殊字符，使其不会结束字段。        |
 | recursive_file_scan       | boolean | 否  | true                | 是否递归扫描子目录。 如果设置为 `false`，将忽略子目录，仅扫描指定路径下的文件。 | 
 | sort_files_by_modification_time | boolean | 否 | false               | 是否按修改时间降序排序文件。启用此选项后，在读取不断演化的 schema 时可确保 schema 推断使用最新的文件。                                                                                                                      |
+| excel_use_header_line      | boolean | 否  | false               | 使用 Excel 第一行作为列头进行按名称映射。仅在 `file_format_type` 为 `excel` 时生效。 |
+| markdown_rag_metadata_enabled | boolean | 否  | false               | 读取 markdown 文件时追加面向 RAG 的元数据列。仅在 `file_format_type` 为 `markdown` 时生效。 |
+| pdf_rag_metadata_enabled   | boolean | 否  | false               | 读取 PDF 文件时追加面向 RAG 的元数据列。仅在 `file_format_type` 为 `pdf` 时生效。 |
+| sync_mode                  | string  | 否  | full                | 文件同步模式。`update` 会将源对象与 `target_path` 对比，只读取新增或变更对象，目前仅支持 binary 格式。 |
+| target_path                | string  | 否  | -                   | `sync_mode=update` 时必填，通常应与 sink 的 `path` 一致。 |
+| target_hadoop_conf         | map     | 否  | -                   | `sync_mode=update` 时可选的目标文件系统 Hadoop 配置。 |
+| update_strategy            | string  | 否  | distcp              | update 模式的对比策略，支持 `distcp` 和 `strict`。 |
+| compare_mode               | string  | 否  | len_mtime           | update 模式的对比方式，支持 `len_mtime` 和 `checksum`；checksum 需要 `update_strategy=strict`。 |
+| update_compare_parallelism | int     | 否  | 8                   | 目标对象元数据查询的最大并发数，有效范围为 `1-64`。 |
+| update_compare_bulk_threshold | int  | 否  | 0                   | 同一目标父目录的候选数达到正数阈值时改用一次目录枚举；`0` 表示关闭自动批量枚举。 |
+
+> 注意：ObsFile 源不支持文件切分（`enable_file_split` / `file_split_size` 不可用），也不支持持续文件发现：
+> 其他文件连接器文档中的 `discovery_mode`、`scan_interval`、`start_mode`、`post_sync_action`、
+> `backup_path` 及 `retention_*` 选项不会被本连接器读取。ObsFile 源作业只枚举一次文件，读取完成后即结束。
 
 ### parse_partition_from_path [boolean]
 
@@ -198,7 +212,7 @@ schema {
 
 > 如果文件类型指定为 `parquet`、`orc`，则不需要配置 schema 选项，连接器可以自动获取上游数据的 schema。
 >
-> 如果文件类型指定为 `text`、`csv`，可以选择是否指定 schema 信息。
+> 如果文件类型指定为 `text`、`csv`，则必须指定 schema 信息：连接器对 `text`、`json`、`excel`、`csv` 格式要求必须配置 `schema`，否则作业初始化会失败。
 >
 > 例如，上游数据如下：
 
@@ -207,12 +221,6 @@ schema {
 tyrantlucifer#26#male
 
 ```
-
-> 如果不配置数据 schema，连接器会将上游数据按如下处理：
-
-|        content        |
-|-----------------------|
-| tyrantlucifer#26#male |
 
 > 如果配置了数据 schema，除 CSV 文件类型外，还需要同时配置 `field_delimiter` 选项
 >

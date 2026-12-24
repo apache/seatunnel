@@ -16,7 +16,7 @@ import ChangeLog from '../changelog/connector-kafka.md';
 - [ ] [cdc](../../introduction/concepts/connector-v2-features.md)
 - [ ] [定时刷新](../../introduction/concepts/connector-v2-features.md)
 
-> 默认情况下，`semantics` 为 `NON`：消息直接发送，不使用事务，不保证不丢不重（失败时消息可能丢失或重复）。将 `semantics` 设置为 `EXACTLY_ONCE` 后才会使用 2pc（Kafka 事务）实现精确一次语义。 参见[语义](#语义)。
+> 默认的 `semantics = NON` 直接发送记录，不使用 Kafka 事务。故障时可能丢失或重复发送记录。设置 `semantics = EXACTLY_ONCE` 并启用 checkpoint 后，Sink 会随 checkpoint 提交 Kafka 事务。参见[语义](#语义)。
 
 ## 描述
 
@@ -48,6 +48,8 @@ Dry-run 诊断指出无效选项（包括 `topic` 中引用缺失字段的 `${fi
 | Kafka | 通用   | [下载](https://mvnrepository.com/artifact/org.apache.seatunnel/connector-kafka) |
 
 ## 接收器选项
+
+> 注意：`partition` 和 `partition_key_fields` 互斥，同时配置会校验失败，只能配置其中一个。
 
 |          名称          |   类型   | 是否需要 | 默认值  | 描述                                                                                                                                                                                                                                                                 |
 |----------------------|--------|------|------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -380,11 +382,10 @@ sink {
   "key": "dGVzdF9ieXRlc19kYXRh",
   "partition": 3,
   "timestamp": 1672531200000,
-  "timestampType": "CREATE_TIME",
   "value": "dGVzdF9ieXRlc19kYXRh"
 }
 ```
-Note：key/value 需要 byte[]类型.
+Note：key/value 需要 byte[] 类型。sink 的 NATIVE schema 只使用 `headers`、`key`、`partition`、`timestamp` 和 `value` 这五个字段；`timestampType` 由 source 端产生，不属于 sink 的输入。
 
 ### 流式 EXACTLY_ONCE 与 Checkpoint 协同
 
@@ -466,7 +467,7 @@ SeaTunnel Kafka Sink 本身不会主动创建 Kafka topic，只是向配置的 `
 
 ### 不配置 `partition_key_fields` 会怎样？
 
-若未设置 `partition_key_fields`，SeaTunnel 将以 **null** 作为 Kafka 消息 key 发送记录，Kafka 会使用默认的轮询策略将记录分散到各分区。
+若未设置 `partition_key_fields`，SeaTunnel 将以 **null** 作为 Kafka 消息 key 发送记录，Kafka 会使用默认的分区策略（null key 记录使用粘性分区器，而非严格轮询）将记录分散到各分区。
 
 这适合做负载均衡，但**不适合**需要相同业务 key 的记录落入同一分区以保证顺序的场景。如有顺序要求，请配置 `partition_key_fields`。
 

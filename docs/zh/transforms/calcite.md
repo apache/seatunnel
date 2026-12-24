@@ -124,7 +124,17 @@ SELECT DES_DECRYPT('12345678', encrypted_secret) AS original FROM t
 
 ```GET_JSON_OBJECT(json, path) -> STRING```
 
-使用 JSON 路径从 JSON 字符串中提取值并返回字符串。该函数与 Zeta 实现共享，路径语法与示例参见 [GET_JSON_OBJECT](sql-functions.md#get_json_object)。
+使用 JSON 路径从 JSON 字符串中提取值并返回字符串。任一参数为 `NULL` 时返回 `NULL`。该函数与 Zeta 实现共享，路径语法与示例参见 [GET_JSON_OBJECT](sql-functions.md#get_json_object)。
+
+**参数：**
+- `json`：要解析的 JSON 字符串（STRING）
+- `path`：JSON 路径，例如 `$.field.subfield[0]`（STRING）
+
+**示例：**
+
+```sql
+SELECT GET_JSON_OBJECT('{"a":{"b":[1,2,3]}}', '$.a.b[1]') AS value FROM t
+```
 
 ### 向量函数
 

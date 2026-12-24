@@ -19,17 +19,16 @@ different API endpoints.
 | secret_key                     | string | no       | -             | The secret key required for additional authentication with the embedding service. Only required by `AMAZON` and `QIANFAN`.                                               |
 | aws_region                     | string | conditional |            | AWS Region. Required when `model_provider` is `AMAZON` (Amazon Bedrock).                                                                                                 |
 | single_vectorized_input_number | int    | no       | 1             | The number of inputs vectorized in one request. Default is 1.                                                                                                           |
-| process_batch_size             | int    | no       | 100           | The row batch size of each process (legacy name: `inference_batch_size`).                                                                                               |
 | vectorization_fields           | map    | yes      | -             | A mapping between input fields and their corresponding output vector fields.                                                                                            |
 | model                          | string | yes      | -             | The specific model to use for embedding (e.g: `text-embedding-3-small` for OPENAI).                                                                                     |
-| api_path                       | string | no       | -             | The API endpoint for the embedding service. Typically provided by the model provider. Legacy alias: `openai.api_path`.                                                   |
+| api_path                       | string | no       | provider-specific, see below | The API endpoint for the embedding service. Typically provided by the model provider. Legacy alias: `openai.api_path`.                                                   |
 | dimension                      | int    | conditional | 2048       | The vector dimension defaults to 2048. Required when `model_provider` is `AMAZON` or `ZHIPU`. The Embedding-3 model supports custom vector dimensions, and it is recommended to choose dimensions of 256, 512, 1024, or 2048. |
 | oauth_path                     | string | conditional | -          | The API endpoint for the oauth service. Required when `model_provider` is `QIANFAN`.                                                                                     |
 | custom_config                  | map    | conditional |            | Custom configurations for the model. Required when `model_provider` is `CUSTOM`.                                                                                        |
 | custom_response_parse          | string | no       |               | Specifies how to parse the response from the model using JsonPath. Example: `$.choices[*].message.content`. Only read from inside the `custom_config` block; setting it at the top level has no effect. |
 | custom_request_headers         | map    | no       |               | Custom headers for the request to the model. Only read from inside the `custom_config` block; setting it at the top level has no effect.                                 |
 | custom_request_body            | map    | no       |               | Custom body for the request. Supports placeholders like `${model}`, `${input}`. Only read from inside the `custom_config` block; setting it at the top level has no effect. |
-| process_batch_size             | int    | no       | 100           | The row batch size of each process, i.e. how many SeaTunnel rows are vectorized per processing round. Legacy alias: `inference_batch_size`.                              |
+| process_batch_size             | int    | no       | 100           | Accepted for compatibility (legacy alias: `inference_batch_size`), but the embedding transform does not currently consume it: rows are vectorized one at a time, so changing this option does not alter batching behavior. |
 | table_transform                | array  | no       | -             | Per-table rules for multi-table processing, see [Multi-Table Transform](transform-multi-table.md).                                                                       |
 | table_match_regex              | string | no       | `.*`          | Regex of the table paths that the transform-level rules apply to.                                                                                                        |
 | rule_match_mode                | enum   | no       | `FIRST_MATCH` | How multiple `table_transform` entries with the same `table_path` are evaluated.                                                                                         |
@@ -47,7 +46,7 @@ different API endpoints.
 
 ### model_provider
 
-The providers for generating embeddings include common options such as `AMAZON`, `DOUBAO`, `QIANFAN`, and `OPENAI`. Additionally,
+The providers for generating embeddings include common options such as `AMAZON`, `DOUBAO`, `QIANFAN`, `ZHIPU`, and `OPENAI`. Additionally,
 you can choose `CUSTOM` to implement requests and retrievals for custom embedding models.
 
 ### api_key
@@ -241,6 +240,14 @@ might specify `text-embedding-3-small`.
 The API endpoint to use for making requests to the embedding service. This might vary based on the provider and model
 used. Generally, this is provided by the model provider.
 
+When unset, a provider-specific built-in default endpoint is used, for example OPENAI
+`https://api.openai.com/v1/embeddings`, DOUBAO
+`https://ark.cn-beijing.volces.com/api/v3/embeddings` (multimodal fields use
+`https://ark.cn-beijing.volces.com/api/v3/embeddings/multimodal`), QIANFAN
+`https://aip.baidubce.com/rpc/2.0/ai_custom/v1/wenxinworkshop/embeddings` and ZHIPU
+`https://open.bigmodel.cn/api/paas/v4/embeddings`. Other providers have no built-in default and
+require this option to be set.
+
 ### oauth_path
 
 The API endpoint for the oauth service. Get certification information. This might vary based on the provider and model
@@ -355,6 +362,7 @@ transform {
     api_key = xxxxxxxxxx
     secret_key = xxxxxxxxxx
     api_path = xxxxxxxxxx
+    oauth_path = "https://aip.baidubce.com/rpc/2.0/oauth/2.0/token"
     vectorization_fields {
         book_intro_vector = book_intro
         author_biography_vector  = author_biography

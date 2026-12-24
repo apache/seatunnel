@@ -83,9 +83,9 @@ It only supports hadoop version **2.9.X+**.
 | datetime_format            | string  | no       | yyyy-MM-dd HH:mm:ss | Datetime type format, used to tell the connector how to convert string to datetime.[Tips](#datetime_format)                                                                          |
 | time_format                | string  | no       | HH:mm:ss            | Time type format, used to tell the connector how to convert string to time.[Tips](#time_format)                                                                                      |
 | filename_extension         | string  | no       | -                   | Filter filename extension, which used for filtering files with specific extension. Example: `csv` `.txt` `json` `.xml`.                                                              |
-| schema                     | config  | no       | -                   | [Tips](#schema)                                                                                                                                                                      |
-| xml_row_tag | string | no | - | Specifies the tag name of the data rows within the XML file, only used when file_format is xml. |
-| xml_use_attr_format | boolean | no | - | Specifies whether to process data using the tag attribute format, only used when file_format is xml. |
+| schema                     | config  | conditional | -                | Required when `file_format_type` is `text`, `json`, `excel` or `csv`; for other formats such as `parquet` and `orc` the connector infers the schema automatically. [Tips](#schema)    |
+| xml_row_tag | string | conditional | - | Specifies the tag name of the data rows within the XML file, only used when file_format is xml. Required when reading `xml` files. |
+| xml_use_attr_format | boolean | conditional | - | Specifies whether to process data using the tag attribute format, only used when file_format is xml. Required when reading `xml` files. |
 | csv_use_header_line | boolean | no | false | Whether to use the header line to parse the file, only used when the file_format is `csv` and the file contains the header line that match RFC 4180 |
 | compress_codec | string | no | none | Which compress codec the files used. |
 | archive_compress_codec | string | no | none | Which archive compress codec the files used. Supported: `none` `zip` `tar` `tar.gz` `gz`. |
@@ -104,6 +104,22 @@ It only supports hadoop version **2.9.X+**.
 | escape_char                | string  | no       | -                   | A single character that allows the quote or other special characters to appear inside a CSV field without ending the field.                                                          |
 | recursive_file_scan        | boolean | no       | true                | Whether to scan subdirectories recursively. If `false`, subdirectories will be ignored.                                                                                              |
 | sort_files_by_modification_time | boolean | no       | false               | Sort files by modification time in descending order. Enable this when reading evolving schemas to ensure schema inference uses the latest file.                                                                                                               |
+| excel_use_header_line      | boolean | no       | false               | Use the first Excel row as column headers for name-based mapping. Only used when `file_format_type` is `excel`.                                                                       |
+| markdown_rag_metadata_enabled | boolean | no     | false               | Append RAG-oriented metadata columns when reading markdown files. Only valid when `file_format_type` is `markdown`.                                                                   |
+| pdf_rag_metadata_enabled   | boolean | no       | false               | Append RAG-oriented metadata columns when reading PDF files. Only valid when `file_format_type` is `pdf`.                                                                             |
+| sync_mode                  | string  | no       | full                | File sync mode. `update` compares source objects with `target_path` and reads only new or changed objects. Update mode currently supports binary format only.                          |
+| target_path                | string  | no       | -                   | Required when `sync_mode=update`. Target base path used for comparison and normally the same as the sink `path`.                                                                      |
+| target_hadoop_conf         | map     | no       | -                   | Optional Hadoop configuration for the target filesystem when `sync_mode=update`.                                                                                                     |
+| update_strategy            | string  | no       | distcp              | Comparison strategy used by update mode. Supported values are `distcp` and `strict`.                                                                                                 |
+| compare_mode               | string  | no       | len_mtime           | Comparison mode used by update mode. Supported values are `len_mtime` and `checksum`; checksum requires `update_strategy=strict`.                                                     |
+| update_compare_parallelism | int     | no       | 8                   | Maximum parallelism for target metadata lookups. Valid range is `1-64`.                                                                                                              |
+| update_compare_bulk_threshold | int  | no       | 0                   | Positive values switch comparison to a directory listing when that many candidates share a target parent. `0` disables automatic bulk listing.                                        |
+
+> Note: the ObsFile source does not support file splitting (`enable_file_split` / `file_split_size`
+> are not available) and does not support continuous file discovery: `discovery_mode`,
+> `scan_interval`, `start_mode`, `post_sync_action`, `backup_path` and the `retention_*` options
+> documented for other file connectors are not read by this connector. An ObsFile source job always
+> enumerates files once and finishes after reading them.
 
 ### Tips
 
@@ -200,7 +216,7 @@ schema {
 
 > If you assign file type to `parquet` `orc`, schema option not required, connector can find the schema of upstream data automatically.
 >
-> If you assign file type to `text` `csv`, you can choose to specify the schema information or not.
+> If you assign file type to `text` `csv`, you must specify the schema information: this connector requires `schema` for the `text`, `json`, `excel` and `csv` formats, and job initialization fails without it.
 >
 > For example, upstream data is the following:
 
@@ -209,12 +225,6 @@ schema {
 tyrantlucifer#26#male
 
 ```
-
-> If you do not assign data schema connector will treat the upstream data as the following:
-
-|        content        |
-|-----------------------|
-| tyrantlucifer#26#male |
 
 > If you assign data schema, you should also assign the option `field_delimiter` too except CSV file type
 >

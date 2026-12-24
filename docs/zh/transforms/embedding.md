@@ -17,17 +17,16 @@ Embedding 转换插件利用 embedding 模型将文本和多模态数据转换�
 | secret_key                     | string | 否    | -      | 用于额外验证的密钥。仅 `AMAZON` 和 `QIANFAN` 需要此密钥。                          |
 | aws_region                     | string | 条件必填 |        | 当 `model_provider` 为 `AMAZON`（Amazon Bedrock）时必填。                 |
 | single_vectorized_input_number | int    | 否    | 1      | 单次请求向量化的输入数量。默认值为1。                                              |
-| process_batch_size             | int    | 否    | 100    | 每次处理的行批量大小（旧名称：`inference_batch_size`）。
 | vectorization_fields           | map    | 是    | -      | 输入字段和相应的输出向量字段之间的映射。                                             |
 | model                          | string | 是    | -      | 要使用的具体embedding模型。例如，如果提供商为OPENAI，可以指定 `text-embedding-3-small`。 |
-| api_path                       | string | 否    | -      | embedding服务的API。通常由模型提供商提供。旧别名：`openai.api_path`。                |
+| api_path                       | string | 否    | 提供商相关，见下方说明 | embedding服务的API。通常由模型提供商提供。旧别名：`openai.api_path`。                |
 | dimension                      | int    | 条件必填 | 2048   | 向量维度默认为 2048。当 `model_provider` 为 `AMAZON` 或 `ZHIPU` 时必填。Embedding-3模型支持自定义向量维度，建议选择256、512、1024或2048维度。     |
 | oauth_path                     | string | 条件必填 | -      | oauth 服务的 API。当 `model_provider` 为 `QIANFAN` 时必填。                |
 | custom_config                  | map    | 条件必填 |        | 模型的自定义配置。当 `model_provider` 为 `CUSTOM` 时必填。                      |
 | custom_response_parse          | string | 否    |        | 使用 JsonPath 解析模型响应的方式。示例：`$.choices[*].message.content`。仅从 `custom_config` 块内读取，写在顶层无效。 |
 | custom_request_headers         | map    | 否    |        | 发送到模型的请求的自定义头信息。仅从 `custom_config` 块内读取，写在顶层无效。                 |
 | custom_request_body            | map    | 否    |        | 请求体的自定义配置。支持占位符如 `${model}`、`${input}`。仅从 `custom_config` 块内读取，写在顶层无效。 |
-| process_batch_size             | int    | 否    | 100    | 每轮处理批量向量化的行数，即每轮处理多少条 SeaTunnel row。旧别名：`inference_batch_size`。 |
+| process_batch_size             | int    | 否    | 100    | 仅为兼容保留的配置（旧别名：`inference_batch_size`），当前 embedding 转换并未使用该配置：每行数据都会单独向量化，调整该值不会改变批处理行为。 |
 | table_transform                | array  | 否    | -      | 多表处理的按表规则，参见 [多表转换](transform-multi-table.md)。                  |
 | table_match_regex              | string | 否    | `.*`   | 转换级规则生效的表路径正则。                                                  |
 | rule_match_mode                | enum   | 否    | `FIRST_MATCH` | 多个 `table_transform` 条目命中同一 `table_path` 时的评估方式。         |
@@ -45,7 +44,7 @@ Embedding 转换插件利用 embedding 模型将文本和多模态数据转换�
 
 ### model_provider
 
-用于生成 embedding 的模型提供商。常见选项包括 `AMAZON`、 `DOUBAO`、`QIANFAN`、`OPENAI` 等，同时可选择 `CUSTOM` 实现自定义 embedding
+用于生成 embedding 的模型提供商。常见选项包括 `AMAZON`、 `DOUBAO`、`QIANFAN`、`ZHIPU`、`OPENAI` 等，同时可选择 `CUSTOM` 实现自定义 embedding
 模型的请求以及获取。
 
 ### api_key
@@ -222,6 +221,12 @@ vectorization_fields {
 
 用于向 embedding 服务发送请求的API。根据提供商和所用模型的不同可能有所变化。通常由模型提供商提供。
 
+未配置时会使用各提供商内置的默认地址，例如 OPENAI `https://api.openai.com/v1/embeddings`、
+DOUBAO `https://ark.cn-beijing.volces.com/api/v3/embeddings`（多模态字段使用
+`https://ark.cn-beijing.volces.com/api/v3/embeddings/multimodal`）、QIANFAN
+`https://aip.baidubce.com/rpc/2.0/ai_custom/v1/wenxinworkshop/embeddings`、ZHIPU
+`https://open.bigmodel.cn/api/paas/v4/embeddings`。其他提供商没有内置默认值，需要配置该选项。
+
 ### oauth_path
 
 用于向oauth服务发送请求的API,获取对应的认证信息。根据提供商和所用模型的不同可能有所变化。通常由模型提供商提供。
@@ -275,8 +280,9 @@ vectorization_fields {
 
 ### process_batch_size
 
-每轮处理批量向量化的 SeaTunnel row 数量，默认值为 100。这是行级批处理，与 `single_vectorized_input_number` 不同，
-后者是对单行内的多个待向量化输入做请求级批处理。为了向后兼容，废弃的选项名 `inference_batch_size` 仍作为
+该选项仅为兼容保留并被 embedding 转换工厂接受，默认值为 `100`，但当前 embedding 转换并未使用该配置：
+每行数据都会以单条请求单独向量化，调整该值不会改变批处理行为。`single_vectorized_input_number` 与此不同，
+它是对单行内的多个待向量化输入做请求级批处理。为了向后兼容，废弃的选项名 `inference_batch_size` 仍作为
 `process_batch_size` 的兜底别名被接受。
 
 ### 多表处理
@@ -342,6 +348,7 @@ transform {
     api_key = xxxxxxxxxx
     secret_key = xxxxxxxxxx
     api_path = xxxxxxxxxx
+    oauth_path = "https://aip.baidubce.com/rpc/2.0/oauth/2.0/token"
     vectorization_fields {
         book_intro_vector = book_intro
         author_biography_vector  = author_biography

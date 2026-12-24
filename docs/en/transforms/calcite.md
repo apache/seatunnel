@@ -124,7 +124,17 @@ SELECT DES_DECRYPT('12345678', encrypted_secret) AS original FROM t
 
 ```GET_JSON_OBJECT(json, path) -> STRING```
 
-Extracts a value from a JSON string using a JSON path and returns it as a string. It shares the Zeta implementation; see [GET_JSON_OBJECT](sql-functions.md#get_json_object) for the supported path syntax and examples.
+Extracts a value from a JSON string using a JSON path and returns it as a string. Returns `NULL` when any argument is `NULL`. It shares the Zeta implementation; see [GET_JSON_OBJECT](sql-functions.md#get_json_object) for the supported path syntax and examples.
+
+**Parameters:**
+- `json`: The JSON string to parse (STRING)
+- `path`: The JSON path, for example `$.field.subfield[0]` (STRING)
+
+**Example:**
+
+```sql
+SELECT GET_JSON_OBJECT('{"a":{"b":[1,2,3]}}', '$.a.b[1]') AS value FROM t
+```
 
 ### Vector Functions
 

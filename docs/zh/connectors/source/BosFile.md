@@ -76,8 +76,8 @@ import ChangeLog from '../changelog/connector-file-bos.md';
 | excel_use_header_line      | boolean | 否       | false                       |
 | excel_engine               | string  | 否   | POI                         |
 | poi_excel_max_file_size    | long    | 否   | 52428800                    |
-| xml_row_tag                | string  | 否   | -                           |
-| xml_use_attr_format        | boolean | 否   | -                           |
+| xml_row_tag | string | 条件必填 | - |
+| xml_use_attr_format | boolean | 条件必填 | - |
 | csv_use_header_line        | boolean | 否   | false                       |
 | file_filter_pattern        | string  | 否   | -                           |
 | filename_extension         | string  | 否   | -                           |
@@ -93,6 +93,19 @@ import ChangeLog from '../changelog/connector-file-bos.md';
 | recursive_file_scan        | boolean | 否   | true                        |
 | sort_files_by_modification_time | boolean | 否   | false                       |
 | common-options             |         | 否   | -                           |
+| markdown_rag_metadata_enabled | boolean | 否  | false                       |
+| pdf_rag_metadata_enabled   | boolean | 否   | false                       |
+| sync_mode                  | string  | 否   | full                        |
+| target_path                | string  | 否   | -                           |
+| target_hadoop_conf         | map     | 否   | -                           |
+| update_strategy            | string  | 否   | distcp                      |
+| compare_mode               | string  | 否   | len_mtime                   |
+| update_compare_parallelism | int     | 否   | 8                           |
+| update_compare_bulk_threshold | int  | 否   | 0                           |
+
+> 注意：BosFile 源不支持文件切分（`enable_file_split` / `file_split_size` 不可用），也不支持持续文件发现：
+> 其他文件连接器文档中的 `discovery_mode`、`scan_interval`、`start_mode`、`post_sync_action`、
+> `backup_path` 及 `retention_*` 选项不会被本连接器读取。BosFile 源作业只枚举一次文件，读取完成后即结束。
 
 ### path [string]
 

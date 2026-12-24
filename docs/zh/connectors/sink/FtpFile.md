@@ -75,7 +75,7 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 | csv_string_quote_mode                 | enum    | 否    | MINIMAL                                    | 仅在 `file_format` 为 `csv` 时使用。                                             |
 | xml_root_tag                          | string  | 否    | RECORDS                                    | 仅在 `file_format` 为 `xml` 时使用。                                             |
 | xml_row_tag                           | string  | 否    | RECORD                                     | 仅在 `file_format` 为 `xml` 时使用。                                             |
-| xml_use_attr_format                   | boolean | 否    | -                                          | 仅在 `file_format` 为 `xml` 时使用。                                             |
+| xml_use_attr_format | boolean | 条件必填 | - | 仅在 `file_format` 为 `xml` 时使用。写入 `xml` 文件时必填。 |
 | single_file_mode                      | boolean | 否    | false                                      | 每个并行处理只会输出一个文件。当此参数开启时，`batch_size` 将不会生效。输出文件名不会有文件分块后缀。                 |
 | create_empty_file_when_no_data        | boolean | 否    | false                                      | 当上游没有数据同步时，仍然会生成相应的数据文件。                                                  |
 | parquet_avro_write_timestamp_as_int96 | boolean | 否    | false                                      | 仅在 `file_format` 为 `parquet` 时使用。                                         |
@@ -86,6 +86,10 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 | schema_save_mode                      | string  | 否    | CREATE_SCHEMA_WHEN_NOT_EXIST               | 现有目录处理方法                                                                  |
 | data_save_mode                        | string  | 否    | APPEND_DATA                                | 现有数据处理方法                                                                  |
 | multi_table_sink_replica              | int     | 否    | 1                                          | 多表写入时，每张表对应的 Sink Writer 副本数。                                      |
+| date_format                           | string  | 否    | yyyy-MM-dd                                 | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。日期类型格式，用于告知 connector 如何写出 date 值。支持格式（示例）：`yyyy-MM-dd`、`yyyy.MM.dd`、`yyyy/MM/dd`。 |
+| datetime_format                       | string  | 否    | yyyy-MM-dd HH:mm:ss                        | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间戳类型格式，用于告知 connector 如何写出 datetime 值。支持格式：`yyyy-MM-dd HH:mm:ss`、`yyyy.MM.dd HH:mm:ss`、`yyyy/MM/dd HH:mm:ss`、`yyyyMMddHHmmss`。 |
+| time_format                           | string  | 否    | HH:mm:ss                                   | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间类型格式，用于告知 connector 如何写出 time 值。支持格式（示例）：`HH:mm:ss`、`HH:mm:ss.SSS`。 |
+| merge_update_event                    | boolean | 否    | false                                      | 仅当 file_format_type 为 canal_json、debezium_json 或 maxwell_json 时使用。设为 true 时，UPDATE_AFTER 和 UPDATE_BEFORE 事件会合并为 UPDATE 事件数据 |
 
 ### host [string]
 
@@ -163,11 +167,11 @@ FTP 控制连接的字符编码。默认值为 `UTF-8`。
 
 ### field_delimiter [string]
 
-一行数据中各列之间的分隔符。仅 `text`文件格式需要用到。 
+一行数据中各列之间的分隔符。仅 `text`、`csv` 文件格式需要用到。
 
 ### row_delimiter [string]
 
-一行数据中各列之间的分隔符。仅在 `text`、`csv`、`json` 文件格式中需要用到。 
+文件中行之间的分隔符。仅在 `text`、`csv`、`json` 文件格式中需要用到。
 
 ### have_partition [boolean]
 
@@ -225,7 +229,7 @@ FTP 控制连接的字符编码。默认值为 `UTF-8`。
 
 - csv：`lzo`  `none` 
 
-- orc：`lzo`  `snappy`  `lz4`  `zlib`  `none`  
+- orc：`lzo`  `snappy`  `lz4`  `zlib`  `zstd` `none`
 
 - parquet：`lzo`  `snappy`  `lz4`  `gzip`  `brotli`  `zstd`  `none` ` 
 
@@ -265,7 +269,7 @@ Sink 插件的通用参数，请参考[Sink通用选项](../common-options/sink-
 
 ### xml_use_attr_format [boolean]
 
-指定是否使用标签属性格式来处理数据。 
+指定是否使用标签属性格式来处理数据。写入 `xml` 文件时必填。
 
 ### parquet_avro_write_timestamp_as_int96 [boolean]
 
