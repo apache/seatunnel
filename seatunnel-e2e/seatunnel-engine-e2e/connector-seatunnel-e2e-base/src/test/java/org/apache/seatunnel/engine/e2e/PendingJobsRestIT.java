@@ -43,7 +43,9 @@ import io.restassured.response.Response;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
@@ -66,6 +68,21 @@ public class PendingJobsRestIT {
     private static final String HANDOFF_JOB_FILE =
             "pending-diagnostics/stream_fake_to_console_long_running.conf";
 
+    /**
+     * Fixtures for the two-tagged-pool test. Each one carries a {@code tag_filter} that pins it to
+     * a single pool, and has the same two-task-group shape as {@link #HANDOFF_JOB_FILE}.
+     */
+    private static final String POOL_A_JOB_FILE =
+            "pending-diagnostics/stream_fake_to_console_pool_a.conf";
+
+    private static final String POOL_B_JOB_FILE =
+            "pending-diagnostics/stream_fake_to_console_pool_b.conf";
+
+    /** The member attribute the two pool fixtures filter on. */
+    private static final String POOL_TAG_KEY = "pendingPool";
+
+    private static final int SLOTS_PER_WORKER = 2;
+
     private static final int HANDOFF_TASK_GROUPS = 2;
     private static final long REST_TIMEOUT_SECONDS = 120L;
 
@@ -79,12 +96,18 @@ public class PendingJobsRestIT {
     private SeaTunnelClient engineClient;
     private SeaTunnelConfig seaTunnelConfig;
     private final List<ClientJobProxy> submittedJobs = new ArrayList<>();
+
+    /** Extra tagged workers a single test added to the cluster, shut down with it. */
+    private final List<HazelcastInstanceImpl> extraWorkers = new ArrayList<>();
+
     private final ExecutorService jobRpcExecutor = Executors.newCachedThreadPool();
     private int httpPort;
+    private String clusterName;
 
     @BeforeEach
     void setUp() throws Exception {
         String testClusterName = TestUtils.getClusterName("PendingJobsRestIT");
+        clusterName = testClusterName;
         seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
         seaTunnelConfig.getHazelcastConfig().setClusterName(testClusterName);
         seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setDynamicSlot(false);
@@ -121,6 +144,16 @@ public class PendingJobsRestIT {
         } catch (Throwable e) {
             log.warn("Failed to close the engine client", e);
         }
+        // Tagged workers leave the cluster before the master does, so their departure is handled
+        // by a live master instead of racing its own shutdown.
+        for (HazelcastInstanceImpl worker : extraWorkers) {
+            try {
+                worker.shutdown();
+            } catch (Throwable e) {
+                log.warn("Failed to shut down an extra worker", e);
+            }
+        }
+        extraWorkers.clear();
         try {
             if (node != null) {
                 node.shutdown();
@@ -311,6 +344,222 @@ public class PendingJobsRestIT {
                             assertClusterSnapshot(pending).isEmpty(),
                             "A cancelled job must not keep any slot owner behind");
                 });
+    }
+
+    /**
+     * Pins that a tag-filtered pending-jobs request describes <em>only</em> the pool it asked
+     * about, in both halves of the response.
+     *
+     * <p>The cluster is three fixed-slot workers: the node from {@link #setUp()}, which carries the
+     * shared test {@code hazelcast.yaml} tags and so matches neither pool, plus one worker tagged
+     * {@code pendingPool=a} and one tagged {@code pendingPool=b}. A holder job per tagged pool
+     * saturates it, and a third {@code pendingPool=a} job then has to queue. Because worker tags
+     * are how operators isolate tenants, a diagnostic that mixes pools is actively misleading: it
+     * names blockers the queued job could never have been placed behind and reports capacity the
+     * job can never use.
+     *
+     * <p>The pending scheduler records its retained snapshot with no tag filter, so the two halves
+     * of a tag-filtered response used to disagree — the cluster snapshot was tag-scoped while the
+     * per-job diagnostics were served cluster-wide from that cached snapshot. These assertions are
+     * made against the real REST endpoint, the real scheduler and the real resource manager:
+     *
+     * <ul>
+     *   <li>an unfiltered request sees the whole cluster — three workers, six slots — and the
+     *       queued job names both holders as blockers, since both really do hold assigned slots;
+     *   <li>a request filtered to the queued job's own pool reports exactly that pool's single
+     *       worker and its two slots, carrying the pool's tag, and the queued job names only the
+     *       holder in that pool — never the holder in the other pool, which cannot block it;
+     *   <li>a request filtered to the <em>other</em> pool is scoped the same way, proving the
+     *       scoping follows the request rather than the job: the worker list and the blocker list
+     *       both describe pool B even though the queued job filters on pool A;
+     *   <li>the per-job and cluster halves of every response agree with each other, so neither half
+     *       can be served from a snapshot built under a different filter;
+     *   <li>the queued job's own {@code tagFilter} is echoed back as configured, and an
+     *       unsatisfiable filter reports an empty pool rather than inventing capacity.
+     * </ul>
+     *
+     * <p>{@code FakeSource -> Console} is only a fixture that keeps a tagged pool busy; no
+     * connector semantics are asserted. The stale-snapshot reuse itself is pinned at unit level by
+     * {@code PendingJobSnapshotTagScopeTest}.
+     */
+    @Test
+    void testPendingDiagnosticsAreScopedToTheRequestedPool() {
+        startTaggedWorker("a");
+        startTaggedWorker("b");
+        awaitPoolsRegistered();
+
+        ClientJobProxy holderA = submitJob("pending_pool_a_holder", POOL_A_JOB_FILE);
+        waitForStatus(holderA, JobStatus.RUNNING);
+        ClientJobProxy holderB = submitJob("pending_pool_b_holder", POOL_B_JOB_FILE);
+        waitForStatus(holderB, JobStatus.RUNNING);
+        long holderAId = holderA.getJobId();
+        long holderBId = holderB.getJobId();
+
+        ClientJobProxy waiter = submitJob("pending_pool_a_waiter", POOL_A_JOB_FILE);
+        waitForStatus(waiter, JobStatus.PENDING);
+        long waiterId = waiter.getJobId();
+
+        // Wait until the scheduler has retained at least one snapshot for the queued job. The
+        // check counter is only ever incremented when a snapshot is recorded, so a non-zero value
+        // means the tag-filtered requests below are answered while an untagged snapshot is cached
+        // -- the state in which the two halves of the response used to disagree.
+        awaitPendingJobs(
+                "the scheduler retained an untagged snapshot for the queued job",
+                pending -> {
+                    Map<String, Object> diagnostic = diagnosticOf(pending, waiterId);
+                    Assertions.assertTrue(
+                            intValue(diagnostic.get("checkCount")) >= 1,
+                            "The scheduler must have checked the queued job at least once: "
+                                    + diagnostic);
+                    Assertions.assertEquals(
+                            Collections.singletonMap(POOL_TAG_KEY, "a"),
+                            diagnostic.get("tagFilter"),
+                            "The job's configured tag filter must be echoed back: " + diagnostic);
+                    // The unfiltered view is the whole cluster: both holders really hold slots.
+                    assertPoolSnapshot(pending, 3, 3 * SLOTS_PER_WORKER, null);
+                    Assertions.assertEquals(
+                            sorted(Arrays.asList(holderAId, holderBId)),
+                            sorted(toLongs(diagnostic.get("blockingJobIds"))),
+                            "An unfiltered request must name every job holding a slot: "
+                                    + diagnostic);
+                });
+
+        // Scoped to the queued job's own pool: one worker, two slots, and only that pool's holder.
+        JsonPath poolA = fetchPendingJobs(poolQuery(waiterId, "a"));
+        assertPoolSnapshot(poolA, 1, SLOTS_PER_WORKER, "a");
+        Assertions.assertEquals(
+                Collections.singletonList(holderAId),
+                sorted(toLongs(diagnosticOf(poolA, waiterId).get("blockingJobIds"))),
+                "A request scoped to pool a must name only the holder in pool a: "
+                        + poolA.prettify());
+
+        // Scoped to the other pool: the same scoping, driven by the request and not by the job.
+        JsonPath poolB = fetchPendingJobs(poolQuery(waiterId, "b"));
+        assertPoolSnapshot(poolB, 1, SLOTS_PER_WORKER, "b");
+        Assertions.assertEquals(
+                Collections.singletonList(holderBId),
+                sorted(toLongs(diagnosticOf(poolB, waiterId).get("blockingJobIds"))),
+                "A request scoped to pool b must name only the holder in pool b: "
+                        + poolB.prettify());
+
+        // A filter no worker satisfies must report an empty pool, not the whole cluster.
+        JsonPath missing = fetchPendingJobs(poolQuery(waiterId, "nonexistent"));
+        assertPoolSnapshot(missing, 0, 0, null);
+        Assertions.assertTrue(
+                toLongs(diagnosticOf(missing, waiterId).get("blockingJobIds")).isEmpty(),
+                "No job can block a filter that matches no worker: " + missing.prettify());
+
+        // Freeing pool a must admit the queued job there, which proves the pool-a diagnostics above
+        // described the pool that actually governed its admission.
+        cancel(holderA);
+        waitForStatus(waiter, JobStatus.RUNNING);
+        Assertions.assertEquals(
+                JobStatus.RUNNING,
+                holderB.getJobStatus(),
+                "Cancelling the pool a holder must not disturb the job running in pool b");
+        awaitPendingJobs(
+                "the queue drains once the matching pool is free",
+                pending ->
+                        Assertions.assertTrue(
+                                pending.getList("pendingJobs").isEmpty(),
+                                "An admitted job must not stay queued: " + pending.prettify()));
+    }
+
+    /** The query string for a pending-jobs request scoped to one job and one pool. */
+    private static String poolQuery(long jobId, String pool) {
+        return "?" + RestConstant.JOB_ID + "=" + jobId + "&" + POOL_TAG_KEY + "=" + pool;
+    }
+
+    /**
+     * Starts an extra worker whose only member attribute is {@code pendingPool=<pool>}. The
+     * attributes are replaced rather than added to, because the test resource {@code
+     * hazelcast.yaml} already tags every member, and a worker that also carried those tags would
+     * blur the pool boundaries this test is about. HTTP is left off: the test only ever reads the
+     * master's endpoint, and a second listener would collide with its fixed port.
+     */
+    private void startTaggedWorker(String pool) {
+        SeaTunnelConfig workerConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
+        workerConfig.getHazelcastConfig().setClusterName(clusterName);
+        // A mutable map: the member keeps its attribute map after start-up and the engine may add
+        // its own entries to it, which an immutable singleton map would reject.
+        Map<String, String> attributes = new HashMap<>();
+        attributes.put(POOL_TAG_KEY, pool);
+        workerConfig.getHazelcastConfig().getMemberAttributeConfig().setAttributes(attributes);
+        workerConfig.getEngineConfig().getSlotServiceConfig().setDynamicSlot(false);
+        workerConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(SLOTS_PER_WORKER);
+        workerConfig.getEngineConfig().setScheduleStrategy(ScheduleStrategy.WAIT);
+        workerConfig.getEngineConfig().getHttpConfig().setEnabled(false);
+        extraWorkers.add(SeaTunnelServerStarter.createWorkerHazelcastInstance(workerConfig));
+    }
+
+    /** Waits until the master has registered both tagged pools alongside its own slots. */
+    private void awaitPoolsRegistered() {
+        Awaitility.await()
+                .atMost(120, TimeUnit.SECONDS)
+                .pollInterval(1, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertEquals(
+                                    3,
+                                    node.getCluster().getMembers().size(),
+                                    "both tagged workers must join the cluster");
+                            assertPoolSnapshot(
+                                    fetchPendingJobs(null), 3, 3 * SLOTS_PER_WORKER, null);
+                            assertPoolSnapshot(
+                                    fetchPendingJobs("?" + POOL_TAG_KEY + "=a"),
+                                    1,
+                                    SLOTS_PER_WORKER,
+                                    "a");
+                            assertPoolSnapshot(
+                                    fetchPendingJobs("?" + POOL_TAG_KEY + "=b"),
+                                    1,
+                                    SLOTS_PER_WORKER,
+                                    "b");
+                        });
+    }
+
+    /**
+     * Asserts the cluster snapshot describes exactly the pool the request asked about: the worker
+     * count and slot totals must agree with the worker list, and when {@code expectedPoolTag} is
+     * given every listed worker must carry it.
+     *
+     * @param expectedPoolTag the {@value #POOL_TAG_KEY} value every worker must carry, or {@code
+     *     null} to skip the tag check
+     */
+    private void assertPoolSnapshot(
+            JsonPath pending, int expectedWorkers, int expectedSlots, String expectedPoolTag) {
+        Map<String, Object> cluster = pending.getMap("clusterSnapshot");
+        Assertions.assertNotNull(cluster, "The response must contain a cluster snapshot");
+        Assertions.assertEquals(
+                expectedWorkers,
+                intValue(cluster.get("workerCount")),
+                "workers in the requested pool: " + cluster);
+        Assertions.assertEquals(
+                expectedSlots, intValue(cluster.get("totalSlots")), "pool slots: " + cluster);
+        Assertions.assertEquals(
+                expectedSlots,
+                intValue(cluster.get("assignedSlots")) + intValue(cluster.get("freeSlots")),
+                "assigned and free slots must cover the pool: " + cluster);
+
+        List<Map<String, Object>> workers = asListOfMaps(cluster.get("workers"));
+        Assertions.assertEquals(
+                expectedWorkers,
+                workers.size(),
+                "The worker list must describe the same pool as the counts beside it: " + cluster);
+        int listedSlots = 0;
+        for (Map<String, Object> worker : workers) {
+            listedSlots += intValue(worker.get("totalSlots"));
+            if (expectedPoolTag != null) {
+                Assertions.assertEquals(
+                        expectedPoolTag,
+                        ((Map<?, ?>) worker.get("tags")).get(POOL_TAG_KEY),
+                        "Only workers carrying the requested tag may be listed: " + worker);
+            }
+        }
+        Assertions.assertEquals(
+                expectedSlots,
+                listedSlots,
+                "The listed workers' slots must add up to the reported pool size: " + cluster);
     }
 
     private ClientJobProxy submitStreamingJob(String jobName) {
