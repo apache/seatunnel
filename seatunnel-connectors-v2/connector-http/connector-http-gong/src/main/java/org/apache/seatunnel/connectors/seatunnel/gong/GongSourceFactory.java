@@ -17,8 +17,6 @@
 
 package org.apache.seatunnel.connectors.seatunnel.gong;
 
-import com.google.auto.service.AutoService;
-
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceSplit;
@@ -27,6 +25,8 @@ import org.apache.seatunnel.api.table.factory.Factory;
 import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
 import org.apache.seatunnel.connectors.seatunnel.gong.config.GongSourceOptions;
 import org.apache.seatunnel.connectors.seatunnel.http.source.HttpSourceFactory;
+
+import com.google.auto.service.AutoService;
 
 import java.io.Serializable;
 

@@ -17,8 +17,6 @@
 
 package org.apache.seatunnel.connectors.seatunnel.gong;
 
-import lombok.extern.slf4j.Slf4j;
-
 import org.apache.seatunnel.api.serialization.DeserializationSchema;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated;
@@ -29,6 +27,8 @@ import org.apache.seatunnel.connectors.seatunnel.http.config.JsonField;
 import org.apache.seatunnel.connectors.seatunnel.http.config.PageInfo;
 import org.apache.seatunnel.connectors.seatunnel.http.exception.HttpConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.http.source.HttpSourceReader;
+
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * Reader that re-implements executeRequest to retry HTTP 429 and 5xx with exponential backoff
