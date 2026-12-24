@@ -53,6 +53,8 @@ import org.apache.logging.log4j.core.config.Property;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
@@ -207,11 +209,21 @@ public class DorisSinkWriterTest {
         }
     }
 
-    @Test
-    void testDirectToBeUsesBackendForWriteButFrontendForTwoPhaseCommit() throws Exception {
+    @ParameterizedTest
+    @CsvSource({
+        "doris_label, doris_label",
+        ", client_label",
+        "'', client_label",
+        "'   ', client_label"
+    })
+    void testDirectToBeUsesBackendForWriteButFrontendForTwoPhaseCommit(
+            String responseLabel, String expectedLabel) throws Exception {
         DorisStreamLoad frontendLoad = mock(DorisStreamLoad.class);
         DorisStreamLoad backendLoad = mock(DorisStreamLoad.class);
-        when(backendLoad.stopLoad()).thenReturn(successRespContent(22L));
+        RespContent response = successRespContent(22L);
+        response.setLabel(responseLabel);
+        when(backendLoad.stopLoad()).thenReturn(response);
+        when(backendLoad.getLabel()).thenReturn("client_label");
         when(backendLoad.getDb()).thenReturn("test_db");
         doNothing().when(frontendLoad).abortPreCommit(anyString(), anyLong());
 
@@ -239,6 +251,8 @@ public class DorisSinkWriterTest {
             Assertions.assertTrue(commitInfo.isPresent());
             Assertions.assertEquals("fe1:8030", commitInfo.get().getHostPort());
             Assertions.assertEquals("test_db", commitInfo.get().getDb());
+            Assertions.assertEquals(22L, commitInfo.get().getTxbID());
+            Assertions.assertEquals(expectedLabel, commitInfo.get().getLabel());
 
             writer.abortPrepare();
             verify(frontendLoad, times(2)).abortPreCommit(anyString(), anyLong());

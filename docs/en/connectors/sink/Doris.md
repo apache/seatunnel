@@ -86,6 +86,8 @@ This mixed path keeps the default FE control path while allowing the data path t
 
 ### Data Visibility Wait (2PC)
 
+The sink polls the label returned by Doris in the Stream Load response, which can differ from the requested label. If the response omits the label or returns a blank value, the sink uses the label it sent.
+
 After a 2PC stream load is committed, Doris can report the transaction as COMMITTED before the loaded rows are actually queryable (VISIBLE). When `sink.enable-2pc=true`, the commit phase polls the FE `get_load_state` endpoint with the stream load label and waits until the load reaches the VISIBLE state before the checkpoint completes; `ABORTED` and `CANCELLED` are treated as terminal failures. Use `sink.visibility-timeout-ms` to bound this wait (default 300000 ms). The polling loop and the underlying control HTTP requests are both bounded, so an unresponsive FE cannot block checkpoint completion forever.
 
 ### schema_save_mode [Enum]

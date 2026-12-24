@@ -286,13 +286,14 @@ public class DorisSinkWriter
             return Optional.empty();
         }
         long txnId = respContent.getTxnId();
+        // Doris can assign a different label to a chunked Stream Load. Poll the label it stored.
+        String label = respContent.getLabel();
+        if (label == null || label.isBlank()) {
+            label = dorisStreamLoad.getLabel();
+        }
 
         return Optional.of(
-                new DorisCommitInfo(
-                        controlHostPort,
-                        dorisStreamLoad.getDb(),
-                        txnId,
-                        dorisStreamLoad.getLabel()));
+                new DorisCommitInfo(controlHostPort, dorisStreamLoad.getDb(), txnId, label));
     }
 
     /**
