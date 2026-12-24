@@ -70,6 +70,7 @@ import java.util.stream.LongStream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -717,6 +718,55 @@ public class FixedChunkSplitterTest {
             Collections.sort(ids);
             assertEquals(Arrays.asList(1L, 2L, 3L), ids);
         }
+    }
+
+    /** DB2 DECFLOAT is mapped to DOUBLE and can hold values that no double can. */
+    @Test
+    public void testValuesOutsideTheDoubleRangeAreReadWithOneSplit() throws Exception {
+        BigDecimal maxDouble = new BigDecimal(Double.MAX_VALUE);
+        BigDecimal one = BigDecimal.ONE;
+        assertEquals(3, decfloatSplits(one, maxDouble).size());
+        assertEquals(3, decfloatSplits(maxDouble.negate(), one).size());
+        for (Pair<BigDecimal, BigDecimal> range :
+                Arrays.asList(
+                        Pair.of(one, maxDouble.add(one)),
+                        Pair.of(one, new BigDecimal("1E+400")),
+                        Pair.of(new BigDecimal("-1E+400"), one))) {
+            List<JdbcSourceSplit> splits = decfloatSplits(range.getLeft(), range.getRight());
+            assertEquals(1, splits.size());
+            assertNull(splits.get(0).getSplitStart());
+            assertNull(splits.get(0).getSplitEnd());
+        }
+    }
+
+    private static List<JdbcSourceSplit> decfloatSplits(BigDecimal min, BigDecimal max)
+            throws Exception {
+        try (FixedChunkSplitter splitter =
+                new FixedChunkSplitter(duckDbConfig()) {
+                    @Override
+                    protected Pair<Object, Object> queryMinMax(
+                            JdbcSourceTable table, String columnName) {
+                        return Pair.of(min, max);
+                    }
+                }) {
+            return new ArrayList<>(
+                    splitter.createSplits(
+                            priceTable(null, null, 3), priceKey(BasicType.DOUBLE_TYPE)));
+        }
+    }
+
+    @Test
+    public void testConfiguredBoundsOutsideTheDoubleRangeAreKept() throws Exception {
+        CapturingFixedChunkSplitter splitter = new CapturingFixedChunkSplitter(mysqlConfig());
+        List<JdbcSourceSplit> splits =
+                new ArrayList<>(
+                        splitter.createSplits(
+                                priceTable("1E+309", "1E+400", 3),
+                                priceKey(BasicType.DOUBLE_TYPE)));
+        assertEquals(1, splits.size());
+        assertEquals(new BigDecimal("1E+309"), splits.get(0).getSplitStart());
+        assertEquals(new BigDecimal("1E+400"), splits.get(0).getSplitEnd());
+        assertFalse(splits.get(0).isSplitEndExclusive());
     }
 
     @Test

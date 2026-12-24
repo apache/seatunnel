@@ -58,6 +58,8 @@ import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.ch
 @Slf4j
 public class FixedChunkSplitter extends ChunkSplitter {
 
+    private static final BigDecimal MAX_DOUBLE = new BigDecimal(Double.MAX_VALUE);
+
     private final boolean useCharsetBasedStringSplitter =
             StringSplitMode.CHARSET_BASED.equals(config.getStringSplitMode());
 
@@ -460,6 +462,18 @@ public class FixedChunkSplitter extends ChunkSplitter {
                 "partition_lower_bound must not be larger than partition_upper_bound");
         int partitionNumber = table.getPartitionNumber();
         checkArgument(partitionNumber > 0, "partition_num must be positive");
+        if (exceedsDouble(partitionStart) || exceedsDouble(partitionEnd)) {
+            // Configured bounds that a double cannot hold are used as they are
+            return Collections.singletonList(
+                    new JdbcSourceSplit(
+                            table.getTablePath(),
+                            createSplitId(table.getTablePath(), 0),
+                            table.getQuery(),
+                            splitKeyName,
+                            splitKeyType,
+                            partitionStart,
+                            partitionEnd));
+        }
         BigDecimal range = partitionEnd.subtract(partitionStart);
         List<JdbcSourceSplit> splits = new ArrayList<>(partitionNumber);
         double lastEnd = partitionEnd.doubleValue();
@@ -613,6 +627,13 @@ public class FixedChunkSplitter extends ChunkSplitter {
             min = ((BigDecimal) min).subtract(floatMargin((BigDecimal) min));
             max = ((BigDecimal) max).add(floatMargin((BigDecimal) max));
         } else if (min != null && max != null && SqlType.DOUBLE.equals(splitKeyType.getSqlType())) {
+            if (exceedsDouble((BigDecimal) min) || exceedsDouble((BigDecimal) max)) {
+                log.warn(
+                        "Column {} of table {} has values outside the DOUBLE range, reading it with one split",
+                        columnName,
+                        table.getTablePath());
+                return Pair.of(null, null);
+            }
             // DB2 DECFLOAT is mapped to DOUBLE and can have more digits than a double
             double lower = Math.nextDown(((BigDecimal) min).doubleValue());
             double upper = Math.nextUp(((BigDecimal) max).doubleValue());
@@ -620,6 +641,11 @@ public class FixedChunkSplitter extends ChunkSplitter {
             max = BigDecimal.valueOf(Math.min(Double.MAX_VALUE, upper));
         }
         return Pair.of(((BigDecimal) min), ((BigDecimal) max));
+    }
+
+    /** DB2 DECFLOAT is mapped to DOUBLE, but its values can be larger than any double. */
+    private static boolean exceedsDouble(BigDecimal value) {
+        return value.abs().compareTo(MAX_DOUBLE) > 0;
     }
 
     /** Returns more than the rounding error of a FLOAT printed with 6 significant digits. */
