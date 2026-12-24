@@ -25,6 +25,7 @@ import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.TestUtils;
 import org.apache.seatunnel.engine.server.checkpoint.ActionState;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
@@ -45,6 +46,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SOURCE_RECEIVED_COUNT;
 import static org.awaitility.Awaitility.await;
@@ -91,14 +93,14 @@ class JobSubprocessIsolationTest {
         // the isolated worker so that its children inherit it without changing Surefire.
         builder.environment()
                 .merge("JAVA_TOOL_OPTIONS", "-Xlog:gc:stdout", (old, flag) -> old + " " + flag);
-        Process worker = builder.start();
+        Process worker = TestUtils.startWorker(builder);
         List<ProcessHandle> jobs = List.of();
         try {
             Path proof = output.resolve("recovered");
             await().atMost(120, TimeUnit.SECONDS)
                     .failFast("Worker exited", () -> !worker.isAlive())
                     .until(() -> Files.exists(proof) && Files.size(proof) > 0);
-            jobs = worker.children().collect(Collectors.toList());
+            jobs = jobProcesses(worker.toHandle()).collect(Collectors.toList());
             assertEquals(1, jobs.size());
             log.info("Worker {} verified {}", worker.pid(), Files.readString(proof));
             Path orphan =
@@ -129,10 +131,26 @@ class JobSubprocessIsolationTest {
             throw error;
         } finally {
             jobs.forEach(ProcessHandle::destroyForcibly);
-            worker.children().forEach(ProcessHandle::destroyForcibly);
+            jobProcesses(worker.toHandle()).forEach(ProcessHandle::destroyForcibly);
             worker.destroyForcibly();
             worker.waitFor(10, TimeUnit.SECONDS);
         }
+    }
+
+    // A Windows console host can be another direct child. It is not a job and must not be
+    // counted or killed by test cleanup. Job PIDs are checked separately against the worker log.
+    private static Stream<ProcessHandle> jobProcesses(ProcessHandle worker) {
+        return worker.children()
+                .filter(
+                        child ->
+                                child.info()
+                                        .command()
+                                        .map(command -> Path.of(command).getFileName().toString())
+                                        .map(
+                                                name ->
+                                                        name.equalsIgnoreCase("java.exe")
+                                                                || name.equals("java"))
+                                        .orElse(true));
     }
 
     private static Process startHelper(Path group) throws Exception {
@@ -256,7 +274,7 @@ class JobSubprocessIsolationTest {
             ProcessHandle a = job(101);
             ProcessHandle b = job(102);
             assertNotEquals(a, b);
-            assertEquals(2, ProcessHandle.current().children().count());
+            assertEquals(2, jobProcesses(ProcessHandle.current()).count());
             // The split enumerator and three parallel source groups share the same process.
             for (int group = 1; group <= 4; group++) {
                 assertTrue(

@@ -355,6 +355,9 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     public static final class ClassPathProbe {
         public static void main(String[] args) throws IOException {
             Files.writeString(Path.of(args[0]), System.getProperty("java.class.path"));
+            try (OutputStream reply = JobProcessReplies.connect(System.in)) {
+                System.in.read();
+            }
         }
     }
 
@@ -364,12 +367,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             throws Exception {
         Path observed = temp.resolve("classpath.txt");
         String path =
-                Path.of(
-                                ClassPathProbe.class
-                                        .getProtectionDomain()
-                                        .getCodeSource()
-                                        .getLocation()
-                                        .toURI())
+                System.getProperty(
+                                "surefire.real.class.path", System.getProperty("java.class.path"))
                         + (File.pathSeparator + "C:\\test folder\\lib #1\\driver.jar").repeat(1200);
         String java =
                 failToStart
@@ -388,7 +387,13 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         } else {
             Process probe = JobProcessReplies.startWindows(builder);
             try {
-                assertTrue(probe.waitFor(10, TimeUnit.SECONDS));
+                try (InputStream reply = JobProcessReplies.listen(probe).get()) {
+                    assertTrue(probe.isAlive());
+                    Assertions.assertFalse(
+                            Files.exists(Path.of(builder.command().get(2).substring(1))));
+                    probe.getOutputStream().close();
+                    assertTrue(probe.waitFor(10, TimeUnit.SECONDS));
+                }
                 assertEquals(0, probe.exitValue());
                 assertEquals(path, Files.readString(observed));
             } finally {

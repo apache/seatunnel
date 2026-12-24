@@ -39,6 +39,8 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** Keep JVM startup logs, native stdout and thread dumps out of the binary reply stream. */
 @Slf4j
@@ -49,10 +51,15 @@ final class JobProcessReplies {
     private static final int TIMEOUT_MS = 60_000;
     private static final int TOKEN_BYTES = 32;
 
+    // Only remember files created by this launcher. A job JVM can outlive the worker, so
+    // remove its classpath as soon as it reaches main(), keeping onExit as a startup fallback.
+    private static final Map<Process, Path> ARGUMENT_FILES = new ConcurrentHashMap<>();
+
     private JobProcessReplies() {}
 
     static Process start(ProcessBuilder builder, Path leaf) throws IOException {
         if (WINDOWS) {
+            builder.redirectOutput(ProcessBuilder.Redirect.INHERIT);
             return startWindows(builder);
         }
         // Pass paths positionally. Move into the cgroup before exec, and preserve the PID and
@@ -72,7 +79,6 @@ final class JobProcessReplies {
 
     /** Keep a long expanded driver/connector class path below the Windows command line limit. */
     static Process startWindows(ProcessBuilder builder) throws IOException {
-        builder.redirectOutput(ProcessBuilder.Redirect.INHERIT);
         List<String> command = builder.command();
         if (String.join(" ", command).length() < 30_000) {
             return builder.start();
@@ -99,11 +105,19 @@ final class JobProcessReplies {
             Files.writeString(args, "\"" + classPath + "\"", encoding);
             command.set(index, "@" + args);
             Process process = builder.start();
-            process.onExit().thenRun(() -> removeArgs(args));
+            ARGUMENT_FILES.put(process, args);
+            process.onExit().thenRun(() -> removeArgs(process));
             return process;
         } catch (IOException | RuntimeException error) {
             removeArgs(args);
             throw error;
+        }
+    }
+
+    private static void removeArgs(Process process) {
+        Path args = ARGUMENT_FILES.remove(process);
+        if (args != null) {
+            removeArgs(args);
         }
     }
 
@@ -158,6 +172,7 @@ final class JobProcessReplies {
                     if (!MessageDigest.isEqual(token, input.readNBytes(TOKEN_BYTES))) {
                         throw new IOException("Unexpected job reply peer");
                     }
+                    removeArgs(process);
                     peer.setSoTimeout(0);
                     return input;
                 } catch (IOException e) {

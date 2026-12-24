@@ -47,6 +47,8 @@ import org.apache.seatunnel.engine.core.dag.logical.LogicalEdge;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalVertex;
 import org.apache.seatunnel.engine.core.parse.MultipleTableJobConfigParser;
 
+import java.io.File;
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.MalformedURLException;
 import java.net.ServerSocket;
@@ -65,6 +67,13 @@ public class TestUtils {
     private static final int MAX_TEST_PORT = 30000;
     private static final int MAX_PORT_ALLOCATION_ATTEMPTS = 1000;
     private static final List<int[]> ALLOCATED_PORT_RANGES = new ArrayList<>();
+
+    /** Use the same long-classpath handling as a job JVM, preserving the worker trace file. */
+    public static Process startWorker(ProcessBuilder builder) throws IOException {
+        return File.separatorChar == '\\'
+                ? JobProcessReplies.startWindows(builder)
+                : builder.start();
+    }
 
     public static String getResource(String confFile) {
         return System.getProperty("user.dir") + "/src/test/resources/" + confFile;
