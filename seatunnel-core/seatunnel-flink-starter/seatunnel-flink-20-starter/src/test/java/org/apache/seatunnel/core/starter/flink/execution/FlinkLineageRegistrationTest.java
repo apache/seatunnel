@@ -33,15 +33,20 @@ import org.apache.seatunnel.lineage.flink.LineageJobStatusHook;
 
 import org.apache.flink.api.common.JobExecutionResult;
 import org.apache.flink.api.common.JobID;
+import org.apache.flink.api.common.JobStatus;
+import org.apache.flink.api.common.accumulators.IntCounter;
 import org.apache.flink.api.common.restartstrategy.RestartStrategies;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.DeploymentOptions;
 import org.apache.flink.configuration.JobManagerOptions;
 import org.apache.flink.configuration.RestOptions;
 import org.apache.flink.core.execution.DetachedJobExecutionResult;
+import org.apache.flink.core.execution.JobClient;
 import org.apache.flink.core.execution.JobListener;
 import org.apache.flink.core.execution.JobStatusHook;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.functions.sink.RichSinkFunction;
+import org.apache.flink.streaming.api.functions.sink.SinkFunction;
 import org.apache.flink.streaming.api.graph.StreamGraph;
 import org.apache.flink.util.OptionalFailure;
 
@@ -61,6 +66,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -161,8 +167,9 @@ public class FlinkLineageRegistrationTest {
     }
 
     /**
-     * An attached hook must not send COMPLETE. If the client dies before {@code onJobExecuted}, the
-     * run may stay open; that limitation is preferred to a second terminal event.
+     * An attached hook must not send COMPLETE. The JobManager cannot tell a dead client from a
+     * client that already closed the run, so a server COMPLETE here would duplicate the client's
+     * terminal event.
      */
     @Test
     void attachedHookDoesNotEmitCompleteWhenTheClientIsGone() throws Exception {
@@ -597,6 +604,216 @@ public class FlinkLineageRegistrationTest {
         Assertions.assertEquals(2, completeCount, "each output gets exactly one COMPLETE");
     }
 
+    @Test
+    void lineageThenConsoleOmitsJobWideStatistics() {
+        assertMixedSinkCompleteOmitsJobWideTotals(true);
+    }
+
+    @Test
+    void consoleThenLineageOmitsJobWideStatistics() {
+        assertMixedSinkCompleteOmitsJobWideTotals(false);
+    }
+
+    @Test
+    @Timeout(value = 90, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void attachedRuntimeSingleSinkCompleteCarriesAttributableCounts() throws Exception {
+        StreamExecutionEnvironment environment = cliEnvironment("local", true);
+        environment.fromElements(1, 2, 3).addSink(new CountingSink());
+        StreamGraph streamGraph =
+                register(
+                        environment,
+                        RecordingLineageBackend.NAME,
+                        Collections.singletonList(LineageDataset.of("mysql://db", "orders")),
+                        true);
+        Assertions.assertNotNull(streamGraph);
+        Assertions.assertNull(executeLikeFlinkExecution(environment, streamGraph));
+        Assertions.assertTrue(LineageJobStatusHook.awaitPendingEmissions(10000));
+        LineageEvent complete = onlyComplete();
+        LineageOutputStatistics statistics = complete.outputs().get(0).outputStatistics();
+        Assertions.assertNotNull(statistics);
+        Assertions.assertEquals(3L, statistics.rowCount());
+        Assertions.assertEquals(12L, statistics.size());
+    }
+
+    @Test
+    @Timeout(value = 90, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void attachedRuntimeLineageThenConsoleOmitsJobWideTotals() throws Exception {
+        assertRuntimeMixedSinkOmitsJobWideTotals(true);
+    }
+
+    @Test
+    @Timeout(value = 90, unit = java.util.concurrent.TimeUnit.SECONDS)
+    void attachedRuntimeConsoleThenLineageOmitsJobWideTotals() throws Exception {
+        assertRuntimeMixedSinkOmitsJobWideTotals(false);
+    }
+
+    @Test
+    void singleLineageSinkCompleteKeepsAttributableCounts() {
+        StreamExecutionEnvironment environment = environmentWithOneSink();
+        StreamGraph streamGraph =
+                register(
+                        environment,
+                        RecordingLineageBackend.NAME,
+                        Collections.singletonList(LineageDataset.of("mysql://db", "orders")),
+                        true);
+        Assertions.assertNotNull(streamGraph);
+        environment.getJobListeners().get(0).onJobSubmitted(null, null);
+        environment.getJobListeners().get(0).onJobExecuted(attachedResult(3L, 12L), null);
+
+        LineageEvent complete = onlyComplete();
+        LineageOutputStatistics statistics = complete.outputs().get(0).outputStatistics();
+        Assertions.assertNotNull(statistics);
+        Assertions.assertEquals(3L, statistics.rowCount());
+        Assertions.assertEquals(12L, statistics.size());
+    }
+
+    /**
+     * Flink reports a missing attached result through {@code onJobExecuted(null, error)}. If the
+     * job is already FINISHED, the client still closes the run once and the hook stays silent.
+     */
+    @Test
+    void attachedClientMissingResultEmitsOneCompleteWithoutStatistics() throws Exception {
+        StreamExecutionEnvironment environment = environmentWithOneSink();
+        StreamGraph streamGraph = register(environment, RecordingLineageBackend.NAME);
+        Assertions.assertNotNull(streamGraph);
+        JobClient jobClient = Mockito.mock(JobClient.class);
+        Mockito.when(jobClient.getJobStatus())
+                .thenReturn(CompletableFuture.completedFuture(JobStatus.FINISHED));
+        environment.getJobListeners().get(0).onJobSubmitted(jobClient, null);
+        environment
+                .getJobListeners()
+                .get(0)
+                .onJobExecuted(null, new IllegalStateException("execution result unavailable"));
+
+        registeredHook(streamGraph).onFinished(new JobID());
+        Assertions.assertTrue(LineageJobStatusHook.awaitPendingEmissions(5000));
+        Assertions.assertEquals(
+                Arrays.asList(LineageEventType.START, LineageEventType.COMPLETE),
+                recordedEventTypes());
+        Assertions.assertEquals(
+                1,
+                recordedEventTypes().stream()
+                        .filter(type -> type == LineageEventType.COMPLETE)
+                        .count());
+        Assertions.assertNull(onlyComplete().outputs().get(0).outputStatistics());
+    }
+
+    @Test
+    void attachedClientMissingResultDoesNotCompleteAFailedJob() throws Exception {
+        StreamExecutionEnvironment environment = environmentWithOneSink();
+        StreamGraph streamGraph = register(environment, RecordingLineageBackend.NAME);
+        Assertions.assertNotNull(streamGraph);
+        JobClient jobClient = Mockito.mock(JobClient.class);
+        Mockito.when(jobClient.getJobStatus())
+                .thenReturn(CompletableFuture.completedFuture(JobStatus.FAILED));
+        environment.getJobListeners().get(0).onJobSubmitted(jobClient, null);
+        environment
+                .getJobListeners()
+                .get(0)
+                .onJobExecuted(null, new IllegalStateException("job failed"));
+
+        Assertions.assertEquals(
+                Collections.singletonList(LineageEventType.START), recordedEventTypes());
+        registeredHook(streamGraph).onFailed(new JobID(), new IllegalStateException("job failed"));
+        Assertions.assertTrue(LineageJobStatusHook.awaitPendingEmissions(5000));
+        Assertions.assertEquals(
+                Arrays.asList(LineageEventType.START, LineageEventType.FAIL), recordedEventTypes());
+    }
+
+    private static void assertMixedSinkCompleteOmitsJobWideTotals(boolean lineageFirst) {
+        Config lineage =
+                ConfigFactory.parseString(
+                        "plugin_name = paimon, catalog_name = test, database = dw, table = orders");
+        Config console = ConfigFactory.parseString("plugin_name = Console");
+        FlinkExecution.SinkLineage collected =
+                FlinkExecution.collectSinkLineage(
+                        lineageFirst
+                                ? Arrays.asList(lineage, console)
+                                : Arrays.asList(console, lineage));
+        Assertions.assertEquals(1, collected.datasets.size());
+        Assertions.assertFalse(collected.statisticsAttributable);
+
+        StreamExecutionEnvironment environment = environmentWithOneSink();
+        StreamGraph streamGraph =
+                register(
+                        environment,
+                        RecordingLineageBackend.NAME,
+                        collected.datasets,
+                        collected.statisticsAttributable);
+        Assertions.assertNotNull(streamGraph);
+        environment.getJobListeners().get(0).onJobSubmitted(null, null);
+        environment.getJobListeners().get(0).onJobExecuted(attachedResult(6L, 24L), null);
+
+        LineageEvent complete = onlyComplete();
+        Assertions.assertNull(
+                complete.outputs().get(0).outputStatistics(),
+                "orders must not inherit the 6-row / 24-byte job total");
+    }
+
+    private static void assertRuntimeMixedSinkOmitsJobWideTotals(boolean lineageFirst)
+            throws Exception {
+        StreamExecutionEnvironment environment = cliEnvironment("local", true);
+        if (lineageFirst) {
+            environment.fromElements(1, 2, 3).addSink(new CountingSink()).name("orders");
+            environment.fromElements(1, 2, 3).addSink(new CountingSink()).name("console");
+        } else {
+            environment.fromElements(1, 2, 3).addSink(new CountingSink()).name("console");
+            environment.fromElements(1, 2, 3).addSink(new CountingSink()).name("orders");
+        }
+        StreamGraph streamGraph =
+                register(
+                        environment,
+                        RecordingLineageBackend.NAME,
+                        Collections.singletonList(LineageDataset.of("mysql://db", "orders")),
+                        false);
+        Assertions.assertNotNull(streamGraph);
+        Assertions.assertNull(executeLikeFlinkExecution(environment, streamGraph));
+        Assertions.assertTrue(LineageJobStatusHook.awaitPendingEmissions(10000));
+        LineageEvent complete = onlyComplete();
+        Assertions.assertNull(
+                complete.outputs().get(0).outputStatistics(),
+                "orders must not inherit the mixed-sink job totals");
+    }
+
+    /** Writes three 4-byte rows so one sink contributes 3 / 12 and two sinks contribute 6 / 24. */
+    private static final class CountingSink extends RichSinkFunction<Integer> {
+        private final IntCounter rows = new IntCounter();
+        private final IntCounter bytes = new IntCounter();
+
+        @Override
+        public void open(org.apache.flink.configuration.Configuration parameters) {
+            getRuntimeContext().addAccumulator(MetricNames.SINK_WRITE_COUNT, rows);
+            getRuntimeContext().addAccumulator(MetricNames.SINK_WRITE_BYTES, bytes);
+        }
+
+        @Override
+        public void invoke(Integer value, SinkFunction.Context context) {
+            rows.add(1);
+            bytes.add(4);
+        }
+    }
+
+    private static JobExecutionResult attachedResult(long rows, long bytes) {
+        Map<String, OptionalFailure<Object>> counters = new HashMap<>();
+        counters.put(MetricNames.SINK_WRITE_COUNT, OptionalFailure.of((Object) rows));
+        counters.put(MetricNames.SINK_WRITE_BYTES, OptionalFailure.of((Object) bytes));
+        return new JobExecutionResult(new JobID(), 1L, counters);
+    }
+
+    private static LineageEvent onlyComplete() {
+        LineageEvent complete = null;
+        int count = 0;
+        for (LineageEvent event : RecordingLineageBackend.EVENTS) {
+            if (event.eventType() == LineageEventType.COMPLETE) {
+                complete = event;
+                count++;
+            }
+        }
+        Assertions.assertEquals(1, count);
+        Assertions.assertNotNull(complete);
+        return complete;
+    }
+
     private static List<LineageEventType> recordedEventTypes() {
         List<LineageEventType> types = new ArrayList<>();
         for (LineageEvent event : RecordingLineageBackend.EVENTS) {
@@ -631,13 +848,33 @@ public class FlinkLineageRegistrationTest {
                         options,
                         Collections.<String, Object>emptyMap(),
                         Collections.<String, Object>emptyMap());
+        return register(environment, transport, outputs, outputs != null && outputs.size() == 1);
+    }
+
+    private static StreamGraph register(
+            StreamExecutionEnvironment environment,
+            String transport,
+            List<LineageDataset> outputs,
+            boolean statisticsAttributable) {
+        Map<String, Object> options = new LinkedHashMap<>();
+        options.put(LineageConfig.ENABLED, true);
+        options.put(LineageConfig.TRANSPORT, transport);
+        options.put(LineageConfig.URL, "http://127.0.0.1:1");
+        options.put(LineageConfig.TIMEOUT_MS, 100);
+        options.put(LineageConfig.RETRY_TIMES, 0);
+        LineageConfig config =
+                FlinkLineageSupport.resolveConfig(
+                        options,
+                        Collections.<String, Object>emptyMap(),
+                        Collections.<String, Object>emptyMap());
         return FlinkLineageSupport.register(
                 environment,
                 config,
                 new JobContext(),
                 Collections.<LineageDataset>emptyList(),
                 outputs,
-                "lineage-test");
+                "lineage-test",
+                statisticsAttributable);
     }
 
     private static JobStatusHook registeredHook(StreamGraph streamGraph) {

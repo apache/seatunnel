@@ -206,15 +206,20 @@ support requires Flink 1.16 or later, which in the SeaTunnel starters means the 
 the Flink 1.13 and 1.15 starters do not register this hook and run the job unchanged.
 
 An attached successful job (`flink run` without `-d`) sends exactly one `COMPLETE` from the
-submitting client. When the job has exactly one output dataset and Flink exposes `SinkWriteCount`
-and/or `SinkWriteBytes`, that `COMPLETE` includes `outputStatistics` for those counters. A detached
-job (`flink run -d`) still receives exactly one `COMPLETE` from the JobManager status hook, without
-statistics, because no client remains to read accumulators. The JobManager hook does not send
-`COMPLETE` for an attached job, so the two sides cannot both close the same run.
+submitting client. That `COMPLETE` includes `outputStatistics` only when every sink write can be
+attributed to the single output dataset and Flink exposes `SinkWriteCount` and/or `SinkWriteBytes`.
+A Console sink, a failed extractor, or a second table means those job-wide counters stay off the
+event, even if only one lineage dataset was extracted. A detached job (`flink run -d`) still
+receives exactly one `COMPLETE` from the JobManager status hook, without statistics, because no
+client remains to read accumulators. The JobManager hook does not send `COMPLETE` for an attached
+job, so the two sides cannot both close the same run.
 
-If an attached client is killed or loses its REST connection before it can send `COMPLETE`, the
-hook no longer sends that event either, and the run may stay open on the receiver. That limitation
-is accepted so a finished attached job cannot emit two `COMPLETE` events.
+If an attached client stays alive but cannot read the execution result, and the job is already
+`FINISHED`, the client still sends that single `COMPLETE` without statistics. If the client process
+dies before it can send `COMPLETE`, the JobManager hook still does not send a fallback event: the
+hook sees only the job ID, not whether the client already closed the run, so a server `COMPLETE`
+could duplicate the client's terminal event. That remaining open-run case is accepted to keep
+exactly one terminal event.
 
 The client resolves `START`, attached `COMPLETE`, and `FAIL` for a submission that never starts,
 from its own configuration directory and environment. The JobManager resolves `RUNNING`, detached
@@ -236,9 +241,10 @@ because no hook runs for a job the cluster never created. The client emits that 
 `onJobSubmitted` when Flink reports the failure as a completed submission future, and from the
 starter catch path when the executor throws before that callback.
 
-Job-wide Flink accumulators are copied onto `outputStatistics` only for a single output. A job with
-several outputs omits those counters rather than writing the same totals onto every table. Detached
-results do not expose accumulators, so detached `COMPLETE` events omit `outputStatistics`.
+Job-wide Flink accumulators are copied onto `outputStatistics` only when every sink resolved to
+that single output dataset. A job with several outputs, or with a sink that produced no dataset,
+omits those counters rather than writing the job totals onto the reported table. Detached results
+do not expose accumulators, so detached `COMPLETE` events omit `outputStatistics`.
 
 The run facet carries a `flink_job_id` property in addition to `engine`. The run ID is derived
 before submission, when no Flink job ID exists yet, so `flink_job_id` is what ties a lineage run

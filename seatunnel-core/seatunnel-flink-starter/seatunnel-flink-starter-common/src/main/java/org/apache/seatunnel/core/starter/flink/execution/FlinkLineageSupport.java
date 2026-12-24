@@ -160,6 +160,32 @@ public final class FlinkLineageSupport {
             List<LineageDataset> inputs,
             List<LineageDataset> outputs,
             String jobName) {
+        return register(
+                environment,
+                config,
+                jobContext,
+                inputs,
+                outputs,
+                jobName,
+                outputs != null && outputs.size() == 1);
+    }
+
+    /**
+     * Registers lineage and records whether job-wide sink counters may be attached to the single
+     * output.
+     *
+     * <p>{@code statisticsAttributable} must be decided from the sink configs, not from {@code
+     * outputs.size()}. A Console sink or a failed extractor can leave one extracted dataset while
+     * another writer still contributes to {@code SinkWriteCount} and {@code SinkWriteBytes}.
+     */
+    public static StreamGraph register(
+            StreamExecutionEnvironment environment,
+            LineageConfig config,
+            JobContext jobContext,
+            List<LineageDataset> inputs,
+            List<LineageDataset> outputs,
+            String jobName,
+            boolean statisticsAttributable) {
         try {
             if (config == null || !config.enabled()) {
                 return null;
@@ -197,7 +223,11 @@ public final class FlinkLineageSupport {
             StreamGraph streamGraph = environment.getStreamGraph(false);
             streamGraph.setJobName(jobName);
             if (!FlinkLineageHooks.register(
-                    streamGraph, environment, config.withAuthToken(null), events)) {
+                    streamGraph,
+                    environment,
+                    config.withAuthToken(null),
+                    events,
+                    statisticsAttributable && outputs.size() == 1)) {
                 return null;
             }
             // Stated before submission because the JobManager-side failure that follows a missing
@@ -331,18 +361,19 @@ public final class FlinkLineageSupport {
     /**
      * Reads job-wide sink counters from an attached execution result.
      *
-     * <p>The counters are returned only when there is exactly one output dataset, because {@code
-     * SinkWriteCount} and {@code SinkWriteBytes} are job totals. Copying those totals onto every
-     * table of a multi-sink job would report the wrong row and byte counts. A missing counter stays
-     * {@code null} so the event can still carry the other value.
+     * <p>The counters are returned only when every contributing write can be attributed to one
+     * output dataset, because {@code SinkWriteCount} and {@code SinkWriteBytes} are job totals.
+     * Copying those totals onto a table while another sink also wrote would report the wrong row
+     * and byte counts. A missing counter stays {@code null} so the event can still carry the other
+     * value.
      *
      * @param result the attached Flink execution result
-     * @param outputCount number of lineage output datasets
+     * @param statisticsAttributable whether every sink write belongs to the single output dataset
      * @return statistics for the single output, or {@code null} when they cannot be attributed
      */
     public static LineageOutputStatistics singleOutputStatistics(
-            JobExecutionResult result, int outputCount) {
-        if (outputCount != 1 || result == null) {
+            JobExecutionResult result, boolean statisticsAttributable) {
+        if (!statisticsAttributable || result == null) {
             return null;
         }
         try {
@@ -360,6 +391,18 @@ public final class FlinkLineageSupport {
             LOGGER.warn("Unable to read Flink sink counters for lineage output statistics", error);
             return null;
         }
+    }
+
+    /**
+     * Reads sink counters using an extracted-dataset count.
+     *
+     * <p>A count of one is treated as attributable. Callers that know a Console sink or a failed
+     * extractor also wrote must pass {@code false} through {@link
+     * #singleOutputStatistics(JobExecutionResult, boolean)}.
+     */
+    public static LineageOutputStatistics singleOutputStatistics(
+            JobExecutionResult result, int outputCount) {
+        return singleOutputStatistics(result, outputCount == 1);
     }
 
     /**

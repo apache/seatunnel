@@ -58,10 +58,11 @@ import java.util.concurrent.TimeoutException;
  * <p>Each hook owns one single-thread scheduler. Heartbeats and the terminal event of the same run
  * stay ordered on that thread, and a slow send for one job cannot hold the terminal event of
  * another job on the same JobManager. A detached job's {@code COMPLETE} is emitted here. An
- * attached job's {@code COMPLETE} is emitted by the submitting client so that single-output
- * statistics can be attached; this hook then skips {@code COMPLETE} to keep exactly one terminal
- * event. {@code FAIL} and {@code ABORT} after acceptance stay with this hook. If an attached client
- * dies before it can send {@code COMPLETE}, that run may stay open.
+ * attached job's {@code COMPLETE} is emitted by the submitting client so that attributable
+ * single-output statistics can be attached; this hook then skips {@code COMPLETE} to keep exactly
+ * one terminal event. {@code FAIL} and {@code ABORT} after acceptance stay with this hook. The
+ * JobManager cannot observe whether an attached client already sent {@code COMPLETE}, so this hook
+ * does not emit a fallback {@code COMPLETE} after {@code onFinished}.
  */
 public final class LineageJobStatusHook implements JobStatusHook {
     private static final long serialVersionUID = 1L;
@@ -137,8 +138,11 @@ public final class LineageJobStatusHook implements JobStatusHook {
                 () -> {
                     stopHeartbeat();
                     if (attached) {
-                        // The attached client owns COMPLETE so it can attach single-output
-                        // statistics. Skipping the hook event keeps exactly one terminal event.
+                        // The attached client owns COMPLETE so it can attach attributable
+                        // statistics, including the missing-result path that still runs on the
+                        // client. A server COMPLETE here would race that send and could duplicate
+                        // the terminal event: this callback sees only the JobID, not whether the
+                        // client already closed the run.
                         shutdownScheduler();
                         return;
                     }

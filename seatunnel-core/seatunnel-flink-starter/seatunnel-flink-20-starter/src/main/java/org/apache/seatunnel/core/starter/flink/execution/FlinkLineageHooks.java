@@ -26,6 +26,7 @@ import org.apache.seatunnel.lineage.flink.FlinkClusterOptions;
 import org.apache.seatunnel.lineage.flink.LineageJobStatusHook;
 
 import org.apache.flink.api.common.JobExecutionResult;
+import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.DeploymentOptions;
 import org.apache.flink.core.execution.JobClient;
@@ -39,6 +40,7 @@ import org.slf4j.LoggerFactory;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -81,8 +83,19 @@ final class FlinkLineageHooks {
             StreamExecutionEnvironment environment,
             LineageConfig config,
             List<LineageEvent> events) {
+        return register(
+                streamGraph, environment, config, events, events != null && events.size() == 1);
+    }
+
+    static boolean register(
+            StreamGraph streamGraph,
+            StreamExecutionEnvironment environment,
+            LineageConfig config,
+            List<LineageEvent> events,
+            boolean statisticsAttributable) {
         boolean attached = isAttachedSubmission(environment);
-        SubmissionState state = new SubmissionState(config, events, attached);
+        SubmissionState state =
+                new SubmissionState(config, events, attached, statisticsAttributable);
         CURRENT.set(state);
         try {
             streamGraph.registerJobStatusHook(new LineageJobStatusHook(config, events, attached));
@@ -131,14 +144,19 @@ final class FlinkLineageHooks {
      * Reports the terminal events only the submitting client can report.
      *
      * <p>For an attached submission the client sends the single {@code COMPLETE}, including output
-     * statistics when they can be attributed to one dataset. The JobManager hook still owns {@code
-     * FAIL} and {@code ABORT} after acceptance, and owns {@code COMPLETE} for a detached
-     * submission. If an attached client dies before {@code onJobExecuted}, that run may stay open:
-     * the hook no longer sends a second {@code COMPLETE}.
+     * statistics when they can be attributed to one dataset. If the attached client stays alive but
+     * cannot read the execution result, it still sends that {@code COMPLETE} without statistics
+     * once the job is {@code FINISHED}. The JobManager hook still owns {@code FAIL} and {@code
+     * ABORT} after acceptance, and owns {@code COMPLETE} for a detached submission. The hook does
+     * not send a second attached {@code COMPLETE}: the JobManager cannot observe whether the client
+     * already closed the run, so a server fallback would duplicate the client's terminal event.
      */
     private static final class TerminalEventListener implements JobListener {
         /** Owned by the listener, not by {@link #CURRENT}. Clearing the thread-local is safe. */
         private final SubmissionState state;
+
+        /** Set on successful submission so a later missing result can query the job status. */
+        private volatile JobClient jobClient;
 
         private TerminalEventListener(SubmissionState state) {
             this.state = state;
@@ -165,6 +183,7 @@ final class FlinkLineageHooks {
                 // The JobManager accepted the job. Detached COMPLETE, and FAIL/ABORT after
                 // acceptance, stay with the status hook. An attached client sends COMPLETE itself
                 // from onJobExecuted.
+                this.jobClient = jobClient;
                 state.markAccepted();
                 return;
             }
@@ -177,15 +196,49 @@ final class FlinkLineageHooks {
 
         @Override
         public void onJobExecuted(JobExecutionResult result, Throwable executionError) {
-            if (!state.attached
-                    || !FlinkLineageSupport.isAttachedJobExecutionResult(result, executionError)) {
+            if (!state.attached) {
                 return;
             }
-            try {
-                state.emitCompleteIfUnsent(result);
-            } catch (Throwable error) {
-                LOGGER.warn("Failed to emit the attached Flink lineage COMPLETE event", error);
+            if (FlinkLineageSupport.isAttachedJobExecutionResult(result, executionError)) {
+                try {
+                    state.emitCompleteIfUnsent(result);
+                } catch (Throwable error) {
+                    LOGGER.warn("Failed to emit the attached Flink lineage COMPLETE event", error);
+                }
+                return;
             }
+            // Flink calls this with a null result when getJobExecutionResult() fails. The job may
+            // already be FINISHED, in which case the hook skipped COMPLETE and this client is the
+            // remaining sender. FAIL and ABORT stay with the hook.
+            if (executionError != null && jobFinished(jobClient)) {
+                try {
+                    state.emitCompleteWithoutStatisticsIfUnsent();
+                } catch (Throwable error) {
+                    LOGGER.warn(
+                            "Failed to emit the attached Flink lineage COMPLETE event after the"
+                                    + " execution result was unavailable",
+                            error);
+                }
+            }
+        }
+    }
+
+    /**
+     * Returns whether the submitted job already reached {@code FINISHED}.
+     *
+     * <p>A missing client or a failed status query returns {@code false} so this path cannot emit
+     * {@code COMPLETE} for a job the hook will close with {@code FAIL} or {@code ABORT}.
+     */
+    static boolean jobFinished(JobClient jobClient) {
+        if (jobClient == null) {
+            return false;
+        }
+        try {
+            JobStatus status = jobClient.getJobStatus().get(10, TimeUnit.SECONDS);
+            return status == JobStatus.FINISHED;
+        } catch (Throwable error) {
+            LOGGER.warn("Unable to read Flink job status for lineage completion", error);
+            return false;
         }
     }
 
@@ -200,13 +253,19 @@ final class FlinkLineageHooks {
         private final LineageConfig config;
         private final List<LineageEvent> events;
         private final boolean attached;
+        private final boolean statisticsAttributable;
         private final AtomicBoolean accepted = new AtomicBoolean();
         private final AtomicBoolean terminalSent = new AtomicBoolean();
 
-        private SubmissionState(LineageConfig config, List<LineageEvent> events, boolean attached) {
+        private SubmissionState(
+                LineageConfig config,
+                List<LineageEvent> events,
+                boolean attached,
+                boolean statisticsAttributable) {
             this.config = config;
             this.events = events;
             this.attached = attached;
+            this.statisticsAttributable = statisticsAttributable;
         }
 
         private void markAccepted() {
@@ -252,10 +311,22 @@ final class FlinkLineageHooks {
 
         /**
          * Sends the attached client's single {@code COMPLETE}. Statistics are attached only when
-         * there is exactly one output and Flink exposed {@code SinkWriteCount} and/or {@code
-         * SinkWriteBytes}.
+         * every sink write belongs to the single output dataset and Flink exposed {@code
+         * SinkWriteCount} and/or {@code SinkWriteBytes}.
          */
         private void emitCompleteIfUnsent(JobExecutionResult result) {
+            emitCompleteIfUnsent(result, true);
+        }
+
+        /**
+         * Closes an attached run whose execution result could not be read. The JobManager already
+         * finished the job, so this is {@code COMPLETE} without statistics.
+         */
+        private void emitCompleteWithoutStatisticsIfUnsent() {
+            emitCompleteIfUnsent(null, false);
+        }
+
+        private void emitCompleteIfUnsent(JobExecutionResult result, boolean readStatistics) {
             if (!accepted.get() || !terminalSent.compareAndSet(false, true)) {
                 return;
             }
@@ -266,8 +337,14 @@ final class FlinkLineageHooks {
                                 FlinkClusterOptions.load(),
                                 System.getenv());
                 LineageOutputStatistics statistics =
-                        FlinkLineageSupport.singleOutputStatistics(result, events.size());
-                String flinkJobId = result.getJobID() == null ? null : result.getJobID().toString();
+                        readStatistics
+                                ? FlinkLineageSupport.singleOutputStatistics(
+                                        result, statisticsAttributable)
+                                : null;
+                String flinkJobId =
+                        result == null || result.getJobID() == null
+                                ? null
+                                : result.getJobID().toString();
                 List<LineageEvent> prepared = new ArrayList<>(events.size());
                 for (LineageEvent event : events) {
                     LineageEvent complete =

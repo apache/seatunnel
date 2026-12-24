@@ -221,15 +221,40 @@ class FlinkLineageSupportTest {
         JobExecutionResult attached = new JobExecutionResult(new JobID(), 1L, counters);
 
         LineageOutputStatistics statistics =
-                FlinkLineageSupport.singleOutputStatistics(attached, 1);
+                FlinkLineageSupport.singleOutputStatistics(attached, true);
         Assertions.assertNotNull(statistics);
         Assertions.assertEquals(3L, statistics.rowCount());
         Assertions.assertEquals(12L, statistics.size());
 
+        Assertions.assertNull(FlinkLineageSupport.singleOutputStatistics(attached, false));
         Assertions.assertNull(FlinkLineageSupport.singleOutputStatistics(attached, 2));
         Assertions.assertNull(
                 FlinkLineageSupport.singleOutputStatistics(
                         new DetachedJobExecutionResult(new JobID()), 1));
+    }
+
+    @Test
+    void sinkLineageOmitsStatisticsWhenConsoleAlsoWritesInEitherOrder() {
+        Config lineage =
+                ConfigFactory.parseString(
+                        "plugin_name = paimon, catalog_name = test, database = dw, table = orders");
+        Config console = ConfigFactory.parseString("plugin_name = Console");
+
+        FlinkExecution.SinkLineage first =
+                FlinkExecution.collectSinkLineage(Arrays.asList(lineage, console));
+        FlinkExecution.SinkLineage second =
+                FlinkExecution.collectSinkLineage(Arrays.asList(console, lineage));
+        FlinkExecution.SinkLineage control =
+                FlinkExecution.collectSinkLineage(Collections.singletonList(lineage));
+
+        Assertions.assertEquals(1, first.datasets.size());
+        Assertions.assertFalse(
+                first.statisticsAttributable,
+                "Console writes still contribute to job-wide counters");
+        Assertions.assertEquals(1, second.datasets.size());
+        Assertions.assertFalse(second.statisticsAttributable);
+        Assertions.assertEquals(1, control.datasets.size());
+        Assertions.assertTrue(control.statisticsAttributable);
     }
 
     @Test
