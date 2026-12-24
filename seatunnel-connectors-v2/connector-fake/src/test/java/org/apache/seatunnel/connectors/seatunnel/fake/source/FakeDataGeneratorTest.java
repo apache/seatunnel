@@ -65,6 +65,28 @@ import java.util.stream.IntStream;
 public class FakeDataGeneratorTest {
 
     @ParameterizedTest
+    @CsvSource({"16777217.0, 2, 16777217.0", "16777217.0, , 16777217.0", "1.125, 2, 1.13"})
+    public void testDoublePrecision(double bound, Integer scale, double expected) {
+        String scaleOption = scale == null ? "" : ", columnScale = " + scale;
+        Config config =
+                ConfigFactory.parseString(
+                        "double.min = "
+                                + bound
+                                + "\n"
+                                + "double.max = "
+                                + bound
+                                + "\n"
+                                + "schema { columns = [{ name = score, type = double"
+                                + scaleOption
+                                + " }] }");
+        FakeConfig fakeConfig = FakeConfig.buildWithConfig(ReadonlyConfig.fromConfig(config));
+        FakeDataGenerator generator = new FakeDataGenerator(fakeConfig, null);
+
+        Assertions.assertEquals(
+                Double.valueOf(expected), generator.generateFakedRows(1).get(0).getField(0));
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"complex.schema.conf", "simple.schema.conf"})
     public void testComplexSchemaParse(String conf)
             throws FileNotFoundException, URISyntaxException {
