@@ -145,7 +145,8 @@ public class RelationalSeaTunnelRowSerializer
         return seaTunnelRow -> {
             List<String> res = new ArrayList<>();
             for (int index : indices) {
-                res.add(seaTunnelRow.getField(index).toString());
+                Object value = seaTunnelRow.getField(index);
+                res.add(value == null ? null : value.toString());
             }
             return res;
         };
