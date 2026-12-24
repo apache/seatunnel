@@ -28,10 +28,21 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
+/**
+ * Assigns the single Cosmos DB scan and resumes returned splits from their continuation tokens.
+ *
+ * <p>Assignment and snapshots synchronize on {@code enumeratorContext} because Zeta's {@code
+ * SourceSplitEnumeratorTask.triggerBarrier} holds the same monitor while taking the snapshot and
+ * forwarding the barrier to readers. A private lock would allow delivery between those two steps. A
+ * split stays pending until delivery succeeds, so a checkpoint either records it as pending or
+ * sends the barrier after its assignment.
+ */
 public class AzureCosmosDBSourceSplitEnumerator
         implements SourceSplitEnumerator<AzureCosmosDBSourceSplit, AzureCosmosDBSourceState> {
 
@@ -40,20 +51,23 @@ public class AzureCosmosDBSourceSplitEnumerator
 
     private final SourceSplitEnumerator.Context<AzureCosmosDBSourceSplit> enumeratorContext;
     private final Map<Integer, List<AzureCosmosDBSourceSplit>> pendingSplits;
-    private final Object stateLock = new Object();
+    // A reader that received its completion signal can still receive a returned split.
+    private final Set<Integer> signaledReaders = new HashSet<>();
 
-    private volatile boolean shouldEnumerate;
+    private boolean shouldEnumerate;
+    private boolean awaitingReaderSplit;
+    private boolean readerOwnsScan;
 
     public AzureCosmosDBSourceSplitEnumerator(
             Context<AzureCosmosDBSourceSplit> enumeratorContext,
             AzureCosmosDBSourceState sourceState) {
         this.enumeratorContext = enumeratorContext;
-        this.pendingSplits = new HashMap<>();
-        this.shouldEnumerate = sourceState == null;
-        if (sourceState != null) {
-            this.shouldEnumerate = sourceState.isShouldEnumerate();
-            this.pendingSplits.putAll(sourceState.getPendingSplits());
-        }
+        this.pendingSplits =
+                sourceState == null ? new HashMap<>() : copySplits(sourceState.getPendingSplits());
+        this.shouldEnumerate =
+                sourceState == null || (sourceState.isShouldEnumerate() && pendingSplits.isEmpty());
+        this.readerOwnsScan = sourceState != null && sourceState.readerOwnsScan();
+        this.awaitingReaderSplit = readerOwnsScan;
     }
 
     @Override
@@ -63,13 +77,15 @@ public class AzureCosmosDBSourceSplitEnumerator
 
     @Override
     public void run() throws Exception {
-        Set<Integer> readers = enumeratorContext.registeredReaders();
-        if (shouldEnumerate) {
-            synchronized (stateLock) {
+        synchronized (enumeratorContext) {
+            if (shouldEnumerate) {
                 addPendingSplits(Collections.singletonList(new AzureCosmosDBSourceSplit(0)));
                 shouldEnumerate = false;
             }
-            assignSplit(readers);
+            // Restored splits still need delivery even when discovery has finished.
+            for (int reader : enumeratorContext.registeredReaders()) {
+                assignSplit(reader);
+            }
         }
     }
 
@@ -80,34 +96,59 @@ public class AzureCosmosDBSourceSplitEnumerator
 
     @Override
     public void addSplitsBack(List<AzureCosmosDBSourceSplit> splits, int subtaskId) {
-        if (!splits.isEmpty()) {
+        if (splits.isEmpty()) {
+            return;
+        }
+        synchronized (enumeratorContext) {
+            // The returned split already represents the single scan that run() would create.
+            shouldEnumerate = false;
+            awaitingReaderSplit = false;
+            readerOwnsScan = false;
             addPendingSplits(splits);
-            assignSplit(Collections.singleton(subtaskId));
-            enumeratorContext.signalNoMoreSplits(subtaskId);
+            // A checkpoint can return splits before the reader has registered.
+            for (int reader : enumeratorContext.registeredReaders()) {
+                if (pendingSplits.containsKey(reader)) {
+                    assignSplit(reader);
+                }
+            }
         }
     }
 
     @Override
     public int currentUnassignedSplitSize() {
-        return pendingSplits.size();
+        synchronized (enumeratorContext) {
+            return pendingSplits.size();
+        }
     }
 
     @Override
     public void handleSplitRequest(int subtaskId) {
-        // no-op
+        synchronized (enumeratorContext) {
+            // Flink can restore the single scan directly to a reader, bypassing addSplitsBack.
+            // Its first request confirms that the reader has the checkpointed split.
+            if (readerOwnsScan) {
+                awaitingReaderSplit = false;
+                if (enumeratorContext.registeredReaders().contains(0)) {
+                    assignSplit(0);
+                }
+            }
+        }
     }
 
     @Override
     public void registerReader(int subtaskId) {
-        if (!pendingSplits.isEmpty()) {
-            assignSplit(Collections.singleton(subtaskId));
+        synchronized (enumeratorContext) {
+            if (pendingSplits.containsKey(subtaskId)) {
+                assignSplit(subtaskId);
+            }
         }
     }
 
     @Override
     public AzureCosmosDBSourceState snapshotState(long checkpointId) throws Exception {
-        synchronized (stateLock) {
-            return new AzureCosmosDBSourceState(shouldEnumerate, pendingSplits);
+        synchronized (enumeratorContext) {
+            return new AzureCosmosDBSourceState(
+                    shouldEnumerate, copySplits(pendingSplits), readerOwnsScan);
         }
     }
 
@@ -120,24 +161,63 @@ public class AzureCosmosDBSourceSplitEnumerator
         int readerCount = enumeratorContext.currentParallelism();
         for (AzureCosmosDBSourceSplit split : splits) {
             int ownerReader = getSplitOwner(split.getSplitId(), readerCount);
-            pendingSplits.computeIfAbsent(ownerReader, id -> new ArrayList<>()).add(split);
+            List<AzureCosmosDBSourceSplit> pending =
+                    pendingSplits.computeIfAbsent(ownerReader, id -> new ArrayList<>());
+            // A retried return must not queue the same scan twice.
+            pending.removeIf(previous -> previous.getSplitId().equals(split.getSplitId()));
+            pending.add(split);
         }
     }
 
-    private void assignSplit(Set<Integer> readers) {
-        for (int reader : readers) {
-            List<AzureCosmosDBSourceSplit> assignment = pendingSplits.remove(reader);
-            if (assignment != null && !assignment.isEmpty()) {
-                LOG.info("Assign splits {} to reader {}", assignment, reader);
-                try {
-                    enumeratorContext.assignSplit(reader, assignment);
-                } catch (Exception e) {
-                    LOG.error("Failed to assign splits {} to reader {}", assignment, reader, e);
-                    pendingSplits.put(reader, assignment);
-                }
-            }
-            enumeratorContext.signalNoMoreSplits(reader);
+    private void assignSplit(int reader) {
+        // Only reader 0 owns the single scan. Other readers can finish immediately on restore.
+        if (reader == 0 && awaitingReaderSplit) {
+            return;
         }
+        List<AzureCosmosDBSourceSplit> assignment = pendingSplits.get(reader);
+        if (assignment != null && !assignment.isEmpty()) {
+            List<Integer> splitIds =
+                    assignment.stream()
+                            .map(AzureCosmosDBSourceSplit::getSplitId)
+                            .collect(Collectors.toList());
+            LOG.info("Assign splits {} to reader {}", splitIds, reader);
+            try {
+                enumeratorContext.assignSplit(reader, assignment);
+            } catch (Exception e) {
+                throw new IllegalStateException(
+                        String.format(
+                                "Failed to assign Azure Cosmos DB splits %s to reader %d",
+                                splitIds, reader),
+                        e);
+            }
+            pendingSplits.remove(reader);
+            readerOwnsScan = true;
+        }
+        if (!signaledReaders.contains(reader)) {
+            try {
+                enumeratorContext.signalNoMoreSplits(reader);
+            } catch (Exception e) {
+                throw new IllegalStateException(
+                        String.format(
+                                "Failed to signal no more splits to Azure Cosmos DB reader %d",
+                                reader),
+                        e);
+            }
+            signaledReaders.add(reader);
+        }
+    }
+
+    private static Map<Integer, List<AzureCosmosDBSourceSplit>> copySplits(
+            Map<Integer, List<AzureCosmosDBSourceSplit>> splits) {
+        Map<Integer, List<AzureCosmosDBSourceSplit>> copy = new HashMap<>();
+        for (Map.Entry<Integer, List<AzureCosmosDBSourceSplit>> entry : splits.entrySet()) {
+            List<AzureCosmosDBSourceSplit> readerSplits = new ArrayList<>();
+            for (AzureCosmosDBSourceSplit split : entry.getValue()) {
+                readerSplits.add(split.copy());
+            }
+            copy.put(entry.getKey(), readerSplits);
+        }
+        return copy;
     }
 
     private static int getSplitOwner(Integer splitId, int numReaders) {

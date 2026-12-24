@@ -21,18 +21,32 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-final class NebulaGraphVertex {
+/** A converted row with its vertex ID or directed edge key separated from its properties. */
+final class NebulaGraphWriteRow {
 
     private final Object vid;
+    // Vertex rows have no destination ID and do not use rank.
+    private final Object dstVid;
+    private final long rank;
     private final Map<String, Object> properties;
 
-    NebulaGraphVertex(Object vid, Map<String, Object> properties) {
+    NebulaGraphWriteRow(Object vid, Object dstVid, long rank, Map<String, Object> properties) {
         this.vid = vid;
+        this.dstVid = dstVid;
+        this.rank = rank;
         this.properties = Collections.unmodifiableMap(new LinkedHashMap<>(properties));
     }
 
     Object getVid() {
         return vid;
+    }
+
+    Object getDstVid() {
+        return dstVid;
+    }
+
+    long getRank() {
+        return rank;
     }
 
     Map<String, Object> getProperties() {
