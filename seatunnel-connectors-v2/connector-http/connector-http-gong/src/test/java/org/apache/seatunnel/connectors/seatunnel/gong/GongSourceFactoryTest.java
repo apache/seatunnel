@@ -168,8 +168,8 @@ public class GongSourceFactoryTest {
             Assertions.assertEquals("111", rows.get(0).getField(0));
             Assertions.assertEquals("Call 1", rows.get(0).getField(2));
             Assertions.assertEquals(600L, rows.get(0).getField(5));
-                Assertions.assertEquals(
-                OffsetDateTime.parse("2026-12-01T10:00:00Z"), rows.get(0).getField(3));
+            Assertions.assertEquals(
+                    OffsetDateTime.parse("2026-12-01T10:00:00Z"), rows.get(0).getField(3));
             Assertions.assertEquals(false, rows.get(0).getField(18));
             Assertions.assertEquals("222", rows.get(1).getField(0));
             Assertions.assertNull(rows.get(1).getField(2));
