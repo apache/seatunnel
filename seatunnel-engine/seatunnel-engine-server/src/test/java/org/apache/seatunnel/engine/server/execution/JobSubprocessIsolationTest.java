@@ -321,6 +321,9 @@ class JobSubprocessIsolationTest {
                 await().atMost(10, TimeUnit.SECONDS).until(() -> !Files.exists(restoredGroup));
             }
             last.onExit().get(20, TimeUnit.SECONDS);
+            assertFalse(
+                    readTrace(trace)
+                            .contains("Closing job 101 JVM " + last.pid() + " after channel loss"));
             await().atMost(15, TimeUnit.SECONDS)
                     .until(
                             () ->

@@ -362,6 +362,7 @@ final class JobProcessManager implements AutoCloseable {
         private TaskGroupLocation lastGroup;
         private TaskExecutionState finalState;
         private final Process process;
+        private volatile boolean stopping;
         private final CompletionStage<Boolean> terminated;
         private final JobProcessChannel channel;
 
@@ -422,7 +423,7 @@ final class JobProcessManager implements AutoCloseable {
                             replies,
                             process.getOutputStream(),
                             failure -> {
-                                if (process.isAlive()) {
+                                if (!stopping && process.isAlive()) {
                                     log.warn(
                                             "Closing job {} JVM {} after channel loss",
                                             jobId,
@@ -457,6 +458,9 @@ final class JobProcessManager implements AutoCloseable {
         }
 
         void stop() {
+            // destroy() also closes the pipes. The reader must not mistake that EOF for a
+            // crash and forcibly kill a JVM that is still running its shutdown hooks.
+            stopping = true;
             process.destroy();
             try {
                 if (!process.waitFor(3, TimeUnit.SECONDS)) {
