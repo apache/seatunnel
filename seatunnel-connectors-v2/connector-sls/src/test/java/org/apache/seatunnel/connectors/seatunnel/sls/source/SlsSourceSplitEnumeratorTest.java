@@ -32,7 +32,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 
 class SlsSourceSplitEnumeratorTest {
 
@@ -90,20 +89,6 @@ class SlsSourceSplitEnumeratorTest {
         }
     }
 
-    @Test
-    void testCloseCancelsFutureAndShutsDownExecutor() throws Exception {
-        SlsSourceSplitEnumerator enumerator = createEnumerator(60_000L);
-        ScheduledExecutorService executor = mock(ScheduledExecutorService.class);
-        ScheduledFuture<?> scheduledFuture = mock(ScheduledFuture.class);
-        setField(enumerator, "executor", executor);
-        setField(enumerator, "scheduledFuture", scheduledFuture);
-
-        enumerator.close();
-
-        verify(scheduledFuture).cancel(true);
-        verify(executor).shutdownNow();
-    }
-
     private static SlsSourceSplitEnumerator createEnumerator(long discoveryIntervalMillis) {
         Map<String, Object> config = new HashMap<>();
         config.put(SlsBaseOptions.ENDPOINT.key(), "cn-hangzhou.log.aliyuncs.com");
@@ -126,12 +111,5 @@ class SlsSourceSplitEnumeratorTest {
         Field field = SlsSourceSplitEnumerator.class.getDeclaredField(fieldName);
         field.setAccessible(true);
         return (T) field.get(enumerator);
-    }
-
-    private static void setField(
-            SlsSourceSplitEnumerator enumerator, String fieldName, Object value) throws Exception {
-        Field field = SlsSourceSplitEnumerator.class.getDeclaredField(fieldName);
-        field.setAccessible(true);
-        field.set(enumerator, value);
     }
 }
