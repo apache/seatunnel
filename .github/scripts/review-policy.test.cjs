@@ -32,10 +32,20 @@ const pull = {
 };
 const engineFile = { filename: 'seatunnel-engine/seatunnel-engine-server/src/main/java/Job.java' };
 const ordinaryFile = { filename: 'seatunnel-connectors-v2/connector-databend/src/main/java/Writer.java' };
-const committers = async () => new Set([2, 3]);
+const patterns = readFileSync(path.join(__dirname, '..', 'review-policy-paths'), 'utf8')
+  .split(/\r?\n/).filter(line => line.trim() && !line.trimStart().startsWith('#'));
 
-function review(id, state = 'APPROVED', commit = head, type = 'User') {
-  return { user: { id, login: `user${id}`, type }, state, commit_id: commit };
+function nativeRule() {
+  return {
+    type: 'pull_request', ruleset_source_type: 'Repository', ruleset_source: 'apache/seatunnel',
+    parameters: {
+      dismiss_stale_reviews_on_push: true,
+      required_reviewers: [{
+        reviewer: { id: 5467871, type: 'Team' },
+        minimum_approvals: 2, file_patterns: [...patterns],
+      }],
+    },
+  };
 }
 
 function fixture(config = {}) {
@@ -43,7 +53,15 @@ function fixture(config = {}) {
   const cursors = [];
   const pulls = new Map([[42, pull]]);
   const github = {
-    paginate: async (method, args) => (await method(args)).data,
+    paginate: async (method, args) => {
+      if (typeof method === 'string') {
+        assert.equal(method, 'GET /repos/{owner}/{repo}/rules/branches/{branch}');
+        assert.deepEqual(args, { ...repo, branch: 'dev', per_page: 100 });
+        config.onReadRules?.();
+        return config.rules ?? [nativeRule()];
+      }
+      return (await method(args)).data;
+    },
     graphql: async (_query, args) => {
       assert.equal(args.branch, 'dev');
       cursors.push(args.cursor);
@@ -58,10 +76,9 @@ function fixture(config = {}) {
     rest: {
       pulls: {
         get: async ({ pull_number }) => ({ data: pulls.get(pull_number) }),
-        listFiles: async ({ pull_number }) => ({ data: config.files?.[pull_number] ?? [engineFile] }),
-        listReviews: async ({ pull_number }) => {
-          config.onReadReviews?.(pull_number, pulls);
-          return { data: config.reviews?.[pull_number] ?? [] };
+        listFiles: async ({ pull_number }) => {
+          config.onReadFiles?.(pull_number, pulls);
+          return { data: config.files?.[pull_number] ?? [engineFile] };
         },
       },
       repos: {
@@ -116,7 +133,7 @@ test('keep ordinary connectors, runtime tests, sample configs and UI on the base
   assert.equal(policy.touchesProtectedPath([{ ...ordinaryFile, previous_filename: engineFile.filename }]), true);
 });
 
-test('require two approvals for PostgreSQL-family JDBC and CDC production changes', async () => {
+test('include PostgreSQL-family JDBC and CDC production paths in the native rule', () => {
   const root = path.join(__dirname, '..', '..');
   const jdbc = 'seatunnel-connectors-v2/connector-jdbc/src/main/java/org/apache/seatunnel/connectors/seatunnel/jdbc';
   const cdc = 'seatunnel-connectors-v2/connector-cdc';
@@ -138,11 +155,7 @@ test('require two approvals for PostgreSQL-family JDBC and CDC production change
     ...['postgres', 'opengauss', 'pg-base'].map(moduleName => `${cdc}/connector-cdc-${moduleName}/pom.xml`),
   ]) {
     assert.ok(existsSync(path.join(root, filename)), filename);
-    const reviews = { 42: [review(2)] };
-    const { github } = fixture({ files: { 42: [{ filename }] }, reviews });
-    assert.equal((await policy.approvalResult(github, repo, pull, committers)).state, 'failure', filename);
-    reviews[42].push(review(3));
-    assert.equal((await policy.approvalResult(github, repo, pull, committers)).state, 'success', filename);
+    assert.equal(policy.touchesProtectedPath([{ filename }]), true, filename);
   }
 
   for (const filename of [
@@ -155,80 +168,52 @@ test('require two approvals for PostgreSQL-family JDBC and CDC production change
   }
 });
 
-test('count humans once and ignore the author, stale, withdrawn and superseded approvals', () => {
-  assert.deepEqual(policy.currentApprovers([
-    review(1), review(2), review(2), review(2, 'COMMENTED'), review(3, 'APPROVED', previous),
-    review(4), review(4, 'DISMISSED'), review(5, 'APPROVED', head, 'Bot'),
-    review(6), review(6, 'CHANGES_REQUESTED'),
-  ], pull), [2]);
-  assert.deepEqual(policy.currentApprovers([review(2)], { ...pull, user: null }), [2]);
+test('recognize only the complete active native team review rule', async () => {
+  const cases = [
+    [() => {}, true],
+    [rule => { rule.parameters.required_reviewers = []; }, false],
+    [rule => { rule.ruleset_source = 'someone/seatunnel'; }, false],
+    [rule => { rule.parameters.dismiss_stale_reviews_on_push = false; }, false],
+    [rule => { rule.parameters.required_reviewers[0].reviewer.id = 42; }, false],
+    [rule => { rule.parameters.required_reviewers[0].minimum_approvals = 1; }, false],
+    [rule => { rule.parameters.required_reviewers[0].file_patterns.pop(); }, false],
+    [rule => { rule.parameters.required_reviewers[0].file_patterns.reverse(); }, false],
+  ];
+  for (const [change, expected] of cases) {
+    const rule = nativeRule();
+    change(rule);
+    const { github } = fixture({ rules: [rule] });
+    assert.equal(await policy.hasNativeReviewPolicy(github, repo), expected);
+  }
+  const { github } = fixture({ rules: [] });
+  assert.equal(await policy.hasNativeReviewPolicy(github, repo), false);
 });
 
-test('use project team membership for protected approval counts regardless of repository role', async () => {
-  const reviews = { 42: [review(2)] };
-  const { github } = fixture({ reviews });
-  assert.equal((await policy.approvalResult(github, repo, pull, committers)).state, 'failure');
-  reviews[42].push(review(4)); // An approval from a non-member does not count.
-  assert.equal((await policy.approvalResult(github, repo, pull, committers)).state, 'failure');
-  reviews[42].push(review(3));
-  assert.equal((await policy.approvalResult(github, repo, pull, committers)).state, 'success');
-  reviews[42].push(review(3, 'DISMISSED'));
-  assert.equal((await policy.approvalResult(github, repo, pull, committers)).state, 'failure');
-});
-
-test('require a roster only for protected paths and treat incomplete file lists as protected', async () => {
+test('report the native rule only for protected or incomplete file lists', async () => {
   const { github } = fixture({ files: { 42: [ordinaryFile] } });
-  const rosterUnavailable = async () => null;
-  assert.equal((await policy.approvalResult(github, repo, pull, rosterUnavailable)).state, 'success');
-  assert.equal((await policy.approvalResult(github, repo, { ...pull, changed_files: 3001 }, committers)).state,
-    'failure');
-  assert.equal((await policy.approvalResult(github, repo, { ...pull, changed_files: 3001 }, rosterUnavailable)).state,
-    'error');
-});
-
-test('load the team roster by GitHub user ID and handle pagination and denied access', async t => {
-  t.mock.method(globalThis, 'fetch', async (url, request) => {
-    assert.equal(url.origin, 'https://api.github.com');
-    assert.equal(url.pathname, '/orgs/apache/teams/seatunnel-committers/members');
-    assert.equal(url.searchParams.get('per_page'), '100');
-    assert.equal(request.redirect, 'error');
-    if (request.headers.Authorization === 'Bearer denied') {
-      return { ok: false, status: 403 };
-    }
-    const page = url.searchParams.get('page');
-    return {
-      ok: true,
-      json: async () => page === '1' ? Array.from({ length: 100 }, (_, id) => ({ id: id + 1 })) : [{ id: 101 }],
-    };
-  });
-  assert.equal(await policy.readCommitters('https://api.github.com', ''), null);
-  const ids = await policy.readCommitters('https://api.github.com', 'test-credential');
-  assert.equal(ids.size, 101);
-  assert.ok(ids.has(101));
-  await assert.rejects(policy.readCommitters('https://api.github.com', 'denied'), /HTTP 403/);
+  const unavailable = async () => false;
+  assert.deepEqual(await policy.approvalResult(github, repo, pull, unavailable),
+    { state: 'success', description: 'PR #42: standard review' });
+  const incomplete = { ...pull, changed_files: 3001 };
+  assert.equal((await policy.approvalResult(github, repo, incomplete, unavailable)).state, 'error');
+  assert.equal((await policy.approvalResult(github, repo, incomplete, async () => true)).state, 'success');
+  const protectedFixture = fixture();
+  assert.deepEqual(await policy.approvalResult(protectedFixture.github, repo, pull, async () => true),
+    { state: 'success', description: 'PR #42: GitHub enforces two committer approvals' });
 });
 
 test('resolve review events by SHA when GitHub reports the base repo for a fork PR', async () => {
-  const reviews = { 42: [] };
-  const { github, writes } = fixture({ reviews });
+  const { github, writes } = fixture();
   const heads = await resolve(github, 'requested', {
     event: 'pull_request_review', path: '.github/workflows/approve-label-trigger.yml',
     head_repository: { full_name: 'apache/seatunnel', owner: { login: 'apache' } },
     head_branch: 'contributor-branch', pull_requests: [],
   });
   assert.deepEqual(heads, [head]);
-  for (const approvals of [
-    [], [review(2)], [review(2), review(3)], [review(2), review(3), review(3, 'DISMISSED')],
-  ]) {
-    reviews[42] = approvals;
-    await policy.evaluate(github, context, heads[0], committers);
-  }
+  await policy.evaluate(github, context, heads[0]);
   assert.deepEqual(writes.map(({ sha, state, description, target_url }) =>
     [sha, state, description, target_url]), [
-    [head, 'failure', 'PR #42: 0/2 current committer approvals', runUrl],
-    [head, 'failure', 'PR #42: 1/2 current committer approvals', runUrl],
-    [head, 'success', 'PR #42: 2/2 current committer approvals', runUrl],
-    [head, 'failure', 'PR #42: 1/2 current committer approvals', runUrl],
+    [head, 'success', 'PR #42: GitHub enforces two committer approvals', runUrl],
   ]);
 });
 
@@ -271,10 +256,11 @@ test('reevaluate a surviving shared-head PR after a sibling closes or retargets 
   async () => {
     for (const change of [{ state: 'closed' }, { base: { ref: 'release' } }, { head: { sha: previous } }]) {
       let transition = false;
+      let ruleReads = 0;
       const { github, writes, cursors, pulls } = fixture({
         paginateHeads: true,
-        reviews: { 42: [review(2), review(3)], 43: [review(2)] },
-        onReadReviews(number, knownPulls) {
+        onReadRules() { ruleReads += 1; },
+        onReadFiles(number, knownPulls) {
           if (number === 43 && !transition) {
             transition = true;
             knownPulls.set(43, { ...pull, number: 43, ...change });
@@ -282,49 +268,52 @@ test('reevaluate a surviving shared-head PR after a sibling closes or retargets 
         },
       });
       pulls.set(43, { ...pull, number: 43 });
-      let membershipReads = 0;
-      await policy.evaluate(github, context, head, async () => {
-        membershipReads += 1;
-        return committers();
-      });
+      await policy.evaluate(github, context, head);
       assert.deepEqual(cursors.slice(0, 2), [null, 'page-two']);
-      assert.equal(membershipReads, 1);
+      assert.equal(ruleReads, 1);
       assert.deepEqual(writes.map(({ state, description }) => [state, description]),
-        [['success', 'PR #42: 2/2 current committer approvals']]);
+        [['success', 'PR #42: GitHub enforces two committer approvals']]);
     }
   });
 
 test('publish the strictest result for open PRs sharing a SHA and do nothing when none remain', async () => {
-  const { github, writes, pulls } = fixture({ reviews: { 42: [review(2), review(3)], 43: [review(2)] } });
+  const { github, writes, pulls } = fixture({ rules: [], files: { 42: [ordinaryFile] } });
   pulls.set(43, { ...pull, number: 43 });
-  await policy.evaluate(github, context, head, committers);
+  await policy.evaluate(github, context, head);
   assert.deepEqual(writes.map(({ state, description }) => [state, description]),
-    [['failure', 'PR #43: 1/2 current committer approvals']]);
+    [['error', 'PR #43: Native team review rule is not active']]);
   pulls.clear();
-  assert.deepEqual(await policy.evaluate(github, context, head, committers), []);
+  assert.deepEqual(await policy.evaluate(github, context, head), []);
   assert.equal(writes.length, 1);
 });
 
-test('report a roster or status API failure without leaving a pending commit status', async () => {
+test('report a native rules or status API failure without leaving a pending commit status', async () => {
   const { github, writes } = fixture({
-    reviews: { 42: [review(2), review(3)] },
     onPublish(status) {
       if (status.state === 'success') {
         throw new Error('Status API unavailable');
       }
     },
   });
-  await assert.rejects(policy.evaluate(github, context, head, async () => {
-    throw new Error('Roster unavailable');
-  }), /Roster unavailable/);
-  await assert.rejects(policy.evaluate(github, context, head, committers), /Status API unavailable/);
+  const unavailable = fixture({ onReadRules() { throw new Error('Rules unavailable'); } });
+  await assert.rejects(policy.evaluate(unavailable.github, context, head), /Rules unavailable/);
+  await assert.rejects(policy.evaluate(github, context, head), /Status API unavailable/);
+  assert.deepEqual(unavailable.writes.map(({ state, target_url }) => [state, target_url]), [['error', runUrl]]);
   assert.deepEqual(writes.map(({ state, target_url }) => [state, target_url]),
-    [['error', runUrl], ['success', runUrl], ['error', runUrl]]);
+    [['success', runUrl], ['error', runUrl]]);
 });
 
-test('keep the review policy advisory and keep edits off the shared Build signal', () => {
+test('keep native file patterns aligned with the advisory check and preserve Build', () => {
   const root = path.join(__dirname, '..', '..');
-  assert.doesNotMatch(readFileSync(path.join(root, '.asf.yaml'), 'utf8'), /Review Policy|Core code reviews/);
+  const configuration = readFileSync(path.join(root, '.asf.yaml'), 'utf8');
+  const patternBlock = configuration.match(/                file_patterns:\n((?:                  - ".*"\n)+)/);
+  assert.ok(patternBlock);
+  const configuredPatterns = patternBlock[1].trimEnd().split('\n')
+    .map(line => JSON.parse(line.trim().slice(2)));
+  assert.deepEqual(configuredPatterns, patterns);
+  assert.match(configuration, /name: Protected paths review/);
+  assert.match(configuration, /id: 5467871\n                  type: Team\n                minimum_approvals: 2/);
+  assert.doesNotMatch(configuration, /context: Review Policy/);
   assert.match(readFileSync(path.join(root, '.github/workflows/pr-signal.yml'), 'utf8'),
     /types: \[opened, reopened, synchronize\]/);
 });
