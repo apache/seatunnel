@@ -645,14 +645,17 @@ before reading any replies. For long Windows command lines the Java launcher rea
 from a temporary argument file. The worker needs a writable JVM temporary directory.
 
 A child needs a fresh reply from its worker to keep writing. For a remote master the
-worker checks each dispatched group's assigned address with the master before renewal.
+worker concurrently checks each dispatched group's assigned address with the master against
+one shared deadline before renewal.
 The child allows at most five seconds or half the worker's Hazelcast heartbeat timeout,
 whichever is shorter. It measures from the start of the request. A late reply cannot restart
 an expired child. Prolonged GC, IPC congestion or a slow master can also force recovery.
 
-The child checks its deadline again before entering sink writes and commits after a pause.
+The child checks its deadline again before entering sink writes, flushes, commits, restore commits
+and aborts after a pause.
 This cannot revoke writes already inside a connector, external helpers or in-flight database
-requests. It also cannot arbitrate between independent masters. Recovery can replay rows
+requests. It also cannot arbitrate between independent masters (or an isolated minority original
+master in hybrid role). Recovery can replay rows
 after the last completed checkpoint. Use sink-side transactions, idempotent writes or a
 destination that rejects stale writers when duplicate effects are unacceptable.
 
