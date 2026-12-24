@@ -644,6 +644,18 @@ and passes the port and a single-use token through the inherited pipe. It checks
 before reading any replies. For long Windows command lines the Java launcher reads the class path
 from a temporary argument file. The worker needs a writable JVM temporary directory.
 
+A child needs a fresh reply from its worker to keep writing. For a remote master the
+worker checks each dispatched group's assigned address with the master before renewal.
+The child allows at most five seconds or half the worker's Hazelcast heartbeat timeout,
+whichever is shorter. It measures from the start of the request. A late reply cannot restart
+an expired child. Prolonged GC, IPC congestion or a slow master can also force recovery.
+
+The child checks its deadline again before entering sink writes and commits after a pause.
+This cannot revoke writes already inside a connector, external helpers or in-flight database
+requests. It also cannot arbitrate between independent masters. Recovery can replay rows
+after the last completed checkpoint. Use sink-side transactions, idempotent writes or a
+destination that rejects stale writers when duplicate effects are unacceptable.
+
 Use this mode only for testing. Each direction of the local control channel has a 64 MiB budget
 for pending payloads and a 60-second request timeout. Exceeding the byte budget or timing out
 closes the channel and stops that job process. Validate your plugins, state sizes and restore behavior before rollout.

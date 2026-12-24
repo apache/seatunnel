@@ -49,6 +49,7 @@ import java.util.concurrent.CountDownLatch;
 final class JobProcessMain implements TaskGateway, CounterStateStore<String> {
     final JobProcessChannel channel;
     private final long jobId;
+    private final String leaf;
     private final TaskExecutionService tasks;
     private final SeaTunnelServer service;
 
@@ -91,23 +92,10 @@ final class JobProcessMain implements TaskGateway, CounterStateStore<String> {
             throws IOException {
         this.jobId = jobId;
         DataInputStream requests = new DataInputStream(System.in);
-        String leaf = requests.readUTF();
+        leaf = requests.readUTF();
         SeaTunnelConfig config = readSettings(requests);
         // A killed worker cannot reap connector helpers. Only the job's own leaf may be killed.
-        channel =
-                new JobProcessChannel(
-                        serializer,
-                        requests,
-                        replies,
-                        failure -> {
-                            try {
-                                if (!leaf.isEmpty()) {
-                                    JobProcessCgroup.killOwnGroup(Path.of(leaf), jobId);
-                                }
-                            } finally {
-                                Runtime.getRuntime().halt(1);
-                            }
-                        });
+        channel = new JobProcessChannel(serializer, requests, replies, failure -> halt());
         System.setIn(InputStream.nullInputStream());
         tasks = new TaskExecutionService(this, config, serializer);
         service =
@@ -124,6 +112,16 @@ final class JobProcessMain implements TaskGateway, CounterStateStore<String> {
                 };
     }
 
+    private void halt() {
+        try {
+            if (!leaf.isEmpty()) {
+                JobProcessCgroup.killOwnGroup(Path.of(leaf), jobId);
+            }
+        } finally {
+            Runtime.getRuntime().halt(1);
+        }
+    }
+
     /** Keep Java logging on stderr as well as native launcher diagnostics. */
     public static void main(String[] args) throws Exception {
         System.setOut(System.err);
@@ -131,6 +129,7 @@ final class JobProcessMain implements TaskGateway, CounterStateStore<String> {
                 (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
         OutputStream replies = JobProcessReplies.child();
         JobProcessMain runtime = new JobProcessMain(Long.parseLong(args[0]), serializer, replies);
+        JobProcessLease.start(runtime.channel, Long.parseLong(args[1]), runtime::halt);
         runtime.channel.start(runtime::handle);
         runtime.tasks.start();
         new CountDownLatch(1).await();
@@ -187,6 +186,7 @@ final class JobProcessMain implements TaskGateway, CounterStateStore<String> {
                 if (info.getJobId() != jobId || info.getTaskGroupLocation().getJobId() != jobId) {
                     throw new IOException("Unexpected task group for job " + jobId);
                 }
+                JobProcessLease.check();
                 return tasks.deployTask(info);
             case "invoke":
                 TracingOperation operation = input.readObject();

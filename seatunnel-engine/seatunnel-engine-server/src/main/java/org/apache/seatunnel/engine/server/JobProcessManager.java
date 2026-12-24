@@ -50,6 +50,7 @@ import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.Operation;
+import com.hazelcast.spi.properties.ClusterProperty;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
@@ -158,6 +159,9 @@ final class JobProcessManager implements AutoCloseable {
         TaskGroupImmutableInformation local;
         try {
             local = resolveJars(info);
+            if (!child.owns(location)) {
+                throw new IllegalStateException("Worker no longer owns " + location);
+            }
         } catch (RuntimeException e) {
             TaskDeployState failed = TaskDeployState.failed(e);
             release(child, location, deployment, null);
@@ -459,6 +463,14 @@ final class JobProcessManager implements AutoCloseable {
     /** A process and its channel form one generation. Groups are guarded by the manager lock. */
     private final class Child {
         private final long jobId;
+        private final boolean localMaster =
+                node.getThisAddress().equals(node.getMasterAddress())
+                        && config.getClusterRole() != EngineConfig.ClusterRole.WORKER;
+        private final long leaseMillis =
+                Math.min(
+                        5000L,
+                        node.getProperties().getMillis(ClusterProperty.MAX_NO_HEARTBEAT_SECONDS)
+                                / 2);
         private volatile Map<TaskLocation, SeaTunnelMetricsContext> metrics = Map.of();
         private volatile Map<TaskLocation, String> taskNames = Map.of();
         private final Map<TaskGroupLocation, Deployment> groups = new HashMap<>();
@@ -486,7 +498,8 @@ final class JobProcessManager implements AutoCloseable {
                                     "surefire.real.class.path",
                                     System.getProperty("java.class.path")),
                             JobProcessMain.class.getName(),
-                            Long.toString(jobId));
+                            Long.toString(jobId),
+                            Long.toString(leaseMillis));
             for (String key :
                     List.of(
                             "file.encoding",
@@ -593,6 +606,53 @@ final class JobProcessManager implements AutoCloseable {
             }
         }
 
+        // A member can retain a stale view of its own slots during a partition. Ask the
+        // coordinator over the existing task routing RPC, never a local slot cache.
+        private boolean owns(TaskGroupLocation group) {
+            if (!node.isRunning()) {
+                return false;
+            }
+            if (localMaster && node.getThisAddress().equals(node.getMasterAddress())) {
+                return true;
+            }
+            try {
+                Address worker =
+                        NodeEngineUtil.<Address>sendOperationToMasterNode(
+                                        node,
+                                        new GetTaskGroupAddressOperation(
+                                                new TaskLocation(group, 0, 0)))
+                                .get(leaseMillis, TimeUnit.MILLISECONDS);
+                return node.getThisAddress().equals(worker);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            } catch (ExecutionException | TimeoutException e) {
+                throw new IllegalStateException("Cannot verify owner for " + group, e);
+            }
+        }
+
+        private boolean renewLease() {
+            Map<TaskGroupLocation, Deployment> active = new HashMap<>();
+            synchronized (JobProcessManager.this) {
+                groups.forEach(
+                        (group, deployment) -> {
+                            if (deployment.dispatched) {
+                                active.put(group, deployment);
+                            }
+                        });
+            }
+            for (Map.Entry<TaskGroupLocation, Deployment> entry : active.entrySet()) {
+                if (!owns(entry.getKey())) {
+                    synchronized (JobProcessManager.this) {
+                        if (groups.get(entry.getKey()) == entry.getValue()) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+
         private Object handle(String command, ObjectDataInput data) throws Exception {
             synchronized (JobProcessManager.this) {
                 if (stopped || children.get(jobId) != this) {
@@ -600,6 +660,8 @@ final class JobProcessManager implements AutoCloseable {
                 }
             }
             switch (command) {
+                case "lease":
+                    return renewLease();
                 case "master":
                     Operation masterOperation = data.readObject();
                     if (!MASTER_OPERATIONS.contains(masterOperation.getClass())) {

@@ -1,0 +1,77 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.server;
+
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.mockito.Mockito;
+
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class JobProcessLeaseTest {
+    @Test
+    void queuedRepliesCannotResurrectAnExpiredWriter() {
+        JobProcessLease lease = new JobProcessLease(100, 0, () -> {});
+        assertTrue(lease.renew(20, 90));
+        assertEquals(30, lease.remaining(90));
+        assertFalse(lease.renew(100, 120));
+        assertFalse(lease.renew(119, 200));
+        assertTrue(lease.remaining(200) < 0);
+    }
+
+    @Test
+    @Timeout(10)
+    void livePipeWithoutWorkerProgressExpires() {
+        JobProcessChannel channel = Mockito.mock(JobProcessChannel.class);
+        CompletableFuture<Boolean> stalled = new CompletableFuture<>();
+        Mockito.when(channel.<Boolean>request("lease")).thenReturn(stalled);
+        AtomicBoolean terminated = new AtomicBoolean();
+        JobProcessLease lease =
+                new JobProcessLease(
+                        TimeUnit.SECONDS.toNanos(1), System.nanoTime(), () -> terminated.set(true));
+        lease.watch(channel);
+        assertTrue(terminated.get());
+        Mockito.verify(channel).request("lease");
+        assertTrue(stalled.complete(true));
+        assertTrue(lease.remaining(System.nanoTime()) <= 0);
+    }
+
+    @Test
+    @Timeout(10)
+    void losingTheAssignmentRevokesTheWriter() {
+        JobProcessChannel channel = Mockito.mock(JobProcessChannel.class);
+        CompletableFuture<Boolean> revoked = new CompletableFuture<>();
+        revoked.complete(false);
+        Mockito.when(channel.<Boolean>request("lease")).thenReturn(revoked);
+        AtomicBoolean terminated = new AtomicBoolean();
+        JobProcessLease lease =
+                new JobProcessLease(
+                        TimeUnit.SECONDS.toNanos(3), System.nanoTime(), () -> terminated.set(true));
+        lease.watch(channel);
+        assertTrue(terminated.get());
+        Mockito.verify(channel).request("lease");
+        assertTrue(lease.remaining(System.nanoTime()) > 0);
+    }
+}
