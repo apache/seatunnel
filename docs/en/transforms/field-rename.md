@@ -57,7 +57,9 @@ A list of replacement rules. Each entry supports the following fields:
 | replace_to | String | yes | - | The replacement text. Every match of `replace_from` is replaced with this text. |
 | is_regex | Boolean | no | `true` | When `true`, `replace_from` is a regular expression. When `false`, `replace_from` must match the entire field name. |
 
-Every match of `replace_from` in the field name is replaced with `replace_to`. Matching is performed against the original field name, before `convert_case` is applied. The replacement text is spliced in after `convert_case` runs, so it is not case-converted itself: with `convert_case = "UPPER"` and `replace_to = "_x"`, the output keeps the lowercase `_x`. If several rules match the same field name, the last matching rule in the list is used. Leading and trailing whitespace in `replace_to` is ignored.
+FieldRename matches `replace_from` against the original field name before applying `convert_case`. If several rules match, the last matching rule replaces every occurrence. FieldRename trims leading and trailing whitespace from `replace_to` and preserves its case.
+
+For example, with `convert_case = "UPPER"`, `replace_from = "_id$"` and `replace_to = "_key"`, `straße_id` becomes `STRASSE_key`. The suffix still matches when `ß` expands to `SS`.
 
 :::caution
 
