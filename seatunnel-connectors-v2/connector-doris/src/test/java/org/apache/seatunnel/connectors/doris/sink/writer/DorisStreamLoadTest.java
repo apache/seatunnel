@@ -151,18 +151,42 @@ public class DorisStreamLoadTest {
         verify(httpClient).execute(any(HttpUriRequest.class), any(HttpContext.class));
     }
 
-    @Test
-    void testAbortPreCommitSkipsAbortWithoutTransaction() throws Exception {
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{\"Status\":\"Success\",\"TwoPhaseCommit\":\"true\"}",
+                "{\"Status\":\"Success\",\"TwoPhaseCommit\":\"true\",\"TxnId\":0}",
+                "{\"Status\":\"Publish Timeout\",\"TwoPhaseCommit\":\"true\",\"TxnId\":-1}",
+                "{\"Status\":\"Success\",\"TxnId\":42}",
+                "{\"Status\":\"Success\",\"TwoPhaseCommit\":\"false\",\"TxnId\":42}"
+            })
+    void testIncompleteProbeCannotEndRecovery(String body) throws Exception {
         CloseableHttpClient httpClient = mock(CloseableHttpClient.class);
-        CloseableHttpResponse response =
-                okResponse("{\"Status\":\"Success\",\"TwoPhaseCommit\":\"true\"}");
+        CloseableHttpResponse existing =
+                okResponse(
+                        "{\"Status\":\"Label Already Exists\",\"TwoPhaseCommit\":\"true\","
+                                + "\"ExistingJobStatus\":\"PRECOMMITTED\","
+                                + "\"Message\":\"errCode = 2, detailMessage = Label [restored_prefix_1] "
+                                + "has already been used, relate to txn [123]\"}");
         CloseableHttpResponse abortResponse = okResponse("{\"status\":\"Success\"}");
+        CloseableHttpResponse incomplete = okResponse(body);
         when(httpClient.execute(any(HttpUriRequest.class), any(HttpContext.class)))
-                .thenReturn(response, abortResponse);
+                .thenReturn(existing, abortResponse, incomplete);
 
-        createStreamLoad(httpClient).abortPreCommit("restored_prefix", 1L);
+        DorisStreamLoad streamLoad = createStreamLoad(httpClient);
+        DorisConnectorException error =
+                Assertions.assertThrows(
+                        DorisConnectorException.class,
+                        () -> streamLoad.abortPreCommit("restored_prefix", 1L));
 
-        verify(httpClient).execute(any(HttpUriRequest.class), any(HttpContext.class));
+        Assertions.assertTrue(error.getMessage().contains("restored_prefix_2"));
+        ArgumentCaptor<HttpUriRequest> requests = ArgumentCaptor.forClass(HttpUriRequest.class);
+        verify(httpClient, times(3)).execute(requests.capture(), any(HttpContext.class));
+        HttpUriRequest abort = requests.getAllValues().get(1);
+        Assertions.assertEquals("abort", abort.getFirstHeader("txn_operation").getValue());
+        Assertions.assertEquals("123", abort.getFirstHeader("txn_id").getValue());
+        Assertions.assertEquals(
+                "restored_prefix_2", requests.getValue().getFirstHeader("label").getValue());
     }
 
     @ParameterizedTest

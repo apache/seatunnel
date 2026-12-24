@@ -88,6 +88,8 @@ This mixed path keeps the default FE control path while allowing the data path t
 
 During initialization and recovery, the sink probes checkpoint labels to clean up pending transactions. If Doris rejects a probe, the sink reports the label, status and Doris error message. For `Label format error`, check that the generated label, including the checkpoint suffix, meets the Doris label requirements.
 
+Even an empty probe for an unused label opens a transaction. If the response does not confirm two-phase commit or lacks a positive transaction ID, the sink stops recovery to avoid leaving a transaction pending.
+
 ### Data Visibility Wait (2PC)
 
 After a 2PC stream load is committed, Doris can report the transaction as COMMITTED before the loaded rows are actually queryable (VISIBLE). When `sink.enable-2pc=true`, the commit phase polls the FE `get_load_state` endpoint with the stream load label and waits until the load reaches the VISIBLE state before the checkpoint completes; `ABORTED` and `CANCELLED` are treated as terminal failures. Use `sink.visibility-timeout-ms` to bound this wait (default 300000 ms). The polling loop and the underlying control HTTP requests are both bounded, so an unresponsive FE cannot block checkpoint completion forever.

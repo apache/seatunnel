@@ -178,7 +178,19 @@ public class DorisStreamLoad implements Serializable {
                                     "Doris pre-commit failed for label %s: status=%s, message=%s",
                                     label, status, respContent.getMessage()));
                 }
-                checkState("true".equals(respContent.getTwoPhaseCommit()));
+                // Even an empty 2PC probe opens a transaction. Existing labels identify the
+                // pending transaction in the message instead of the response's TxnId field.
+                if (!"true".equals(respContent.getTwoPhaseCommit())
+                        || (!existingLabel && respContent.getTxnId() <= 0)) {
+                    throw new DorisConnectorException(
+                            DorisConnectorErrorCode.STREAM_LOAD_FAILED,
+                            String.format(
+                                    "Incomplete Doris pre-commit for label %s: status=%s, TwoPhaseCommit=%s, TxnId=%d",
+                                    label,
+                                    status,
+                                    respContent.getTwoPhaseCommit(),
+                                    respContent.getTxnId()));
+                }
                 if (existingLabel) {
                     // label already exist and job finished
                     if (JOB_EXIST_FINISHED.equals(respContent.getExistingJobStatus())) {
@@ -206,10 +218,8 @@ public class DorisStreamLoad implements Serializable {
                                         + respContent);
                     }
                 } else {
-                    if (respContent.getTxnId() > 0) {
-                        log.info("abort {} for check label {}.", respContent.getTxnId(), label);
-                        abortTransaction(respContent.getTxnId());
-                    }
+                    log.info("abort {} for check label {}.", respContent.getTxnId(), label);
+                    abortTransaction(respContent.getTxnId());
                     break;
                 }
                 startChkID++;
