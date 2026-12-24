@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.rest.service;
 
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
+import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.common.utils.DateTimeUtils;
@@ -30,6 +31,7 @@ import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
+import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.master.JobHistoryService.JobState;
 import org.apache.seatunnel.engine.server.operation.GetJobStatusOperation;
@@ -52,6 +54,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -448,16 +451,7 @@ public class JobInfoService extends BaseService {
     }
 
     public JsonObject submitJob(Map<String, String> requestParams, byte[] requestBody) {
-
-        if (requestParams.containsKey(RestConstant.DRY_RUN)
-                && requestParams.get(RestConstant.DRY_RUN) != null) {
-            throw new IllegalArgumentException("Dry-run is only supported via CLI");
-        }
-        if (Boolean.parseBoolean(requestParams.get(RestConstant.IS_START_WITH_SAVE_POINT))
-                && requestParams.get(RestConstant.JOB_ID) == null) {
-            throw new IllegalArgumentException("Please provide jobId when start with save point.");
-        }
-        validateCheckpointRestoreRequest(requestParams);
+        validateSubmitRequestParams(requestParams);
         Config config;
         ConfigFormat configFormat = ConfigFormat.fromString(requestParams.get(CONFIG_FORMAT));
 
@@ -482,22 +476,28 @@ public class JobInfoService extends BaseService {
     }
 
     public JsonObject submitJob(Map<String, String> requestParams, Config config) {
+        validateSubmitRequestParams(requestParams);
+        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
+        return submitJobInternal(config, requestParams, seaTunnelServer, nodeEngine.getNode());
+    }
+
+    // Shared by single and batch submits; this validates request parameters without starting a job.
+    private void validateSubmitRequestParams(Map<String, String> requestParams) {
         if (requestParams.containsKey(RestConstant.DRY_RUN)
                 && requestParams.get(RestConstant.DRY_RUN) != null) {
             throw new IllegalArgumentException("Dry-run is only supported via CLI");
         }
         if (Boolean.parseBoolean(requestParams.get(RestConstant.IS_START_WITH_SAVE_POINT))
-                && requestParams.get(RestConstant.JOB_ID) == null) {
+                && StringUtils.isBlank(requestParams.get(RestConstant.JOB_ID))) {
             throw new IllegalArgumentException("Please provide jobId when start with save point.");
         }
+        parseJobId(requestParams, RestConstant.JOB_ID);
         validateCheckpointRestoreRequest(requestParams);
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
-        return submitJobInternal(config, requestParams, seaTunnelServer, nodeEngine.getNode());
     }
 
     /**
      * Submits every job of a {@code /submit-jobs} request. The {@code params} of all entries are
-     * validated by {@link #validatedSubmitJobsParams} before the first job is submitted, so an
+     * validated by {@link #validateSubmitRequestParams} before the first job is submitted, so an
      * invalid {@code params} value rejects the whole request instead of leaving the jobs before it
      * running.
      */
@@ -505,48 +505,105 @@ public class JobInfoService extends BaseService {
         List<Tuple2<Map<String, String>, Config>> configTuples =
                 RestUtil.buildConfigList(requestHandle(requestBody));
 
-        List<Map<String, String>> requestParamsList =
+        // Finish preflight for every entry before starting any job. Submission is not
+        // transactional.
+        List<Tuple2<Map<String, String>, Config>> validatedJobs =
                 configTuples.stream()
-                        .map(tuple -> validatedSubmitJobsParams(tuple._1))
+                        .map(
+                                tuple -> {
+                                    Map<String, String> requestParams = new HashMap<>();
+                                    RestUtil.buildRequestParamsFromJson(requestParams, tuple._1);
+                                    validateSubmitRequestParams(requestParams);
+                                    return new Tuple2<>(
+                                            requestParams,
+                                            ConfigShadeUtils.decryptConfig(tuple._2));
+                                })
                         .collect(Collectors.toList());
 
-        JsonArray result = new JsonArray();
-        for (int i = 0; i < configTuples.size(); i++) {
-            SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
-            Config decryptConfig = ConfigShadeUtils.decryptConfig(configTuples.get(i)._2);
-            result.add(
-                    submitJobInternal(
-                            decryptConfig,
-                            requestParamsList.get(i),
-                            seaTunnelServer,
-                            nodeEngine.getNode()));
-        }
-        return result;
+        return validatedJobs.stream()
+                .map(
+                        tuple -> {
+                            SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
+                            return submitJobInternal(
+                                    tuple._2, tuple._1, seaTunnelServer, nodeEngine.getNode());
+                        })
+                .collect(JsonArray::new, JsonArray::add, JsonArray::add);
     }
 
     /**
-     * Builds and validates the request parameters of one {@code /submit-jobs} entry, without
-     * submitting anything. It rejects, with an {@link IllegalArgumentException}: a savepoint start
-     * without {@code jobId}, a dry-run request, an unknown {@code restoreMode}, a restore without a
-     * source id (SAVEPOINT may use {@code jobId}), and a non-blank {@code jobId} or {@code
-     * restoreSourceJobId} that is not a {@code long}. {@link #submitJobs} runs it for every entry
-     * before submitting the first job. Failures that depend on the cluster or on the job config,
-     * such as an invalid job config or a missing savepoint, can still occur while a job is
-     * submitted.
+     * Validates explicit and legacy restore parameters before parsing the submitted job
+     * configuration.
+     *
+     * <p>The explicit mode takes precedence; the legacy savepoint flag is the fallback when no mode
+     * is supplied.
+     *
+     * <p>A blank source ID is equivalent to an omitted source ID. Rejecting it here prevents the
+     * restore path from issuing a lookup for a null source after configuration parsing begins. The
+     * source job must also have reached an end state: see {@link
+     * #rejectRestoreFromActiveSourceJob(RestoreMode, long, JobStatus)}.
+     *
+     * @param requestParams REST query parameters.
      */
-    private Map<String, String> validatedSubmitJobsParams(Map<String, String> params) {
-        Map<String, String> requestParams = new HashMap<>();
-        RestUtil.buildRequestParamsFromJson(requestParams, params);
-        if (requestParams.containsKey(RestConstant.DRY_RUN)
-                && requestParams.get(RestConstant.DRY_RUN) != null) {
-            throw new IllegalArgumentException("Dry-run is only supported via CLI");
+    private void validateCheckpointRestoreRequest(Map<String, String> requestParams) {
+        RestoreMode restoreMode = resolveRestoreMode(requestParams);
+        Long restoreSourceJobId = resolveRestoreSourceJobId(requestParams, restoreMode);
+        if (!restoreMode.isRestore()) {
+            return;
         }
-        validateCheckpointRestoreRequest(requestParams);
-        return requestParams;
+        JobStatus sourceJobStatus;
+        try {
+            sourceJobStatus = getRestoreSourceJobStatus(restoreSourceJobId);
+        } catch (RuntimeException e) {
+            throw new IllegalStateException(
+                    "Unable to verify restoreSourceJobId="
+                            + restoreSourceJobId
+                            + " status; retry when the cluster is healthy.",
+                    e);
+        }
+        rejectRestoreFromActiveSourceJob(restoreMode, restoreSourceJobId, sourceJobStatus);
     }
 
-    private void validateCheckpointRestoreRequest(Map<String, String> requestParams) {
-        parseJobId(requestParams, RestConstant.JOB_ID);
-        resolveRestoreSourceJobId(requestParams, resolveRestoreMode(requestParams));
+    /**
+     * Rejects a restore whose source job has not reached an end state.
+     *
+     * <p>The Web UI exposes "Restore Latest State" on the Checkpoints tab of any job, including one
+     * that is still RUNNING. Restoring from a live job would start a second job from a checkpoint
+     * that the source keeps advancing past, so the operator must stop, savepoint or cancel the
+     * source first. A source job unknown to the cluster is reported as {@link JobStatus#UNKNOWABLE}
+     * and is deliberately not rejected here: the checkpoint lookup that follows returns the
+     * dedicated "No checkpoint found" error for it.
+     *
+     * @param restoreMode requested restore mode, used only for the error message.
+     * @param restoreSourceJobId source job whose state is restored.
+     * @param sourceJobStatus current status of the source job, or {@code null} when unknown.
+     */
+    static void rejectRestoreFromActiveSourceJob(
+            RestoreMode restoreMode, long restoreSourceJobId, JobStatus sourceJobStatus) {
+        if (sourceJobStatus == null || sourceJobStatus.isEndState()) {
+            return;
+        }
+        throw new IllegalArgumentException(
+                String.format(
+                        "restoreSourceJobId=%d is still %s; stop or cancel the source job before restoring from its %s state",
+                        restoreSourceJobId,
+                        sourceJobStatus,
+                        restoreMode.name().toLowerCase(Locale.ROOT)));
+    }
+
+    /**
+     * Resolves the source job status on the master, either locally or through {@link
+     * GetJobStatusOperation} when this REST node is not the master.
+     */
+    private JobStatus getRestoreSourceJobStatus(long restoreSourceJobId) {
+        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(true);
+        if (seaTunnelServer != null) {
+            return seaTunnelServer.getCoordinatorService().getJobStatus(restoreSourceJobId);
+        }
+        Integer statusOrdinal =
+                (Integer)
+                        NodeEngineUtil.sendOperationToMasterNode(
+                                        nodeEngine, new GetJobStatusOperation(restoreSourceJobId))
+                                .join();
+        return statusOrdinal == null ? null : JobStatus.values()[statusOrdinal];
     }
 }

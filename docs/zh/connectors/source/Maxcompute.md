@@ -36,7 +36,7 @@ import ChangeLog from '../changelog/connector-maxcompute.md';
 | partition_spec  | string | 否                                 | -      | MaxCompute 分区表的规范，例如 `ds='20220101'`。                                                              |
 | split_row       | int    | 否                                 | 10000  | 每个 split 包含的行数。                                                                                       |
 | read_columns    | Array  | 否                                 | -      | 要读取的列，例如 `["col1", "col2"]`。仅在未声明内联 `schema` 时生效：通过 catalog 发现读取的表未设置 `read_columns` 时读取全部列，自带内联 `schema` 的表输出 schema 中的字段。                                                    |
-| table_list      | Array  | 否                                 | -      | 要读取的表列表；可替代 `table_name` 一次读取多张 MaxCompute 表。                                              |
+| table_list      | Array  | 未配置 `table_name` 时必填             | -      | 要读取的表列表；可替代 `table_name` 一次读取多张 MaxCompute 表。                                              |
 | tunnel_endpoint | string | 否                                 | -      | MaxCompute Tunnel 服务的自定义端点；未配置时根据区域自动推断。                                                |
 | tunnel_name     | string | 否                                 | -      | Tunnel Quota 名称；需同时将 `endpoint` 与 `tunnel_endpoint` 配置为 VPC 端点。                                |
 | connect_timeout_ms        | long | 否 | 10000  | ODPS REST 客户端（元数据/catalog 调用）的 HTTP 连接超时，单位毫秒。默认 10000（10 秒）。            |

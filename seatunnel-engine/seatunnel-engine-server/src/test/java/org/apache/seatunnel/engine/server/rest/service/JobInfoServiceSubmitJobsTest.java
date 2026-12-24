@@ -19,7 +19,9 @@ package org.apache.seatunnel.engine.server.rest.service;
 
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
+import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 
@@ -38,6 +40,8 @@ import java.util.List;
 import java.util.Map;
 
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * Runs {@link JobInfoService#submitJobs(byte[])} end to end up to the job submission, which is
@@ -186,7 +190,7 @@ class JobInfoServiceSubmitJobsTest {
                                                             + JOB
                                                             + "}]")),
                             key);
-            Assertions.assertEquals("'" + key + "' must be a long integer", exception.getMessage());
+            Assertions.assertEquals(key + " must be a numeric job id.", exception.getMessage());
             Assertions.assertTrue(service.submittedParams.isEmpty(), key);
         }
 
@@ -197,8 +201,9 @@ class JobInfoServiceSubmitJobsTest {
 
     @Test
     void testSavepointUsesJobIdAndExplicitSourceTakesPrecedence() {
-        for (String mode : new String[] {"SAVEPOINT", "savepoint"}) {
+        for (String mode : new String[] {"SAVEPOINT", "savepoint", " savepoint "}) {
             RecordingJobInfoService service = new RecordingJobInfoService();
+            when(service.coordinator.getJobStatus(123L)).thenReturn(JobStatus.FINISHED);
             service.submitJobs(
                     bytes(
                             "[{\"params\": {\"restoreMode\": \""
@@ -206,6 +211,7 @@ class JobInfoServiceSubmitJobsTest {
                                     + "\", \"jobId\": 123}, "
                                     + JOB
                                     + "}]"));
+            verify(service.coordinator).getJobStatus(123L);
             Map<String, String> params = service.submittedParams.get(0);
             Assertions.assertEquals(RestoreMode.SAVEPOINT, BaseService.resolveRestoreMode(params));
             Assertions.assertEquals(
@@ -220,6 +226,25 @@ class JobInfoServiceSubmitJobsTest {
                     Long.valueOf(123),
                     BaseService.resolveRestoreSourceJobId(params, RestoreMode.SAVEPOINT));
         }
+    }
+
+    @Test
+    void testActiveRestoreSourceRejectsWholeBatch() {
+        RecordingJobInfoService service = new RecordingJobInfoService();
+        when(service.coordinator.getJobStatus(456L)).thenReturn(JobStatus.RUNNING);
+        String body =
+                "[{"
+                        + JOB
+                        + "}, {\"params\": {\"restoreMode\": \"CHECKPOINT\","
+                        + "\"restoreSourceJobId\": 456}, "
+                        + JOB
+                        + "}]";
+        IllegalArgumentException error =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class, () -> service.submitJobs(bytes(body)));
+        Assertions.assertTrue(
+                error.getMessage().contains("restoreSourceJobId=456 is still RUNNING"));
+        Assertions.assertTrue(service.submittedParams.isEmpty());
     }
 
     @Test
@@ -247,7 +272,7 @@ class JobInfoServiceSubmitJobsTest {
                         params, BaseService.resolveRestoreMode(params)));
         params.put(RestConstant.RESTORE_MODE, "untrusted\nvalue");
         Assertions.assertEquals(
-                "restoreMode must be NONE, CHECKPOINT or SAVEPOINT",
+                "restoreMode must be one of NONE, SAVEPOINT, CHECKPOINT.",
                 Assertions.assertThrows(
                                 IllegalArgumentException.class,
                                 () -> BaseService.resolveRestoreMode(params))
@@ -281,13 +306,17 @@ class JobInfoServiceSubmitJobsTest {
 
         private final List<Map<String, String>> submittedParams = new ArrayList<>();
 
+        private final SeaTunnelServer server = mock(SeaTunnelServer.class);
+        private final CoordinatorService coordinator = mock(CoordinatorService.class);
+
         private RecordingJobInfoService() {
             super(mock(NodeEngineImpl.class));
+            when(server.getCoordinatorService()).thenReturn(coordinator);
         }
 
         @Override
         protected SeaTunnelServer getSeaTunnelServer(boolean shouldBeMaster) {
-            return null;
+            return server;
         }
 
         @Override

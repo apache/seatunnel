@@ -80,6 +80,7 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -1362,10 +1363,10 @@ public abstract class BaseService {
         String value = requestParams.get(RestConstant.RESTORE_MODE);
         if (StringUtils.isNotBlank(value)) {
             try {
-                return RestoreMode.valueOf(value.toUpperCase(Locale.ROOT));
+                return RestoreMode.valueOf(value.trim().toUpperCase(Locale.ROOT));
             } catch (IllegalArgumentException e) {
                 throw new IllegalArgumentException(
-                        "restoreMode must be NONE, CHECKPOINT or SAVEPOINT");
+                        "restoreMode must be one of NONE, SAVEPOINT, CHECKPOINT.");
             }
         }
         return Boolean.parseBoolean(requestParams.get(RestConstant.IS_START_WITH_SAVE_POINT))
@@ -1399,7 +1400,7 @@ public abstract class BaseService {
         try {
             return Long.parseLong(value);
         } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("'" + key + "' must be a long integer");
+            throw new IllegalArgumentException(key + " must be a numeric job id.");
         }
     }
 
@@ -1434,8 +1435,10 @@ public abstract class BaseService {
 
         Set<Member> members = cluster.getMembers();
         Map<Address, InternalCompletableFuture<Object>> futures = new LinkedHashMap<>();
+        Map<Address, Member> membersByAddress = new LinkedHashMap<>();
         for (Member member : members) {
             Address address = member.getAddress();
+            membersByAddress.put(address, member);
             try {
                 futures.put(
                         address,
@@ -1446,7 +1449,7 @@ public abstract class BaseService {
                 futures.put(address, null);
             }
         }
-        return collectHealthMetrics(futures);
+        return collectHealthMetrics(futures, membersByAddress);
     }
 
     int getHealthMetricsTimeoutSeconds() {
@@ -1466,15 +1469,41 @@ public abstract class BaseService {
         return memberInfo;
     }
 
+    /**
+     * Appends the member identity the Web UI needs to target the local REST node explicitly instead
+     * of updating the wrong worker: the member UUID, whether the member is the one serving this
+     * request, and its current tags. Error entries are decorated as well so a member that timed out
+     * is still identifiable in the UI. Entries whose member is unknown are returned unchanged.
+     */
+    private static JsonObject withMemberIdentity(JsonObject memberMetrics, Member member) {
+        if (member == null) {
+            return memberMetrics;
+        }
+        memberMetrics.add("uuid", member.getUuid().toString());
+        memberMetrics.add("localMember", member.localMember());
+        JsonObject tags = new JsonObject();
+        member.getAttributes().forEach((key, value) -> tags.add(key, value == null ? "" : value));
+        memberMetrics.add("tags", tags);
+        return memberMetrics;
+    }
+
     JsonArray collectHealthMetrics(Map<Address, InternalCompletableFuture<Object>> futures) {
+        return collectHealthMetrics(futures, Collections.emptyMap());
+    }
+
+    JsonArray collectHealthMetrics(
+            Map<Address, InternalCompletableFuture<Object>> futures,
+            Map<Address, Member> membersByAddress) {
         int timeoutSeconds = getHealthMetricsTimeoutSeconds();
         long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
         JsonArray jsonValues = new JsonArray();
         for (Map.Entry<Address, InternalCompletableFuture<Object>> entry : futures.entrySet()) {
             Address address = entry.getKey();
             InternalCompletableFuture<Object> future = entry.getValue();
+            Member member = membersByAddress.get(address);
             if (future == null) {
-                jsonValues.add(unfinishedMember(address, "dispatch-failure"));
+                jsonValues.add(
+                        withMemberIdentity(unfinishedMember(address, "dispatch-failure"), member));
                 continue;
             }
             // clamp to a positive remaining time so already-completed futures are still collected
@@ -1482,7 +1511,8 @@ public abstract class BaseService {
             long remainingNanos = Math.max(1L, deadlineNanos - System.nanoTime());
             try {
                 String input = (String) future.get(remainingNanos, TimeUnit.NANOSECONDS);
-                jsonValues.add(parseSystemMonitoringMetrics(input, address));
+                jsonValues.add(
+                        withMemberIdentity(parseSystemMonitoringMetrics(input, address), member));
             } catch (TimeoutException e) {
                 log.warn(
                         "Timeout after {}s waiting for health metrics from {}",
@@ -1490,7 +1520,7 @@ public abstract class BaseService {
                         address);
                 // cancel() only releases the local future; it cannot stop the remote operation
                 future.cancel(false);
-                jsonValues.add(unfinishedMember(address, "timeout"));
+                jsonValues.add(withMemberIdentity(unfinishedMember(address, "timeout"), member));
             } catch (InterruptedException e) {
                 future.cancel(false);
                 Thread.currentThread().interrupt();
@@ -1500,7 +1530,8 @@ public abstract class BaseService {
                 break;
             } catch (ExecutionException e) {
                 log.error("Failed to get cluster health metrics from {}", address, e);
-                jsonValues.add(unfinishedMember(address, "execution-failure"));
+                jsonValues.add(
+                        withMemberIdentity(unfinishedMember(address, "execution-failure"), member));
             }
         }
         return jsonValues;
