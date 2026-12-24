@@ -76,12 +76,12 @@ import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
 import lombok.SneakyThrows;
 
-import java.io.IOException;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -220,6 +220,17 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * same context is then used here so a cancel request is delivered to the active generation.
      */
     private final ConcurrentMap<TaskGroupContext, CompletableFuture<Void>> cancellationFutures =
+            new ConcurrentHashMap<>();
+
+    /**
+     * Cleanup completion signal for each concrete task-group deployment.
+     *
+     * <p>The entry is published atomically alongside {@code cancellationFutures} and {@code
+     * executionContexts} (under {@code SlotContext#runIfActive} when present) and is removed and
+     * completed only after task termination, {@code Task#close()}, classloader recycling, and
+     * async/timer cancellation finish.
+     */
+    private final ConcurrentMap<TaskGroupContext, CompletableFuture<Void>> cleanupFutures =
             new ConcurrentHashMap<>();
 
     /**
@@ -611,9 +622,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                             taskGroup.getTaskGroupLocation(), taskImmutableInfo.getExecutionId()));
 
             synchronized (this) {
-                if (executionContexts.containsKey(taskGroup.getTaskGroupLocation())) {
-                    TaskGroupContext existingContext =
-                            executionContexts.get(taskGroup.getTaskGroupLocation());
+                TaskGroupContext existingContext =
+                        executionContexts.get(taskGroup.getTaskGroupLocation());
+                if (existingContext != null) {
                     if (slotContext != null && slotContext.isReleased()) {
                         WrongTargetSlotException released =
                                 releasedSlotException(
@@ -921,6 +932,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                             taskGroup.getTaskGroupLocation()));
             Collection<Task> tasks = taskGroup.getTasks();
             CompletableFuture<Void> cancellationFuture = new CompletableFuture<>();
+            CompletableFuture<Void> cleanupFuture = new CompletableFuture<>();
             ConcurrentMap<Long, TaskExecutionContext> taskExecutionContextMap =
                     new ConcurrentHashMap<>();
             final Map<Boolean, List<Task>> byCooperation =
@@ -970,7 +982,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                             boundSlotId,
                             boundSlotSequence);
             TaskGroupExecutionTracker executionTracker =
-                    new TaskGroupExecutionTracker(cancellationFuture, context, resultFuture);
+                    new TaskGroupExecutionTracker(
+                            cancellationFuture, cleanupFuture, context, resultFuture);
 
             // Publish a deployment in two phases:
             //
@@ -993,6 +1006,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             Runnable publishContext =
                     () -> {
                         cancellationFutures.put(context, cancellationFuture);
+                        cleanupFutures.put(context, cleanupFuture);
                         taskAsyncFunctionFuture.put(context, new ConcurrentHashMap<>());
                         timerFlushFutures.put(context, new ConcurrentHashMap<>());
                         executionContexts.put(taskGroupLocation, context);
@@ -1125,20 +1139,65 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * @return number of active task-group contexts signalled for cancellation
      */
     public int cancelTaskGroupsForSlot(long jobId, int slotId, String slotSequence) {
+        return initiateSlotTaskGroupCancellation(jobId, slotId, slotSequence).cancelledCount;
+    }
+
+    /**
+     * Cancels active task groups bound to the given job and slot allocation and returns a future
+     * that completes only after all matching task groups have terminated and finished required
+     * resource cleanup.
+     *
+     * <p>The scan covers both active {@code executionContexts} and deployments still completing
+     * cleanup in {@code cleanupFutures}, so a task group that already left {@code
+     * executionContexts} while recycling classloaders or cancelling timers still delays slot reuse
+     * until cleanup finishes.
+     *
+     * @param jobId owner job ID
+     * @param slotId released slot ID
+     * @param slotSequence unique sequence token of the released allocation
+     * @return future completing normally once every matching task group finishes cleanup, or
+     *     exceptionally if cancellation or required cleanup fails
+     */
+    public CompletableFuture<Void> cancelTaskGroupsForSlotAsync(
+            long jobId, int slotId, String slotSequence) {
+        return initiateSlotTaskGroupCancellation(jobId, slotId, slotSequence).cleanupFuture;
+    }
+
+    private SlotCancellationResult initiateSlotTaskGroupCancellation(
+            long jobId, int slotId, String slotSequence) {
         if (slotSequence == null) {
-            return 0;
+            return new SlotCancellationResult(0, CompletableFuture.completedFuture(null));
+        }
+        Set<TaskGroupContext> matchingContexts = new LinkedHashSet<>();
+        for (Map.Entry<TaskGroupLocation, TaskGroupContext> entry : executionContexts.entrySet()) {
+            TaskGroupContext context = entry.getValue();
+            if (matchesSlotAllocation(entry.getKey(), context, jobId, slotId, slotSequence)) {
+                matchingContexts.add(context);
+            }
+        }
+        for (TaskGroupContext context : cleanupFutures.keySet()) {
+            TaskGroup taskGroup = context.getTaskGroup();
+            TaskGroupLocation location =
+                    taskGroup == null ? null : taskGroup.getTaskGroupLocation();
+            if (matchesSlotAllocation(location, context, jobId, slotId, slotSequence)) {
+                matchingContexts.add(context);
+            }
         }
         int cancelled = 0;
-        for (Map.Entry<TaskGroupLocation, TaskGroupContext> entry : executionContexts.entrySet()) {
-            TaskGroupLocation location = entry.getKey();
-            TaskGroupContext context = entry.getValue();
-            if (location.getJobId() != jobId
-                    || !Objects.equals(context.getSlotId(), slotId)
-                    || !Objects.equals(context.getSlotSequence(), slotSequence)) {
-                continue;
+        Throwable cancelFailure = null;
+        List<CompletableFuture<Void>> pendingCleanups = new ArrayList<>();
+        for (TaskGroupContext context : matchingContexts) {
+            // Capture the cleanup future before requesting cancellation so a fast teardown cannot
+            // remove the entry between cancel and lookup.
+            CompletableFuture<Void> cleanupFuture = cleanupFutures.get(context);
+            if (cleanupFuture != null) {
+                pendingCleanups.add(cleanupFuture);
             }
             CompletableFuture<Void> cancellationFuture = cancellationFutures.get(context);
             if (cancellationFuture != null) {
+                TaskGroup taskGroup = context.getTaskGroup();
+                TaskGroupLocation location =
+                        taskGroup == null ? null : taskGroup.getTaskGroupLocation();
                 try {
                     logger.info(
                             String.format(
@@ -1149,10 +1208,74 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     cancelled++;
                 } catch (CancellationException ignore) {
                     // Already cancelled.
+                } catch (Throwable t) {
+                    logger.severe(
+                            String.format(
+                                    "Failed to request cancellation for task group %s"
+                                            + " (executionId=%d) on slot (id=%d, sequence=%s)",
+                                    location, context.getExecutionId(), slotId, slotSequence),
+                            t);
+                    cancelFailure = combineFailure(cancelFailure, t);
                 }
             }
         }
-        return cancelled;
+        CompletableFuture<Void> allCleanups;
+        if (pendingCleanups.isEmpty()) {
+            allCleanups = new CompletableFuture<>();
+            if (cancelFailure != null) {
+                allCleanups.completeExceptionally(cancelFailure);
+            } else {
+                allCleanups.complete(null);
+            }
+        } else {
+            CompletableFuture<Void> joined =
+                    CompletableFuture.allOf(pendingCleanups.toArray(new CompletableFuture[0]));
+            if (cancelFailure == null) {
+                allCleanups = joined;
+            } else {
+                Throwable finalCancelFailure = cancelFailure;
+                allCleanups = new CompletableFuture<>();
+                joined.whenComplete(
+                        (ignored, cleanupFailure) -> {
+                            allCleanups.completeExceptionally(
+                                    combineFailure(finalCancelFailure, cleanupFailure));
+                        });
+            }
+        }
+        return new SlotCancellationResult(cancelled, allCleanups);
+    }
+
+    private static boolean matchesSlotAllocation(
+            TaskGroupLocation location,
+            TaskGroupContext context,
+            long jobId,
+            int slotId,
+            String slotSequence) {
+        return location != null
+                && context != null
+                && location.getJobId() == jobId
+                && Objects.equals(context.getSlotId(), slotId)
+                && Objects.equals(context.getSlotSequence(), slotSequence);
+    }
+
+    private static Throwable combineFailure(Throwable first, Throwable second) {
+        if (first == null) {
+            return second;
+        }
+        if (second != null && first != second) {
+            first.addSuppressed(second);
+        }
+        return first;
+    }
+
+    private static final class SlotCancellationResult {
+        private final int cancelledCount;
+        private final CompletableFuture<Void> cleanupFuture;
+
+        private SlotCancellationResult(int cancelledCount, CompletableFuture<Void> cleanupFuture) {
+            this.cancelledCount = cancelledCount;
+            this.cleanupFuture = cleanupFuture;
+        }
     }
 
     /**
@@ -1639,16 +1762,18 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 }
                 taskGroupExecutionTracker.exception(e);
             } finally {
-                taskGroupExecutionTracker.taskDone(t);
+                Throwable closeFailure = null;
                 if (result == null || !result.isDone()) {
                     try {
                         tracker.task.close();
-                    } catch (IOException e) {
+                    } catch (Throwable e) {
+                        closeFailure = e;
                         logger.severe("Close task error", e);
                     }
                 }
+                Thread.currentThread().setContextClassLoader(oldClassLoader);
+                taskGroupExecutionTracker.taskDone(t, closeFailure);
             }
-            Thread.currentThread().setContextClassLoader(oldClassLoader);
         }
     }
 
@@ -1848,6 +1973,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
 
         private final AtomicInteger completionLatch;
         private final AtomicReference<Throwable> executionException = new AtomicReference<>();
+        private final AtomicReference<Throwable> cleanupException = new AtomicReference<>();
 
         private final AtomicBoolean isCancel = new AtomicBoolean(false);
 
@@ -1856,11 +1982,23 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         /** The concrete deployment whose tasks and resources are tracked by this instance. */
         private final TaskGroupContext context;
 
+        /** Completes after all tasks terminate and required cleanup finishes for this context. */
+        private final CompletableFuture<Void> cleanupFuture;
+
         TaskGroupExecutionTracker(
                 @NonNull CompletableFuture<Void> cancellationFuture,
                 @NonNull TaskGroupContext context,
                 @NonNull CompletableFuture<TaskExecutionState> future) {
+            this(cancellationFuture, new CompletableFuture<>(), context, future);
+        }
+
+        TaskGroupExecutionTracker(
+                @NonNull CompletableFuture<Void> cancellationFuture,
+                @NonNull CompletableFuture<Void> cleanupFuture,
+                @NonNull TaskGroupContext context,
+                @NonNull CompletableFuture<TaskExecutionState> future) {
             this.future = future;
+            this.cleanupFuture = cleanupFuture;
             this.context = context;
             this.taskGroup = context.getTaskGroup();
             this.completionLatch = new AtomicInteger(taskGroup.getTasks().size());
@@ -1887,6 +2025,18 @@ public class TaskExecutionService implements DynamicMetricsProvider {
          */
         void exception(Throwable t) {
             executionException.compareAndSet(null, t);
+        }
+
+        void recordCleanupFailure(Throwable t) {
+            if (t == null) {
+                return;
+            }
+            if (!cleanupException.compareAndSet(null, t)) {
+                Throwable first = cleanupException.get();
+                if (first != null && first != t) {
+                    first.addSuppressed(t);
+                }
+            }
         }
 
         /**
@@ -1926,8 +2076,18 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             } catch (CancellationException ignore) {
                 // ignore
             }
-            cancelAsyncFunctionFutures(context);
-            cancelTimerFlushFutures(context);
+            try {
+                cancelAsyncFunctionFutures(context);
+            } catch (Throwable t) {
+                recordCleanupFailure(t);
+                logger.severe("cancel async function failed", t);
+            }
+            try {
+                cancelTimerFlushFutures(context);
+            } catch (Throwable t) {
+                recordCleanupFailure(t);
+                logger.severe("cancel timer-flush tasks failed", t);
+            }
         }
 
         /**
@@ -1948,6 +2108,11 @@ public class TaskExecutionService implements DynamicMetricsProvider {
          * @param task the task that completed
          */
         void taskDone(Task task) {
+            taskDone(task, null);
+        }
+
+        void taskDone(Task task, Throwable closeFailure) {
+            recordCleanupFailure(closeFailure);
             TaskGroupLocation taskGroupLocation = taskGroup.getTaskGroupLocation();
             logger.info(
                     String.format(
@@ -2037,17 +2202,27 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             try {
                 recycleClassLoader(taskGroupLocation, context);
             } catch (Throwable t) {
+                recordCleanupFailure(t);
                 logger.severe("recycle classloader failed", t);
             }
             try {
                 cancelAsyncFunctionFutures(context);
             } catch (Throwable t) {
+                recordCleanupFailure(t);
                 logger.severe("cancel async function failed", t);
             }
             try {
                 cancelTimerFlushFutures(context);
             } catch (Throwable t) {
+                recordCleanupFailure(t);
                 logger.severe("cancel timer-flush tasks failed", t);
+            }
+            cleanupFutures.remove(context, cleanupFuture);
+            Throwable cleanupFailure = cleanupException.get();
+            if (cleanupFailure != null) {
+                cleanupFuture.completeExceptionally(cleanupFailure);
+            } else {
+                cleanupFuture.complete(null);
             }
         }
 

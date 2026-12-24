@@ -41,6 +41,8 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TestTask;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
@@ -1217,6 +1219,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         slotService.releaseSlot(testJobId, firstSlot);
         assertTrue(firstCancelFuture.isCancelled());
         firstStop.set(true);
+        ConcurrentMap<Integer, ?> releasingSlots = getField(slotService, "releasingSlots");
         await().atMost(5, TimeUnit.SECONDS)
                 .until(
                         () -> {
@@ -1224,7 +1227,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                                 taskExecutionService.getActiveExecutionContext(location);
                                 return false;
                             } catch (TaskGroupContextNotFoundException e) {
-                                return true;
+                                return releasingSlots.isEmpty();
                             }
                         });
 
@@ -1778,6 +1781,565 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         }
     }
 
+    @Test
+    public void testSlotResourcesNotReusedUntilReleasedTaskCleanupCompletes() throws Exception {
+        TaskExecutionService spiedService = Mockito.spy(server.getTaskExecutionService());
+        Mockito.doNothing()
+                .when(spiedService)
+                .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
+        DefaultSlotService slotService = newFixedSlotService(1, spiedService);
+        try {
+            long jobA = FLAKE_ID_GENERATOR.newId();
+            long jobB = FLAKE_ID_GENERATOR.newId();
+            SlotProfile slotA =
+                    slotService.requestSlot(jobA, new ResourceProfile()).getSlotProfile();
+            Assertions.assertNotNull(slotA);
+            SlotContext contextA = slotService.getSlotContext(slotA);
+            ResourceProfile expectedTotal =
+                    getResource(slotService, "unassignedResource")
+                            .merge(slotA.getResourceProfile());
+
+            CountDownLatch started = new CountDownLatch(1);
+            CountDownLatch closeEntered = new CountDownLatch(1);
+            CountDownLatch allowClose = new CountDownLatch(1);
+            ControlledCleanupTask taskA =
+                    new ControlledCleanupTask(1L, started, closeEntered, allowClose, null);
+            TaskGroupLocation locationA = new TaskGroupLocation(jobA, 1, 1);
+            TaskGroup groupA =
+                    new TaskGroupDefaultImpl(
+                            locationA, "job-a-slow-cleanup", Collections.singletonList(taskA));
+
+            spiedService.deployLocalTask(
+                    FLAKE_ID_GENERATOR.newId(),
+                    groupA,
+                    new ConcurrentHashMap<>(),
+                    new ConcurrentHashMap<>(),
+                    () -> {},
+                    failure -> {
+                        throw new AssertionError("unexpected pre-publish failure", failure);
+                    },
+                    slotA,
+                    contextA);
+            assertTrue(started.await(5, TimeUnit.SECONDS), "Job A task must start");
+
+            // Release Job A's slot; the task stops and blocks inside required close() cleanup.
+            slotService.releaseSlot(jobA, slotA);
+            assertTrue(closeEntered.await(5, TimeUnit.SECONDS), "Job A task must enter close()");
+
+            // Fence must reject late publications for Job A's released allocation immediately.
+            assertTrue(contextA.isReleased());
+            TaskDeployState stalePublish =
+                    spiedService.deployTask(
+                            newTestDeployData(
+                                    jobA,
+                                    new TaskGroupLocation(jobA, 1, 2),
+                                    FLAKE_ID_GENERATOR.newId(),
+                                    new AtomicBoolean(true)),
+                            slotA,
+                            contextA);
+            Assertions.assertFalse(stalePublish.isSuccess());
+            assertTrue(stalePublish.getThrowableMsg().contains("WrongTargetSlotException"));
+
+            // Capacity must remain accounted as occupied while Job A cleanup is incomplete.
+            assertEquals(0, slotService.getWorkerProfile().getAssignedSlots().length);
+            assertEquals(0, slotService.getWorkerProfile().getUnassignedSlots().length);
+            assertResourceEquals(
+                    slotA.getResourceProfile(), getResource(slotService, "assignedResource"));
+            Assertions.assertNull(
+                    slotService.requestSlot(jobB, new ResourceProfile()).getSlotProfile(),
+                    "Job B must not acquire slot while Job A cleanup is still running");
+
+            // Finish Job A cleanup; capacity returns once and Job B can acquire the slot.
+            allowClose.countDown();
+            await().atMost(5, TimeUnit.SECONDS)
+                    .until(
+                            () ->
+                                    slotService.getWorkerProfile().getUnassignedSlots().length
+                                            == 1);
+            assertResourceEquals(
+                    new ResourceProfile(), getResource(slotService, "assignedResource"));
+            assertResourceEquals(expectedTotal, getResource(slotService, "unassignedResource"));
+
+            SlotProfile slotB =
+                    slotService.requestSlot(jobB, new ResourceProfile()).getSlotProfile();
+            Assertions.assertNotNull(slotB, "Job B must acquire slot after Job A cleanup finishes");
+            assertEquals(slotA.getSlotID(), slotB.getSlotID());
+            Assertions.assertNotEquals(slotA.getSequence(), slotB.getSequence());
+            slotService.releaseSlot(jobB, slotB);
+        } finally {
+            slotService.close();
+        }
+    }
+
+    @Test
+    public void testDynamicSlotCapacityNotReusedUntilCleanupCompletes() {
+        TaskExecutionService mockedService = Mockito.mock(TaskExecutionService.class);
+        CompletableFuture<Void> cleanupFuture = new CompletableFuture<>();
+        Mockito.when(
+                        mockedService.cancelTaskGroupsForSlotAsync(
+                                Mockito.anyLong(), Mockito.anyInt(), Mockito.anyString()))
+                .thenReturn(cleanupFuture);
+        DefaultSlotService slotService = newDynamicSlotService(mockedService);
+        try {
+            long jobA = FLAKE_ID_GENERATOR.newId();
+            long jobB = FLAKE_ID_GENERATOR.newId();
+            ResourceProfile fullCapacity = slotService.getWorkerProfile().getUnassignedResource();
+            ResourceProfile halfCapacity =
+                    new ResourceProfile(
+                            CPU.of(0), Memory.of(fullCapacity.getHeapMemory().getBytes() / 2));
+
+            SlotProfile slotA = slotService.requestSlot(jobA, halfCapacity).getSlotProfile();
+            Assertions.assertNotNull(slotA);
+            slotService.releaseSlot(jobA, slotA);
+
+            // While cleanup is pending, unassignedResource must not include Job A's capacity.
+            assertResourceEquals(halfCapacity, getResource(slotService, "assignedResource"));
+            Assertions.assertNull(
+                    slotService.requestSlot(jobB, fullCapacity).getSlotProfile(),
+                    "Job B must not acquire full dynamic capacity before cleanup completes");
+
+            cleanupFuture.complete(null);
+            assertResourceEquals(
+                    new ResourceProfile(), getResource(slotService, "assignedResource"));
+            assertResourceEquals(
+                    fullCapacity, slotService.getWorkerProfile().getUnassignedResource());
+            SlotProfile slotB = slotService.requestSlot(jobB, fullCapacity).getSlotProfile();
+            Assertions.assertNotNull(slotB);
+            assertEquals(jobB, slotB.getOwnerJobID());
+        } finally {
+            slotService.close();
+        }
+    }
+
+    @Test
+    public void testReleaseSlotWaitsForAllMatchingTaskGroups() {
+        TaskExecutionService spiedService = Mockito.spy(server.getTaskExecutionService());
+        DefaultSlotService slotService = newFixedSlotService(1, spiedService);
+        try {
+            long jobA = FLAKE_ID_GENERATOR.newId();
+            long jobB = FLAKE_ID_GENERATOR.newId();
+            SlotProfile slotA =
+                    slotService.requestSlot(jobA, new ResourceProfile()).getSlotProfile();
+            Assertions.assertNotNull(slotA);
+
+            TaskGroupLocation loc1 = new TaskGroupLocation(jobA, 1, 1);
+            TaskGroupLocation loc2 = new TaskGroupLocation(jobA, 1, 2);
+            TaskGroupContext ctx1 =
+                    installTestContextWithSlot(
+                            spiedService, loc1, slotA.getSlotID(), slotA.getSequence());
+            TaskGroupContext ctx2 =
+                    installTestContextWithSlot(
+                            spiedService, loc2, slotA.getSlotID(), slotA.getSequence());
+            ConcurrentMap<TaskGroupContext, CompletableFuture<Void>> cancellationFutures =
+                    getField(spiedService, "cancellationFutures");
+            ConcurrentMap<TaskGroupContext, CompletableFuture<Void>> cleanupFutures =
+                    getField(spiedService, "cleanupFutures");
+            CompletableFuture<Void> cancel1 = new CompletableFuture<>();
+            CompletableFuture<Void> cancel2 = new CompletableFuture<>();
+            CompletableFuture<Void> cleanup1 = new CompletableFuture<>();
+            CompletableFuture<Void> cleanup2 = new CompletableFuture<>();
+            cancellationFutures.put(ctx1, cancel1);
+            cancellationFutures.put(ctx2, cancel2);
+            cleanupFutures.put(ctx1, cleanup1);
+            cleanupFutures.put(ctx2, cleanup2);
+
+            try {
+                slotService.releaseSlot(jobA, slotA);
+                assertTrue(cancel1.isCancelled(), "first task group must be cancelled");
+                assertTrue(cancel2.isCancelled(), "second task group must be cancelled");
+                Assertions.assertNull(
+                        slotService.requestSlot(jobB, new ResourceProfile()).getSlotProfile());
+
+                // Completing only the first group must keep the slot unavailable.
+                cleanupFutures.remove(ctx1);
+                cleanup1.complete(null);
+                Assertions.assertNull(
+                        slotService.requestSlot(jobB, new ResourceProfile()).getSlotProfile(),
+                        "slot must stay unavailable until every matching task group cleans up");
+
+                // Completing the second group releases capacity for Job B.
+                cleanupFutures.remove(ctx2);
+                cleanup2.complete(null);
+                SlotProfile slotB =
+                        slotService.requestSlot(jobB, new ResourceProfile()).getSlotProfile();
+                Assertions.assertNotNull(slotB);
+                assertEquals(slotA.getSlotID(), slotB.getSlotID());
+            } finally {
+                removeTestContext(spiedService, loc1, ctx1);
+                removeTestContext(spiedService, loc2, ctx2);
+                cancellationFutures.remove(ctx1);
+                cancellationFutures.remove(ctx2);
+                cleanupFutures.remove(ctx1);
+                cleanupFutures.remove(ctx2);
+            }
+        } finally {
+            slotService.close();
+        }
+    }
+
+    @Test
+    public void testReleaseSlotWithAlreadyCompletedOrNoTaskGroups() {
+        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
+        DefaultSlotService slotService = newFixedSlotService(1, taskExecutionService);
+        try {
+            long jobA = FLAKE_ID_GENERATOR.newId();
+            long jobB = FLAKE_ID_GENERATOR.newId();
+
+            // Case 1: no active task group bound to the slot.
+            SlotProfile emptySlot =
+                    slotService.requestSlot(jobA, new ResourceProfile()).getSlotProfile();
+            Assertions.assertNotNull(emptySlot);
+            slotService.releaseSlot(jobA, emptySlot);
+            assertEquals(1, slotService.getWorkerProfile().getUnassignedSlots().length);
+
+            // Case 2: task group already terminated and cleaned up before releaseSlot is called.
+            SlotProfile completedSlot =
+                    slotService.requestSlot(jobA, new ResourceProfile()).getSlotProfile();
+            Assertions.assertNotNull(completedSlot);
+            SlotContext completedContext = slotService.getSlotContext(completedSlot);
+            TaskGroupLocation location = new TaskGroupLocation(jobA, 1, 3);
+            TaskGroup doneGroup =
+                    new TaskGroupDefaultImpl(
+                            location,
+                            "already-done",
+                            Collections.singletonList(
+                                    new TestTask(new AtomicBoolean(true), 0, false)));
+            taskExecutionService.deployLocalTask(
+                    FLAKE_ID_GENERATOR.newId(),
+                    doneGroup,
+                    new ConcurrentHashMap<>(),
+                    new ConcurrentHashMap<>(),
+                    () -> {},
+                    failure -> {
+                        throw new AssertionError("unexpected deploy failure", failure);
+                    },
+                    completedSlot,
+                    completedContext);
+            ConcurrentMap<TaskGroupContext, CompletableFuture<Void>> cleanupFutures =
+                    getField(taskExecutionService, "cleanupFutures");
+            await().atMost(5, TimeUnit.SECONDS)
+                    .until(() -> !hasPendingCleanup(cleanupFutures, completedSlot.getSequence()));
+
+            slotService.releaseSlot(jobA, completedSlot);
+            assertEquals(1, slotService.getWorkerProfile().getUnassignedSlots().length);
+            SlotProfile slotB =
+                    slotService.requestSlot(jobB, new ResourceProfile()).getSlotProfile();
+            Assertions.assertNotNull(slotB);
+            assertEquals(completedSlot.getSlotID(), slotB.getSlotID());
+        } finally {
+            slotService.close();
+        }
+    }
+
+    @Test
+    public void testDuplicateAndConcurrentSlotReleasesAccountResourcesExactlyOnce()
+            throws Exception {
+        TaskExecutionService mockedService = Mockito.mock(TaskExecutionService.class);
+        CompletableFuture<Void> cleanupFuture = new CompletableFuture<>();
+        Mockito.when(
+                        mockedService.cancelTaskGroupsForSlotAsync(
+                                Mockito.anyLong(), Mockito.anyInt(), Mockito.anyString()))
+                .thenReturn(cleanupFuture);
+        DefaultSlotService slotService = newFixedSlotService(1, mockedService);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            ResourceProfile initialUnassigned =
+                    slotService.getWorkerProfile().getUnassignedResource();
+            long jobA = FLAKE_ID_GENERATOR.newId();
+            SlotProfile slotA =
+                    slotService.requestSlot(jobA, new ResourceProfile()).getSlotProfile();
+            Assertions.assertNotNull(slotA);
+
+            CyclicBarrier barrier = new CyclicBarrier(2);
+            AtomicInteger successCount = new AtomicInteger();
+            AtomicInteger rejectedCount = new AtomicInteger();
+            Runnable releaseAttempt =
+                    () -> {
+                        try {
+                            barrier.await(5, TimeUnit.SECONDS);
+                            slotService.releaseSlot(jobA, slotA);
+                            successCount.incrementAndGet();
+                        } catch (WrongTargetSlotException e) {
+                            rejectedCount.incrementAndGet();
+                        } catch (Exception e) {
+                            throw new RuntimeException(e);
+                        }
+                    };
+            Future<?> f1 = executor.submit(releaseAttempt);
+            Future<?> f2 = executor.submit(releaseAttempt);
+            f1.get(5, TimeUnit.SECONDS);
+            f2.get(5, TimeUnit.SECONDS);
+
+            assertEquals(1, successCount.get(), "exactly one concurrent release must win");
+            assertEquals(1, rejectedCount.get(), "duplicate release must be rejected");
+            Mockito.verify(mockedService, Mockito.times(1))
+                    .cancelTaskGroupsForSlotAsync(jobA, slotA.getSlotID(), slotA.getSequence());
+
+            // Additional duplicate release while still RELEASING must also fail.
+            Assertions.assertThrows(
+                    WrongTargetSlotException.class, () -> slotService.releaseSlot(jobA, slotA));
+
+            // Complete cleanup once (and replay a second time); capacity must match initial state.
+            cleanupFuture.complete(null);
+            assertEquals(1, slotService.getWorkerProfile().getUnassignedSlots().length);
+            assertResourceEquals(
+                    new ResourceProfile(), getResource(slotService, "assignedResource"));
+            assertResourceEquals(initialUnassigned, getResource(slotService, "unassignedResource"));
+            Assertions.assertThrows(
+                    WrongTargetSlotException.class, () -> slotService.releaseSlot(jobA, slotA));
+        } finally {
+            executor.shutdownNow();
+            slotService.close();
+        }
+    }
+
+    @Test
+    public void testDelayedCleanupCallbackFromOldSequenceCannotAffectNewAllocation() {
+        TaskExecutionService mockedService = Mockito.mock(TaskExecutionService.class);
+        CompletableFuture<Void> cleanupA = new CompletableFuture<>();
+        CompletableFuture<Void> cleanupB = new CompletableFuture<>();
+        long jobA = FLAKE_ID_GENERATOR.newId();
+        long jobB = FLAKE_ID_GENERATOR.newId();
+        DefaultSlotService slotService = newFixedSlotService(1, mockedService);
+        try {
+            SlotProfile slotA =
+                    slotService.requestSlot(jobA, new ResourceProfile()).getSlotProfile();
+            Assertions.assertNotNull(slotA);
+            Mockito.when(
+                            mockedService.cancelTaskGroupsForSlotAsync(
+                                    jobA, slotA.getSlotID(), slotA.getSequence()))
+                    .thenReturn(cleanupA);
+
+            slotService.releaseSlot(jobA, slotA);
+            cleanupA.complete(null);
+
+            SlotProfile slotB =
+                    slotService.requestSlot(jobB, new ResourceProfile()).getSlotProfile();
+            Assertions.assertNotNull(slotB);
+            assertEquals(slotA.getSlotID(), slotB.getSlotID());
+            Assertions.assertNotEquals(slotA.getSequence(), slotB.getSequence());
+            Mockito.when(
+                            mockedService.cancelTaskGroupsForSlotAsync(
+                                    jobB, slotB.getSlotID(), slotB.getSequence()))
+                    .thenReturn(cleanupB);
+
+            // A delayed release call for Job A's old sequence fails and leaves Job B intact.
+            Assertions.assertThrows(
+                    WrongTargetSlotException.class, () -> slotService.releaseSlot(jobA, slotA));
+            SlotContext contextB = slotService.getSlotContext(slotB);
+            Assertions.assertFalse(contextB.isReleased());
+            assertEquals(jobB, contextB.getOwnerJobId());
+            assertEquals(1, slotService.getWorkerProfile().getAssignedSlots().length);
+            assertEquals(0, slotService.getWorkerProfile().getUnassignedSlots().length);
+
+            // Reset while slot B is releasing; completing cleanupB must not affect the new pool.
+            slotService.releaseSlot(jobB, slotB);
+            slotService.reset();
+            ResourceProfile unassignedAfterReset =
+                    getResource(slotService, "unassignedResource");
+            ResourceProfile assignedAfterReset = getResource(slotService, "assignedResource");
+            cleanupB.complete(null);
+            assertResourceEquals(
+                    unassignedAfterReset, getResource(slotService, "unassignedResource"));
+            assertResourceEquals(assignedAfterReset, getResource(slotService, "assignedResource"));
+        } finally {
+            slotService.close();
+        }
+    }
+
+    @Test
+    public void testReleaseSlotCleanupFailureKeepsCapacityUnavailable() throws Exception {
+        // Part 1: controlled cleanup future fails exceptionally.
+        TaskExecutionService mockedService = Mockito.mock(TaskExecutionService.class);
+        CompletableFuture<Void> failingCleanup = new CompletableFuture<>();
+        Mockito.when(
+                        mockedService.cancelTaskGroupsForSlotAsync(
+                                Mockito.anyLong(), Mockito.anyInt(), Mockito.anyString()))
+                .thenReturn(failingCleanup);
+        DefaultSlotService mockedSlotService = newFixedSlotService(1, mockedService);
+        try {
+            long jobA = FLAKE_ID_GENERATOR.newId();
+            long jobB = FLAKE_ID_GENERATOR.newId();
+            SlotProfile slotA =
+                    mockedSlotService.requestSlot(jobA, new ResourceProfile()).getSlotProfile();
+            mockedSlotService.releaseSlot(jobA, slotA);
+            failingCleanup.completeExceptionally(new RuntimeException("cleanup failed"));
+
+            assertEquals(0, mockedSlotService.getWorkerProfile().getAssignedSlots().length);
+            assertEquals(0, mockedSlotService.getWorkerProfile().getUnassignedSlots().length);
+            assertResourceEquals(
+                    slotA.getResourceProfile(), getResource(mockedSlotService, "assignedResource"));
+            Assertions.assertNull(
+                    mockedSlotService.requestSlot(jobB, new ResourceProfile()).getSlotProfile(),
+                    "failed cleanup must not return capacity to unassigned pool");
+        } finally {
+            mockedSlotService.close();
+        }
+
+        // Part 2: real task whose close() throws keeps the slot quarantined.
+        TaskExecutionService spiedService = Mockito.spy(server.getTaskExecutionService());
+        Mockito.doNothing()
+                .when(spiedService)
+                .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
+        DefaultSlotService realSlotService = newFixedSlotService(1, spiedService);
+        try {
+            long jobA = FLAKE_ID_GENERATOR.newId();
+            long jobB = FLAKE_ID_GENERATOR.newId();
+            SlotProfile slotA =
+                    realSlotService.requestSlot(jobA, new ResourceProfile()).getSlotProfile();
+            SlotContext contextA = realSlotService.getSlotContext(slotA);
+            CountDownLatch started = new CountDownLatch(1);
+            CountDownLatch closeEntered = new CountDownLatch(1);
+            CountDownLatch allowClose = new CountDownLatch(1);
+            ControlledCleanupTask failingTask =
+                    new ControlledCleanupTask(
+                            2L,
+                            started,
+                            closeEntered,
+                            allowClose,
+                            new IOException("close cleanup failed"));
+            TaskGroupLocation location = new TaskGroupLocation(jobA, 1, 1);
+            TaskGroup group =
+                    new TaskGroupDefaultImpl(
+                            location, "failing-close", Collections.singletonList(failingTask));
+            spiedService.deployLocalTask(
+                    FLAKE_ID_GENERATOR.newId(),
+                    group,
+                    new ConcurrentHashMap<>(),
+                    new ConcurrentHashMap<>(),
+                    () -> {},
+                    failure -> {
+                        throw new AssertionError("unexpected deploy failure", failure);
+                    },
+                    slotA,
+                    contextA);
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+
+            realSlotService.releaseSlot(jobA, slotA);
+            assertTrue(closeEntered.await(5, TimeUnit.SECONDS));
+            allowClose.countDown();
+
+            ConcurrentMap<TaskGroupContext, CompletableFuture<Void>> cleanupFutures =
+                    getField(spiedService, "cleanupFutures");
+            await().atMost(5, TimeUnit.SECONDS)
+                    .until(() -> !hasPendingCleanup(cleanupFutures, slotA.getSequence()));
+            assertEquals(0, realSlotService.getWorkerProfile().getUnassignedSlots().length);
+            Assertions.assertNull(
+                    realSlotService.requestSlot(jobB, new ResourceProfile()).getSlotProfile(),
+                    "real task close failure must keep slot quarantined");
+        } finally {
+            realSlotService.close();
+        }
+    }
+
+    @Test
+    public void testTaskCompletionRacingWithReleaseWaitsForFinishExecutionCleanup()
+            throws Exception {
+        TaskExecutionService spiedService = Mockito.spy(server.getTaskExecutionService());
+        Mockito.doNothing()
+                .when(spiedService)
+                .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
+        DefaultClassLoaderService realClassLoaderService =
+                (DefaultClassLoaderService) server.getClassLoaderService();
+        DefaultClassLoaderService spiedClassLoaderService = Mockito.spy(realClassLoaderService);
+        ReflectionUtils.setField(spiedService, "classLoaderService", spiedClassLoaderService);
+
+        File testJar = File.createTempFile("race-release-cleanup", ".jar");
+        testJar.deleteOnExit();
+        Set<URL> testJars = Collections.singleton(testJar.toURI().toURL());
+
+        CountDownLatch releaseEntered = new CountDownLatch(1);
+        CountDownLatch allowRelease = new CountDownLatch(1);
+        long jobA = FLAKE_ID_GENERATOR.newId();
+        long jobB = FLAKE_ID_GENERATOR.newId();
+        Mockito.doAnswer(
+                        invocation -> {
+                            releaseEntered.countDown();
+                            assertTrue(allowRelease.await(5, TimeUnit.SECONDS));
+                            return invocation.callRealMethod();
+                        })
+                .when(spiedClassLoaderService)
+                .releaseClassLoader(Mockito.eq(jobA), Mockito.any());
+
+        DefaultSlotService slotService = newFixedSlotService(1, spiedService);
+        try {
+            SlotProfile slotA =
+                    slotService.requestSlot(jobA, new ResourceProfile()).getSlotProfile();
+            Assertions.assertNotNull(slotA);
+            SlotContext contextA = slotService.getSlotContext(slotA);
+
+            TaskGroupLocation location = new TaskGroupLocation(jobA, 1, 1);
+            TestTask quickTask = new TestTask(new AtomicBoolean(true), 0, false);
+            ClassLoader cl =
+                    spiedClassLoaderService.getClassLoader(jobA, Lists.newArrayList(testJars));
+            ConcurrentHashMap<Long, ClassLoader> classLoaders = new ConcurrentHashMap<>();
+            classLoaders.put(quickTask.getTaskID(), cl);
+            ConcurrentHashMap<Long, Collection<URL>> jars = new ConcurrentHashMap<>();
+            jars.put(quickTask.getTaskID(), Lists.newArrayList(testJars));
+            TaskGroup group =
+                    new TaskGroupDefaultImpl(
+                            location, "racing-cleanup", Collections.singletonList(quickTask));
+
+            spiedService.deployLocalTask(
+                    FLAKE_ID_GENERATOR.newId(),
+                    group,
+                    classLoaders,
+                    jars,
+                    () -> {},
+                    failure -> {
+                        throw new AssertionError("unexpected deploy failure", failure);
+                    },
+                    slotA,
+                    contextA);
+
+            // Context has already exited executionContexts but is still blocked inside
+            // finishExecution -> recycleClassLoader().
+            assertTrue(releaseEntered.await(5, TimeUnit.SECONDS));
+            Assertions.assertThrows(
+                    TaskGroupContextNotFoundException.class,
+                    () -> spiedService.getActiveExecutionContext(location));
+
+            // Releasing slotA now must still observe the in-flight cleanupFuture.
+            slotService.releaseSlot(jobA, slotA);
+            Assertions.assertNull(
+                    slotService.requestSlot(jobB, new ResourceProfile()).getSlotProfile(),
+                    "slot must not be reused while finishExecution cleanup is still running");
+
+            allowRelease.countDown();
+            await().atMost(5, TimeUnit.SECONDS)
+                    .until(
+                            () ->
+                                    slotService.getWorkerProfile().getUnassignedSlots().length
+                                            == 1);
+            SlotProfile slotB =
+                    slotService.requestSlot(jobB, new ResourceProfile()).getSlotProfile();
+            Assertions.assertNotNull(slotB);
+            assertEquals(slotA.getSlotID(), slotB.getSlotID());
+        } finally {
+            allowRelease.countDown();
+            ReflectionUtils.setField(spiedService, "classLoaderService", realClassLoaderService);
+            slotService.close();
+            testJar.delete();
+        }
+    }
+
+    private static boolean hasPendingCleanup(
+            ConcurrentMap<TaskGroupContext, CompletableFuture<Void>> cleanupFutures,
+            String slotSequence) {
+        return cleanupFutures.keySet().stream()
+                .anyMatch(ctx -> slotSequence.equals(ctx.getSlotSequence()));
+    }
+
+    private static void assertResourceEquals(ResourceProfile expected, ResourceProfile actual) {
+        assertEquals(expected.getCpu().getCore(), actual.getCpu().getCore());
+        assertEquals(expected.getHeapMemory().getBytes(), actual.getHeapMemory().getBytes());
+    }
+
+    private static ResourceProfile getResource(DefaultSlotService slotService, String fieldName) {
+        AtomicReference<ResourceProfile> ref = getField(slotService, fieldName);
+        return ref.get();
+    }
+
     private DefaultSlotService newFixedSlotService(
             int slotNum, TaskExecutionService taskExecutionService) {
         SlotServiceConfig config = new SlotServiceConfig();
@@ -1787,6 +2349,93 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                 new DefaultSlotService((NodeEngineImpl) nodeEngine, taskExecutionService, config);
         slotService.init();
         return slotService;
+    }
+
+    private DefaultSlotService newDynamicSlotService(TaskExecutionService taskExecutionService) {
+        SlotServiceConfig config = new SlotServiceConfig();
+        config.setDynamicSlot(true);
+        DefaultSlotService slotService =
+                new DefaultSlotService((NodeEngineImpl) nodeEngine, taskExecutionService, config);
+        slotService.init();
+        return slotService;
+    }
+
+    private static TaskGroupContext installTestContextWithSlot(
+            TaskExecutionService taskExecutionService,
+            TaskGroupLocation location,
+            int slotId,
+            String slotSequence) {
+        TaskGroup taskGroup =
+                new TaskGroupDefaultImpl(location, "slot-release-test", Collections.emptyList());
+        TaskGroupContext context =
+                new TaskGroupContext(
+                        FLAKE_ID_GENERATOR.newId(),
+                        taskGroup,
+                        new ConcurrentHashMap<>(),
+                        new ConcurrentHashMap<>(),
+                        slotId,
+                        slotSequence);
+        ConcurrentMap<TaskGroupLocation, TaskGroupContext> executionContexts =
+                getField(taskExecutionService, "executionContexts");
+        ConcurrentMap<TaskGroupContext, ConcurrentMap<TaskLocation, ScheduledFuture<?>>>
+                timerFlushFutures = getField(taskExecutionService, "timerFlushFutures");
+        timerFlushFutures.put(context, new ConcurrentHashMap<>());
+        executionContexts.put(location, context);
+        return context;
+    }
+
+    private static final class ControlledCleanupTask implements Task {
+        private final long taskId;
+        private final CountDownLatch started;
+        private final CountDownLatch closeEntered;
+        private final CountDownLatch allowClose;
+        private final IOException closeException;
+
+        private ControlledCleanupTask(
+                long taskId,
+                CountDownLatch started,
+                CountDownLatch closeEntered,
+                CountDownLatch allowClose,
+                IOException closeException) {
+            this.taskId = taskId;
+            this.started = started;
+            this.closeEntered = closeEntered;
+            this.allowClose = allowClose;
+            this.closeException = closeException;
+        }
+
+        @NonNull @Override
+        public ProgressState call() throws InterruptedException {
+            started.countDown();
+            new CountDownLatch(1).await();
+            return ProgressState.MADE_PROGRESS;
+        }
+
+        @Override
+        public void close() throws IOException {
+            closeEntered.countDown();
+            try {
+                if (!allowClose.await(5, TimeUnit.SECONDS)) {
+                    throw new IOException("timed out waiting to finish cleanup");
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("interrupted during cleanup", e);
+            }
+            if (closeException != null) {
+                throw closeException;
+            }
+        }
+
+        @NonNull @Override
+        public Long getTaskID() {
+            return taskId;
+        }
+
+        @Override
+        public boolean isThreadsShare() {
+            return false;
+        }
     }
 
     private SlotProfile newSlotProfile(long ownerJobId, int slotId, String sequence) {

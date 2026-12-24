@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.service.slot;
 import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.WorkerHeartbeatOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
@@ -50,6 +51,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -68,6 +70,7 @@ public class DefaultSlotService implements SlotService {
     private ConcurrentMap<Integer, SlotProfile> assignedSlots;
 
     private ConcurrentMap<Integer, SlotProfile> unassignedSlots;
+    private ConcurrentMap<Integer, ReleasingSlot> releasingSlots;
     private ScheduledExecutorService scheduledExecutorService;
     private final SlotServiceConfig config;
     private volatile boolean initStatus;
@@ -96,6 +99,7 @@ public class DefaultSlotService implements SlotService {
         contexts = new ConcurrentHashMap<>();
         assignedSlots = new ConcurrentHashMap<>();
         unassignedSlots = new ConcurrentHashMap<>();
+        releasingSlots = new ConcurrentHashMap<>();
         unassignedResource = new AtomicReference<>(new ResourceProfile());
         assignedResource = new AtomicReference<>(new ResourceProfile());
         scheduledExecutorService =
@@ -225,15 +229,76 @@ public class DefaultSlotService implements SlotService {
 
     @Override
     public void releaseSlot(long jobId, SlotProfile profile) {
-        final int releasedSlotId;
-        final String releasedSequence;
+        final ReleasingSlot releasingSlot;
         synchronized (this) {
             LOGGER.info(
                     String.format(
                             "received slot release request, jobID: %d, slot: %s", jobId, profile));
             SlotProfile assignedSlot = requireAssignedSlot(jobId, profile);
-            releasedSlotId = assignedSlot.getSlotID();
-            releasedSequence = assignedSlot.getSequence();
+            int releasedSlotId = assignedSlot.getSlotID();
+            String releasedSequence = assignedSlot.getSequence();
+            assignedSlots.remove(releasedSlotId);
+            SlotContext releasedContext = contexts.remove(releasedSlotId);
+            if (releasedContext != null) {
+                // Fence in-flight deployments before releasing the slot-service monitor so no late
+                // publication for this allocation can become active. markReleased() only flips a
+                // boolean under the SlotContext leaf lock; cancellation and cleanup tracking run
+                // outside the slot-service monitor.
+                releasedContext.markReleased();
+            }
+            // Keep capacity accounted as occupied until matching task groups finish terminating
+            // and cleaning up. Neither assignedResource nor unassignedResource/unassignedSlots
+            // moves until completeSlotRelease runs once for this exact allocation.
+            releasingSlot =
+                    new ReleasingSlot(
+                            jobId,
+                            releasedSlotId,
+                            releasedSequence,
+                            assignedSlot,
+                            releasingSlots);
+            releasingSlots.put(releasedSlotId, releasingSlot);
+        }
+        // Cancel only task groups bound to this exact allocation outside the slot-service monitor
+        // so lock ordering with TaskExecutionService cannot invert.
+        if (taskExecutionService == null) {
+            completeSlotRelease(releasingSlot);
+            return;
+        }
+        CompletableFuture<Void> cleanupFuture;
+        try {
+            cleanupFuture =
+                    taskExecutionService.cancelTaskGroupsForSlotAsync(
+                            jobId, releasingSlot.slotId, releasingSlot.sequence);
+        } catch (Throwable t) {
+            handleSlotReleaseFailure(releasingSlot, t);
+            return;
+        }
+        if (cleanupFuture == null) {
+            completeSlotRelease(releasingSlot);
+            return;
+        }
+        cleanupFuture.whenComplete(
+                (ignored, failure) -> {
+                    if (failure != null) {
+                        handleSlotReleaseFailure(releasingSlot, failure);
+                    } else {
+                        completeSlotRelease(releasingSlot);
+                    }
+                });
+    }
+
+    private void completeSlotRelease(ReleasingSlot releasing) {
+        if (!releasing.tryFinalize()) {
+            return;
+        }
+        synchronized (this) {
+            // Guard against reset(), duplicate callbacks, and delayed callbacks from an earlier
+            // allocation that previously used the same slot ID.
+            if (this.releasingSlots != releasing.ownerReleasingSlots
+                    || !this.releasingSlots.remove(releasing.slotId, releasing)) {
+                return;
+            }
+            SlotProfile assignedSlot = releasing.slotProfile;
             assignedResource.accumulateAndGet(
                     assignedSlot.getResourceProfile(), ResourceProfile::subtract);
             unassignedResource.accumulateAndGet(
@@ -242,20 +307,49 @@ public class DefaultSlotService implements SlotService {
             if (!config.isDynamicSlot()) {
                 unassignedSlots.put(assignedSlot.getSlotID(), assignedSlot);
             }
-            assignedSlots.remove(assignedSlot.getSlotID());
-            SlotContext releasedContext = contexts.remove(assignedSlot.getSlotID());
-            if (releasedContext != null) {
-                // Fence in-flight deployments before releasing the slot-service monitor so no late
-                // publication for this allocation can become active even after the slot ID is
-                // reassigned. markReleased() only flips a boolean under the SlotContext leaf lock;
-                // cancellation still executes outside the slot-service monitor.
-                releasedContext.markReleased();
-            }
+            LOGGER.info(
+                    String.format(
+                            "completed slot release after task cleanup, jobID: %d, slotId: %d,"
+                                    + " sequence: %s",
+                            releasing.jobId, releasing.slotId, releasing.sequence));
         }
-        // Cancel only task groups bound to this exact allocation outside the slot-service monitor
-        // so lock ordering with TaskExecutionService cannot invert.
-        if (taskExecutionService != null) {
-            taskExecutionService.cancelTaskGroupsForSlot(jobId, releasedSlotId, releasedSequence);
+    }
+
+    private void handleSlotReleaseFailure(ReleasingSlot releasing, Throwable failure) {
+        if (!releasing.tryFinalize()) {
+            return;
+        }
+        LOGGER.severe(
+                String.format(
+                        "slot release cleanup failed; keeping capacity unavailable for reuse,"
+                                + " jobID: %d, slotId: %d, sequence: %s",
+                        releasing.jobId, releasing.slotId, releasing.sequence),
+                failure);
+    }
+
+    private static final class ReleasingSlot {
+        private final long jobId;
+        private final int slotId;
+        private final String sequence;
+        private final SlotProfile slotProfile;
+        private final ConcurrentMap<Integer, ReleasingSlot> ownerReleasingSlots;
+        private final AtomicBoolean finalized = new AtomicBoolean(false);
+
+        private ReleasingSlot(
+                long jobId,
+                int slotId,
+                String sequence,
+                SlotProfile slotProfile,
+                ConcurrentMap<Integer, ReleasingSlot> ownerReleasingSlots) {
+            this.jobId = jobId;
+            this.slotId = slotId;
+            this.sequence = sequence;
+            this.slotProfile = slotProfile;
+            this.ownerReleasingSlots = ownerReleasingSlots;
+        }
+
+        private boolean tryFinalize() {
+            return finalized.compareAndSet(false, true);
         }
     }
 
