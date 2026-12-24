@@ -44,8 +44,8 @@ HTTP 429 和 5xx（以及基础客户端中的 IOExceptions）的最大重试次
 
 ## 输出列
 
-每行一条通话：`id`、`url`、`title`、`scheduled`（timestamp）、`started`
-（timestamp）、`duration`（long，秒）、`primary_user_id`、`direction`、`system`、
+每行一条通话：`id`、`url`、`title`、`scheduled`（timestamp with time zone）、`started`
+（timestamp with time zone）、`duration`（long，秒）、`primary_user_id`、`direction`、`system`、
 `scope`、`media`、`language`、`workspace_id`、`sdr_disposition`、
 `client_unique_id`、`custom_data`、`purpose`、`meeting_url`、`is_private`
 （boolean）。其他列为 STRING，Gong 未返回时可以为 null。

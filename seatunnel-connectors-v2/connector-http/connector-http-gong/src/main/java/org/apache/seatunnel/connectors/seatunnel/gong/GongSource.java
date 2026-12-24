@@ -85,8 +85,8 @@ public class GongSource extends HttpSource {
         types.put("id", BasicType.STRING_TYPE);
         types.put("url", BasicType.STRING_TYPE);
         types.put("title", BasicType.STRING_TYPE);
-        types.put("scheduled", LocalTimeType.LOCAL_DATE_TIME_TYPE);
-        types.put("started", LocalTimeType.LOCAL_DATE_TIME_TYPE);
+        types.put("scheduled", LocalTimeType.OFFSET_DATE_TIME_TYPE);
+        types.put("started", LocalTimeType.OFFSET_DATE_TIME_TYPE);
         types.put("duration", BasicType.LONG_TYPE);
         types.put("primary_user_id", BasicType.STRING_TYPE);
         types.put("direction", BasicType.STRING_TYPE);

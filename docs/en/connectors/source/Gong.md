@@ -45,8 +45,8 @@ Backoff doubles from `retry_backoff_multiplier_ms` up to `retry_backoff_max_ms`.
 
 ## Output columns
 
-One row per call: `id`, `url`, `title`, `scheduled` (timestamp), `started`
-(timestamp), `duration` (long, seconds), `primary_user_id`, `direction`,
+One row per call: `id`, `url`, `title`, `scheduled` (timestamp with time zone), `started`
+(timestamp with time zone), `duration` (long, seconds), `primary_user_id`, `direction`,
 `system`, `scope`, `media`, `language`, `workspace_id`, `sdr_disposition`,
 `client_unique_id`, `custom_data`, `purpose`, `meeting_url`, `is_private`
 (boolean). Other columns are STRING and can be null when Gong does not return
