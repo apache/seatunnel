@@ -171,7 +171,8 @@ final class SlackSourceClient implements AutoCloseable {
                 try {
                     response.close();
                 } catch (IOException ignored) {
-                    // Request already aborted; never attach transport details containing credentials.
+                    // Request already aborted; never attach transport details containing
+                    // credentials.
                 }
             }
             synchronized (this) {

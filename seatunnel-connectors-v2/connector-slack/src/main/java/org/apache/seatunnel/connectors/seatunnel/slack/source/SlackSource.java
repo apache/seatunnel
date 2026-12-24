@@ -110,10 +110,7 @@ public class SlackSource extends AbstractSingleSplitSource<SeaTunnelRow> {
     }
 
     private static void addColumn(
-            TableSchema.Builder schema,
-            String name,
-            SeaTunnelDataType<?> type,
-            boolean nullable) {
+            TableSchema.Builder schema, String name, SeaTunnelDataType<?> type, boolean nullable) {
         schema.column(PhysicalColumn.of(name, type, 0, nullable, null, null));
     }
 

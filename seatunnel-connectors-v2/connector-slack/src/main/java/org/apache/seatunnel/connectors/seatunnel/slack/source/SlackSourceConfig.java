@@ -66,7 +66,8 @@ final class SlackSourceConfig implements Serializable {
 
     private static final Set<String> VALID_CONVERSATION_TYPES =
             Collections.unmodifiableSet(
-                    new HashSet<>(Arrays.asList("public_channel", "private_channel", "mpim", "im")));
+                    new HashSet<>(
+                            Arrays.asList("public_channel", "private_channel", "mpim", "im")));
 
     final String token;
     final Resource resource;
@@ -100,9 +101,7 @@ final class SlackSourceConfig implements Serializable {
             }
         }
         ConfigValidator.validateUnknownKeys(
-                ReadonlyConfig.fromMap(validation),
-                new SlackSourceFactory().optionRule(),
-                "Slack");
+                ReadonlyConfig.fromMap(validation), new SlackSourceFactory().optionRule(), "Slack");
         if (options.getSourceMap().containsKey("schema")) {
             throw failure("Slack source uses a fixed schema");
         }

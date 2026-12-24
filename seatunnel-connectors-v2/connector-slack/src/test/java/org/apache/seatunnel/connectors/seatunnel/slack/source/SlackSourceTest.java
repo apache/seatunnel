@@ -538,8 +538,7 @@ class SlackSourceTest {
     private AbstractSingleSplitReader<SeaTunnelRow> reader(
             Map<String, Object> opts, SourceReader.Context context) throws Exception {
         AbstractSingleSplitReader<SeaTunnelRow> reader =
-                (AbstractSingleSplitReader<SeaTunnelRow>)
-                        source(opts).createReader(context);
+                (AbstractSingleSplitReader<SeaTunnelRow>) source(opts).createReader(context);
         reader.open();
         reader.addSplits(Collections.singletonList(new SingleSplit(new byte[0])));
         reader.handleNoMoreSplits();

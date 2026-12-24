@@ -69,7 +69,8 @@ final class SlackPage {
         if (rawCursor != null && rawCursor.trim().length() > 4096) {
             throw SlackSourceClient.failure("Slack API returned oversized pagination cursor");
         }
-        this.nextCursor = (rawCursor != null && !rawCursor.trim().isEmpty()) ? rawCursor.trim() : null;
+        this.nextCursor =
+                (rawCursor != null && !rawCursor.trim().isEmpty()) ? rawCursor.trim() : null;
 
         String arrayField =
                 resource == SlackSourceConfig.Resource.CONVERSATIONS ? "channels" : "members";
