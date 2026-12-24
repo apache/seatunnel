@@ -274,6 +274,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
                                                         aggregatedCommitInfoSerializer.deserialize(
                                                                 bytes)))
                         .collect(Collectors.toList());
+        JobProcessLease.check();
         List<AggregatedCommitInfoT> commit =
                 aggregatedCommitter.restoreCommit(aggregatedCommitInfos);
         if (CollectionUtils.isNotEmpty(commit)) {
@@ -327,6 +328,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
 
     @Override
     public void notifyCheckpointAborted(long checkpointId) throws Exception {
+        JobProcessLease.check();
         aggregatedCommitter.abort(checkpointCommitInfoMap.get(checkpointId));
         checkpointCommitInfoMap.remove(checkpointId);
         commitInfoCache.remove(checkpointId);

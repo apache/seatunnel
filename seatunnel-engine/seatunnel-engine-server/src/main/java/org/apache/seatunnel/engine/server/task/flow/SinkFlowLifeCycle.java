@@ -359,6 +359,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
         if (committer.isPresent() && lastCommitInfo.isPresent()) {
             boolean metricsEnabled = runningTask != null && runningTask.isObservabilityEnabled();
             long abortStartNs = metricsEnabled ? System.nanoTime() : 0L;
+            JobProcessLease.check();
             committer.get().abort(Collections.singletonList(lastCommitInfo.get()));
             if (metricsEnabled) {
                 sinkAbortNs.inc(System.nanoTime() - abortStartNs);
@@ -883,6 +884,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
 
     private void abortPreparedWriter(boolean prepared, Exception originalException) {
         try {
+            JobProcessLease.check();
             writer.abortPrepare();
         } catch (RuntimeException abortException) {
             originalException.addSuppressed(abortException);

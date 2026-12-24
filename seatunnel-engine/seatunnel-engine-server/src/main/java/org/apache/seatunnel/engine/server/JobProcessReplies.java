@@ -33,6 +33,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -41,6 +42,8 @@ import java.security.SecureRandom;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Keep JVM startup logs, native stdout and thread dumps out of the binary reply stream. */
 @Slf4j
@@ -151,7 +154,8 @@ final class JobProcessReplies {
         byte[] token = new byte[TOKEN_BYTES];
         new SecureRandom().nextBytes(token);
         ServerSocket listener = new ServerSocket(0, 1, InetAddress.getByName(LOOPBACK));
-        closeOnExit(process, listener);
+        AtomicReference<Socket> currentPeer = new AtomicReference<>();
+        closeOnExit(process, listener, currentPeer);
         try {
             listener.setSoTimeout(TIMEOUT_MS);
             DataOutputStream out = new DataOutputStream(process.getOutputStream());
@@ -163,37 +167,67 @@ final class JobProcessReplies {
             throw e;
         }
         return () -> {
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MS);
             try (listener) {
-                Socket peer = listener.accept();
-                closeOnExit(process, peer);
-                try {
-                    peer.setSoTimeout(TIMEOUT_MS);
-                    InputStream input = peer.getInputStream();
-                    if (!MessageDigest.isEqual(token, input.readNBytes(TOKEN_BYTES))) {
-                        throw new IOException("Unexpected job reply peer");
+                while (true) {
+                    long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                    if (remainingMs <= 0) {
+                        throw new SocketTimeoutException("Timed out waiting for job reply peer");
                     }
-                    removeArgs(process);
-                    peer.setSoTimeout(0);
-                    return input;
-                } catch (IOException e) {
-                    peer.close();
-                    throw e;
+                    listener.setSoTimeout((int) Math.min(TIMEOUT_MS, remainingMs));
+                    Socket peer = listener.accept();
+                    currentPeer.set(peer);
+                    if (!process.isAlive()) {
+                        peer.close();
+                        throw new IOException("Job process exited during reply handshake");
+                    }
+                    try {
+                        long handshakeMs =
+                                Math.max(
+                                        1L,
+                                        TimeUnit.NANOSECONDS.toMillis(
+                                                deadline - System.nanoTime()));
+                        peer.setSoTimeout((int) Math.min(TIMEOUT_MS, handshakeMs));
+                        InputStream input = peer.getInputStream();
+                        if (!MessageDigest.isEqual(token, input.readNBytes(TOKEN_BYTES))) {
+                            throw new IOException("Unexpected job reply peer");
+                        }
+                        removeArgs(process);
+                        peer.setSoTimeout(0);
+                        return input;
+                    } catch (IOException e) {
+                        currentPeer.compareAndSet(peer, null);
+                        peer.close();
+                        if (!process.isAlive() || System.nanoTime() >= deadline) {
+                            throw e;
+                        }
+                        log.warn("Rejected unexpected job reply connection", e);
+                    }
                 }
             }
         };
     }
 
     /** Unblock accept or a partial handshake even if the child never reaches main(). */
-    private static void closeOnExit(Process process, Closeable endpoint) {
+    private static void closeOnExit(
+            Process process, Closeable listener, AtomicReference<Socket> currentPeer) {
         process.onExit()
                 .thenRun(
                         () -> {
-                            try {
-                                endpoint.close();
-                            } catch (IOException e) {
-                                log.warn("Cannot close job reply endpoint", e);
+                            closeQuietly(listener);
+                            Socket peer = currentPeer.getAndSet(null);
+                            if (peer != null) {
+                                closeQuietly(peer);
                             }
                         });
+    }
+
+    private static void closeQuietly(Closeable endpoint) {
+        try {
+            endpoint.close();
+        } catch (IOException e) {
+            log.warn("Cannot close job reply endpoint", e);
+        }
     }
 
     static OutputStream connect(InputStream settings) throws IOException {

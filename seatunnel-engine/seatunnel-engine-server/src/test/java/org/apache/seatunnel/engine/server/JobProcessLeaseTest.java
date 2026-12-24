@@ -23,6 +23,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.mockito.Mockito;
 
+import com.hazelcast.internal.serialization.InternalSerializationService;
+import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
+
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -73,5 +81,47 @@ class JobProcessLeaseTest {
         assertTrue(terminated.get());
         Mockito.verify(channel).request("lease");
         assertTrue(lease.remaining(System.nanoTime()) > 0);
+    }
+
+    @Test
+    @Timeout(10)
+    void leaseSurvivesHandlerPoolSaturation() throws Exception {
+        InternalSerializationService serializer =
+                (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
+        CountDownLatch blocked = new CountDownLatch(32);
+        CountDownLatch release = new CountDownLatch(1);
+        try (PipedOutputStream childToWorker = new PipedOutputStream();
+                PipedInputStream workerIn = new PipedInputStream(childToWorker, 1024 * 1024);
+                PipedOutputStream workerToChild = new PipedOutputStream();
+                PipedInputStream childIn = new PipedInputStream(workerToChild, 1024 * 1024);
+                JobProcessChannel worker =
+                        new JobProcessChannel(serializer, workerIn, workerToChild, e -> {});
+                JobProcessChannel child =
+                        new JobProcessChannel(serializer, childIn, childToWorker, e -> {})) {
+            worker.start(
+                    (command, data) -> {
+                        if ("master".equals(command)) {
+                            blocked.countDown();
+                            release.await();
+                            return "ok";
+                        }
+                        if ("lease".equals(command)) {
+                            return Boolean.TRUE;
+                        }
+                        throw new IllegalStateException("Unexpected " + command);
+                    });
+            child.start((command, data) -> null);
+
+            List<CompletableFuture<Object>> inflight = new ArrayList<>();
+            for (int i = 0; i < 32; i++) {
+                inflight.add(child.request("master"));
+            }
+            assertTrue(blocked.await(5, TimeUnit.SECONDS));
+            assertTrue(child.<Boolean>request("lease").get(3, TimeUnit.SECONDS));
+            release.countDown();
+            for (CompletableFuture<Object> request : inflight) {
+                assertEquals("ok", request.get(3, TimeUnit.SECONDS));
+            }
+        }
     }
 }

@@ -82,6 +82,16 @@ final class JobProcessChannel implements AutoCloseable {
                     TimeUnit.SECONDS,
                     new ArrayBlockingQueue<>(MAX_PENDING),
                     r -> daemon(r, "job-ipc-control"));
+    // Keep lease renewals isolated from both blocking task RPCs and slow control commands so
+    // saturating either pool cannot falsely expire a healthy job JVM.
+    private final ThreadPoolExecutor lease =
+            new ThreadPoolExecutor(
+                    1,
+                    1,
+                    0,
+                    TimeUnit.SECONDS,
+                    new ArrayBlockingQueue<>(4),
+                    r -> daemon(r, "job-ipc-lease"));
     private final ThreadPoolExecutor writer =
             new ThreadPoolExecutor(
                     1,
@@ -123,6 +133,10 @@ final class JobProcessChannel implements AutoCloseable {
         return "cancel".equals(command) || "status".equals(command) || "shutdown".equals(command);
     }
 
+    private static boolean isLease(String command) {
+        return "lease".equals(command);
+    }
+
     /** An ambiguous timeout fences the whole job process to prevent a late, untracked deploy. */
     <T> CompletableFuture<T> request(String command, Object... args) {
         long id = sequence.incrementAndGet();
@@ -136,7 +150,7 @@ final class JobProcessChannel implements AutoCloseable {
                                 fail(error);
                             }
                         });
-        int limit = isControl(command) ? MAX_PENDING : MAX_PENDING - 8;
+        int limit = isControl(command) || isLease(command) ? MAX_PENDING : MAX_PENDING - 8;
         if (closed.get() || pending.size() > limit) {
             future.completeExceptionally(
                     new IOException("Job channel closed or overloaded: " + command));
@@ -241,7 +255,8 @@ final class JobProcessChannel implements AutoCloseable {
                         }
                     }
                 } else {
-                    ThreadPoolExecutor pool = isControl(command) ? control : handlers;
+                    ThreadPoolExecutor pool =
+                            isLease(command) ? lease : (isControl(command) ? control : handlers);
                     try {
                         pool.execute(
                                 () -> {
@@ -276,6 +291,7 @@ final class JobProcessChannel implements AutoCloseable {
             writer.shutdownNow();
             handlers.shutdownNow();
             control.shutdownNow();
+            lease.shutdownNow();
             disconnected.accept(error);
             pending.values().forEach(f -> f.completeExceptionally(error));
         }

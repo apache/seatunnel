@@ -632,6 +632,12 @@ final class JobProcessManager implements AutoCloseable {
         }
 
         private boolean renewLease() {
+            if (!node.isRunning()) {
+                return false;
+            }
+            if (localMaster && node.getThisAddress().equals(node.getMasterAddress())) {
+                return true;
+            }
             Map<TaskGroupLocation, Deployment> active = new HashMap<>();
             synchronized (JobProcessManager.this) {
                 groups.forEach(
@@ -641,13 +647,43 @@ final class JobProcessManager implements AutoCloseable {
                             }
                         });
             }
+            if (active.isEmpty()) {
+                return true;
+            }
+            // Issue ownership checks concurrently against one shared deadline so a job with
+            // multiple task groups on this worker does not multiply RPC latency linearly.
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(leaseMillis);
+            Map<TaskGroupLocation, java.util.concurrent.CompletableFuture<Address>> checks =
+                    new HashMap<>(active.size());
+            for (TaskGroupLocation group : active.keySet()) {
+                checks.put(
+                        group,
+                        NodeEngineUtil.<Address>sendOperationToMasterNode(
+                                        node,
+                                        new GetTaskGroupAddressOperation(
+                                                new TaskLocation(group, 0, 0)))
+                                .toCompletableFuture());
+            }
             for (Map.Entry<TaskGroupLocation, Deployment> entry : active.entrySet()) {
-                if (!owns(entry.getKey())) {
-                    synchronized (JobProcessManager.this) {
-                        if (groups.get(entry.getKey()) == entry.getValue()) {
-                            return false;
+                TaskGroupLocation group = entry.getKey();
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    throw new IllegalStateException("Cannot verify owner for " + group);
+                }
+                try {
+                    Address worker = checks.get(group).get(remaining, TimeUnit.NANOSECONDS);
+                    if (!node.getThisAddress().equals(worker)) {
+                        synchronized (JobProcessManager.this) {
+                            if (groups.get(group) == entry.getValue()) {
+                                return false;
+                            }
                         }
                     }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(e);
+                } catch (ExecutionException | TimeoutException e) {
+                    throw new IllegalStateException("Cannot verify owner for " + group, e);
                 }
             }
             return true;

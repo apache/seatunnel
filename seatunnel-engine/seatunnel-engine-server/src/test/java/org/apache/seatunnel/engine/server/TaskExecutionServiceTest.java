@@ -414,22 +414,57 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         ByteArrayOutputStream settings = new ByteArrayOutputStream();
         Mockito.when(process.getOutputStream()).thenReturn(settings);
         Mockito.when(process.onExit()).thenReturn(exit);
+        Mockito.when(process.isAlive()).thenReturn(true);
         try {
             var replies = JobProcessReplies.listen(process);
             byte[] bootstrap = settings.toByteArray();
+            var accepted =
+                    java.util.concurrent.CompletableFuture.supplyAsync(
+                            () -> {
+                                try {
+                                    return replies.get();
+                                } catch (IOException e) {
+                                    throw new java.io.UncheckedIOException(e);
+                                }
+                            });
             if (wrongToken) {
-                bootstrap[bootstrap.length - 1] ^= 1;
+                byte[] bad = bootstrap.clone();
+                bad[bad.length - 1] ^= 1;
+                try (OutputStream rogue =
+                        JobProcessReplies.connect(new ByteArrayInputStream(bad))) {
+                    rogue.write(99);
+                    rogue.flush();
+                }
+                Thread.sleep(50);
+                Assertions.assertFalse(accepted.isDone());
             }
             try (OutputStream child =
                     JobProcessReplies.connect(new ByteArrayInputStream(bootstrap))) {
-                if (wrongToken) {
-                    assertThrows(IOException.class, replies::get);
-                } else {
-                    child.write(42);
-                    try (InputStream worker = replies.get()) {
-                        assertEquals(42, worker.read());
-                    }
+                child.write(42);
+                child.flush();
+                try (InputStream worker = accepted.get(5, TimeUnit.SECONDS)) {
+                    assertEquals(42, worker.read());
                 }
+            }
+        } finally {
+            exit.complete(process);
+        }
+    }
+
+    @Test
+    void jobProcessReplyHandshakeStopsIfProcessExitsOnInvalidPeer() throws Exception {
+        Process process = Mockito.mock(Process.class);
+        CompletableFuture<Process> exit = new CompletableFuture<>();
+        ByteArrayOutputStream settings = new ByteArrayOutputStream();
+        Mockito.when(process.getOutputStream()).thenReturn(settings);
+        Mockito.when(process.onExit()).thenReturn(exit);
+        Mockito.when(process.isAlive()).thenReturn(false);
+        try {
+            var replies = JobProcessReplies.listen(process);
+            byte[] bad = settings.toByteArray();
+            bad[bad.length - 1] ^= 1;
+            try (OutputStream rogue = JobProcessReplies.connect(new ByteArrayInputStream(bad))) {
+                assertThrows(IOException.class, replies::get);
             }
         } finally {
             exit.complete(process);
