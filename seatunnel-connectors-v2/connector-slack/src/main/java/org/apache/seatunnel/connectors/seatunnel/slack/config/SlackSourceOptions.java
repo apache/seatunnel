@@ -47,7 +47,8 @@ public final class SlackSourceOptions {
             Options.key("exclude_archived")
                     .booleanType()
                     .defaultValue(false)
-                    .withDescription("Whether to exclude archived channels when reading conversations.");
+                    .withDescription(
+                            "Whether to exclude archived channels when reading conversations.");
 
     public static final Option<String> API_BASE_URL =
             Options.key("api_base_url")
