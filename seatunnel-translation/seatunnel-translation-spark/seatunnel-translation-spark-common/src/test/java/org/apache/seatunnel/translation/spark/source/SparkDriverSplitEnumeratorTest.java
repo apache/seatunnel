@@ -25,6 +25,10 @@ import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.connectors.seatunnel.common.source.AbstractSingleSplitReader;
+import org.apache.seatunnel.connectors.seatunnel.common.source.AbstractSingleSplitSource;
+import org.apache.seatunnel.connectors.seatunnel.common.source.SingleSplit;
+import org.apache.seatunnel.connectors.seatunnel.common.source.SingleSplitReaderContext;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -368,6 +372,85 @@ class SparkDriverSplitEnumeratorTest {
 
         assignedSource.close();
         Assertions.assertEquals(1, closeCalls.get());
+    }
+
+    @Test
+    void shouldEnumerateSingleSplitSourceOnceOnDriverAndSkipEmptySubtasks() throws Exception {
+        AtomicBoolean readerClosed = new AtomicBoolean();
+        AtomicBoolean noMoreElementSignaled = new AtomicBoolean();
+        AbstractSingleSplitSource<SeaTunnelRow> singleSplitSource =
+                new AbstractSingleSplitSource<SeaTunnelRow>() {
+                    @Override
+                    public Boundedness getBoundedness() {
+                        return Boundedness.BOUNDED;
+                    }
+
+                    @Override
+                    public AbstractSingleSplitReader<SeaTunnelRow> createReader(
+                            SingleSplitReaderContext readerContext) {
+                        return new AbstractSingleSplitReader<SeaTunnelRow>() {
+                            @Override
+                            public void open() {}
+
+                            @Override
+                            public void close() {
+                                readerClosed.set(true);
+                            }
+
+                            @Override
+                            public void internalPollNext(Collector<SeaTunnelRow> output) {
+                                output.collect(new SeaTunnelRow(new Object[] {"single-split-row"}));
+                                readerContext.signalNoMoreElement();
+                            }
+                        };
+                    }
+
+                    @Override
+                    public String getPluginName() {
+                        return "single-split-test-source";
+                    }
+                };
+
+        Optional<List<SparkDriverSplitEnumerator.AssignedSplitPartition>> singleParallelismPlan =
+                SparkDriverSplitEnumerator.enumerate(singleSplitSource, 1, "job-single-1");
+        Assertions.assertTrue(singleParallelismPlan.isPresent());
+        Assertions.assertEquals(1, singleParallelismPlan.get().size());
+        Assertions.assertEquals(0, singleParallelismPlan.get().get(0).getSubtaskId());
+
+        Optional<List<SparkDriverSplitEnumerator.AssignedSplitPartition>> multiParallelismPlan =
+                SparkDriverSplitEnumerator.enumerate(singleSplitSource, 3, "job-single-3");
+        Assertions.assertTrue(multiParallelismPlan.isPresent());
+        Assertions.assertEquals(1, multiParallelismPlan.get().size());
+        Assertions.assertEquals(0, multiParallelismPlan.get().get(0).getSubtaskId());
+
+        AssignedSplitsSource<SeaTunnelRow, SingleSplit> assignedSource =
+                new AssignedSplitsSource<>(
+                        singleSplitSource,
+                        multiParallelismPlan.get().get(0).getSerializedSplits(),
+                        "job-single-3",
+                        multiParallelismPlan.get().get(0).getSubtaskId(),
+                        () -> noMoreElementSignaled.set(true));
+        List<String> collected = new ArrayList<>();
+        assignedSource.open();
+        assignedSource.run(
+                new Collector<SeaTunnelRow>() {
+                    private final Object lock = new Object();
+
+                    @Override
+                    public void collect(SeaTunnelRow record) {
+                        collected.add((String) record.getField(0));
+                    }
+
+                    @Override
+                    public Object getCheckpointLock() {
+                        return lock;
+                    }
+                });
+        assignedSource.close();
+
+        Assertions.assertEquals(Collections.singletonList("single-split-row"), collected);
+        Assertions.assertTrue(noMoreElementSignaled.get());
+        Assertions.assertTrue(readerClosed.get());
     }
 
     @FunctionalInterface

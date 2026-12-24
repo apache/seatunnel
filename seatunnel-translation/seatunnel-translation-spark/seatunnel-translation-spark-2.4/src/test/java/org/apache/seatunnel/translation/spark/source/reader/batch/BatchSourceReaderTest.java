@@ -17,7 +17,10 @@
 
 package org.apache.seatunnel.translation.spark.source.reader.batch;
 
+import org.apache.seatunnel.api.common.JobContext;
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
+import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
@@ -31,7 +34,12 @@ import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.Constants;
+import org.apache.seatunnel.common.constants.JobMode;
 import org.apache.seatunnel.common.utils.SerializationUtils;
+import org.apache.seatunnel.connectors.seatunnel.common.source.SingleSplit;
+import org.apache.seatunnel.connectors.seatunnel.common.source.SingleSplitEnumeratorState;
+import org.apache.seatunnel.connectors.seatunnel.socket.config.SocketCommonOptions;
+import org.apache.seatunnel.connectors.seatunnel.socket.source.SocketSource;
 import org.apache.seatunnel.translation.spark.execution.MultiTableManager;
 import org.apache.seatunnel.translation.spark.source.partition.batch.BatchPartition;
 
@@ -45,11 +53,17 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
@@ -268,6 +282,64 @@ class BatchSourceReaderTest {
         } finally {
             DelayedDiscoveryBoundedSource.READER_OPENED.remove(source.sourceId);
             DelayedDiscoveryBoundedSource.DELAYED_DISCOVERIES.remove(source.sourceId);
+        }
+    }
+
+    @Test
+    void shouldEnumerateBoundedSocketSourceOnceOnDriverInSpark24() throws Exception {
+        try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread serverThread =
+                    new Thread(
+                            () -> {
+                                try (Socket client = serverSocket.accept();
+                                        OutputStream outputStream = client.getOutputStream()) {
+                                    outputStream.write(
+                                            "socket24-batch-row\n"
+                                                    .getBytes(StandardCharsets.UTF_8));
+                                    outputStream.flush();
+                                } catch (IOException ignored) {
+                                    // Test assertions verify client read results.
+                                }
+                            },
+                            "socket24-batch-test-server");
+            serverThread.setDaemon(true);
+            serverThread.start();
+
+            CountingSocketSource source =
+                    new CountingSocketSource(
+                            serverSocket.getInetAddress().getHostAddress(),
+                            serverSocket.getLocalPort());
+            try {
+                SparkSession spark =
+                        SparkSession.builder()
+                                .master("local[1]")
+                                .appName("BatchSourceReaderSocketSingleEnumerationTest")
+                                .getOrCreate();
+                try {
+                    List<Row> rows =
+                            spark.read()
+                                    .format(SeaTunnelSource.class.getSimpleName())
+                                    .option(
+                                            Constants.SOURCE_SERIALIZATION,
+                                            SerializationUtils.objectToString(source))
+                                    .option(EnvCommonOptions.PARALLELISM.key(), "1")
+                                    .load()
+                                    .collectAsList();
+
+                    List<String> values = new ArrayList<>(rows.size());
+                    for (Row row : rows) {
+                        values.add(row.getString(2));
+                    }
+                    Assertions.assertEquals(
+                            Collections.singletonList("socket24-batch-row"), values);
+                    Assertions.assertEquals(1, source.enumeratorCreationCount());
+                } finally {
+                    spark.stop();
+                }
+            } finally {
+                CountingSocketSource.ENUMERATOR_CREATIONS.remove(source.sourceId);
+            }
+            serverThread.join(5000L);
         }
     }
 
@@ -630,6 +702,79 @@ class BatchSourceReaderTest {
         @Override
         public String splitId() {
             return id;
+        }
+    }
+
+    private static final class CountingSocketSource
+            implements SeaTunnelSource<SeaTunnelRow, SingleSplit, SingleSplitEnumeratorState> {
+
+        private static final long serialVersionUID = 1L;
+        private static final Map<String, AtomicInteger> ENUMERATOR_CREATIONS =
+                new ConcurrentHashMap<>();
+
+        private final String sourceId = UUID.randomUUID().toString();
+        private final SocketSource delegate;
+
+        private CountingSocketSource(String host, int port) {
+            Map<String, Object> config = new HashMap<>();
+            config.put(SocketCommonOptions.HOST.key(), host);
+            config.put(SocketCommonOptions.PORT.key(), port);
+            this.delegate = new SocketSource(ReadonlyConfig.fromMap(config));
+            JobContext jobContext = new JobContext();
+            jobContext.setJobMode(JobMode.BATCH);
+            this.delegate.setJobContext(jobContext);
+            ENUMERATOR_CREATIONS.put(sourceId, new AtomicInteger());
+        }
+
+        private int enumeratorCreationCount() {
+            return ENUMERATOR_CREATIONS.get(sourceId).get();
+        }
+
+        @Override
+        public Boundedness getBoundedness() {
+            return delegate.getBoundedness();
+        }
+
+        @Override
+        public String getPluginName() {
+            return delegate.getPluginName();
+        }
+
+        @Override
+        public List<CatalogTable> getProducedCatalogTables() {
+            return delegate.getProducedCatalogTables();
+        }
+
+        @Override
+        public Serializer<SingleSplit> getSplitSerializer() {
+            return delegate.getSplitSerializer();
+        }
+
+        @Override
+        public Serializer<SingleSplitEnumeratorState> getEnumeratorStateSerializer() {
+            return delegate.getEnumeratorStateSerializer();
+        }
+
+        @Override
+        public SourceReader<SeaTunnelRow, SingleSplit> createReader(
+                SourceReader.Context readerContext) throws Exception {
+            return delegate.createReader(readerContext);
+        }
+
+        @Override
+        public SourceSplitEnumerator<SingleSplit, SingleSplitEnumeratorState> createEnumerator(
+                SourceSplitEnumerator.Context<SingleSplit> enumeratorContext) throws Exception {
+            ENUMERATOR_CREATIONS.get(sourceId).incrementAndGet();
+            return delegate.createEnumerator(enumeratorContext);
+        }
+
+        @Override
+        public SourceSplitEnumerator<SingleSplit, SingleSplitEnumeratorState> restoreEnumerator(
+                SourceSplitEnumerator.Context<SingleSplit> enumeratorContext,
+                SingleSplitEnumeratorState checkpointState)
+                throws Exception {
+            ENUMERATOR_CREATIONS.get(sourceId).incrementAndGet();
+            return delegate.restoreEnumerator(enumeratorContext, checkpointState);
         }
     }
 }
