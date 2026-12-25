@@ -38,7 +38,6 @@ import org.slf4j.LoggerFactory;
 import lombok.SneakyThrows;
 
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -69,19 +68,15 @@ public class JdbcSource
                         jdbcSourceConfig.getJdbcConnectionConfig(),
                         jdbcSourceConfig.getTableConfigList(),
                         jdbcSourceConfig.getMultiTableFailurePolicy());
-        if (jdbcSourceConfig.isHandleJsonAsString()) {
-            // Opt-out for the JSON logical type: expose inferred JSON columns (Snowflake VARIANT)
-            // as STRING again. The reader then uses the plain string path for those columns,
-            // which is exactly the behavior before the JSON logical type existed.
-            Map<TablePath, JdbcSourceTable> legacyTables = new LinkedHashMap<>();
-            tables.forEach(
-                    (tablePath, table) ->
-                            legacyTables.put(
-                                    tablePath,
-                                    table.withCatalogTable(
-                                            LegacyJsonTypeUtil.mapJsonColumnsToString(
-                                                    table.getCatalogTable()))));
-            tables = legacyTables;
+        if (!jdbcSourceConfig.isNativeJsonEnabled()) {
+            // The catalog returns a fresh mutable map. Keep tables with no JSON columns intact.
+            tables.replaceAll(
+                    (path, table) -> {
+                        CatalogTable original = table.getCatalogTable();
+                        CatalogTable projected =
+                                LegacyJsonTypeUtil.mapJsonColumnsToString(original);
+                        return projected == original ? table : table.withCatalogTable(projected);
+                    });
         }
         this.jdbcSourceTables = tables;
     }

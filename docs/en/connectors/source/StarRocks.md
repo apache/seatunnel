@@ -21,7 +21,7 @@ delivers the query plan as a parameter to BE nodes, and then obtains data result
 
 ## Data Type Mapping
 
-StarRocks native `JSON` columns map to the SeaTunnel `JSON` logical type. JSON values are represented as valid JSON text inside SeaTunnel. The StarRocks source always reads the user-declared `schema`, so declare the column as `json` to use the logical type, or as `string` to keep the pre-`JSON`-type behavior; there is no inferred mapping to opt out of.
+The StarRocks source uses the declared `schema`. Declare a column as `string` to keep text or `json` to carry a String-backed JSON document. Separate StarRocks catalog discovery retains the previous `STRING` mapping by default. Set `handle_json_as_string = false` in the catalog to discover native JSON columns as `JSON`. This option does not override a declared source schema.
 
 ## Options
 

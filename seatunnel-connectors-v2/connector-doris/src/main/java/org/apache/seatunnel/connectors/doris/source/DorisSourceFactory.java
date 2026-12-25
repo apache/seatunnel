@@ -91,6 +91,9 @@ public class DorisSourceFactory implements TableSourceFactory {
             log.warn("Failed to load JDBC driver com.mysql.cj.jdbc.Driver ", e);
         }
         DorisSourceConfig dorisSourceConfig = DorisSourceConfig.of(context.getOptions());
+        // This is a schema-discovery decision. Keep it out of the serialized reader config.
+        boolean handleJsonAsString =
+                context.getOptions().get(DorisSourceOptions.HANDLE_JSON_AS_STRING);
         List<DorisTableConfig> dorisTableConfigList = dorisSourceConfig.getTableConfigList();
         Map<TablePath, DorisSourceTable> dorisSourceTables = new HashMap<>();
 
@@ -112,10 +115,7 @@ public class DorisSourceFactory implements TableSourceFactory {
                     }
 
                     table = catalog.getTable(tablePath, readFiledList);
-                    if (dorisSourceConfig.isHandleJsonAsString()) {
-                        // Opt-out for the JSON logical type: expose Doris JSON/JSONB columns as
-                        // STRING again, which is what the Arrow reader produced before the JSON
-                        // logical type existed.
+                    if (handleJsonAsString) {
                         table = LegacyJsonTypeUtil.mapJsonColumnsToString(table);
                     }
                 } catch (Exception e) {

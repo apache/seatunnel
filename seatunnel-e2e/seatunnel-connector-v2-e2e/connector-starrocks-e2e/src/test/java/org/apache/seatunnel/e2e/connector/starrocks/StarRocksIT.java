@@ -20,6 +20,8 @@ package org.apache.seatunnel.e2e.connector.starrocks;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonProcessingException;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.table.catalog.Catalog;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.type.BasicType;
@@ -27,6 +29,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.catalog.StarRocksCatalog;
+import org.apache.seatunnel.connectors.seatunnel.starrocks.catalog.StarRocksCatalogFactory;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.ContainerExtendedFactory;
@@ -56,7 +59,9 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -530,8 +535,32 @@ public class StarRocksIT extends TestSuiteBase implements TestResource {
                             DATABASE, JSON_CATALOG_TABLE));
             CatalogTable catalogTable = starRocksCatalog.getTable(tablePath);
             Assertions.assertEquals(
-                    BasicType.JSON_TYPE,
+                    BasicType.STRING_TYPE,
                     catalogTable.getTableSchema().getColumn("payload").getDataType());
+
+            // The existing constructor above keeps the old mapping. Opt in via catalog options.
+            Map<String, Object> options = new HashMap<>();
+            options.put("username", USERNAME);
+            options.put("password", PASSWORD);
+            options.put(
+                    "base-url",
+                    String.format(
+                            URL,
+                            starRocksServer.getHost(),
+                            starRocksServer.getMappedPort(SR_DOCKER_PORT)));
+            options.put("handle_json_as_string", false);
+            try (Catalog nativeCatalog =
+                    new StarRocksCatalogFactory()
+                            .createCatalog("StarRocks", ReadonlyConfig.fromMap(options))) {
+                nativeCatalog.open();
+                Assertions.assertEquals(
+                        BasicType.JSON_TYPE,
+                        nativeCatalog
+                                .getTable(tablePath)
+                                .getTableSchema()
+                                .getColumn("payload")
+                                .getDataType());
+            }
         } catch (SQLException e) {
             throw new RuntimeException("Failed to verify StarRocks JSON catalog mapping", e);
         } finally {

@@ -105,9 +105,7 @@ public class DorisSourceOptions extends DorisBaseOptions {
     public static final Option<Boolean> HANDLE_JSON_AS_STRING =
             Options.key("handle_json_as_string")
                     .booleanType()
-                    .defaultValue(false)
+                    .defaultValue(true)
                     .withDescription(
-                            "If true, Doris JSON and JSONB columns are exposed as STRING instead of the "
-                                    + "JSON logical type, which is the schema produced before the JSON "
-                                    + "logical type was introduced.");
+                            "Expose Doris JSON and JSONB columns as STRING by default. Set false to opt into the JSON logical type.");
 }

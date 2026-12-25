@@ -27,11 +27,22 @@ import java.util.HashMap;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class JdbcSourceConfigTest {
+
+    @Test
+    public void nativeJsonRequiresExplicitOptIn() {
+        Map<String, Object> options = baseConfig();
+        options.put("url", "jdbc:snowflake://example.snowflakecomputing.com");
+        options.put("driver", "net.snowflake.client.jdbc.SnowflakeDriver");
+        assertFalse(JdbcSourceConfig.of(ReadonlyConfig.fromMap(options)).isNativeJsonEnabled());
+        options.put("handle_json_as_string", false);
+        assertTrue(JdbcSourceConfig.of(ReadonlyConfig.fromMap(options)).isNativeJsonEnabled());
+    }
 
     @Test
     public void testStringSplitStrategyIsUnsetByDefault() {

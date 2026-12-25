@@ -48,7 +48,7 @@ Read data from Snowflake through JDBC. SeaTunnel uses the official Snowflake JDB
 | REAL<br/>FLOAT4                                                             | FLOAT               |
 | DOUBLE<br/>DOUBLE PRECISION<br/>FLOAT8<br/>FLOAT<br/>                       | DOUBLE              |
 | CHAR<br/>CHARACTER<br/>VARCHAR<br/>STRING<br/>TEXT<br/>OBJECT              | STRING              |
-| VARIANT                                                                    | JSON                |
+| VARIANT                                                                    | `STRING` by default, `JSON` with `handle_json_as_string = false` |
 | DATE                                                                        | DATE                |
 | TIME                                                                        | TIME                |
 | DATETIME<br/>TIMESTAMP<br/>TIMESTAMP_NTZ                                    | TIMESTAMP           |
@@ -74,7 +74,7 @@ Read data from Snowflake through JDBC. SeaTunnel uses the official Snowflake JDB
 | partition_num                | Int        | No       | 10      | Number of source splits used in parallel reading. Defaults to `10`. Increase this value if `env.parallelism` is larger and you want one split per reader task.                                                                                                |
 | fetch_size                   | Int        | No       | 0       | JDBC fetch size for the query. `0` means use the JDBC driver default. Use a positive value to reduce database round-trips for large result sets.                                                                                                              |
 | properties                   | Map        | No       | -       | Extra JDBC connection properties. When the same key appears in both `properties` and `url`, the precedence is driver-specific.                                                                                                                               |
-| handle_json_as_string        | Boolean    | No       | false   | If true, `VARIANT` columns are exposed as `STRING` instead of the `JSON` logical type (the schema produced before the `JSON` logical type was introduced).                                                                                                 |
+| handle_json_as_string        | Boolean    | No       | true    | Keep Snowflake `VARIANT` columns as `STRING` by default. Set to `false` to use the `JSON` logical type. |
 | common-options               |            | No       | -       | Source plugin common parameters, please refer to [Source Common Options](../common-options/source-common-options.md) for details.                                                                                                                            |
 | other JDBC source options    |            | No       | -       | Shared JDBC source options such as `where_condition`, `use_regex` and the `split.*` sharding tuning options are also supported. See [JDBC Source](Jdbc.md) for details.                                                                                                                            |
 

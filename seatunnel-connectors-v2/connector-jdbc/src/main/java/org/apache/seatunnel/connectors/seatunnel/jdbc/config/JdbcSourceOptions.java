@@ -203,11 +203,9 @@ public class JdbcSourceOptions extends JdbcCommonOptions {
     public static final Option<Boolean> HANDLE_JSON_AS_STRING =
             Options.key("handle_json_as_string")
                     .booleanType()
-                    .defaultValue(false)
+                    .defaultValue(true)
                     .withDescription(
-                            "If true, native JSON columns that would be exposed as the JSON logical type "
-                                    + "(Snowflake VARIANT at now) are exposed as STRING, which is the "
-                                    + "schema produced before the JSON logical type was introduced.");
+                            "Expose Snowflake VARIANT columns as STRING by default. Set false to opt into the JSON logical type.");
 
     public static final Option<Boolean> NUMERIC_SPECIAL_VALUE_AS_NULL =
             Options.key("numeric_special_value_as_null")

@@ -146,6 +146,16 @@ public class DorisTableConfigTest {
     }
 
     @Test
+    public void nativeJsonRequiresExplicitOptIn() {
+        Map<String, Object> options = new HashMap<>();
+        Assertions.assertTrue(
+                ReadonlyConfig.fromMap(options).get(DorisSourceOptions.HANDLE_JSON_AS_STRING));
+        options.put("handle_json_as_string", false);
+        Assertions.assertFalse(
+                ReadonlyConfig.fromMap(options).get(DorisSourceOptions.HANDLE_JSON_AS_STRING));
+    }
+
+    @Test
     public void testRestoredMixedCaseSplitFailsFastAgainstLowercaseTableMap() throws Exception {
         // A checkpoint saved by an earlier version can hold splits with the original
         // mixed-case names. The source map is keyed by the normalized (lowercase)

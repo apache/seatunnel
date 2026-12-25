@@ -81,6 +81,8 @@ public class StarRocksCatalog implements Catalog {
     private final JdbcUrlUtil.UrlInfo urlInfo;
     private final String template;
     private final Map<String, String> tableOptions;
+    // Existing constructors and catalogs retain the original JDBC metadata mapping.
+    private final boolean handleJsonAsString;
     private Connection conn;
 
     private static final Logger LOG = LoggerFactory.getLogger(StarRocksCatalog.class);
@@ -97,7 +99,25 @@ public class StarRocksCatalog implements Catalog {
             String defaultUrl,
             String template,
             Map<String, String> tableOptions) {
+        this(
+                catalogName,
+                username,
+                pwd,
+                defaultUrl,
+                template,
+                tableOptions,
+                StarRocksCatalogFactory.HANDLE_JSON_AS_STRING.defaultValue());
+    }
 
+    StarRocksCatalog(
+            String catalogName,
+            String username,
+            String pwd,
+            String defaultUrl,
+            String template,
+            Map<String, String> tableOptions,
+            boolean handleJsonAsString) {
+        this.handleJsonAsString = handleJsonAsString;
         checkArgument(StringUtils.isNotBlank(username));
         checkArgument(StringUtils.isNotBlank(defaultUrl));
         urlInfo = JdbcUrlUtil.getUrlInfo(defaultUrl);
@@ -166,7 +186,10 @@ public class StarRocksCatalog implements Catalog {
             Optional<PrimaryKey> primaryKey =
                     getPrimaryKey(tablePath.getDatabaseName(), tablePath.getTableName());
             Map<String, String> nativeColumnTypes =
-                    getNativeColumnTypes(tablePath.getDatabaseName(), tablePath.getTableName());
+                    handleJsonAsString
+                            ? Collections.emptyMap()
+                            : getNativeColumnTypes(
+                                    tablePath.getDatabaseName(), tablePath.getTableName());
 
             try (PreparedStatement ps =
                     conn.prepareStatement(
@@ -367,7 +390,7 @@ public class StarRocksCatalog implements Catalog {
             case ENUM:
                 return BasicType.STRING_TYPE;
             case JSON:
-                return BasicType.JSON_TYPE;
+                return handleJsonAsString ? BasicType.STRING_TYPE : BasicType.JSON_TYPE;
             case BINARY:
             case VARBINARY:
             case TINYBLOB:

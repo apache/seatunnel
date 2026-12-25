@@ -4,18 +4,13 @@
 
 ## dev
 
-### 原生半结构化列映射为 `JSON` 逻辑类型
+### 原生 JSON 列与下游格式
 
-- **破坏性变更：原生半结构化列映射为 `JSON` 逻辑类型**
-  - **影响范围**：Snowflake JDBC（`VARIANT`）、Doris（`JSON`/`JSONB`）和 StarRocks（`JSON`）的 Source 与 Catalog。
-  - **变更说明**：这些原生列以前在 SeaTunnel Schema 中表示为 `STRING`，现在表示为以字符串作为物理值的 `JSON` 逻辑类型，使支持该类型的 Sink 和 Format 能保留原生 JSON 语义。
-  - **影响**：会检查 Source Schema 的任务，或写入尚不支持 `JSON` 的 Sink 的任务，可能观察到类型变化或收到不支持类型的异常。本版本中 Calcite SQL、Copy、JsonPath、CSV、Avro、JSON Format、Spark Translation、Snowflake、Doris 和 StarRocks 已支持该逻辑类型。
-  - **JSON 输出**：JSON 格式将 JSON 逻辑类型写为原生值，原有 STRING 列则写为转义字符串。SQL NULL 会省略字段，JSON 文本 `null` 会写为显式空值。下游仍需要转义文本时，请在序列化前转换为 STRING。
-  - **JDBC 自动建表限制**：通用 MySQL 和 PostgreSQL JDBC Sink 自动建表时不映射 JSON 逻辑类型。请先转换为 STRING，或在支持的 Source 上启用 `handle_json_as_string = true`。已有目标列不代表支持自动建表。
-  - **退出选项**：在 Doris Source 或 Jdbc Source（Snowflake `VARIANT`）上设置 `handle_json_as_string = true`，这些列会继续以 `STRING` 暴露，与变更前完全一致。StarRocks Source 始终使用用户声明的 `schema`，因此把列声明为 `string` 即可保持原行为；StarRocks 的映射变更只影响 StarRocks Catalog（`StarRocksCatalog`）和自动建表。
-  - **迁移指南**：如果下游组件尚不支持 `JSON`，请在该组件之前增加 Calcite Transform，例如 `SELECT CAST(payload AS VARCHAR) AS payload, ... FROM source_table`。这会恢复以前以字符串表示的 Schema 和值行为。当目标是已支持的原生 JSON/VARIANT 列时不要进行该转换，因为转换会主动移除 JSON 类型语义。
+Doris Source 的 `JSON` 和 `JSONB` 列、Snowflake JDBC Source 的 `VARIANT` 列及 StarRocks Catalog 的 `JSON` 列默认保留 `STRING` 类型。要使用 `JSON` 逻辑类型，请在相应 Source 或 StarRocks Catalog 中设置 `handle_json_as_string = false`。StarRocks Source 使用显式声明的 `schema`，请根据需要选择 `string` 或 `json`。直接调用 Doris 或 Snowflake Catalog 的程序会看到新的 `JSON` 类型，Source 的配置仅控制任务输出的 Schema。
 
-MySQL 和 PostgreSQL 通用 JDBC Sink 自动建表时尚不支持 JSON 逻辑类型映射。请在写入前将字段转换为 STRING，或在支持该配置的源端设置 `handle_json_as_string = true`。目标端已有 JSON 列不代表支持自动建表。
+- JSON 格式将 `JSON` 列写为原生值，`STRING` 列仍写为转义字符串。SQL NULL 会省略字段，JSON 文本 `null` 会写为显式空值。
+- MySQL 和 PostgreSQL 通用 JDBC Sink 自动建表时尚不支持 `JSON` 逻辑类型。已有目标列不代表支持自动建表。
+- 下游需要文本时，请保留默认映射，或先使用 Calcite Transform，例如 `SELECT CAST(payload AS VARCHAR) AS payload FROM source_table`。写入支持 JSON 的原生列时，保留逻辑类型才能使用对应的转换。
 
 ### IoTDB 与 IoTDBv2：`zone_id` 应用于时间戳转换
 

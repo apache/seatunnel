@@ -29,11 +29,9 @@ import java.util.stream.Collectors;
 /**
  * Restores the legacy {@code STRING} schema for native JSON source columns.
  *
- * <p>Sources that infer their schema from the database (Doris {@code JSON}/{@code JSONB}, Snowflake
- * {@code VARIANT}) expose those columns as the String-backed {@link SqlType#JSON} logical type by
- * default. Existing pipelines that still rely on the previous {@code STRING} schema can opt out
- * with the connector's {@code handle_json_as_string} option, which routes the inferred table
- * through {@link #mapJsonColumnsToString(CatalogTable)}.
+ * <p>Doris JSON/JSONB and Snowflake VARIANT catalogs expose the logical JSON type. The sources
+ * apply this projection by default to preserve existing jobs. Setting {@code handle_json_as_string}
+ * to false opts into native JSON and skips the projection.
  *
  * <p>Only top-level columns are rewritten: the legacy connector mappings never produced nested JSON
  * element types, so there is no legacy shape to restore inside arrays, maps or rows. Because JSON

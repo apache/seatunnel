@@ -146,13 +146,12 @@ public class JdbcSourceFactory implements TableSourceFactory, SupportSourceDryRu
                         config.getMultiTableFailurePolicy())
                 .values().stream()
                 .map(JdbcSourceTable::getCatalogTable)
-                // Keep the dry-run schema identical to the runtime schema when the JSON opt-out
-                // is enabled.
+                // Match runtime inference, including the legacy STRING default.
                 .map(
                         catalogTable ->
-                                config.isHandleJsonAsString()
-                                        ? LegacyJsonTypeUtil.mapJsonColumnsToString(catalogTable)
-                                        : catalogTable)
+                                config.isNativeJsonEnabled()
+                                        ? catalogTable
+                                        : LegacyJsonTypeUtil.mapJsonColumnsToString(catalogTable))
                 .collect(Collectors.toList());
     }
 
