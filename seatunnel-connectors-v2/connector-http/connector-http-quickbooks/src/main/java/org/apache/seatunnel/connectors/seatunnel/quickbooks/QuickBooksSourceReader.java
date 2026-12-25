@@ -20,6 +20,7 @@ package org.apache.seatunnel.connectors.seatunnel.quickbooks;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.DeserializationFeature;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
@@ -188,7 +189,7 @@ final class QuickBooksSourceReader extends AbstractSingleSplitReader<SeaTunnelRo
 
     private SeaTunnelRow toRow(JsonNode invoice) throws IOException {
         String id = text(invoice.path("Id"));
-        if (id == null || id.trim().isEmpty()) {
+        if (StringUtils.isBlank(id)) {
             throw new IOException("Missing QuickBooks invoice Id");
         }
         SeaTunnelRow row =

@@ -216,6 +216,8 @@ class QuickBooksSourceTest {
                 "{\"Fault\":{},\"QueryResponse\":{}}",
                 "{\"QueryResponse\":null}",
                 "{\"QueryResponse\":{\"Invoice\":{}}}",
+                "{\"QueryResponse\":{\"Invoice\":[{\"Id\":\"1\"},{\"Id\":\" \"}]}}",
+                "{\"QueryResponse\":{\"Invoice\":[{\"Id\":\"1\"},{\"Id\":\"\\u3000\"}]}}",
                 "{\"QueryResponse\":{\"Invoice\":[{}]}}",
                 "{\"QueryResponse\":{\"startPosition\":3,\"Invoice\":[]}}",
                 "{\"QueryResponse\":{\"Invoice\":[{\"Id\":\"1\",\"TotalAmt\":0.1234567}]}}",
@@ -232,8 +234,10 @@ class QuickBooksSourceTest {
     void rejectsInvalidResponsesBeforeEmittingRows(String body) throws Exception {
         try (MockWebServer server = new MockWebServer()) {
             server.enqueue(new MockResponse().setBody(body));
+            server.enqueue(page("{}"));
             server.start();
             Assertions.assertThrows(IOException.class, () -> read(server, 0));
+            Assertions.assertEquals(1, server.getRequestCount());
             Assertions.assertTrue(rows.isEmpty());
             Mockito.verify(context, Mockito.never()).signalNoMoreElement();
         }
