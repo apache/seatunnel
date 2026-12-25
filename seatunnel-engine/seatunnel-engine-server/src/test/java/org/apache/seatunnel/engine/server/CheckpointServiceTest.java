@@ -29,13 +29,33 @@ import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
 class CheckpointServiceTest {
+
+    @ParameterizedTest
+    @MethodSource("org.apache.seatunnel.engine.server.TestUtils#checkpointRestoreCandidates")
+    void checkpointRestoreShouldSelectSourceStateByIdThenCompletionTime(
+            List<PipelineState> candidates, String expectedPayload) throws Exception {
+        CheckpointService service = new CheckpointService(new CheckpointConfig());
+        setField(service, "checkpointStorage", stubCheckpointStorage(candidates));
+
+        List<JobPipelineCheckpointData> checkpoints =
+                service.getLatestCheckpointData("17", RestoreMode.CHECKPOINT);
+
+        Assertions.assertEquals(1, checkpoints.size());
+        JobPipelineCheckpointData.ActionState source =
+                checkpoints.get(0).getTaskStates().get("source");
+        byte[] payload = source.getSubtaskState().get(0).getState().get(0);
+        Assertions.assertEquals(expectedPayload, new String(payload, StandardCharsets.UTF_8));
+    }
 
     @Test
     void checkpointRestoreShouldSelectLatestCandidateAcrossCheckpointTypes() throws Exception {

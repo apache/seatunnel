@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.checkpoint;
 
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorageFactory;
@@ -36,9 +37,14 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.mockito.Mockito;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.apache.seatunnel.engine.common.Constant.IMAP_RUNNING_JOB_STATE;
@@ -133,6 +139,27 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
         Assertions.assertEquals(
                 restoredCheckpointId + 2L,
                 checkpointManager.getCheckpointCoordinator(1).getCheckpointIdCounter().get());
+    }
+
+    @ParameterizedTest
+    @MethodSource("org.apache.seatunnel.engine.server.TestUtils#checkpointRestoreCandidates")
+    void checkpointRestoreShouldLoadSourceStateByIdThenCompletionTime(
+            List<PipelineState> candidates, String expectedPayload) throws Exception {
+        CheckpointStorage storage = Mockito.mock(CheckpointStorage.class);
+        Mockito.when(storage.getCheckpointsByJobIdAndPipelineId("17", "1")).thenReturn(candidates);
+
+        CheckpointManager manager =
+                createCheckpointManager(
+                        18L, true, RestoreMode.CHECKPOINT, 17L, storage, new CheckpointConfig());
+        CompletedCheckpoint restored =
+                (CompletedCheckpoint)
+                        ReflectionUtils.getField(
+                                        manager.getCheckpointCoordinator(1),
+                                        "latestCompletedCheckpoint")
+                                .get();
+        ActionState source = restored.getTaskStates().get(new ActionStateKey("source"));
+        byte[] payload = source.getSubtaskStates().get(0).getState().get(0);
+        Assertions.assertEquals(expectedPayload, new String(payload, StandardCharsets.UTF_8));
     }
 
     @Test
