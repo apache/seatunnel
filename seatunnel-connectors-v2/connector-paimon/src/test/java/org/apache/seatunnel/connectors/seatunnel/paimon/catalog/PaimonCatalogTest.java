@@ -17,7 +17,15 @@
 
 package org.apache.seatunnel.connectors.seatunnel.paimon.catalog;
 
+import org.apache.seatunnel.api.common.JobContext;
+import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.event.EventListener;
+import org.apache.seatunnel.api.sink.DataSaveMode;
+import org.apache.seatunnel.api.sink.SaveModeHandler;
+import org.apache.seatunnel.api.sink.SchemaSaveMode;
+import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
+import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.PrimaryKey;
@@ -30,8 +38,15 @@ import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
 import org.apache.seatunnel.api.table.type.MapType;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.common.constants.JobMode;
+import org.apache.seatunnel.connectors.seatunnel.paimon.config.PaimonSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.paimon.exception.PaimonConnectorErrorCode;
 import org.apache.seatunnel.connectors.seatunnel.paimon.exception.PaimonConnectorException;
+import org.apache.seatunnel.connectors.seatunnel.paimon.sink.PaimonSink;
+import org.apache.seatunnel.connectors.seatunnel.paimon.sink.PaimonSinkWriter;
+import org.apache.seatunnel.connectors.seatunnel.paimon.sink.commit.PaimonAggregatedCommitInfo;
+import org.apache.seatunnel.connectors.seatunnel.paimon.sink.commit.PaimonCommitInfo;
 
 import org.apache.paimon.Snapshot;
 import org.apache.paimon.catalog.Identifier;
@@ -62,6 +77,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 @Slf4j
 public class PaimonCatalogTest {
@@ -428,6 +444,176 @@ public class PaimonCatalogTest {
             Assertions.assertThrows(
                     TableNotExistException.class, () -> catalog.truncateTable(missingTable, false));
             Assertions.assertDoesNotThrow(() -> catalog.truncateTable(missingTable, true));
+        }
+    }
+
+    @Test
+    public void dropDataSaveModeShouldPreserveMetadataAndWriteReplacementRows(@TempDir Path tempDir)
+            throws Exception {
+        String db = "save_mode_truncate_db";
+        String tbl = "save_mode_truncate_tbl";
+        TablePath tablePath = TablePath.of(db, tbl);
+        TableSchema initialSchema =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.of(
+                                        "id", BasicType.LONG_TYPE, (Long) null, false, null, null))
+                        .column(
+                                PhysicalColumn.of(
+                                        "name",
+                                        BasicType.STRING_TYPE,
+                                        (Long) null,
+                                        true,
+                                        null,
+                                        null))
+                        .primaryKey(PrimaryKey.of("pk", Collections.singletonList("id")))
+                        .build();
+        CatalogTable initialCatalogTable =
+                CatalogTable.of(
+                        TableIdentifier.of(CATALOG_NAME, db, tbl),
+                        initialSchema,
+                        new HashMap<>(),
+                        new ArrayList<>(),
+                        "save mode truncate test");
+
+        long snapshotBeforeTruncate;
+        long schemaIdBeforeTruncate;
+        try (PaimonCatalog catalog = newLocalCatalog(tempDir, db, tbl)) {
+            catalog.open();
+            catalog.createDatabase(tablePath, false);
+            catalog.createTable(tablePath, initialCatalogTable, false);
+            catalog.alterTable(
+                    Identifier.create(db, tbl),
+                    SchemaChange.addColumn("extra", DataTypes.STRING()),
+                    false);
+
+            FileStoreTable existing = (FileStoreTable) catalog.getPaimonTable(tablePath);
+            schemaIdBeforeTruncate = existing.schema().id();
+            Assertions.assertEquals(1L, schemaIdBeforeTruncate);
+
+            writeBatchRows(
+                    existing,
+                    Arrays.asList(
+                            GenericRow.of(
+                                    1L, BinaryString.fromString("a"), BinaryString.fromString("x")),
+                            GenericRow.of(
+                                    2L,
+                                    BinaryString.fromString("b"),
+                                    BinaryString.fromString("y"))));
+            snapshotBeforeTruncate = existing.snapshotManager().latestSnapshotId();
+            existing.createTag("before_drop_data", snapshotBeforeTruncate);
+            existing.createBranch("history_branch");
+        }
+
+        TableSchema evolvedSchema =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.of(
+                                        "id", BasicType.LONG_TYPE, (Long) null, false, null, null))
+                        .column(
+                                PhysicalColumn.of(
+                                        "name",
+                                        BasicType.STRING_TYPE,
+                                        (Long) null,
+                                        true,
+                                        null,
+                                        null))
+                        .column(
+                                PhysicalColumn.of(
+                                        "extra",
+                                        BasicType.STRING_TYPE,
+                                        (Long) null,
+                                        true,
+                                        null,
+                                        null))
+                        .primaryKey(PrimaryKey.of("pk", Collections.singletonList("id")))
+                        .build();
+        CatalogTable sinkCatalogTable =
+                CatalogTable.of(
+                        TableIdentifier.of(CATALOG_NAME, db, tbl),
+                        evolvedSchema,
+                        new HashMap<>(),
+                        new ArrayList<>(),
+                        "save mode truncate test");
+
+        Map<String, Object> sinkProps = new HashMap<>();
+        sinkProps.put("warehouse", tempDir.toUri().toString());
+        sinkProps.put("database", db);
+        sinkProps.put("table", tbl);
+        sinkProps.put(
+                PaimonSinkOptions.SCHEMA_SAVE_MODE.key(),
+                SchemaSaveMode.CREATE_SCHEMA_WHEN_NOT_EXIST);
+        sinkProps.put(PaimonSinkOptions.DATA_SAVE_MODE.key(), DataSaveMode.DROP_DATA);
+
+        PaimonSink sink = new PaimonSink(ReadonlyConfig.fromMap(sinkProps), sinkCatalogTable);
+        JobContext jobContext = new JobContext(1L);
+        jobContext.setJobMode(JobMode.BATCH);
+        sink.setJobContext(jobContext);
+
+        SaveModeHandler saveModeHandler =
+                sink.getSaveModeHandler().orElseThrow(AssertionError::new);
+        try {
+            saveModeHandler.open();
+            saveModeHandler.handleSaveMode();
+        } finally {
+            saveModeHandler.close();
+        }
+
+        SinkAggregatedCommitter<PaimonCommitInfo, PaimonAggregatedCommitInfo> committer =
+                sink.createAggregatedCommitter().orElseThrow(AssertionError::new);
+        PaimonSinkWriter writer =
+                sink.createWriter(
+                        new SinkWriter.Context() {
+                            @Override
+                            public int getIndexOfSubtask() {
+                                return 0;
+                            }
+
+                            @Override
+                            public MetricsContext getMetricsContext() {
+                                return null;
+                            }
+
+                            @Override
+                            public EventListener getEventListener() {
+                                return null;
+                            }
+                        });
+        try {
+            writer.write(new SeaTunnelRow(new Object[] {10L, "replaced", "z"}));
+            Optional<PaimonCommitInfo> commitInfo = writer.prepareCommit(1L);
+            Assertions.assertTrue(commitInfo.isPresent());
+            committer.commit(
+                    Collections.singletonList(
+                            committer.combine(Collections.singletonList(commitInfo.get()))));
+        } finally {
+            writer.close();
+            committer.close();
+        }
+
+        try (PaimonCatalog catalog = newLocalCatalog(tempDir, db, tbl)) {
+            catalog.open();
+            FileStoreTable afterJob = (FileStoreTable) catalog.getPaimonTable(tablePath);
+            Assertions.assertEquals(schemaIdBeforeTruncate, afterJob.schema().id());
+            Assertions.assertTrue(afterJob.tagManager().tagExists("before_drop_data"));
+            Assertions.assertTrue(afterJob.branchManager().branchExists("history_branch"));
+            Assertions.assertNotNull(afterJob.snapshotManager().snapshot(snapshotBeforeTruncate));
+
+            Long latestSnapshotId = afterJob.snapshotManager().latestSnapshotId();
+            Assertions.assertNotNull(latestSnapshotId);
+            boolean hasOverwriteCommit = false;
+            for (long id = snapshotBeforeTruncate + 1; id <= latestSnapshotId; id++) {
+                if (afterJob.snapshotManager().snapshot(id).commitKind()
+                        == Snapshot.CommitKind.OVERWRITE) {
+                    hasOverwriteCommit = true;
+                    break;
+                }
+            }
+            Assertions.assertTrue(
+                    hasOverwriteCommit,
+                    "Expected an OVERWRITE snapshot from DROP_DATA save-mode truncation");
+            Assertions.assertEquals(
+                    Collections.singletonMap(10L, "replaced"), readTableRows(afterJob));
         }
     }
 

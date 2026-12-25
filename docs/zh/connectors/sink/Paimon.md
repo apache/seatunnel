@@ -86,7 +86,7 @@ libfb303-xxx.jar
 | password                     | String | 否    | -                            | paimon开启权限后，用户名对应密码                                                                                  |
 | hdfs_site_path               | String | 否    | -                            | 已废弃。hdfs-site.xml 文件路径。新作业建议使用 `paimon.hadoop.conf` 或 `paimon.hadoop.conf-path`                         |
 | schema_save_mode             | Enum | 否    | CREATE_SCHEMA_WHEN_NOT_EXIST | Schema保存模式                                                                                           |
-| data_save_mode               | Enum | 否    | APPEND_DATA                  | 数据保存模式                                                                                               |
+| data_save_mode               | Enum | 否    | APPEND_DATA                  | 数据保存模式。配置为 `DROP_DATA` 时，Paimon 会通过原生 truncate（`OVERWRITE` 快照提交）清空当前可见数据而非删表重建，因此表元数据、schema 历史、tag、branch 以及受快照保留策略控制的历史快照均会保留。 |
 | paimon.table.primary-keys    | String | 否    | -                            | 主键字段列表，联合主键使用逗号分隔(注意：分区字段需要包含在主键字段中)                                                                 |
 | paimon.table.partition-keys  | String | 否    | -                            | 分区字段列表，多字段使用逗号分隔                                                                                     |
 | paimon.table.write-props     | Map  | 否    | -                            | Paimon表初始化指定的属性, [参考](https://paimon.apache.org/docs/master/maintenance/configurations/#coreoptions) |
