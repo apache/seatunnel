@@ -67,6 +67,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -1006,10 +1007,15 @@ public class CheckpointCoordinatorTest
      * mocked, so the test never touches Hazelcast / Hadoop I/O.
      */
     private CheckpointCoordinator buildMinimalCoordinator(ExecutorService executorService) {
+        return buildMinimalCoordinator(executorService, 1L);
+    }
+
+    private CheckpointCoordinator buildMinimalCoordinator(
+            ExecutorService executorService, long jobId) {
         CheckpointConfig checkpointConfig = new CheckpointConfig();
         checkpointConfig.setStorage(new CheckpointStorageConfig());
 
-        TaskLocation taskLocation = new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 1);
+        TaskLocation taskLocation = new TaskLocation(new TaskGroupLocation(jobId, 1, 1), 1, 1);
         CheckpointPlan plan =
                 CheckpointPlan.builder()
                         .pipelineId(1)
@@ -1027,7 +1033,7 @@ public class CheckpointCoordinatorTest
                 mockManager,
                 mockStorage,
                 checkpointConfig,
-                1L,
+                jobId,
                 plan,
                 mockIdCounter,
                 null,
@@ -1137,6 +1143,44 @@ public class CheckpointCoordinatorTest
     }
 
     @Test
+    void testCheckpointErrorReportDoesNotRunOnCallerThread() throws Exception {
+        ExecutorService executorService = Executors.newSingleThreadExecutor();
+        CountDownLatch executorStarted = new CountDownLatch(1);
+        CountDownLatch releaseExecutor = new CountDownLatch(1);
+        try {
+            executorService.submit(
+                    () -> {
+                        executorStarted.countDown();
+                        releaseExecutor.await();
+                        return null;
+                    });
+            Assertions.assertTrue(executorStarted.await(5, TimeUnit.SECONDS));
+
+            CheckpointCoordinator coordinator =
+                    Mockito.spy(buildMinimalCoordinator(executorService));
+            CompletableFuture<Thread> cleanup = observeCleanup(coordinator);
+            CheckpointManager checkpointManager = checkpointManagerOf(coordinator);
+            coordinator.reportCheckpointErrorFromTask("restore failed");
+
+            Mockito.verifyNoInteractions(checkpointManager);
+
+            // Once the executor is released the report must actually be handled, not merely
+            // accepted: the caller returning is not by itself evidence the error was propagated.
+            releaseExecutor.countDown();
+            cleanup.get(5, TimeUnit.SECONDS);
+            CheckpointCoordinatorState state =
+                    coordinator.waitCheckpointCoordinatorComplete().get(5, TimeUnit.SECONDS);
+            Assertions.assertEquals(
+                    CheckpointCoordinatorStatus.FAILED, state.getCheckpointCoordinatorStatus());
+            Assertions.assertTrue(state.getThrowableMsg().contains("restore failed"));
+            Mockito.verify(checkpointManager).handleCheckpointError(1, false);
+        } finally {
+            releaseExecutor.countDown();
+            executorService.shutdownNow();
+        }
+    }
+
+    @Test
     void testCancelDoesNotRecreateScheduler() {
         ExecutorService executorService = Executors.newCachedThreadPool();
         CheckpointCoordinator coordinator = null;
@@ -1163,6 +1207,189 @@ public class CheckpointCoordinatorTest
                 executorService.shutdownNow();
             }
         }
+    }
+
+    /**
+     * A rejected submission must still un-park a caller waiting on the coordinator future.
+     *
+     * <p>{@code clearCoordinatorService()} shuts the coordinator executor down during a master
+     * switch; before the fix an error report arriving in that window was dropped, and {@code
+     * waitCheckpointCoordinatorComplete().join()} had nothing left to wake it.
+     */
+    @Test
+    void testCheckpointErrorReportCompletesFutureWhenExecutorRejects() throws Exception {
+        ExecutorService executorService = Executors.newSingleThreadExecutor();
+        executorService.shutdownNow();
+        CheckpointCoordinator coordinator = buildMinimalCoordinator(executorService);
+
+        coordinator.reportCheckpointErrorFromTask("restore failed");
+
+        // get(...) throws TimeoutException if the future is never completed, which is the
+        // parked-waiter symptom this guards against.
+        Assertions.assertNotNull(
+                coordinator.waitCheckpointCoordinatorComplete().get(5, TimeUnit.SECONDS));
+    }
+
+    /**
+     * The rejected path must still reach cancellation, and it must not do that work on the
+     * Hazelcast operation thread that reported the error.
+     */
+    @Test
+    void testCheckpointErrorReportRejectionStillReachesCancellationOffCallerThread()
+            throws Exception {
+        ExecutorService executorService = Executors.newSingleThreadExecutor();
+        executorService.shutdownNow();
+        CheckpointCoordinator coordinator = buildMinimalCoordinator(executorService);
+        CheckpointManager checkpointManager = checkpointManagerOf(coordinator);
+
+        CompletableFuture<Thread> handlerThread = new CompletableFuture<>();
+        Mockito.doAnswer(
+                        invocation -> {
+                            handlerThread.complete(Thread.currentThread());
+                            return null;
+                        })
+                .when(checkpointManager)
+                .handleCheckpointError(Mockito.anyInt(), Mockito.anyBoolean());
+
+        Thread callerThread = Thread.currentThread();
+        coordinator.reportCheckpointErrorFromTask("restore failed");
+
+        Assertions.assertNotEquals(
+                callerThread,
+                handlerThread.get(5, TimeUnit.SECONDS),
+                "the rejected report must not traverse the state machine on the caller thread");
+    }
+
+    @Test
+    void testRejectedReportDoesNotBlockAnotherJob() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        executor.shutdownNow();
+        CheckpointCoordinator first = Mockito.spy(buildMinimalCoordinator(executor, 1L));
+        CheckpointCoordinator second = Mockito.spy(buildMinimalCoordinator(executor, 2L));
+        CompletableFuture<Thread> firstCleanup = observeCleanup(first);
+        CompletableFuture<Thread> secondCleanup = observeCleanup(second);
+        CountDownLatch firstWriteStarted = new CountDownLatch(1);
+        CountDownLatch releaseFirstWrite = new CountDownLatch(1);
+        @SuppressWarnings("unchecked")
+        IMap<Object, Object> firstState =
+                (IMap<Object, Object>) ReflectionUtils.getField(first, "runningJobStateIMap").get();
+        Mockito.when(firstState.get("checkpoint_state_1_1"))
+                .thenAnswer(
+                        invocation -> {
+                            firstWriteStarted.countDown();
+                            Assertions.assertTrue(releaseFirstWrite.await(15, TimeUnit.SECONDS));
+                            return CheckpointCoordinatorStatus.RUNNING;
+                        });
+        try {
+            first.reportCheckpointErrorFromTask("first restore failed");
+            Assertions.assertTrue(firstWriteStarted.await(5, TimeUnit.SECONDS));
+            second.reportCheckpointErrorFromTask("second restore failed");
+            CheckpointCoordinatorState state =
+                    second.waitCheckpointCoordinatorComplete().get(5, TimeUnit.SECONDS);
+            Assertions.assertEquals(
+                    CheckpointCoordinatorStatus.FAILED, state.getCheckpointCoordinatorStatus());
+            Assertions.assertTrue(state.getThrowableMsg().contains("second restore failed"));
+            secondCleanup.get(5, TimeUnit.SECONDS);
+            Mockito.verify(checkpointManagerOf(second)).handleCheckpointError(1, false);
+        } finally {
+            releaseFirstWrite.countDown();
+            firstCleanup.get(5, TimeUnit.SECONDS);
+            secondCleanup.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void testDuplicateRejectedReportsAreCoalescedAndWorkerTerminates() throws Exception {
+        ExecutorService executor = Mockito.mock(ExecutorService.class);
+        Mockito.doThrow(new RejectedExecutionException("coordinator stopped"))
+                .when(executor)
+                .execute(Mockito.any(Runnable.class));
+        CheckpointCoordinator coordinator = Mockito.spy(buildMinimalCoordinator(executor));
+        CompletableFuture<Thread> cleanup = observeCleanup(coordinator);
+        CountDownLatch stateWriteStarted = new CountDownLatch(1);
+        CountDownLatch releaseStateWrite = new CountDownLatch(1);
+        @SuppressWarnings("unchecked")
+        IMap<Object, Object> stateMap =
+                (IMap<Object, Object>)
+                        ReflectionUtils.getField(coordinator, "runningJobStateIMap").get();
+        Mockito.when(stateMap.get("checkpoint_state_1_1"))
+                .thenAnswer(
+                        invocation -> {
+                            stateWriteStarted.countDown();
+                            Assertions.assertTrue(releaseStateWrite.await(15, TimeUnit.SECONDS));
+                            return CheckpointCoordinatorStatus.RUNNING;
+                        });
+        try {
+            coordinator.reportCheckpointErrorFromTask("original restore failed");
+            Assertions.assertTrue(stateWriteStarted.await(5, TimeUnit.SECONDS));
+            for (int i = 0; i < 100; i++) {
+                coordinator.reportCheckpointErrorFromTask("duplicate failure " + i);
+            }
+            Mockito.verify(executor, Mockito.times(1)).execute(Mockito.any(Runnable.class));
+        } finally {
+            releaseStateWrite.countDown();
+            Thread worker = cleanup.get(5, TimeUnit.SECONDS);
+            worker.join(5000);
+            Assertions.assertFalse(worker.isAlive(), "the fallback must not retain an idle worker");
+        }
+        CheckpointCoordinatorState state = coordinator.waitCheckpointCoordinatorComplete().join();
+        Assertions.assertTrue(state.getThrowableMsg().contains("original restore failed"));
+        Mockito.verify(checkpointManagerOf(coordinator)).handleCheckpointError(1, false);
+    }
+
+    @Test
+    void testQueuedReportDoesNotFailRestoredCoordinator() throws Exception {
+        ExecutorService executor = Mockito.mock(ExecutorService.class);
+        List<Runnable> queuedReports = new ArrayList<>();
+        Mockito.doAnswer(
+                        invocation -> {
+                            queuedReports.add(invocation.getArgument(0));
+                            return null;
+                        })
+                .when(executor)
+                .execute(Mockito.any(Runnable.class));
+        CheckpointCoordinator coordinator = Mockito.spy(buildMinimalCoordinator(executor));
+        coordinator.reportCheckpointErrorFromTask("stale restore error");
+        for (int i = 0; i < 100; i++) {
+            coordinator.reportCheckpointErrorFromTask("duplicate restore error");
+        }
+        Assertions.assertEquals(1, queuedReports.size());
+        coordinator.restoreCoordinator(false);
+        coordinator.reportCheckpointErrorFromTask("current restore error");
+        Assertions.assertEquals(2, queuedReports.size());
+        queuedReports.get(0).run();
+        Mockito.verifyNoInteractions(checkpointManagerOf(coordinator));
+        Assertions.assertFalse(coordinator.waitCheckpointCoordinatorComplete().isDone());
+        queuedReports.get(1).run();
+        Assertions.assertTrue(
+                coordinator
+                        .waitCheckpointCoordinatorComplete()
+                        .join()
+                        .getThrowableMsg()
+                        .contains("current restore error"));
+        Mockito.verify(checkpointManagerOf(coordinator)).handleCheckpointError(1, false);
+    }
+
+    private static CompletableFuture<Thread> observeCleanup(CheckpointCoordinator coordinator) {
+        CompletableFuture<Thread> cleanup = new CompletableFuture<>();
+        Mockito.doAnswer(
+                        invocation -> {
+                            invocation.callRealMethod();
+                            cleanup.complete(Thread.currentThread());
+                            return null;
+                        })
+                .when(coordinator)
+                .cleanPendingCheckpoint(CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
+        return cleanup;
+    }
+
+    private static CheckpointManager checkpointManagerOf(CheckpointCoordinator coordinator) {
+        return (CheckpointManager)
+                ReflectionUtils.getField(coordinator, "checkpointManager")
+                        .orElseThrow(
+                                () ->
+                                        new IllegalStateException(
+                                                "checkpointManager field not found"));
     }
 
     /**

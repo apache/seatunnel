@@ -271,3 +271,10 @@ sh bin/install-plugin.sh $current_version
 ```bash
 sh bin/seatunnel.sh --config config/v2.batch.config.template -e local
 ```
+
+## Checkpoint Error-report Regression Checks
+
+* On a clean checkout, install the server reactor dependencies before focused tests: `./mvnw -pl seatunnel-engine/seatunnel-engine-server -am -DskipTests install`. The config module's relocated classes are generated during packaging, so reactor `test` alone is insufficient.
+* Run `CheckpointCoordinatorTest` for dispatch, duplicate admission and cross-job isolation; run `CheckpointErrorRestoreEndTest` for the embedded Hazelcast operation and terminal job/assignment cleanup. Compile-only checks do not establish cancellation behavior.
+* Run the container regression with `./mvnw -pl seatunnel-e2e/seatunnel-engine-e2e/connector-seatunnel-e2e-base -DskipUT=true -DskipIT=false -Dit.test=JobRestoreIT verify` after installing its reactor dependencies. It requires Docker; record an unavailable runtime separately from a passed test.
+* Do not hold a coordinator lifecycle lock across `JobMaster.handleCheckpointError`: the pipeline state machine can hold the `SubPlan` monitor while restoring the coordinator, creating an inverse lock order.
