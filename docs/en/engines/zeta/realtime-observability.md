@@ -40,7 +40,7 @@ env {
   engine {
     observability {
       # enabled=true: Enable realtime observability (Worker produces metrics, Master aggregates and provides to UI via REST)
-      # enabled=false: Completely disabled (Worker doesn't time/inc, so UI/REST cannot display realtime metrics for this job)
+      # enabled=false: The UI and REST API do not report realtime metrics for this job.
       #
       # If enabled is not explicitly configured but async_boundaries or split_sink_io is configured,
       # enabled will be automatically enabled to ensure configuration takes effect.
@@ -243,13 +243,14 @@ Implementation points:
 
 Statistics method:
 
-- First try non-blocking sequence request: `ringBuffer.tryNext()`
-- If fails (`InsufficientCapacityException`, queue full), call blocking `ringBuffer.next()`, and accumulate wait time to `IntermediateQueuePutBlockedNs#{queueId}`
+- With observability enabled, the producer first calls `ringBuffer.tryNext()` for data records. If the ring buffer is full, it calls `ringBuffer.next()` and adds the wait time to `IntermediateQueuePutBlockedNs#{queueId}`.
+- With observability disabled, the producer calls `ringBuffer.next()` directly for data records and does not measure the wait time.
 
 Queue length:
 
-- On publish: `IntermediateQueueSize` and `IntermediateQueueSize#{queueId}` `inc()`
-- On event handler consume and dispatch: `dec()`
+- Publishing a data record, checkpoint barrier, or signal increments `IntermediateQueueSize`. Dispatching it decrements `IntermediateQueueSize`.
+- When observability is enabled, publishing also increments `IntermediateQueueSize#{queueId}` and dispatching decrements it.
+- Barriers and signals do not contribute to blocked time. If the queue is full, a signal is rejected without blocking and only the signal failure counter increments.
 
 Capacity:
 
@@ -594,7 +595,7 @@ In Job Detail's DAG view:
 ### 11.1 Worker Side Overhead
 
 - BlockingQueue: Only extra `nanoTime()` twice when queue full (`offer()` fails)
-- Disruptor: Only extra `nanoTime()` twice when queue full (`tryNext()` fails)
+- Disruptor: With observability enabled, the producer calls `nanoTime()` twice only when a data record encounters a full ring buffer.
 - Counters are Counter (inc/dec), overhead consistent with existing `IntermediateQueueSize` magnitude
 
 ### 11.2 Master Side Overhead
