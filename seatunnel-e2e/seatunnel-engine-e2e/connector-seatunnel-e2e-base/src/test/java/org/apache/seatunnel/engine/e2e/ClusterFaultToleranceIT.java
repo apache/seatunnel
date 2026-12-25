@@ -1424,14 +1424,23 @@ public class ClusterFaultToleranceIT {
             node.shutdown();
             node = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
 
-            EntryView<Object, Object> restored =
-                    node.getMap(Constant.IMAP_FINISHED_JOB_STATE).getEntryView(jobId);
+            IMap<Long, Object> finishedJobs = node.getMap(Constant.IMAP_FINISHED_JOB_STATE);
+            EntryView<Long, Object> restored = finishedJobs.getEntryView(jobId);
             Assertions.assertNotNull(restored);
             // Hazelcast keeps record times at second granularity.
             long drift = Math.abs(restored.getExpirationTime() - expirationTime);
             Assertions.assertTrue(
                     drift <= TimeUnit.SECONDS.toMillis(2),
                     "expiration time moved by " + drift + " ms across the restart");
+
+            // Force a single-key lookup of the same persisted job after EAGER recovery.
+            Assertions.assertTrue(finishedJobs.evict(jobId));
+            Assertions.assertEquals(restored.getValue(), finishedJobs.get(jobId));
+            long reloadDrift =
+                    Math.abs(finishedJobs.getEntryView(jobId).getExpirationTime() - expirationTime);
+            Assertions.assertTrue(
+                    reloadDrift <= TimeUnit.SECONDS.toMillis(2),
+                    "expiration time moved by " + reloadDrift + " ms after eviction");
         } finally {
             if (engineClient != null) {
                 engineClient.close();

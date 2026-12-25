@@ -98,6 +98,17 @@ public interface IMapStorage {
     public Map<Object, Object> loadAll() throws IOException;
 
     /**
+     * Load one live entry with its original expiration time. Storages that support key lookups can
+     * override this method to avoid loading unrelated entries.
+     *
+     * @param key storage key
+     * @return the stored entry, or {@code null} if missing, deleted or expired
+     */
+    default ExpirableValue loadWithExpirationTime(Object key) throws IOException {
+        return loadAllWithExpirationTime().get(key);
+    }
+
+    /**
      * Load all entries together with the times at which they expire. Entries that have already
      * expired are not returned.
      *

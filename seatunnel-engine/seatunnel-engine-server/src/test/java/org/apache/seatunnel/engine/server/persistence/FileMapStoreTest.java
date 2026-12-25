@@ -134,6 +134,7 @@ public class FileMapStoreTest {
                 () -> store.init(mock(HazelcastInstance.class), props, mapName));
         Assertions.assertEquals(Collections.emptySet(), store.loadAllKeys());
         Assertions.assertDoesNotThrow(() -> store.store("k", new MetadataAwareValue<>("v")));
+        Assertions.assertNull(store.load("k"));
         Assertions.assertDoesNotThrow(() -> store.delete("k"));
 
         store.destroy();
@@ -182,6 +183,33 @@ public class FileMapStoreTest {
         }
     }
 
+    @Test
+    public void testSingleKeyReloadAfterEviction() {
+        String clusterName = "file-map-store-eviction-" + System.nanoTime();
+        HazelcastInstance member = Hazelcast.newHazelcastInstance(hazelcastConfig(clusterName));
+        try {
+            IMap<Long, String> map = member.getMap(Constant.IMAP_FINISHED_JOB_STATE);
+            map.put(1L, "finished", 10, TimeUnit.MINUTES);
+            long expirationTime = map.getEntryView(1L).getExpirationTime();
+
+            // Evict before each read so both paths have to consult the same persisted entry.
+            Assertions.assertTrue(map.evict(1L));
+            Assertions.assertEquals(
+                    Collections.singletonMap(1L, "finished"),
+                    map.getAll(Collections.singleton(1L)));
+            Assertions.assertTrue(map.evict(1L));
+            Assertions.assertEquals("finished", map.get(1L));
+            long drift = Math.abs(map.getEntryView(1L).getExpirationTime() - expirationTime);
+            Assertions.assertTrue(drift <= TimeUnit.SECONDS.toMillis(2));
+
+            map.delete(1L);
+            Assertions.assertNull(map.get(1L));
+            Assertions.assertNull(map.get(2L));
+        } finally {
+            member.shutdown();
+        }
+    }
+
     /**
      * Hazelcast does not delete an entry from the map store when its TTL expires. Verifies that
      * after a restart an expired entry is not loaded again, and an entry put with a TTL keeps its
@@ -210,6 +238,7 @@ public class FileMapStoreTest {
             IMap<Long, String> map = restarted.getMap(mapName);
 
             Assertions.assertNull(map.getEntryView(1L));
+            Assertions.assertNull(map.get(1L));
             Assertions.assertEquals(2, map.size());
 
             EntryView<Long, String> expiring = map.getEntryView(2L);
