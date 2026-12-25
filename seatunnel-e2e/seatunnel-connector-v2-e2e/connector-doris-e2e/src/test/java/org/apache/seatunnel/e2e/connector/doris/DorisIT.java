@@ -197,6 +197,44 @@ public class DorisIT extends AbstractDorisIT {
                     DependencyJar.of(com.mysql.cj.jdbc.Driver.class)
                             .copyTo(container, "/tmp/seatunnel/plugins/jdbc/lib");
 
+    /**
+     * Writes CSV to Doris without a column separator and checks the complete target row.
+     *
+     * <p>The server uses the default tab separator. The fixture has two columns so a missing or
+     * different delimiter cannot produce the expected result accidentally.
+     */
+    @TestTemplate
+    public void testCsvUsesDefaultSeparator(TestContainer container)
+            throws IOException, InterruptedException {
+        initializeJdbcTable();
+        String table = "doris_csv_default_separator";
+        try {
+            Container.ExecResult result =
+                    container.executeJob("/fake_to_doris_csv_default_separator.conf");
+            Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+            await().atMost(45, TimeUnit.SECONDS)
+                    .ignoreExceptions()
+                    .untilAsserted(
+                            () -> {
+                                try (Statement statement = conn.createStatement();
+                                        ResultSet rows =
+                                                statement.executeQuery(
+                                                        "SELECT F_ID, F_MESSAGE FROM "
+                                                                + sinkDB
+                                                                + "."
+                                                                + table)) {
+                                    Assertions.assertTrue(rows.next());
+                                    Assertions.assertEquals(7, rows.getInt("F_ID"));
+                                    Assertions.assertEquals(
+                                            "csv-fixture", rows.getString("F_MESSAGE"));
+                                    Assertions.assertFalse(rows.next());
+                                }
+                            });
+        } finally {
+            dropTable(sinkDB, table);
+        }
+    }
+
     @TestTemplate
     public void testCustomSql(TestContainer container) throws IOException, InterruptedException {
         initializeJdbcTable();

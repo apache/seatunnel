@@ -41,10 +41,12 @@ import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -552,10 +554,10 @@ public class MultiTableSinkWriterSchemaChangeBroadcastTest {
             throws Throwable {
         Method method =
                 MultiTableSinkWriter.class.getDeclaredMethod(
-                        "enqueueSchemaChangeBarrier", SchemaChangeEvent.class);
+                        "enqueueSchemaChangeBarrier", SchemaChangeEvent.class, Set.class);
         method.setAccessible(true);
         try {
-            method.invoke(coordinator, schemaChangeEvent);
+            method.invoke(coordinator, schemaChangeEvent, new HashSet<>());
         } catch (InvocationTargetException error) {
             throw error.getCause();
         }

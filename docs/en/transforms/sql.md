@@ -14,10 +14,10 @@ SQL transform use memory SQL engine, we can via SQL functions and ability of SQL
 |-------------------|--------|----------|---------------|
 | plugin_input | `list<string>` | no       | -             |
 | plugin_output | string | no       | -             |
-| query             | string | yes      | -             |
+| query             | string | conditionally yes | -             |
 | engine            | string | no       | ZETA          |
 | table_match_regex | string | no       | `.*`          |
-| table_transform   | array  | no       | -             |
+| table_transform   | array  | no       | `[]`          |
 | rule_match_mode   | string | no       | `FIRST_MATCH` |
 
 ### table_match_regex [string]
@@ -39,6 +39,8 @@ The upstream plugin identifier(s). The query SQL must reference the input table 
 ### query [string]
 
 The query SQL, it's a simple SQL supported base function and criteria filter operation. But the complex SQL unsupported yet, include: multi source table/rows JOIN and AGGREGATE operation and the like.
+
+Required in normal single-table use. When you configure multi-table `table_transform` rules instead, the transform-level `query` is not required — each `table_transform` entry must contain its own `query`.
 
 the query expression can be `select [table_name.]column_a` to query the column that named `column_a`. and the table name is optional.  
 or `select c_row.c_inner_row.column_b` to query the inline struct column that named `column_b` within `c_row` column and `c_inner_row` column. **In this query expression, can't have table name.**

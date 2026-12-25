@@ -91,12 +91,10 @@ jobs:
       - uses: actions/github-script@v7
         env:
           REVIEW_HEAD: ${{ matrix.head }}
-          REVIEW_POLICY_MEMBERS_TOKEN: ${{ secrets.REVIEW_POLICY_MEMBERS_TOKEN }}
         with:
           script: |
             const policy = require('./.github/scripts/review-policy.cjs');
-            const results = await policy.evaluate(github, context, process.env.REVIEW_HEAD,
-              () => policy.readCommitters(context.apiUrl, process.env.REVIEW_POLICY_MEMBERS_TOKEN));
+            const results = await policy.evaluate(github, context, process.env.REVIEW_HEAD);
             if (results.length > 0) {
               await core.summary.addHeading('Advisory review policy').addList(
                 results.map(result => result.description)
