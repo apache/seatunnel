@@ -314,7 +314,7 @@ Postgres 9.5及以下版本，请设置为 `postgresLow` 来支持 CDC
 | IRIS      | Presto   | Highgo   |
 | DSQL      |            |          |
 | YashanDB  | CockroachDB |          |
-| DuckDB    |              |          |
+| DuckDB    | Sybase       |          |
 | GoldenDB  | Generic      |          |
 
 SeaTunnel `TIMESTAMP_TZ` 值通过 JDBC `setObject` 和 `java.time.OffsetDateTime` 写入已有的原生带时区列。Db2 Catalog 能自动创建表，但不能为 SeaTunnel 的 `TIMESTAMP_TZ` 生成列定义。写入 Db2 for z/OS 时，请先创建含 `TIMESTAMP WITH TIME ZONE` 列的目标表。如果驱动拒绝 `setObject(OffsetDateTime)`，现有回退会使用 UTC Calendar 调用 `setTimestamp`。该路径表达同一时间点，但不保证保留原始时区偏移；请验证目标驱动及列类型的实际语义。
@@ -648,6 +648,8 @@ sink {
 
 使用 `COPY ${table} FROM STDIN` 语句导入数据。仅支持具有 `getCopyAPI()` 方法连接的驱动程序。例如：Postgresql
 驱动程序 `org.postgresql.Driver`
+
+PostgreSQL COPY 会完整保留 emoji 等 Unicode 补充字符，包括跨越驱动读取块边界的字符。
 
 注意：不支持 `MAP`、`ARRAY`、`ROW`类型
 
@@ -1065,10 +1067,6 @@ sink {
 `dialect = "Dsql"` 表示选择 Amazon Aurora DSQL。`username` 填写数据库角色名。连接器使用
 `access_key_id`、`secret_access_key` 和 `region` 生成 IAM token，作为 JDBC 密码。
 Aurora DSQL 不支持 XA，因此请将 `is_exactly_once` 保持为默认值 `false`。
-
-### multi_table_sink_replica [int]
-
-多表 Sink 写入器的副本数，必须至少为 1。默认值为 `1`。
 
 ## 故障排查
 

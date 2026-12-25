@@ -315,7 +315,7 @@ If the `dialect` option is not set and no dialect matches the url, SeaTunnel use
 | IRIS      | Presto       | Highgo   |
 | DSQL      |              |          |
 | YashanDB  | CockroachDB  |          |
-| DuckDB    |              |          |
+| DuckDB    | Sybase       |          |
 | GoldenDB  | Generic      |          |
 
 SeaTunnel `TIMESTAMP_TZ` values are written to existing native timezone-aware columns through JDBC `setObject` with `java.time.OffsetDateTime`. The Db2 catalog can create tables, but it cannot generate a column definition for SeaTunnel `TIMESTAMP_TZ`. For Db2 for z/OS, pre-create the target table with a `TIMESTAMP WITH TIME ZONE` column. If a driver rejects `setObject(OffsetDateTime)`, the existing fallback uses `setTimestamp` with a UTC calendar. That path represents the instant but does not guarantee retaining the original offset; validate the target driver and column semantics.
@@ -652,6 +652,8 @@ Sorts standard primary-key upsert and delete entries in each flush by a determin
 ### use_copy_statement [boolean]
 
 Use `COPY ${table} FROM STDIN` statement to import data. Only drivers with `getCopyAPI()` method connections are supported.  e.g.: Postgresql driver `org.postgresql.Driver`.
+
+PostgreSQL COPY preserves supplementary Unicode characters, including emoji, across driver read chunks.
 
 NOTICE: `MAP`, `ARRAY`, `ROW` types are not supported.
 
@@ -1075,10 +1077,6 @@ sink {
 `dialect = "Dsql"` selects Amazon Aurora DSQL. Set `username` to the database role. The connector uses
 `access_key_id`, `secret_access_key`, and `region` to generate the IAM token it supplies as the JDBC password.
 Leave `is_exactly_once` at its default of `false` because Aurora DSQL does not support XA.
-
-### multi_table_sink_replica [int]
-
-The replica number of the multi-table sink writer. Must be at least 1. The default value is `1`.
 
 ## Troubleshooting
 

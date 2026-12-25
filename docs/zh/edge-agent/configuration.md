@@ -118,7 +118,7 @@ WAL 出站缓冲及写入 WAL 前的内存批处理。
 
 | 配置项                     | 类型      | 必填  | 默认值           | 说明                                                                      |
 | ----------------------- | ------- | --- | ------------- | ----------------------------------------------------------------------- |
-| sqlite-path           | string  | 否   | data/wal.db | WAL 数据库文件路径（WAL + 位点）。父目录 data/ 会自动创建。相对路径相对进程工作目录（脚本启动时一般为安装根目录）。 |
+| sqlite-path           | string  | 否   | data/wal.db | WAL 数据库文件路径（WAL + 位点）。父目录 data/ 会自动创建。相对路径相对于 Agent 进程的工作目录（通常是安装根目录，例如各指南中从 `$EDGE_AGENT_HOME` 启动脚本时）。 |
 | poll-batch-size       | integer | 否   | 128         | 每轮调度从 WAL claim 的最大行数；同时限制该轮输入轮询批量。                                     |
 | cleanup-batch-size    | integer | 否   | 128         | 每次清理最多删除的 ACKED 行数。                                                     |
 | acked-retention-ms    | long    | 否   | 0           | ACKED 行保留时长（毫秒）；0 表示清理时尽快删除（受 batch 限制）。                              |
