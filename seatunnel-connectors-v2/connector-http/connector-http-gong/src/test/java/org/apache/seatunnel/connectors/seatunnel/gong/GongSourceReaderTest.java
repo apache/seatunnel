@@ -138,8 +138,7 @@ public class GongSourceReaderTest {
                 long elapsed = System.currentTimeMillis() - start;
                 Assertions.assertTrue(server.getRequestCount() >= 3, "transport retries expected");
                 Assertions.assertTrue(
-                        elapsed >= 600,
-                        "every wire attempt must be paced, elapsed=" + elapsed);
+                        elapsed >= 600, "every wire attempt must be paced, elapsed=" + elapsed);
             } finally {
                 reader.close();
             }
