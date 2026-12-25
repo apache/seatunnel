@@ -52,8 +52,7 @@ import static org.mockito.Mockito.when;
 
 class TypeConvertUtilTest {
 
-    @Test
-    void testBuildSeaTunnelRowKeepsNullTimestamp() {
+    private static Row singleColumnRow(DataType type) {
         Row row = mock(Row.class);
         ColumnDefinitions columnDefinitions = mock(ColumnDefinitions.class);
         ColumnDefinition columnDefinition = mock(ColumnDefinition.class);
@@ -61,12 +60,48 @@ class TypeConvertUtilTest {
         when(row.size()).thenReturn(1);
         when(row.getColumnDefinitions()).thenReturn(columnDefinitions);
         when(columnDefinitions.get(0)).thenReturn(columnDefinition);
-        when(columnDefinition.getType()).thenReturn(DataTypes.TIMESTAMP);
+        when(columnDefinition.getType()).thenReturn(type);
+        return row;
+    }
+
+    @Test
+    void testBuildSeaTunnelRowKeepsNullTimestamp() {
+        Row row = singleColumnRow(DataTypes.TIMESTAMP);
         when(row.getInstant(0)).thenReturn(null);
 
         SeaTunnelRow seaTunnelRow = TypeConvertUtil.buildSeaTunnelRow(row);
 
         Assertions.assertNull(seaTunnelRow.getField(0));
+    }
+
+    @Test
+    void readsOnlyRemainingBlobBytesWithoutMovingTheBuffer() {
+        byte[] bytes = {99, 1, 2, 88};
+        ByteBuffer window = ByteBuffer.wrap(bytes, 1, 2);
+        ByteBuffer direct = ByteBuffer.allocateDirect(bytes.length);
+        direct.put(bytes).position(1).limit(3);
+        for (ByteBuffer blob :
+                Arrays.asList(window, window.slice(), window.asReadOnlyBuffer(), direct)) {
+            Row row = singleColumnRow(DataTypes.BLOB);
+            when(row.getByteBuffer(0)).thenReturn(blob);
+            int position = blob.position();
+            int limit = blob.limit();
+
+            SeaTunnelRow result = TypeConvertUtil.buildSeaTunnelRow(row);
+
+            Assertions.assertArrayEquals(new Byte[] {1, 2}, (Byte[]) result.getField(0));
+            Assertions.assertEquals(position, blob.position());
+            Assertions.assertEquals(limit, blob.limit());
+        }
+    }
+
+    @Test
+    void emptyBlobBecomesAnEmptyByteArray() {
+        RawType blob = RawType.PRIMITIVES.get(ProtocolConstants.DataType.BLOB);
+        Row row = driverRow(blob, ByteBuffer.wrap(new byte[] {99, 88}, 1, 0));
+
+        Assertions.assertArrayEquals(
+                new Byte[0], (Byte[]) TypeConvertUtil.buildSeaTunnelRow(row).getField(0));
     }
 
     @Test

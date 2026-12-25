@@ -653,6 +653,13 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
                     "The sink table has no row for source row id " + sourceNext.getLong("id"));
             Row sinkNext = sinkIterator.next();
             for (String column : columnList) {
+                if ("c_blob".equals(column)) {
+                    Assertions.assertEquals(
+                            sourceNext.getByteBuffer(column),
+                            sinkNext.getByteBuffer(column),
+                            "BLOB mismatch for id " + sourceNext.getLong("id"));
+                    continue;
+                }
                 Object source = sourceNext.getObject(column);
                 Object sink = sinkNext.getObject(column);
                 if (!Objects.deepEquals(source, sink)) {
@@ -758,7 +765,9 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
                                     (long) i,
                                     String.valueOf(i),
                                     (long) i,
-                                    ByteBuffer.wrap(new byte[] {Byte.parseByte("1")}),
+                                    i == 0
+                                            ? ByteBuffer.allocate(0)
+                                            : ByteBuffer.wrap(new byte[] {0, (byte) i, -1}),
                                     Boolean.FALSE,
                                     BigDecimal.valueOf(11L, 2),
                                     Double.parseDouble("1.1"),

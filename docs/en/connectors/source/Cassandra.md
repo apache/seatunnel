@@ -61,6 +61,8 @@ the CQL should return the columns that downstream steps need.
 | set                 | ARRAY               |
 | map                 | MAP                 |
 
+The source reads the exact bytes of each `blob`. An empty `blob` produces an empty array, and a CQL `NULL` produces `null`.
+
 ## Connectivity dry-run
 
 `--dry-run connect` connects to Cassandra and prepares each configured SELECT to infer its projected schema without executing the data query. Single-table and `tables_configs` configurations use the same column conversion and table identifiers as normal execution. No source reader is created.
