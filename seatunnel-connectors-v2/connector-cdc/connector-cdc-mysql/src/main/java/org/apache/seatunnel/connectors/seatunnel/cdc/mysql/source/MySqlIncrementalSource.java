@@ -242,6 +242,18 @@ public class MySqlIncrementalSource<T> extends IncrementalSource<T, JdbcSourceCo
         dbzProperties.setProperty(
                 "int_type_narrowing",
                 String.valueOf(config.get(JdbcCommonOptions.INT_TYPE_NARROWING)));
+        // Only the typed MySQL option can enable read-ahead, including in shared wrappers.
+        dbzProperties.remove(MySqlIncrementalSourceOptions.BINLOG_DECODE_THREADS.key());
+        if (IDENTIFIER.equals(getPluginName())) {
+            int decodeThreads = config.get(MySqlIncrementalSourceOptions.BINLOG_DECODE_THREADS);
+            if (decodeThreads < 1 || decodeThreads > 16) {
+                throw new IllegalArgumentException(
+                        "binlog.decode-threads must be between 1 and 16");
+            }
+            dbzProperties.setProperty(
+                    MySqlIncrementalSourceOptions.BINLOG_DECODE_THREADS.key(),
+                    String.valueOf(decodeThreads));
+        }
         configFactory.debeziumProperties(dbzProperties);
         JdbcUrlUtil.UrlInfo urlInfo = JdbcUrlUtil.getUrlInfo(config.get(JdbcCommonOptions.URL));
         configFactory.originUrl(urlInfo.getOrigin());

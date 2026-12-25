@@ -93,6 +93,8 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
     private static final String SOURCE_TABLE = "mysql_cdc_e2e_source_table_no_primary_key";
     private static final String SINK_TABLE = "mysql_cdc_e2e_sink_table_checkpoint_restore";
     private static final String CONF_FILE = "/mysqlcdc_to_mysql_with_checkpoint_restore.conf";
+    private static final String PARALLEL_BINLOG_CONF_FILE =
+            "/mysqlcdc_to_mysql_with_parallel_binlog_checkpoint_restore.conf";
 
     private static final String SOURCE_SQL_TEMPLATE =
             "select id, cast(f_binary as char) as f_binary, cast(f_blob as char) as f_blob, cast(f_long_varbinary as char) as f_long_varbinary,"
@@ -195,8 +197,9 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
                 CompletableFuture.supplyAsync(
                         () -> {
                             try {
+                                // Restore a checkpoint written by the synchronous binlog reader.
                                 return container.restoreJobWithCheckpoint(
-                                        CONF_FILE,
+                                        PARALLEL_BINLOG_CONF_FILE,
                                         String.valueOf(sourceJobId),
                                         String.valueOf(restoreJobId));
                             } catch (Exception e) {
@@ -286,8 +289,8 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
     }
 
     /**
-     * Verifies that a full pipeline failure after completed checkpoints can restore from the last
-     * checkpoint and converge source and sink contents again.
+     * Verifies that a checkpoint recorded by a parallel binlog reader can be restored with parallel
+     * decoding after a pipeline failure, with no missing or additional sink rows.
      *
      * @param container engine test container used to run and restore the job
      * @throws Exception when the failure injection or restore flow fails
@@ -305,7 +308,8 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
                 CompletableFuture.supplyAsync(
                         () -> {
                             try {
-                                return container.executeJob(CONF_FILE, String.valueOf(sourceJobId));
+                                return container.executeJob(
+                                        PARALLEL_BINLOG_CONF_FILE, String.valueOf(sourceJobId));
                             } catch (Exception e) {
                                 throw new RuntimeException(e);
                             }
@@ -316,7 +320,11 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
 
         insertCheckpointRestoreRows(MYSQL_DATABASE, SOURCE_TABLE, 11, 12);
         awaitSourceAndSinkConsistent(MYSQL_DATABASE, SOURCE_TABLE, SINK_TABLE);
-        awaitCompletedCheckpointCountAtLeast(container, sourceJobId, 2);
+        // An already running checkpoint could predate these rows. Wait for the following
+        // checkpoint too, so the restore must preserve an offset from active parallel decoding.
+        long checkpointsAfterRows =
+                container.getCompletedCheckpointCount(String.valueOf(sourceJobId));
+        awaitCompletedCheckpointCountAtLeast(container, sourceJobId, checkpointsAfterRows + 2);
 
         addPrimaryKeyOnId(MYSQL_DATABASE, SINK_TABLE);
 
@@ -334,7 +342,7 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
                         () -> {
                             try {
                                 return container.restoreJobWithCheckpoint(
-                                        CONF_FILE,
+                                        PARALLEL_BINLOG_CONF_FILE,
                                         String.valueOf(sourceJobId),
                                         String.valueOf(restoreJobId));
                             } catch (Exception e) {
@@ -343,6 +351,8 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
                         });
 
         awaitJobStatus(container, restoreJobId, "RUNNING");
+        // Verify that the replacement reader also consumes writes following job recovery.
+        insertCheckpointRestoreRow(MYSQL_DATABASE, SOURCE_TABLE, 23);
         awaitSourceAndSinkConsistent(MYSQL_DATABASE, SOURCE_TABLE, SINK_TABLE);
 
         Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 1));
@@ -352,6 +362,7 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
         Assertions.assertEquals(2L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 12));
         Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 21));
         Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 22));
+        Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 23));
 
         container.stopJob(String.valueOf(restoreJobId));
         awaitJobStatus(container, restoreJobId, "CANCELED");
