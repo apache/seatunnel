@@ -49,6 +49,69 @@ import static org.mockito.Mockito.when;
 
 public class CatalogUtilsTest {
 
+    private static ResultSetMetaData singleTableMetadata(int columnCount) throws SQLException {
+        ResultSetMetaData resultSetMetaData = mock(ResultSetMetaData.class);
+        when(resultSetMetaData.getColumnCount()).thenReturn(columnCount);
+        for (int index = 1; index <= columnCount; index++) {
+            when(resultSetMetaData.getCatalogName(index)).thenReturn("test_db");
+            when(resultSetMetaData.getSchemaName(index)).thenReturn("");
+            when(resultSetMetaData.getTableName(index)).thenReturn("source_table");
+            when(resultSetMetaData.getColumnName(index)).thenReturn("col" + index);
+            when(resultSetMetaData.getColumnLabel(index)).thenReturn("col" + index);
+        }
+        return resultSetMetaData;
+    }
+
+    @Test
+    void testSinglePhysicalTableResolvedFromAllResultColumns() throws SQLException {
+        Assertions.assertEquals(
+                Optional.of(TablePath.of("test_db", null, "source_table")),
+                CatalogUtils.getSinglePhysicalTablePath(singleTableMetadata(3)));
+    }
+
+    @Test
+    void testMissingOrRenamedFirstColumnSkipsMetadataMerge() throws SQLException {
+        ResultSetMetaData metadata = singleTableMetadata(2);
+        when(metadata.getColumnLabel(1)).thenReturn("renamed");
+        Assertions.assertFalse(CatalogUtils.getSinglePhysicalTablePath(metadata).isPresent());
+
+        when(metadata.getColumnName(1)).thenReturn("");
+        when(metadata.getColumnLabel(1)).thenReturn("");
+        Assertions.assertFalse(CatalogUtils.getSinglePhysicalTablePath(metadata).isPresent());
+    }
+
+    @Test
+    void testJoinIsNotDetectedAsSinglePhysicalTable() throws SQLException {
+        ResultSetMetaData resultSetMetaData = singleTableMetadata(3);
+        when(resultSetMetaData.getTableName(3)).thenReturn("customers");
+
+        Assertions.assertEquals(
+                Optional.empty(), CatalogUtils.getSinglePhysicalTablePath(resultSetMetaData));
+    }
+
+    @Test
+    void testExpressionColumnKeepsSingleTableUnverified() throws SQLException {
+        // A computed/expression column reports no origin table, so the whole query is treated
+        // as unverified and the underlying table metadata merge is skipped, even though the
+        // remaining columns all originate from the same physical table.
+        ResultSetMetaData resultSetMetaData = singleTableMetadata(2);
+        when(resultSetMetaData.getCatalogName(2)).thenReturn("");
+        when(resultSetMetaData.getSchemaName(2)).thenReturn("");
+        when(resultSetMetaData.getTableName(2)).thenReturn("");
+
+        Assertions.assertEquals(
+                Optional.empty(), CatalogUtils.getSinglePhysicalTablePath(resultSetMetaData));
+    }
+
+    @Test
+    void testSinglePhysicalTablePathUnverifiedOnMetadataFailure() throws SQLException {
+        ResultSetMetaData resultSetMetaData = singleTableMetadata(2);
+        when(resultSetMetaData.getTableName(2)).thenThrow(new SQLException("mock failure"));
+
+        Assertions.assertEquals(
+                Optional.empty(), CatalogUtils.getSinglePhysicalTablePath(resultSetMetaData));
+    }
+
     @Test
     void testPrimaryKeysNameWithOutSpecialChar() throws SQLException {
         Optional<PrimaryKey> primaryKey =
