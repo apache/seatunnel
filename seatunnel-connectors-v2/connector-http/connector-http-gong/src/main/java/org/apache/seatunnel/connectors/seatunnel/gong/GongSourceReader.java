@@ -40,9 +40,9 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * Reader that paces every Gong wire attempt (pages, status retries and automatic transport
- * retries inside the HTTP client) to at most 3 requests per
- * second, and retries HTTP 429 and 5xx with exponential backoff.
+ * Reader that paces every Gong wire attempt (pages, status retries and automatic transport retries
+ * inside the HTTP client) to at most 3 requests per second, and retries HTTP 429 and 5xx with
+ * exponential backoff.
  */
 @Slf4j
 public class GongSourceReader extends HttpSourceReader {
@@ -120,9 +120,9 @@ public class GongSourceReader extends HttpSourceReader {
 
     /**
      * Waits until the next request may start without exceeding Gong's limit of 3 requests per
-     * second per company. Runs as an HTTP request interceptor before every wire attempt, so
-     * cursor pages, status retries and automatic transport retries are paced as
-     * well; retry backoff alone does not bound the page request rate.
+     * second per company. Runs as an HTTP request interceptor before every wire attempt, so cursor
+     * pages, status retries and automatic transport retries are paced as well; retry backoff alone
+     * does not bound the page request rate.
      */
     private static synchronized void paceRequest() {
         long now = System.nanoTime();
