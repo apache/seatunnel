@@ -39,6 +39,7 @@ connector-cdc-vitess
 connector-clickhouse
 connector-datahub
 connector-databend
+connector-http-dbt-cloud
 connector-dingtalk
 connector-doris
 connector-elasticsearch
