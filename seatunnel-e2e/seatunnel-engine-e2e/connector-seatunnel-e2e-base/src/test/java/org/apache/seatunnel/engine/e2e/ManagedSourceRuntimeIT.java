@@ -150,6 +150,9 @@ public class ManagedSourceRuntimeIT extends SeaTunnelEngineContainer {
             Assertions.assertFalse(
                     server.getLogs().contains("Reader-to-coordinator outbound window is full"),
                     "A restore must not exhaust the reader window or rely on a restarted attempt");
+            Assertions.assertFalse(
+                    server.getLogs().contains("Managed Source async task timed out"),
+                    "The restored coordinator must finish discovery within its deadline");
             // Restoring managed state into the legacy lane, or vice versa, fails closed with these
             // messages rather than silently changing execution semantics.
             Assertions.assertFalse(

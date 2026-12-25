@@ -33,6 +33,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
@@ -350,20 +351,7 @@ public final class ManagedCoordinatorScheduler implements CoordinatorScheduler, 
                     taskExecutionService.submitManagedSourceAsync(
                             submission.options.getWorkerClass(),
                             () -> {
-                                ClassLoader previous =
-                                        Thread.currentThread().getContextClassLoader();
-                                Thread.currentThread().setContextClassLoader(connectorClassLoader);
-                                long startedNanos = System.nanoTime();
-                                try {
-                                    T result = submission.callable.call();
-                                    enqueueCompletion(submission, result, null);
-                                } catch (Throwable t) {
-                                    enqueueCompletion(submission, null, t);
-                                } finally {
-                                    executionNanos.addAndGet(
-                                            Math.max(0L, System.nanoTime() - startedNanos));
-                                    Thread.currentThread().setContextClassLoader(previous);
-                                }
+                                runWorker(submission);
                                 return null;
                             });
             submission.timeoutFuture =
@@ -374,7 +362,7 @@ public final class ManagedCoordinatorScheduler implements CoordinatorScheduler, 
                                         && enqueueCompletion(
                                                 submission,
                                                 null,
-                                                new java.util.concurrent.TimeoutException(
+                                                new TimeoutException(
                                                         "Managed Source async task timed out: "
                                                                 + submission.key))) {
                                     timeoutCount.incrementAndGet();
@@ -391,6 +379,51 @@ public final class ManagedCoordinatorScheduler implements CoordinatorScheduler, 
                 worker.cancel(true);
             }
             completeSubmission(submission, null, submissionFailure);
+        }
+    }
+
+    /**
+     * A cancelled Future can be done while its callable is still using the connector client. Fence
+     * late starts and retain the physical slot until the callable actually exits.
+     */
+    private <T> void runWorker(Submission<T> submission) {
+        synchronized (submission) {
+            if (submission.isCancelled()
+                    || submission.completionEnqueued.get()
+                    || submission.ownerCompleted
+                    || !active.get()) {
+                return;
+            }
+            submission.workerRunning = true;
+        }
+        ClassLoader previous = Thread.currentThread().getContextClassLoader();
+        long startedNanos = System.nanoTime();
+        T result = null;
+        Throwable failure = null;
+        try {
+            Thread.currentThread().setContextClassLoader(connectorClassLoader);
+            result = submission.callable.call();
+        } catch (Throwable error) {
+            failure = error;
+        } finally {
+            executionNanos.addAndGet(Math.max(0L, System.nanoTime() - startedNanos));
+            Thread.currentThread().setContextClassLoader(previous);
+            boolean ownerCompleted;
+            synchronized (submission) {
+                submission.workerRunning = false;
+                ownerCompleted = submission.ownerCompleted;
+            }
+            if (ownerCompleted) {
+                enqueueCallback(
+                        new Callback(
+                                coordinatorEpoch,
+                                () -> releaseSubmission(submission),
+                                submission,
+                                true,
+                                true));
+            } else {
+                enqueueCompletion(submission, result, failure);
+            }
         }
     }
 
@@ -434,7 +467,9 @@ public final class ManagedCoordinatorScheduler implements CoordinatorScheduler, 
 
     private Submission<?> findCancelledSubmission() {
         for (KeyState state : keyStates.values()) {
-            if (state.runningSubmission != null && state.runningSubmission.isCancelled()) {
+            if (state.runningSubmission != null
+                    && !state.runningSubmission.ownerCompleted
+                    && state.runningSubmission.isCancelled()) {
                 return state.runningSubmission;
             }
         }
@@ -480,9 +515,18 @@ public final class ManagedCoordinatorScheduler implements CoordinatorScheduler, 
         if (submission.timeoutFuture != null) {
             submission.timeoutFuture.cancel(false);
         }
-        state.running = false;
-        state.runningSubmission = null;
-        runningCount--;
+        boolean releaseNow;
+        synchronized (submission) {
+            if (submission.ownerCompleted) {
+                return;
+            }
+            submission.ownerCompleted = true;
+            releaseNow = !submission.workerRunning;
+        }
+        // Keep normal completion reentrant. A timed-out worker still owns its key.
+        if (releaseNow) {
+            clearRunning(state);
+        }
         try {
             if (!submission.isCancelled()) {
                 submission.resultHandler.accept(result, failure);
@@ -495,15 +539,37 @@ public final class ManagedCoordinatorScheduler implements CoordinatorScheduler, 
         } catch (Throwable handlerFailure) {
             failureHandler.accept(handlerFailure);
         } finally {
-            Submission<?> coalesced = state.coalesced;
-            state.coalesced = null;
-            if (coalesced != null && !coalesced.isCancelled()) {
-                state.queued = true;
-                waitingSubmissions.add(coalesced);
+            if (releaseNow) {
+                advanceQueue(submission, state);
             }
-            scheduleNext();
-            cleanupKeyState(submission.key, state);
         }
+    }
+
+    /** Only the coordinator owner may advance the per-key queue. */
+    private void releaseSubmission(Submission<?> submission) {
+        KeyState state = keyStates.get(submission.key);
+        if (state == null || state.runningSubmission != submission) {
+            return;
+        }
+        clearRunning(state);
+        advanceQueue(submission, state);
+    }
+
+    private void clearRunning(KeyState state) {
+        state.running = false;
+        state.runningSubmission = null;
+        runningCount--;
+    }
+
+    private void advanceQueue(Submission<?> submission, KeyState state) {
+        Submission<?> coalesced = state.coalesced;
+        state.coalesced = null;
+        if (coalesced != null && !coalesced.isCancelled()) {
+            state.queued = true;
+            waitingSubmissions.add(coalesced);
+        }
+        scheduleNext();
+        cleanupKeyState(submission.key, state);
     }
 
     private void scheduleNext() {
@@ -616,6 +682,9 @@ public final class ManagedCoordinatorScheduler implements CoordinatorScheduler, 
         private final AtomicBoolean cancelled = new AtomicBoolean();
         private final AtomicBoolean completionEnqueued = new AtomicBoolean();
         private final AtomicBoolean timedOut = new AtomicBoolean();
+        // The worker and the coordinator exchange these flags under the submission monitor.
+        private boolean workerRunning;
+        private boolean ownerCompleted;
         private volatile Future<?> workerFuture;
         private volatile ScheduledFuture<?> timeoutFuture;
 
