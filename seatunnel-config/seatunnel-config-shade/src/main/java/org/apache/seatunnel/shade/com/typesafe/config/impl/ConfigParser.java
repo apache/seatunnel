@@ -35,7 +35,10 @@ final class ConfigParser {
                         document,
                         SimpleIncluder.makeFull(options.getIncluder()),
                         includeContext);
-        return context.parse();
+        AbstractConfigValue parsed = context.parse();
+        return parsed instanceof SimpleConfigObject
+                ? DataValidatorBounds.preserveInRoot((SimpleConfigObject) parsed)
+                : parsed;
     }
 
     private static final class ParseContext {

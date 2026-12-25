@@ -18,6 +18,10 @@
 package org.apache.seatunnel.transform.validator;
 
 import org.apache.seatunnel.shade.com.google.common.collect.ImmutableMap;
+import org.apache.seatunnel.shade.com.typesafe.config.Config;
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigParseOptions;
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigSyntax;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
@@ -27,14 +31,20 @@ import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.common.exception.CommonErrorCode;
+import org.apache.seatunnel.transform.exception.TransformException;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class DataValidatorTransformTest {
 
@@ -141,6 +151,95 @@ public class DataValidatorTransformTest {
         assertEquals(2, producedTables.size());
         assertEquals("db1.source", producedTables.get(0).getTablePath().toString());
         assertEquals("db2.ffp", producedTables.get(1).getTablePath().toString());
+    }
+
+    private static DataValidatorTransform rangeTransform(String bounds) {
+        String job =
+                "transform { DataValidator { row_error_handle_way = FAIL, "
+                        + "field_rules = [{ field_name = id, rule_type = RANGE, "
+                        + bounds
+                        + " }] } }";
+        return rangeTransform(ConfigFactory.parseString(job));
+    }
+
+    private static DataValidatorTransform rangeTransform(Config job) {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id"}, new SeaTunnelDataType[] {BasicType.INT_TYPE});
+        CatalogTable table =
+                CatalogTableUtil.getCatalogTable("catalog", "db", null, "source", rowType);
+        return new DataValidatorTransform(
+                ReadonlyConfig.fromConfig(job.getConfigList("transform").get(0)), table);
+    }
+
+    private static void assertRejected(DataValidatorTransform transform, String reason) {
+        TransformException failure =
+                assertThrows(
+                        TransformException.class,
+                        () -> transform.map(new SeaTunnelRow(new Object[] {1})));
+        assertEquals(CommonErrorCode.VALIDATION_FAILED, failure.getSeaTunnelErrorCode());
+        assertTrue(failure.getMessage().contains(reason), failure::getMessage);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"0.99999999999999999\"", "0.99999999999999999"})
+    void rangeShouldPreserveDecimalMaximum(String literal) {
+        DataValidatorTransform transform = rangeTransform("max_value = " + literal);
+        assertDecimalMaximum(transform);
+    }
+
+    @Test
+    void rangeShouldPreserveJsonMaximum() {
+        Config job =
+                ConfigFactory.parseString(
+                        "{\"transform\":[{\"row_error_handle_way\":\"FAIL\",\"field_rules\":["
+                                + "{\"field_name\":\"id\",\"rule_type\":\"RANGE\",\"max_value\":0.99999999999999999}],"
+                                + "\"plugin_name\":\"DataValidator\"}]}",
+                        ConfigParseOptions.defaults().setSyntax(ConfigSyntax.JSON));
+        assertDecimalMaximum(rangeTransform(job));
+    }
+
+    @Test
+    void rangeShouldPreserveMaximumWhenRuleTypeIsAReference() {
+        Config job =
+                ConfigFactory.parseString(
+                                "kind = RANGE\ntransform { DataValidator { row_error_handle_way = FAIL, "
+                                        + "field_rules = [{ field_name = id, rule_type = ${kind}, "
+                                        + "max_value = 0.99999999999999999 }] } }")
+                        .resolve();
+        assertDecimalMaximum(rangeTransform(job));
+    }
+
+    private static void assertDecimalMaximum(DataValidatorTransform transform) {
+        SeaTunnelRow zero = new SeaTunnelRow(new Object[] {0});
+        assertEquals(zero, transform.map(zero));
+        assertRejected(transform, "Value 1 exceeds maximum 0.99999999999999999");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"1.00000000000000001\"", "1.00000000000000001"})
+    void rangeShouldPreserveDecimalMinimum(String literal) {
+        assertRejected(
+                rangeTransform("min_value = " + literal),
+                "Value 1 is below minimum 1.00000000000000001");
+    }
+
+    @Test
+    void rangeShouldRespectInclusiveAndExclusiveBounds() {
+        SeaTunnelRow one = new SeaTunnelRow(new Object[] {1});
+        assertEquals(
+                one, rangeTransform("min_value = 1, max_value = 1, max_inclusive = true").map(one));
+        assertRejected(
+                rangeTransform("max_value = 1, max_inclusive = false"),
+                "Value 1 exceeds maximum 1");
+        assertRejected(
+                rangeTransform("min_value = 1, min_inclusive = false"),
+                "Value 1 is below minimum 1");
+    }
+
+    @Test
+    void rangeShouldStillCompareNonnumericBoundsAsStrings() {
+        assertRejected(rangeTransform("max_value = \"0a\""), "Value 1 exceeds maximum 0a");
     }
 
     @Test
