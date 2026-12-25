@@ -211,6 +211,10 @@ final class CustomerIOWriter implements SinkWriter<SeaTunnelRow, Void, Void> {
         }
     }
 
+    /**
+     * Validates every zero-based HTTP 207 index before reporting any outcome. Multiple errors for
+     * the same entry count as one rejection.
+     */
     private static BitSet rejectionIndexes(Reply reply, int count) throws IOException {
         BitSet rejected = new BitSet(count);
         if (reply.status == 200) {
@@ -241,6 +245,10 @@ final class CustomerIOWriter implements SinkWriter<SeaTunnelRow, Void, Void> {
         return rejected;
     }
 
+    /**
+     * Reports deferred outcomes against the original row objects in request order so the engine can
+     * match each result to its input even when two rows have identical values.
+     */
     private void report(RowErrorCollector collector, RowErrorPhase phase, Long id, BitSet rejected)
             throws IOException {
         try {

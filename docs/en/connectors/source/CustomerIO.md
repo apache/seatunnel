@@ -75,6 +75,8 @@ The output has four columns. `entity_id` is the native identifier, `parent_id` i
 
 SeaTunnel uses one reader to follow each resource's order. Checkpoints freeze the end date and retain the raw position, continuation, and digests of the active child and inventory pages. A restored partial page is refetched and verified before emitting the remaining rows. A changed position, expired continuation, or exhausted request budget fails the job. Customer.io can mutate other pages during a crawl. A declared read range does not create a provider-wide snapshot.
 
+Restore requires the same App API key. The checkpoint stores a digest of the credential and read settings. Changing the key fails recovery before the first request, even when rotating keys in the same workspace. After rotation, or when upgrading from a draft checkpoint without credential binding, start a new job. Choose a safe start date or watermark for that workspace and account for any replayed rows.
+
 ```hocon
 source {
   CustomerIO {

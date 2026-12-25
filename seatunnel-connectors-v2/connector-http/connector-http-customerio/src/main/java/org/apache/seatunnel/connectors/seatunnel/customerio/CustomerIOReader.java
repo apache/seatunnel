@@ -238,6 +238,10 @@ final class CustomerIOReader implements SourceReader<SeaTunnelRow, Split> {
         page = null;
     }
 
+    /**
+     * Advances by one parent or one people group after its last child page. Keep the inventory
+     * digest until every parent on that page has been consumed.
+     */
     private void advanceInventory(int requests) {
         int stride =
                 config.resource == CustomerIOResource.PEOPLE ? CustomerIOPages.PEOPLE_GROUP : 1;
@@ -319,6 +323,11 @@ final class CustomerIOReader implements SourceReader<SeaTunnelRow, Split> {
         }
     }
 
+    /**
+     * Checks the credential and traversal scope before accepting even a terminal split. A finished
+     * split has no remaining positions. Active positions must match the resource's window, parent
+     * and pagination rules before either the coordinator or the reader can reuse them.
+     */
     static void validate(CustomerIOSourceConfig config, Split state) {
         if (state == null
                 || !config.scope.equals(state.scope)

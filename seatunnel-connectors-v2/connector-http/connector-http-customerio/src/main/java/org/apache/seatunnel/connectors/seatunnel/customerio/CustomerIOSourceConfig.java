@@ -42,6 +42,8 @@ final class CustomerIOSourceConfig implements Serializable {
     final int maxPages;
     final long first;
     final Long configuredEnd;
+    // A regional host serves multiple workspaces. Bind every checkpoint, including a finished
+    // split or a new window without a page digest, to the App key without storing it in state.
     final String scope;
 
     CustomerIOSourceConfig(ReadonlyConfig options) {
@@ -116,6 +118,7 @@ final class CustomerIOSourceConfig implements Serializable {
         scope =
                 CustomerIOJson.hash(
                         transport.host,
+                        transport.authorization,
                         resource.id,
                         Integer.toString(pageSize),
                         Integer.toString(maxPages),

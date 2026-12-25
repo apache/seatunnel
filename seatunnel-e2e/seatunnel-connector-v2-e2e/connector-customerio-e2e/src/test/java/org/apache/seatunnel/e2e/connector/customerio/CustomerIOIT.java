@@ -1383,6 +1383,9 @@ class CustomerIOIT extends TestSuiteBase {
     }
 
     private String saveBlocked(Settings s, List<ObjectNode> steps) throws Exception {
+        // Keep the partial response open through both observation waits and the savepoint command.
+        s.request = 120000;
+        s.operation = 130000;
         program(s.name, steps);
         String id = jobId();
         Future<Container.ExecResult> running =

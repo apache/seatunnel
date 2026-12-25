@@ -154,6 +154,7 @@ public final class CustomerIORecoveryProbe {
                 config.end(Instant.ofEpochSecond(END - 100)) == END - 100,
                 "nondated resource freezes the supplied job time");
         terminal(config, Split.finished(config.scope, END));
+        verifyCredentialScope(new HashMap<>(options));
         Context idle = new Context();
         try (CustomerIOReader reader = opened(config, idle)) {
             reader.handleNoMoreSplits();
@@ -184,6 +185,54 @@ public final class CustomerIORecoveryProbe {
         reject(
                 config,
                 new Split(config.scope, END, 0, 1, 1, Position.first(), Position.first(), false));
+    }
+
+    /**
+     * At a message window boundary both page digests are empty. The saved scope alone must reject a
+     * different workspace key before a request or a terminal completion can occur.
+     */
+    private static void verifyCredentialScope(Map<String, Object> options) throws Exception {
+        options.put("resource", "messages");
+        options.put("end_date", "2024-01-31T00:00:00Z");
+        CustomerIOSourceConfig original =
+                new CustomerIOSourceConfig(ReadonlyConfig.fromMap(options));
+        long boundary = FIRST + CustomerIOSourceConfig.WINDOW;
+        Split next =
+                roundTrip(
+                        new Split(
+                                original.scope,
+                                boundary,
+                                boundary,
+                                1,
+                                0,
+                                Position.first(),
+                                Position.first(),
+                                false));
+        Split finished = roundTrip(Split.finished(original.scope, boundary));
+        CustomerIOSourceConfig same = new CustomerIOSourceConfig(ReadonlyConfig.fromMap(options));
+        try (CustomerIOReader reader = opened(same, new Context())) {
+            reader.addSplits(List.of(next));
+            require(
+                    reader.snapshotState(1).get(0).window == boundary,
+                    "the same credential retains the next window");
+        }
+        terminal(same, finished);
+        // The unmerged draft encoded these traversal fields without a credential.
+        String unbound =
+                CustomerIOJson.hash(
+                        "api.customer.io",
+                        "messages",
+                        "100",
+                        "2",
+                        Long.toString(FIRST),
+                        Long.toString(boundary),
+                        "");
+        reject(same, roundTrip(Split.finished(unbound, boundary)));
+        options.put("token", "different-workspace-key");
+        CustomerIOSourceConfig changed =
+                new CustomerIOSourceConfig(ReadonlyConfig.fromMap(options));
+        reject(changed, next);
+        reject(changed, finished);
     }
 
     private static void terminal(CustomerIOSourceConfig config, Split split) throws Exception {
