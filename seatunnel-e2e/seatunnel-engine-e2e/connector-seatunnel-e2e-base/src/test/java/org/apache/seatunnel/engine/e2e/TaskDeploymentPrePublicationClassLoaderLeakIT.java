@@ -21,7 +21,6 @@ import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
 import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
-import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
@@ -36,16 +35,6 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
-import org.apache.logging.log4j.Level;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.core.LogEvent;
-import org.apache.logging.log4j.core.LoggerContext;
-import org.apache.logging.log4j.core.appender.AbstractAppender;
-import org.apache.logging.log4j.core.config.Configuration;
-import org.apache.logging.log4j.core.config.LoggerConfig;
-import org.apache.logging.log4j.core.config.Property;
-import org.apache.logging.log4j.core.layout.PatternLayout;
-
 import org.awaitility.Awaitility;
 import org.jetbrains.annotations.NotNull;
 import org.junit.jupiter.api.Assertions;
@@ -59,11 +48,9 @@ import java.io.IOException;
 import java.net.URL;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -137,14 +124,6 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
      * count that grows by two on every attempt.
      */
     private static final int FAILED_DEPLOYMENT_ATTEMPTS = 5;
-
-    /**
-     * Upper bound for the asynchronous part of a deployment: the completion callback on the
-     * worker's executor, the {@code NotifyTaskStatusOperation} round trip to the master and, on a
-     * freshly started master, the 1s retry the worker performs while the master is still finishing
-     * its job restore. Generous on purpose so the test fails on a real defect, not on CI load.
-     */
-    private static final long ASYNC_REPORT_TIMEOUT_SECONDS = 60;
 
     /**
      * Source of distinct job ids for every deployed group, seeded from the wall clock so ids never
@@ -298,7 +277,7 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
             completionGate.countDown();
 
             Awaitility.await()
-                    .atMost(ASYNC_REPORT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .atMost(EngineLogCapture.ASYNC_REPORT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .untilAsserted(
                             () -> {
                                 Assertions.assertThrows(
@@ -322,7 +301,8 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
             Assertions.assertNotNull(
                     taskExecutionService.getExecutionContext(location),
                     "A finished group must still be resolvable through its finished context");
-            awaitReportedToMaster(engineLog, location, ExecutionState.FINISHED, controlJobId);
+            EngineLogCapture.awaitReportedToMaster(
+                    engineLog, location, ExecutionState.FINISHED, controlJobId);
         } finally {
             completionGate.countDown();
             GatedTask.unregisterGate(controlJobId);
@@ -421,7 +401,8 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
                             + attempt
                             + "; growth here means a previous attempt's classloaders leaked");
 
-            awaitReportedToMaster(engineLog, location, ExecutionState.FAILED, attemptJobId);
+            EngineLogCapture.awaitReportedToMaster(
+                    engineLog, location, ExecutionState.FAILED, attemptJobId);
             Assertions.assertTrue(
                     engineLog.contains(
                             TaskExecutionService.class.getName(),
@@ -434,56 +415,6 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
             validTaskJar.delete();
             failingTaskJar.delete();
         }
-    }
-
-    /**
-     * Waits until the asynchronous completion of the group with the given location has been
-     * observed at both ends of the real notification path: the worker completed the group with the
-     * expected state and handed it to {@code notifyTaskStatusToMaster}, the master's {@code
-     * CoordinatorService} received that state for that location, and the worker stopped retrying
-     * once the master answered that the synthetic job is not running.
-     */
-    private static void awaitReportedToMaster(
-            EngineLogCapture engineLog,
-            TaskGroupLocation location,
-            ExecutionState expectedState,
-            long jobId) {
-        Awaitility.await()
-                .atMost(ASYNC_REPORT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .untilAsserted(
-                        () -> {
-                            Assertions.assertTrue(
-                                    engineLog.contains(
-                                            TaskExecutionService.class.getName(),
-                                            "Task "
-                                                    + location
-                                                    + " complete with state "
-                                                    + expectedState),
-                                    "The worker must complete "
-                                            + location
-                                            + " with "
-                                            + expectedState);
-                            Assertions.assertTrue(
-                                    engineLog.contains(
-                                            CoordinatorService.class.getName(),
-                                            "Received task end from execution "
-                                                    + location
-                                                    + ", state "
-                                                    + expectedState),
-                                    "The master must receive "
-                                            + expectedState
-                                            + " for "
-                                            + location
-                                            + " through NotifyTaskStatusOperation");
-                            Assertions.assertTrue(
-                                    engineLog.contains(
-                                            TaskExecutionService.class.getName(),
-                                            "can't find job",
-                                            "Job " + jobId + " not running"),
-                                    "The worker must stop retrying the report for job "
-                                            + jobId
-                                            + " once the master answers JobNotFoundException");
-                        });
     }
 
     /**
@@ -647,87 +578,6 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
         @Override
         public Long getTaskID() {
             return taskId;
-        }
-    }
-
-    /**
-     * Captures what the worker's {@link TaskExecutionService} and the master's {@link
-     * CoordinatorService} log, so the asynchronous report can be observed at both ends of the real
-     * RPC without stubbing anything. The engine routes Hazelcast's {@code ILogger} to Log4j2, and
-     * master and worker share this JVM's Log4j2 context, so a single appender sees both nodes.
-     * Dedicated {@code INFO}-level logger configurations are registered for the two loggers so the
-     * assertions do not depend on the level the surrounding Log4j2 configuration happens to give
-     * them; they stay additive, so the regular console output is unchanged, and they are removed
-     * again by {@link #close()}.
-     */
-    private static final class EngineLogCapture extends AbstractAppender implements AutoCloseable {
-
-        private static final String[] CAPTURED_LOGGERS = {
-            TaskExecutionService.class.getName(), CoordinatorService.class.getName()
-        };
-
-        private final LoggerContext loggerContext;
-
-        /** One entry per captured event: logger name, message and the cause chain, if any. */
-        private final List<String> lines = new CopyOnWriteArrayList<>();
-
-        private EngineLogCapture(LoggerContext loggerContext) {
-            super(
-                    "TaskDeploymentPrePublicationClassLoaderLeakIT-capture",
-                    null,
-                    PatternLayout.createDefaultLayout(),
-                    false,
-                    Property.EMPTY_ARRAY);
-            this.loggerContext = loggerContext;
-        }
-
-        static EngineLogCapture install() {
-            LoggerContext loggerContext = (LoggerContext) LogManager.getContext(false);
-            EngineLogCapture capture = new EngineLogCapture(loggerContext);
-            capture.start();
-            Configuration configuration = loggerContext.getConfiguration();
-            for (String loggerName : CAPTURED_LOGGERS) {
-                LoggerConfig loggerConfig = new LoggerConfig(loggerName, Level.INFO, true);
-                loggerConfig.addAppender(capture, Level.INFO, null);
-                configuration.addLogger(loggerName, loggerConfig);
-            }
-            loggerContext.updateLoggers();
-            return capture;
-        }
-
-        @Override
-        public void append(LogEvent event) {
-            StringBuilder line =
-                    new StringBuilder(event.getLoggerName())
-                            .append(' ')
-                            .append(event.getMessage().getFormattedMessage());
-            for (Throwable thrown = event.getThrown(); thrown != null; thrown = thrown.getCause()) {
-                line.append(" | ").append(thrown);
-            }
-            lines.add(line.toString());
-        }
-
-        /**
-         * Whether the given logger has emitted an event whose message or cause chain contains all
-         * of the given fragments.
-         */
-        boolean contains(String loggerName, String... fragments) {
-            String loggerPrefix = loggerName + " ";
-            return lines.stream()
-                    .anyMatch(
-                            line ->
-                                    line.startsWith(loggerPrefix)
-                                            && Arrays.stream(fragments).allMatch(line::contains));
-        }
-
-        @Override
-        public void close() {
-            Configuration configuration = loggerContext.getConfiguration();
-            for (String loggerName : CAPTURED_LOGGERS) {
-                configuration.removeLogger(loggerName);
-            }
-            loggerContext.updateLoggers();
-            stop();
         }
     }
 }

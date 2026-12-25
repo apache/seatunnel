@@ -33,6 +33,7 @@ import java.io.IOException;
 import java.net.URL;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
@@ -52,6 +53,12 @@ public abstract class AbstractTask implements Task {
     protected AtomicLong prepareCloseBarrierId;
 
     protected Progress progress;
+
+    /**
+     * Winner of the single terminal close. Transient so a new field is not added to the task
+     * serialization stream. Rebuilt after deserialize, which is before {@link #close()}.
+     */
+    private transient volatile AtomicBoolean closeClaimed;
 
     public AbstractTask(long jobID, TaskLocation taskLocation) {
         this.taskLocation = taskLocation;
@@ -95,14 +102,50 @@ public abstract class AbstractTask implements Task {
         return taskLocation.getTaskID();
     }
 
+    /**
+     * Claims the single terminal close shared by the task lifecycle and worker rollback.
+     *
+     * @return true when this caller owns {@link #close()}; false when close already ran
+     */
+    protected final boolean beginClose() {
+        return closeClaimedFlag().compareAndSet(false, true);
+    }
+
+    @Override
+    public boolean resourcesClosed() {
+        AtomicBoolean claimed = closeClaimed;
+        return claimed != null && claimed.get();
+    }
+
     @Override
     public void close() throws IOException {
+        if (!beginClose()) {
+            return;
+        }
+        releaseRestoreFuture();
+    }
+
+    /** Cancels a restore wait still owned by this task. Does not claim close. */
+    protected final void releaseRestoreFuture() {
         try {
             if (!restoreComplete.isDone()) {
                 restoreComplete.cancel(true);
             }
         } catch (Exception ignore) {
         }
+    }
+
+    private AtomicBoolean closeClaimedFlag() {
+        AtomicBoolean claimed = closeClaimed;
+        if (claimed == null) {
+            synchronized (this) {
+                if (closeClaimed == null) {
+                    closeClaimed = new AtomicBoolean();
+                }
+                claimed = closeClaimed;
+            }
+        }
+        return claimed;
     }
 
     protected void reportTaskStatus(SeaTunnelTaskState status) {
