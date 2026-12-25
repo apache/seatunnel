@@ -31,10 +31,12 @@ public class RuntimeEnvironmentTest {
 
     @Test
     void runtimeViewUsesSubmittedOptionsBeforeMetadataExpansion() {
-        Config submitted = ConfigFactory.parseString("env {}, source = [{url = placeholder}]");
+        Config submitted =
+                ConfigFactory.parseString("env {}\nsource { FakeSource { url = placeholder } }");
         Config effective =
                 ConfigFactory.parseString(
-                        "env {job.mode = STREAMING}, source = [{url = resolved, password = injected}]");
+                        "env { job.mode = STREAMING }\n"
+                                + "source { FakeSource { url = resolved, password = injected } }");
         JobContext context = RuntimeEnvironment.createJobContext(effective, submitted);
         Assertions.assertTrue(context.isEnableCheckpoint());
         class Consumer implements SeaTunnelJobAware {

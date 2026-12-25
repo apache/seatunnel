@@ -65,7 +65,7 @@ class TransformExecuteProcessorTest {
                 JobContext.forSubmission(
                         RuntimeJobConfig.fromConfig(
                                 ConfigFactory.parseString(
-                                        "env.routes { east = alpha, west = beta }")));
+                                        "env { routes { east = alpha, west = beta } }")));
         TrackingMapTransform transform = new TrackingMapTransform(new LifecycleTracker());
         TableTransformFactory factory =
                 new TableTransformFactory() {

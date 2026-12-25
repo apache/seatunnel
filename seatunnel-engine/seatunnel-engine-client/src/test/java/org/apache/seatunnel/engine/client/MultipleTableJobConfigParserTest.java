@@ -580,9 +580,9 @@ public class MultipleTableJobConfigParserTest {
                                         "/batch_fake_to_console_multi_table.conf")));
         Config config =
                 ConfigFactory.parseString(
-                                "env.multi_table.failure_policy = "
+                                "env { multi_table { failure_policy = "
                                         + policy
-                                        + ", routes { "
+                                        + " } }\nroutes { "
                                         + routes
                                         + " }")
                         .withFallback(base);
@@ -672,7 +672,7 @@ public class MultipleTableJobConfigParserTest {
 
     private TestSeaTunnelSource parseTestSource(Config base, String route) {
         Config config =
-                ConfigFactory.parseString("env.custom_parameters.route = " + route)
+                ConfigFactory.parseString("env { custom_parameters { route = " + route + " } }")
                         .withFallback(base);
         JobConfig job = new JobConfig();
         job.setJobContext(new JobContext(42L));

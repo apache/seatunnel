@@ -54,7 +54,7 @@ public class ReadableConfigTest {
         RuntimeJobConfig config =
                 RuntimeJobConfig.fromConfig(
                         ConfigFactory.parseString(
-                                "\"a.b\" = \"secret-value\", a.b = [null, { \"0\" = 12345678901 }]"));
+                                "\"a.b\" = \"secret-value\", a { b = [null, { \"0\" = 12345678901 }] }"));
         Assertions.assertEquals("secret-value", config.get("a.b").scalar());
         RuntimeJobConfig array = config.get("a").get("b");
         Assertions.assertEquals(2, array.size());
@@ -93,7 +93,8 @@ public class ReadableConfigTest {
         Assertions.assertNull(legacy.config);
 
         JobContext.forSubmission(
-                        RuntimeJobConfig.fromConfig(ConfigFactory.parseString("rules.east = 11")))
+                        RuntimeJobConfig.fromConfig(
+                                ConfigFactory.parseString("rules { east = 11 }")))
                 .bindRuntimeJobConfig(plugin);
         Assertions.assertEquals(11, roundTrip(plugin).lookup("east"));
         Assertions.assertEquals(7, roundTrip(deployed).lookup("east"));
