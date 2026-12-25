@@ -161,7 +161,8 @@ public class GongSourceReaderTest {
                 RuntimeException ex =
                         Assertions.assertThrows(
                                 RuntimeException.class, () -> reader.executeRequest());
-                Assertions.assertTrue(ex.getMessage().contains("requestId=req-123"), ex.getMessage());
+                Assertions.assertTrue(
+                        ex.getMessage().contains("requestId=req-123"), ex.getMessage());
                 Assertions.assertTrue(ex.getMessage().contains("upstream boom"), ex.getMessage());
                 Assertions.assertFalse(ex.getMessage().contains("test-secret"), ex.getMessage());
                 Assertions.assertFalse(ex.getMessage().contains("<tag>"), ex.getMessage());
