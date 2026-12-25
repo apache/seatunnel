@@ -41,10 +41,13 @@ import org.bson.BsonInt64;
 import org.bson.BsonNull;
 import org.bson.BsonObjectId;
 import org.bson.BsonString;
+import org.bson.BsonTimestamp;
 import org.bson.types.Decimal128;
 import org.bson.types.ObjectId;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -81,7 +84,7 @@ public class DocumentDBItemDeserializerTest {
                         });
 
         ObjectId objectId = new ObjectId("507f191e810c19729de860ea");
-        long epochMillis = 1704067200000L;
+        long epochMillis = 1704067200123L;
         BsonDocument document =
                 new BsonDocument()
                         .append("id", new BsonObjectId(objectId))
@@ -115,6 +118,33 @@ public class DocumentDBItemDeserializerTest {
         Assertions.assertEquals(2, ((Map<?, ?>) row.getField(8)).get("priority"));
         Assertions.assertEquals("Seattle", ((SeaTunnelRow) row.getField(9)).getField(0));
         Assertions.assertNull(row.getField(10));
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {2_147_483_647L, 2_147_483_648L, 4_294_967_295L})
+    public void testBsonTimestampUsesUnsignedSeconds(long epochSeconds) {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"created", "date", "time"},
+                        new SeaTunnelDataType[] {
+                            LocalTimeType.LOCAL_DATE_TIME_TYPE,
+                            LocalTimeType.LOCAL_DATE_TYPE,
+                            LocalTimeType.LOCAL_TIME_TYPE
+                        });
+        BsonTimestamp timestamp = new BsonTimestamp((int) epochSeconds, 7);
+        BsonDocument document =
+                new BsonDocument("created", timestamp)
+                        .append("date", timestamp)
+                        .append("time", timestamp);
+
+        SeaTunnelRow row = new DocumentDBItemDeserializer(rowType).deserialize(document);
+
+        LocalDateTime expected =
+                LocalDateTime.ofInstant(
+                        Instant.ofEpochSecond(epochSeconds), ZoneId.systemDefault());
+        Assertions.assertEquals(expected, row.getField(0));
+        Assertions.assertEquals(expected.toLocalDate(), row.getField(1));
+        Assertions.assertEquals(expected.toLocalTime(), row.getField(2));
     }
 
     @Test

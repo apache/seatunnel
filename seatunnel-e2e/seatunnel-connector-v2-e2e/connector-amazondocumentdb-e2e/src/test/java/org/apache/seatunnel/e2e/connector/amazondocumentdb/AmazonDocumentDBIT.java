@@ -25,6 +25,7 @@ import org.awaitility.Awaitility;
 import org.bson.BsonDocument;
 import org.bson.BsonInt32;
 import org.bson.BsonString;
+import org.bson.BsonTimestamp;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -144,7 +145,8 @@ public class AmazonDocumentDBIT extends TestSuiteBase implements TestResource {
         return new BsonDocument()
                 .append("id", new BsonString(id))
                 .append("name", new BsonString(name))
-                .append("score", new BsonInt32(score));
+                .append("score", new BsonInt32(score))
+                .append("created_at", new BsonTimestamp(Integer.MIN_VALUE, 7));
     }
 
     private static void assertJobSucceeded(TestContainer container, String configPath)
