@@ -76,7 +76,7 @@ public class GongSourceParameter extends HttpParameter {
         String host = uri.getHost();
         boolean loopback =
                 "localhost".equals(host) || "127.0.0.1".equals(host) || "::1".equals(host);
-        if (host == null
+        if (host == null || "api.gong.io".equalsIgnoreCase(host)
                 || uri.getUserInfo() != null
                 || uri.getQuery() != null
                 || uri.getFragment() != null
@@ -84,7 +84,7 @@ public class GongSourceParameter extends HttpParameter {
                         || (loopback && "http".equalsIgnoreCase(scheme)))) {
             throw new IllegalArgumentException(
                     "Gong option 'base_url' must be the company-specific HTTPS Gong API base URL"
-                            + " (for example https://<company>.api.gong.io).");
+                            + " (for example https://na-12345.api.gong.io or https://eu-12345.api.gong.io).");
         }
         return baseUrl.trim();
     }
