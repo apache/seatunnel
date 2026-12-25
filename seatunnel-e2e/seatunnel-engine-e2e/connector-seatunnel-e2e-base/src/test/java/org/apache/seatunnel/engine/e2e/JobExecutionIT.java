@@ -84,6 +84,14 @@ public class JobExecutionIT {
                 "batch_fakesource_to_file.conf", "fake_to_file", JobStatus.FINISHED);
     }
 
+    @Test
+    public void testUnionWithIndependentPipeline() throws Exception {
+        runJobFileWithAssertEndStatus(
+                "batch_union_with_independent_pipeline.conf",
+                "union_with_independent_pipeline",
+                JobStatus.FINISHED);
+    }
+
     private static void runJobFileWithAssertEndStatus(
             String confFile, String name, JobStatus finished)
             throws ExecutionException, InterruptedException {
