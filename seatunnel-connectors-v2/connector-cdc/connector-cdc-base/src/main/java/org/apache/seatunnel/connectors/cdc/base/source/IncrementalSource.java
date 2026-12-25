@@ -285,6 +285,12 @@ public abstract class IncrementalSource<T, C extends SourceConfig>
 
     @Override
     public Set<String> dynamicLookupCapabilities() {
+        // Only the hybrid assigner delivers an incremental split after a full snapshot.
+        // JSON envelopes do not expose the row kinds needed to apply atomic update pairs.
+        if (startupConfig.getStartupMode() != StartupMode.INITIAL
+                || readonlyConfig.get(JdbcSourceOptions.FORMAT) != DeserializeFormat.DEFAULT) {
+            return Collections.emptySet();
+        }
         return DYNAMIC_LOOKUP_CAPABILITIES;
     }
 

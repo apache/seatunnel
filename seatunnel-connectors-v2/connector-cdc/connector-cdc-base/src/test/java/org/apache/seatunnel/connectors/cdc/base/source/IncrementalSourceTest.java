@@ -20,6 +20,7 @@ package org.apache.seatunnel.connectors.cdc.base.source;
 import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.source.DynamicLookupSourceCapability;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
@@ -68,6 +69,38 @@ class IncrementalSourceTest {
                     .enumType(StopMode.class)
                     .defaultValue(StopMode.NEVER)
                     .withDescription("Test stop mode");
+
+    @Test
+    void onlySnapshotThenStreamCanBootstrapALookupDimension() {
+        TestIncrementalSource initial =
+                new TestIncrementalSource(
+                        ReadonlyConfig.fromMap(Collections.emptyMap()), Collections.emptyList());
+        Assertions.assertTrue(
+                initial.dynamicLookupCapabilities()
+                        .contains(DynamicLookupSourceCapability.ORDERED_BOOTSTRAP_V1));
+
+        // A snapshot-only reader never receives an incremental split. A log-only reader
+        // receives one immediately, before loading any of the existing dimension rows.
+        for (String mode : Arrays.asList("snapshot-only", "latest")) {
+            TestIncrementalSource source =
+                    new TestIncrementalSource(
+                            ReadonlyConfig.fromMap(
+                                    Collections.singletonMap(STARTUP_MODE.key(), mode)),
+                            Collections.emptyList());
+            Assertions.assertTrue(source.dynamicLookupCapabilities().isEmpty(), mode);
+        }
+    }
+
+    @Test
+    void jsonEnvelopesCannotProvideLookupRowKinds() {
+        TestIncrementalSource source =
+                new TestIncrementalSource(
+                        ReadonlyConfig.fromMap(
+                                Collections.singletonMap(
+                                        SourceOptions.FORMAT.key(), "compatible_debezium_json")),
+                        Collections.emptyList());
+        Assertions.assertTrue(source.dynamicLookupCapabilities().isEmpty());
+    }
 
     @Test
     @SuppressWarnings("unchecked")

@@ -665,6 +665,36 @@ public class MultipleTableJobConfigParserTest {
     }
 
     @Test
+    public void testDynamicLookupRejectsDimensionWithoutBootstrapCapability() {
+        Common.setDeployMode(DeployMode.CLIENT);
+        Config config =
+                dynamicLookupConfig(
+                        list("fact_id"),
+                        list("dimension_id"),
+                        list("FACT_SOURCE_GATE_V1"),
+                        list("ORDERED_BOOTSTRAP_V1"),
+                        "LEFT",
+                        list("fact.fact_id", "dimension.dimension_name"),
+                        "512mb",
+                        "512mb");
+        MultipleTableJobConfigParser parser =
+                dynamicLookupParser(
+                        config,
+                        catalogTable("fact_table", column("fact_id", BasicType.INT_TYPE, false)),
+                        Collections.singleton("FACT_SOURCE_GATE_V1"),
+                        catalogTable(
+                                "dimension_table",
+                                column("dimension_id", BasicType.INT_TYPE, false),
+                                column("dimension_name", BasicType.STRING_TYPE, false)),
+                        Collections.emptySet());
+        JobDefineCheckException error =
+                Assertions.assertThrows(JobDefineCheckException.class, () -> parser.parse(null));
+        Assertions.assertTrue(
+                error.getMessage().contains("dimension source misses required capabilities"));
+        Assertions.assertTrue(error.getMessage().contains("ORDERED_BOOTSTRAP_V1"));
+    }
+
+    @Test
     public void testDynamicLookupRejectsEmptyRequiredCapabilityList() {
         Common.setDeployMode(DeployMode.CLIENT);
         JobDefineCheckException exception =

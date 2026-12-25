@@ -48,6 +48,7 @@ source {
 
   MySQL-CDC {
     plugin_output = "customer_dimension"
+    startup.mode = "initial"
     # Other CDC options.
   }
 }
@@ -137,6 +138,11 @@ miss and powers-of-two miss counts so reconciliation has an audit trail without 
 At startup, the dimension stream is consumed before the fact stream is opened. The fact source gate
 keeps fact splits staged until a checkpoint records the dimension state and the fact positions as a
 durable anchor.
+
+Use `startup.mode = "initial"` and the default row format for a MySQL CDC dimension.
+A snapshot-only source finishes without initializing an incremental split. A log-only source
+can initialize that split before loading existing rows. Neither mode provides the ordered
+bootstrap required by Dynamic Lookup. Ordinary CDC jobs retain their startup options.
 
 The CDC reader reports bootstrap completion only when the incremental split is initialized after
 all snapshot splits finish. The source emits an ordered readiness marker before the next barrier.

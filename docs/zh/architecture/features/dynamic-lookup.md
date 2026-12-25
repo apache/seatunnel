@@ -46,6 +46,7 @@ source {
 
   MySQL-CDC {
     plugin_output = "customer_dimension"
+    startup.mode = "initial"
     # 其他 CDC 参数。
   }
 }
@@ -133,6 +134,10 @@ Dynamic lookup 支持两种 join 类型：
 
 作业启动时，dimension 流先消费，fact 流暂不打开。fact source gate 会暂存 fact splits，直到
 checkpoint 把维表状态与 fact position 作为 durable anchor 记录下来。
+
+MySQL CDC 作为维表时，请使用 `startup.mode = "initial"` 和默认行格式。纯快照模式在读完快照后
+就结束，不会初始化增量分片。只读日志的模式在加载存量数据前就能初始化增量分片。这两种模式
+都无法保证维表加载完成后再开放事实流。普通 CDC 作业仍可按原有方式选择启动模式。
 
 CDC reader 仅在所有 snapshot split 完成、incremental split 初始化后报告 bootstrap 就绪。
 source 在下一次 barrier 前发送有序的就绪标记。bootstrap 期间的 checkpoint 可以正常完成，
