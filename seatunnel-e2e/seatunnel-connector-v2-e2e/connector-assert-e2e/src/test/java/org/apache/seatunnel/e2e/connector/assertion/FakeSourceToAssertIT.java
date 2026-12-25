@@ -39,6 +39,14 @@ public class FakeSourceToAssertIT extends TestSuiteBase {
     }
 
     @TestTemplate
+    public void testFakeSourceToAssertWithoutFieldValue(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult execResult =
+                container.executeJob("/assertion/fakesource_to_assert_without_field_value.conf");
+        Assertions.assertEquals(0, execResult.getExitCode());
+    }
+
+    @TestTemplate
     public void testFakeSourceToAssertRowSink(TestContainer container)
             throws IOException, InterruptedException {
         Container.ExecResult execResult =
