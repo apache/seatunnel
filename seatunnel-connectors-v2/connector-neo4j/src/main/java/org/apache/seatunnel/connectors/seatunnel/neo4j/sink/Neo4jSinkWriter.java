@@ -41,10 +41,10 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.connectors.seatunnel.neo4j.config.Neo4jBaseOptions.PLUGIN_NAME;
 
@@ -82,14 +82,14 @@ public class Neo4jSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void> {
     }
 
     private void writeOneByOne(SeaTunnelRow element) {
-        final Map<String, Object> queryParamPosition =
-                neo4jSinkQueryInfo.getQueryParamPosition().entrySet().stream()
-                        .collect(
-                                Collectors.toMap(
-                                        Map.Entry::getKey,
-                                        e -> element.getField((Integer) e.getValue())));
-        final Query query = new Query(neo4jSinkQueryInfo.getQuery(), queryParamPosition);
-        writeByQuery(query);
+        // Cypher distinguishes a parameter bound to null from a missing parameter.
+        Map<String, Object> parameters = new HashMap<>();
+        neo4jSinkQueryInfo
+                .getQueryParamPosition()
+                .forEach(
+                        (name, position) ->
+                                parameters.put(name, element.getField((Integer) position)));
+        writeByQuery(new Query(neo4jSinkQueryInfo.getQuery(), parameters));
     }
 
     private void writeByBatchSize(SeaTunnelRow element) {

@@ -159,6 +159,7 @@ public class Neo4jIT extends TestSuiteBase implements TestResource {
         assertTrue(tt.get("boolean").asBoolean());
         assertEquals(2147483648L, tt.get("long").asLong());
         assertEquals(Double.MAX_VALUE, tt.get("double").asDouble());
+        assertEquals("unknown", tt.get("name").asString());
         assertArrayEquals(new byte[] {(byte) 1}, tt.get("byteArray").asByteArray());
         assertEquals(LocalDate.parse("2022-10-07"), tt.get("date").asLocalDate());
         assertEquals(

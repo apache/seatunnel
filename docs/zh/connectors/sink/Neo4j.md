@@ -42,7 +42,7 @@ Neo4j Sink 连接器通过执行 Cypher 语句把 SeaTunnel 数据写入 Neo4j�
 ## 注意事项
 
 - 至少配置一种认证方式：用户名密码、bearer token 或 Kerberos ticket。如果同时配置多种方式，优先级依次为用户名密码、bearer token、Kerberos ticket。
-- `ONE_BY_ONE` 模式下，`queryParamPosition` 用来把 Cypher 占位符映射到输入行的字段位置。
+- `ONE_BY_ONE` 模式下，`queryParamPosition` 用来把 Cypher 占位符映射到输入行的字段位置。字段值为 `null` 时，写入端会将对应参数绑定为 `null`。例如，当 `$name` 为 `null` 时，`coalesce($name, 'unknown')` 返回 `'unknown'`。
 - `BATCH` 模式下，查询语句应使用 `UNWIND $batch AS row`，连接器会通过 `batch` 变量传入一批数据。
 - `queryParamPosition` 中的字段位置从 `0` 开始，顺序对应上游输入表结构。
 - `BATCH` 模式下，每个 `row` 使用上游字段名取值，因此 Cypher 语句里的字段名需要和上游表结构一致。
