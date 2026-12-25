@@ -81,25 +81,37 @@ public class MySqlSchema implements AutoCloseable {
 
     private TableChange readTableSchema(JdbcConnection jdbc, TableId tableId) {
         Map<TableId, TableChange> tableChangeMap = new HashMap<>();
+        Exception showCreateTableFailure = null;
         try {
             tableChangeMap = getTableSchemaByShowCreateTable(jdbc, tableId);
             if (tableChangeMap.isEmpty()) {
                 log.debug("Load schema is empty for table {}", tableId);
             }
         } catch (Exception e) {
-            log.debug("Ignore exception when execute `SHOW CREATE TABLE {}` failed", tableId, e);
+            showCreateTableFailure = e;
+            log.warn(
+                    "Failed to load the schema of {} by `SHOW CREATE TABLE`: {}",
+                    tableId,
+                    e.toString());
         }
         if (tableChangeMap.isEmpty()) {
             try {
                 log.info("Fallback to use `DESC {}` load schema", tableId);
                 tableChangeMap = getTableSchemaByDescTable(jdbc, tableId);
             } catch (SQLException ex) {
-                throw new SeaTunnelException(
-                        String.format("Failed to read schema for table %s", tableId), ex);
+                SeaTunnelException failure =
+                        new SeaTunnelException(
+                                String.format("Failed to read schema for table %s", tableId), ex);
+                if (showCreateTableFailure != null) {
+                    failure.addSuppressed(showCreateTableFailure);
+                }
+                throw failure;
             }
         }
         if (!tableChangeMap.containsKey(tableId)) {
-            throw new RuntimeException(String.format("Can't obtain schema for table %s", tableId));
+            throw new RuntimeException(
+                    String.format("Can't obtain schema for table %s", tableId),
+                    showCreateTableFailure);
         }
 
         return tableChangeMap.get(tableId);
