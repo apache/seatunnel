@@ -56,6 +56,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -273,10 +274,20 @@ public class JobInfoService extends BaseService {
             }
             jobIds.add(jobId);
 
+            // A job id can be submitted again after its finished history expires. The cache is
+            // keyed by the job id only, so re-decode when the cached header belongs to an earlier
+            // incarnation of that id (its JobInfo initialization timestamp differs).
             long decodeStartNs = System.nanoTime();
             JobBasicInfo basicInfo =
-                    runningJobBasicInfoCache.computeIfAbsent(
-                            jobId, k -> decodeJobBasicInfo(jobInfo));
+                    runningJobBasicInfoCache.compute(
+                            jobId,
+                            (k, cached) ->
+                                    cached != null
+                                                    && Objects.equals(
+                                                            cached.initializationTimestamp,
+                                                            jobInfo.getInitializationTimestamp())
+                                            ? cached
+                                            : decodeJobBasicInfo(jobInfo));
             decodeTotalNs += (System.nanoTime() - decodeStartNs);
 
             String jobName = basicInfo == null ? String.valueOf(jobId) : basicInfo.jobName;
@@ -379,13 +390,18 @@ public class JobInfoService extends BaseService {
             String jobName = in.readString();
             in.readBoolean(); // isStartWithSavePoint
             long createTime = in.readLong();
-            return new JobBasicInfo(jobName, createTime);
+            return new JobBasicInfo(jobName, createTime, jobInfo.getInitializationTimestamp());
         } catch (Throwable t) {
             // Fallback to full deserialization for compatibility.
             try {
                 Data data = jobInfo.getJobImmutableInformation();
                 JobImmutableInformation obj = nodeEngine.getSerializationService().toObject(data);
-                return obj == null ? null : new JobBasicInfo(obj.getJobName(), obj.getCreateTime());
+                return obj == null
+                        ? null
+                        : new JobBasicInfo(
+                                obj.getJobName(),
+                                obj.getCreateTime(),
+                                jobInfo.getInitializationTimestamp());
             } catch (Throwable ignored) {
                 return null;
             }
@@ -408,10 +424,12 @@ public class JobInfoService extends BaseService {
     private static final class JobBasicInfo {
         private final String jobName;
         private final long createTime;
+        private final Long initializationTimestamp;
 
-        private JobBasicInfo(String jobName, long createTime) {
+        private JobBasicInfo(String jobName, long createTime, Long initializationTimestamp) {
             this.jobName = jobName;
             this.createTime = createTime;
+            this.initializationTimestamp = initializationTimestamp;
         }
     }
 
