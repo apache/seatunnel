@@ -5,6 +5,17 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Tablestore source completion and recovery
+
+`BATCH` now uses `BaseData` and waits for Tablestore to confirm the full read before finishing.
+Recovery rescans unfinished tables. `STREAMING` replays changes from a checkpointed timestamp.
+Allow for duplicates in both modes. The table's Stream retention period must cover the age of the
+replay timestamp at recovery plus five minutes, or recovery can fail.
+
+Finish batch jobs before upgrading. If an older checkpoint omitted active splits, start a fresh
+full read and reconcile the results with the sink. A full read alone cannot recover historical
+changes to rows that have since been updated or deleted. See [Tablestore recovery](../../connectors/source/Tablestore.md#recovery).
+
 ### IoTDB and IoTDBv2: `zone_id` applies to timestamp conversion
 
 - **Behavior change**: An explicit sink `zone_id` now controls conversion of SeaTunnel `TIMESTAMP` (`LocalDateTime`) values to epoch milliseconds as well as the IoTDB client session. Previously, conversion always used UTC even when a different client time zone was configured. This affects the timestamp key in both connectors and the table-model TIME and TIMESTAMP FIELD columns in IoTDBv2. Both sources now accept the optional `zone_id` to convert epoch milliseconds to `TIMESTAMP` using the same zone and configure the client session.

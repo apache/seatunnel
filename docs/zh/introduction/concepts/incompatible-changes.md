@@ -4,6 +4,15 @@
 
 ## dev
 
+### Tablestore 源的作业结束条件与故障恢复
+
+`BATCH` 现在使用 `BaseData`，并等待 Tablestore 确认全量读取完成后再结束作业。恢复时会重新扫描未读完的表。
+`STREAMING` 会从检查点保存的时间戳开始重放增量记录。两种模式都可能产生重复记录。
+表的 Stream 日志保留时长至少要覆盖从重放时间戳到恢复时刻的间隔，并额外预留 5 分钟，否则恢复可能失败。
+
+升级前请先完成批作业。如果旧版检查点遗漏了正在读取的分片，请重新启动全量读取并与目标端数据核对。
+仅靠全量读取无法还原已更新或删除的行的历史变更。详见 [Tablestore 故障恢复](../../connectors/source/Tablestore.md#故障恢复)。
+
 ### IoTDB 与 IoTDBv2：`zone_id` 应用于时间戳转换
 
 - **行为变更**：显式配置的 Sink `zone_id` 现在既设置 IoTDB 客户端会话时区，也决定如何将 SeaTunnel `TIMESTAMP`（`LocalDateTime`）转换为纪元毫秒值。此前，即使客户端配置了其他时区，转换也始终使用 UTC。影响范围包括两个连接器的时间戳键，以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。两个 Source 现在都支持可选的 `zone_id`，按该时区将纪元毫秒值转换为 `TIMESTAMP`，并设置客户端会话时区。
