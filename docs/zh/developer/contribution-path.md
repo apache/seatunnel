@@ -157,6 +157,8 @@ workflow 按下面的规则选择 jobs：
 
 判断一次绿色 Backend `Build` 是否包含所有 connector 集成测试分片前，请先查看该 Build 实际列出的 jobs。
 
+PR 上的 `Build` 状态会链接到你 fork 中对应的 GitHub Actions 运行记录。SeaTunnel 每 15 分钟同步一次进度。在同一提交上重新运行构建时，`Build` 可能会再次显示为 `Pending`，直到本次构建结束。
+
 ### 如果 Build 检查报 "Workflow run detection failed"
 
 这表示在你的 fork 中找不到 PR head 提交对应的 `Build` workflow 运行，并不是测试失败。可以按以下方式恢复：

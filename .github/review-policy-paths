@@ -101,4 +101,5 @@ seatunnel-connectors-v2/connector-file/connector-file-base/src/main/**/file/sink
 .github/review-policy-paths
 .github/workflows/**
 .github/actions/**
+.github/scripts/build-status*.cjs
 .github/scripts/review-policy*.cjs
