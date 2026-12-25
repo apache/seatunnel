@@ -24,6 +24,7 @@ import i18n from '@/locales'
 import detail from '@/views/jobs/detail'
 import { getJobInfo } from '@/service/job'
 import type { Job } from '@/service/job/types'
+import { fetchJobRealtimeMetrics } from '@/service/realtime-metrics'
 
 const { warningSpy } = vi.hoisted(() => ({ warningSpy: vi.fn() }))
 
@@ -86,6 +87,18 @@ vi.mock('@/service/realtime-metrics', async () => {
 
 describe('detail', () => {
   const app = createApp({})
+  const runningJob: Job = {
+    jobId: '123456789',
+    jobName: 'Still Here',
+    jobStatus: 'RUNNING',
+    errorMsg: '',
+    createTime: '2026-05-21 10:00:00',
+    finishTime: '',
+    metrics: {} as Job['metrics'],
+    jobDag: { jobId: '123456789', pipelineEdges: {}, vertexInfoMap: [] },
+    pluginJarsUrls: []
+  }
+
   beforeEach(() => {
     const pinia = createPinia()
     app.use(pinia)
@@ -233,6 +246,39 @@ describe('detail', () => {
     expect(wrapper.text()).toContain('Job not found')
   })
 
+  test.each([
+    { reason: 'found:false', response: { jobId: '123456789', found: false }, refreshes: 1 },
+    { reason: 'two status-less responses', response: { jobId: '123456789' }, refreshes: 2 }
+  ])(
+    'stops realtime polling when a running job goes missing after $reason',
+    async ({ response, refreshes }) => {
+      vi.useFakeTimers()
+      vi.mocked(fetchJobRealtimeMetrics).mockClear()
+      vi.mocked(getJobInfo)
+        .mockClear()
+        .mockResolvedValueOnce(runningJob)
+        .mockResolvedValue(response as Job)
+
+      const wrapper = mount(detail, { global: { plugins: [i18n, createPinia()] } })
+      await flushPromises()
+      expect(fetchJobRealtimeMetrics).toHaveBeenCalledTimes(1)
+
+      await vi.advanceTimersByTimeAsync(5000)
+      if (refreshes === 2) {
+        expect(wrapper.text()).toContain(runningJob.jobName)
+        await vi.advanceTimersByTimeAsync(5000)
+      }
+      expect(wrapper.text()).toContain('Job not found')
+      const pollsAtMissing = vi.mocked(fetchJobRealtimeMetrics).mock.calls.length
+      expect(pollsAtMissing).toBeGreaterThan(1)
+
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(getJobInfo).toHaveBeenCalledTimes(1 + refreshes)
+      expect(fetchJobRealtimeMetrics).toHaveBeenCalledTimes(pollsAtMissing)
+      wrapper.unmount()
+    }
+  )
+
   test('should recover from one status-less response', async () => {
     vi.useFakeTimers()
     vi.mocked(getJobInfo).mockClear()
@@ -302,16 +348,6 @@ describe('detail', () => {
   test('should keep the loaded job when a refresh is rejected', async () => {
     vi.useFakeTimers()
     vi.mocked(getJobInfo).mockClear()
-    const runningJob = {
-      jobId: '123456789',
-      jobName: 'Still Here',
-      jobStatus: 'RUNNING',
-      errorMsg: '',
-      createTime: '2026-05-21 10:00:00',
-      metrics: {},
-      jobDag: { jobId: '123456789', pipelineEdges: {}, vertexInfoMap: [] },
-      pluginJarsUrls: []
-    } as unknown as Job
     vi.mocked(getJobInfo)
       .mockResolvedValueOnce(runningJob)
       .mockRejectedValueOnce(new Error('temporary blip'))
@@ -353,16 +389,6 @@ describe('detail', () => {
     vi.useFakeTimers()
     warningSpy.mockClear()
     vi.mocked(getJobInfo).mockClear()
-    const runningJob = {
-      jobId: '123456789',
-      jobName: 'Still Here',
-      jobStatus: 'RUNNING',
-      errorMsg: '',
-      createTime: '2026-05-21 10:00:00',
-      metrics: {},
-      jobDag: { jobId: '123456789', pipelineEdges: {}, vertexInfoMap: [] },
-      pluginJarsUrls: []
-    } as unknown as Job
     vi.mocked(getJobInfo)
       .mockResolvedValueOnce(runningJob)
       .mockRejectedValueOnce(new Error('blip'))
