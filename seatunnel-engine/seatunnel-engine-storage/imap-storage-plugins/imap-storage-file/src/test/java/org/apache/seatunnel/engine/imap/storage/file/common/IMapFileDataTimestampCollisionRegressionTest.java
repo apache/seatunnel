@@ -80,6 +80,10 @@ import static org.junit.jupiter.api.condition.OS.MAC;
  * Hadoop filesystems (HDFS, S3, OSS) -- deleted-before-not-deleted, then value class name, then
  * value bytes. Equal records now correctly compare as {@code 0}.
  *
+ * <p>Replay applies this tie-breaker only between records of different writers. The order in which
+ * one writer wrote its records is known, so of its records of a key that share a timestamp the one
+ * written last is kept (see {@code LatestMutationAccumulator}).
+ *
  * <p>This class proves both consequences are closed, at a scale and through the exact call paths
  * the issue describes, without duplicating the direct comparator-unit coverage already added by the
  * fix ({@code IMapFileDataCompareToTest}) or the single-pair WAL replay coverage already added by
@@ -90,13 +94,13 @@ import static org.junit.jupiter.api.condition.OS.MAC;
  *       single 85-record, all-same-timestamp batch (40 independent same-key put/delete pairs plus 5
  *       uncontested control puts) and checks the contract holds across the whole batch at once,
  *       rather than for one isolated pair.
- *   <li>{@link #testWalReplayDoesNotLoseSameTimestampDeletesAcrossWriteOrders()} writes that same
+ *   <li>{@link #testWalReplayKeepsLastAppendedRecordOfSameTimestampPairs()} writes that same
  *       40-pair batch through the production {@code WALWriter}, deliberately alternating the
  *       physical write order per pair (put-before-delete for even-indexed keys, delete-before-put
  *       for odd-indexed keys), then replays it through the production {@code WALReader#loadAllData}
  *       and {@code #loadAllKeys} -- the exact methods the issue names as the crash site -- and
- *       asserts every delete is genuinely observed regardless of which order it was appended in,
- *       while the control keys survive untouched.
+ *       asserts every pair resolves to the record that was appended last, while the control keys
+ *       survive untouched.
  * </ul>
  */
 @EnabledOnOs({LINUX, MAC})
@@ -227,13 +231,14 @@ public class IMapFileDataTimestampCollisionRegressionTest {
      * alternating which record of each pair is appended first, then replays them through the
      * production {@code WALReader#loadAllData} and {@code #loadAllKeys} -- the exact methods
      * apache/seatunnel#11462 names as the crash site. Asserts the replay does not throw and that
-     * every delete is genuinely observed (the key is absent from both results) no matter which
-     * physical write order produced it, while the 5 control keys keep their values.
+     * every pair resolves to the record appended last: a key whose delete followed its put is
+     * absent from both results, a key whose put followed its delete keeps the value, and the 5
+     * control keys keep their values.
      *
      * @throws Exception if writing or reading the WAL fails, or if {@code WALWriter#close} fails
      */
     @Test
-    public void testWalReplayDoesNotLoseSameTimestampDeletesAcrossWriteOrders() throws Exception {
+    public void testWalReplayKeepsLastAppendedRecordOfSameTimestampPairs() throws Exception {
         List<CollisionPair> pairs = buildCollisionPairs();
         List<IMapFileData> controls = buildControlRecords();
 
@@ -242,11 +247,9 @@ public class IMapFileDataTimestampCollisionRegressionTest {
             for (int i = 0; i < pairs.size(); i++) {
                 CollisionPair pair = pairs.get(i);
                 // Alternate physical WAL append order across pairs: even-indexed keys append the
-                // put before the delete, odd-indexed keys append the delete before the put. The
-                // fixed comparator is a pure function of record fields, not append position, so
-                // both physical orders must resolve identically -- proving the outcome no longer
-                // depends on the undefined behavior the broken comparator used to leave to
-                // TimSort's internal implementation details.
+                // put before the delete, odd-indexed keys append the delete before the put. All
+                // pairs go to one WAL file, so replay must resolve each of them by its append
+                // order and not by the comparator, which would keep the delete in both cases.
                 if (i % 2 == 0) {
                     writer.write(pair.put);
                     writer.write(pair.delete);
@@ -281,27 +284,39 @@ public class IMapFileDataTimestampCollisionRegressionTest {
         Map<Object, Object> data = loadedData.get();
         Set<Object> keys = loadedKeys.get();
 
-        for (CollisionPair pair : pairs) {
-            Assertions.assertFalse(
-                    data.containsKey(pair.key),
-                    "same-timestamp delete for "
-                            + pair.key
-                            + " must not be lost regardless of WAL write order");
-            Assertions.assertFalse(
-                    keys.contains(pair.key),
-                    "same-timestamp delete for "
-                            + pair.key
-                            + " must not be lost regardless of WAL write order");
+        for (int i = 0; i < pairs.size(); i++) {
+            CollisionPair pair = pairs.get(i);
+            if (i % 2 == 0) {
+                Assertions.assertFalse(
+                        data.containsKey(pair.key),
+                        "same-timestamp delete appended after the put must not be lost for "
+                                + pair.key);
+                Assertions.assertFalse(
+                        keys.contains(pair.key),
+                        "same-timestamp delete appended after the put must not be lost for "
+                                + pair.key);
+            } else {
+                Assertions.assertEquals(
+                        "value-" + i,
+                        data.get(pair.key),
+                        "same-timestamp put appended after the delete must not be lost for "
+                                + pair.key);
+                Assertions.assertTrue(
+                        keys.contains(pair.key),
+                        "same-timestamp put appended after the delete must not be lost for "
+                                + pair.key);
+            }
         }
         for (int j = 0; j < controls.size(); j++) {
             String key = CONTROL_KEY_PREFIX + j;
             Assertions.assertEquals("control-value-" + j, data.get(key));
             Assertions.assertTrue(keys.contains(key));
         }
-        // Exact size assertions ensure no colliding record leaked into the result and no control
+        // Exact size assertions ensure no deleted key leaked into the result and no control
         // record was accidentally dropped by the batch sort/dedup.
-        Assertions.assertEquals(controls.size(), data.size());
-        Assertions.assertEquals(controls.size(), keys.size());
+        int recreatedKeyCount = pairs.size() / 2;
+        Assertions.assertEquals(controls.size() + recreatedKeyCount, data.size());
+        Assertions.assertEquals(controls.size() + recreatedKeyCount, keys.size());
     }
 
     /**
@@ -391,13 +406,14 @@ public class IMapFileDataTimestampCollisionRegressionTest {
 
         /**
          * The put record of the pair, sharing {@link #key} and the batch timestamp with {@link
-         * #delete}; it must never survive the WAL replay for this key.
+         * #delete}; it survives the WAL replay only when it was appended to the file after the
+         * delete.
          */
         private final IMapFileData put;
 
         /**
-         * The same-timestamp tombstone for {@link #key} that must deterministically win over {@link
-         * #put} during WAL replay, regardless of physical write order.
+         * The same-timestamp tombstone for {@link #key}. The comparator deterministically sorts it
+         * before {@link #put}; WAL replay keeps it when it was appended to the file after the put.
          */
         private final IMapFileData delete;
 
