@@ -288,10 +288,12 @@ public class StringFunction {
         if (count < 0) {
             return "";
         }
-        if (count > arg.length()) {
-            count = arg.length();
+        // count characters by code point so a supplementary character (surrogate pair) is not split
+        int codePointCount = arg.codePointCount(0, arg.length());
+        if (count > codePointCount) {
+            count = codePointCount;
         }
-        return arg.substring(0, count);
+        return arg.substring(0, arg.offsetByCodePoints(0, count));
     }
 
     public static String right(List<Object> args) {
@@ -303,11 +305,13 @@ public class StringFunction {
         if (count < 0) {
             return "";
         }
+        // count characters by code point so a supplementary character (surrogate pair) is not split
         int length = arg.length();
-        if (count > length) {
-            count = length;
+        int codePointCount = arg.codePointCount(0, length);
+        if (count > codePointCount) {
+            count = codePointCount;
         }
-        return arg.substring(length - count);
+        return arg.substring(arg.offsetByCodePoints(length, -count));
     }
 
     public static Integer location(String functionName, List<Object> args) {
