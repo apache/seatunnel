@@ -115,6 +115,7 @@ connector-jdbc
 connector-kafka
 connector-kudu
 connector-maxcompute
+connector-meilisearch
 connector-couchbase
 connector-mongodb
 connector-nebulagraph
