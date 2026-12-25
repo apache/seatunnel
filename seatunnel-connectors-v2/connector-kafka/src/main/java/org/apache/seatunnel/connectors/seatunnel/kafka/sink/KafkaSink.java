@@ -21,7 +21,7 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.serialization.DefaultSerializer;
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
-import org.apache.seatunnel.api.sink.SinkCommitter;
+import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
@@ -42,6 +42,12 @@ import java.util.Optional;
 public class KafkaSink
         implements SeaTunnelSink<
                 SeaTunnelRow, KafkaSinkState, KafkaCommitInfo, KafkaAggregatedCommitInfo> {
+
+    /**
+     * The value the JVM computed for this class in 3.1.0. Zeta stores the sink in the job plan, so
+     * a plan stored by 3.1.0 only loads while this value stays the same.
+     */
+    private static final long serialVersionUID = -1060088994587208276L;
 
     private final ReadonlyConfig pluginConfig;
     private final SeaTunnelRowType seaTunnelRowType;
@@ -72,12 +78,18 @@ public class KafkaSink
     }
 
     @Override
-    public Optional<SinkCommitter<KafkaCommitInfo>> createCommitter() {
+    public Optional<SinkAggregatedCommitter<KafkaCommitInfo, KafkaAggregatedCommitInfo>>
+            createAggregatedCommitter() {
         return Optional.of(new KafkaSinkCommitter(pluginConfig));
     }
 
     @Override
     public Optional<Serializer<KafkaCommitInfo>> getCommitInfoSerializer() {
+        return Optional.of(new DefaultSerializer<>());
+    }
+
+    @Override
+    public Optional<Serializer<KafkaAggregatedCommitInfo>> getAggregatedCommitInfoSerializer() {
         return Optional.of(new DefaultSerializer<>());
     }
 

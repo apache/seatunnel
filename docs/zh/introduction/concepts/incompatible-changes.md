@@ -287,6 +287,15 @@ MySQL JDBC Sink 现在直接绑定 SeaTunnel `TIMESTAMP`（`LocalDateTime`），
   - **影响**：通过 `getWorkerAssignedSlots()` 观察 master 实时槽位分配的扩展或诊断代码将不再看到这些数据：该值只包含调用方安装的内容，或直接调用 `selectWorker(List)` 记录的内容，既不能替换也不能查看正在运行的作业状态。管道恢复仍然会重置整个作业的计数，包括该作业其他管道临时记录的计数；这一“整个作业”的契约是有意保留且未改变的。
   - **迁移指南**：现有作业无需修改源码或配置；`SlotAllocationStrategy` 的实现类也不需要修改，因为面向作业的方法都是默认方法。需要按作业进行分配决策的代码应使用 `selectWorker(List, long jobId)` 传入作业 ID，并通过 `resetJobState(long)`（或 `ResourceManager.resetSlotAllocationState(long)`）丢弃该作业的计数。本版本不提供按作业查看内部计数的 API，请勿使用已废弃的访问器观察引擎分配状态。无需迁移任何网络传输格式或 checkpoint 格式。
 
+### Kafka 与 Doris Sink 改为通过聚合提交器提交
+
+- **行为变更：恢复时会再次提交所恢复 checkpoint 的事务，否则恢复失败**
+  - **影响组件**：Kafka Sink（`semantics = EXACTLY_ONCE`）与 Doris Sink（`sink.enable-2pc = true`）。两个 Sink 现在通过 `createAggregatedCommitter()` 而不是 `createCommitter()` 返回提交器，聚合提交信息分别为 `KafkaAggregatedCommitInfo` 和新增的 `DorisAggregatedCommitInfo`。`DorisSink` 的第四个类型参数由 `DorisCommitInfo` 改为 `DorisAggregatedCommitInfo`。在 Flink 和 Spark 上，提交现在也通过聚合提交器执行。
+  - **描述**：这些 Sink 以前从任务内存中提交 checkpoint 的事务。当该提交失败，或任务在提交前停止时，恢复后的作业从该 checkpoint 之后继续运行，这些事务永远不会被提交，其数据因此丢失。现在每个 checkpoint 都会保存提交信息，Zeta 引擎从该 checkpoint 恢复时（自动恢复或使用 `-r`）会再次提交这些事务。
+  - **影响**：外部系统已经提交过的事务视为已提交，数据仍保持精确一次。已中止、已超时（Kafka）或已取消（Doris）的事务现在会导致恢复失败，而不是在缺少这些数据的情况下继续运行。外部系统已不再识别的事务（Kafka：transactional id 已过期；Doris：not found）同样会导致恢复失败，因为外部系统已无法判断该事务是已提交还是已中止，所以从更早的 checkpoint 恢复会失败。在 Zeta 上，本变更之前写入的 checkpoint 恢复时没有需要再次提交的事务，3.1.0 保存的作业计划仍可加载。
+  - **Flink**：在 Flink 1.13 至 1.18 上，两个 Sink 仍在每个 Sink 子任务中提交，算子与 3.1.0 相同。在并行度不变的情况下，Kafka 作业可以直接从使用 3.1.0 在 Flink 1.13 或 1.15 上生成的 savepoint 恢复。如果该 savepoint 的事务仍待提交，恢复后的作业会提交它们。
+  - **迁移指南**：无需修改配置。对于 Kafka，请让 `transaction.timeout.ms` 长于一次恢复或升级可能花费的时间，以便再次提交时所恢复 checkpoint 的事务仍处于打开状态。如果恢复因事务已不再被识别而失败，请先在 Kafka 或 Doris 中核对数据，再不从该 checkpoint 恢复而直接启动作业。
+
 ### JSON 格式：`ARRAY` 与 `MAP` 字段拒绝容器类型不匹配的值
 
 当字段声明为 `ARRAY` 时，此前若 JSON 值不是数组（字符串、数字、布尔值或对象），会静默得到空数组 `[]`，若是对象则得到每个成员都为 `null` 的数组；当字段声明为 `MAP` 时，非对象的 JSON 值会静默得到空 Map `{}`。无论 `ignore-parse-errors` 关闭还是开启，行为都是如此。

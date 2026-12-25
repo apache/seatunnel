@@ -97,6 +97,8 @@ NON 不提供任何保证：如果 Kafka 代理出现问题，消息可能会丢
 
 使用 `EXACTLY_ONCE` 时需要开启 checkpoint，并确保每个运行中的作业使用唯一的 `transaction_prefix`。多个作业复用同一个事务前缀，可能导致 Kafka 事务冲突。
 
+使用 `semantics = EXACTLY_ONCE` 时，每个 checkpoint 还会保存其 Kafka 事务的提交信息。Zeta 引擎从 checkpoint 恢复作业时（自动恢复或使用 `-r`），会再次提交该 checkpoint 的事务，因此提交失败或未执行的事务不会丢失。Kafka 已提交的事务视为已提交。已中止或已超时（`transaction.timeout.ms`）的事务会导致恢复失败。broker 已不再识别其 transactional id 的事务（超过 `transactional.id.expiration.ms`）同样会导致恢复失败，因为 Kafka 已无法判断该事务是已提交还是已中止。如需继续，请先在 Kafka 中核对数据，再不从该 checkpoint 恢复而直接启动作业。
+
 ### 分区关键字段
 
 例如，如果你想使用上游数据中的字段值作为键，可以将这些字段名指定给此属性
