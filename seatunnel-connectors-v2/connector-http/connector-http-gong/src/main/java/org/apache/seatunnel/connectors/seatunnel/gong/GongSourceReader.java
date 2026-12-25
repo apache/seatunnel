@@ -126,7 +126,7 @@ public class GongSourceReader extends HttpSourceReader {
      */
     private String errorDetails(HttpResponse response) {
         try {
-            String body = response.getBody();
+            String body = response.getContent();
             if (body == null || body.trim().isEmpty()) {
                 return "";
             }
