@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.service.slot;
 
+import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
+
 import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
@@ -43,12 +45,19 @@ import oshi.hardware.HardwareAbstractionLayer;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryMXBean;
 import java.lang.management.MemoryUsage;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -61,6 +70,9 @@ public class DefaultSlotService implements SlotService {
     private static final ILogger LOGGER = Logger.getLogger(DefaultSlotService.class);
     private static final long DEFAULT_HEARTBEAT_TIMEOUT = 5000;
     private static final int SYSTEM_LOAD_SEND_INTERVAL = 2;
+    private static final int DEFAULT_MAX_CLEANUP_RETRIES = 3;
+    private static final long DEFAULT_CLEANUP_RETRY_BASE_DELAY_MS = 100L;
+    private static final long MAX_CLEANUP_RETRY_DELAY_MS = 1000L;
     private final NodeEngineImpl nodeEngine;
 
     private AtomicReference<ResourceProfile> unassignedResource;
@@ -72,8 +84,13 @@ public class DefaultSlotService implements SlotService {
     private ConcurrentMap<Integer, SlotProfile> unassignedSlots;
     private ConcurrentMap<Integer, ReleasingSlot> releasingSlots;
     private ScheduledExecutorService scheduledExecutorService;
+    private ScheduledExecutorService cleanupRetryExecutor;
     private final SlotServiceConfig config;
     private volatile boolean initStatus;
+    private volatile boolean draining;
+    private volatile String drainReason;
+    private final int maxCleanupRetries;
+    private final long cleanupRetryBaseDelayMs;
     private final IdGenerator idGenerator;
     private final TaskExecutionService taskExecutionService;
     private ConcurrentMap<Integer, SlotContext> contexts;
@@ -86,15 +103,34 @@ public class DefaultSlotService implements SlotService {
             NodeEngineImpl nodeEngine,
             TaskExecutionService taskExecutionService,
             SlotServiceConfig config) {
+        this(
+                nodeEngine,
+                taskExecutionService,
+                config,
+                DEFAULT_MAX_CLEANUP_RETRIES,
+                DEFAULT_CLEANUP_RETRY_BASE_DELAY_MS);
+    }
+
+    @VisibleForTesting
+    public DefaultSlotService(
+            NodeEngineImpl nodeEngine,
+            TaskExecutionService taskExecutionService,
+            SlotServiceConfig config,
+            int maxCleanupRetries,
+            long cleanupRetryBaseDelayMs) {
         this.nodeEngine = nodeEngine;
         this.config = config;
         this.taskExecutionService = taskExecutionService;
+        this.maxCleanupRetries = Math.max(0, maxCleanupRetries);
+        this.cleanupRetryBaseDelayMs = Math.max(0L, cleanupRetryBaseDelayMs);
         this.idGenerator = new IdGenerator();
     }
 
     @Override
     public void init() {
         initStatus = true;
+        draining = false;
+        drainReason = null;
         slotServiceSequence = UUID.randomUUID().toString();
         contexts = new ConcurrentHashMap<>();
         assignedSlots = new ConcurrentHashMap<>();
@@ -102,6 +138,19 @@ public class DefaultSlotService implements SlotService {
         releasingSlots = new ConcurrentHashMap<>();
         unassignedResource = new AtomicReference<>(new ResourceProfile());
         assignedResource = new AtomicReference<>(new ResourceProfile());
+        // Dedicated daemon executor keeps cleanup retries independent of heartbeat RPCs.
+        cleanupRetryExecutor =
+                Executors.newSingleThreadScheduledExecutor(
+                        r -> {
+                            Thread thread =
+                                    new Thread(
+                                            r,
+                                            String.format(
+                                                    "hz.%s.seaTunnel.slotCleanupRetry.thread",
+                                                    nodeEngine.getHazelcastInstance().getName()));
+                            thread.setDaemon(true);
+                            return thread;
+                        });
         scheduledExecutorService =
                 Executors.newSingleThreadScheduledExecutor(
                         r ->
@@ -162,12 +211,20 @@ public class DefaultSlotService implements SlotService {
 
     @Override
     public void reset() {
-        if (!initStatus) {
-            synchronized (this) {
-                if (!initStatus) {
-                    this.close();
-                    init();
-                }
+        synchronized (this) {
+            if (draining) {
+                LOGGER.warning(
+                        String.format(
+                                "ignoring slot service reset while worker is in %s state"
+                                        + " (%d unresolved failed slot cleanup(s)): %s",
+                                SlotReleaseState.WORKER_DRAINING,
+                                countFailedReleasesLocked(),
+                                drainReason));
+                return;
+            }
+            if (!initStatus) {
+                this.close();
+                init();
             }
         }
     }
@@ -176,6 +233,14 @@ public class DefaultSlotService implements SlotService {
     public synchronized SlotAndWorkerProfile requestSlot(
             long jobId, ResourceProfile resourceProfile) {
         initStatus = false;
+        if (draining) {
+            LOGGER.warning(
+                    String.format(
+                            "rejecting slot request while worker is in %s state, jobID: %d,"
+                                    + " reason: %s",
+                            SlotReleaseState.WORKER_DRAINING, jobId, drainReason));
+            return new SlotAndWorkerProfile(getWorkerProfile(), null);
+        }
         SlotProfile profile = selectBestMatchSlot(resourceProfile);
         if (profile != null) {
             // A fixed slot can return to the same job after release, so every assignment needs a
@@ -260,44 +325,61 @@ public class DefaultSlotService implements SlotService {
         }
         // Cancel only task groups bound to this exact allocation outside the slot-service monitor
         // so lock ordering with TaskExecutionService cannot invert.
+        executeCleanupAttempt(releasingSlot, 0);
+    }
+
+    private void executeCleanupAttempt(ReleasingSlot releasing, int attempt) {
+        synchronized (this) {
+            if (!isCurrentReleasingLocked(releasing)
+                    || releasing.state == SlotReleaseState.RELEASED
+                    || releasing.state == SlotReleaseState.WORKER_DRAINING
+                    || releasing.retryCount != attempt
+                    || releasing.attemptInFlight) {
+                return;
+            }
+            releasing.state = SlotReleaseState.CLEANUP_IN_PROGRESS;
+            releasing.attemptInFlight = true;
+        }
         if (taskExecutionService == null) {
-            completeSlotRelease(releasingSlot);
+            completeSlotRelease(releasing);
             return;
         }
         CompletableFuture<Void> cleanupFuture;
         try {
             cleanupFuture =
                     taskExecutionService.cancelTaskGroupsForSlotAsync(
-                            jobId, releasingSlot.slotId, releasingSlot.sequence);
+                            releasing.jobId, releasing.slotId, releasing.sequence);
         } catch (Throwable t) {
-            handleSlotReleaseFailure(releasingSlot, t);
+            handleSlotReleaseFailure(releasing, t, attempt);
             return;
         }
         if (cleanupFuture == null) {
-            completeSlotRelease(releasingSlot);
+            completeSlotRelease(releasing);
             return;
         }
         cleanupFuture.whenComplete(
                 (ignored, failure) -> {
                     if (failure != null) {
-                        handleSlotReleaseFailure(releasingSlot, failure);
+                        handleSlotReleaseFailure(releasing, failure, attempt);
                     } else {
-                        completeSlotRelease(releasingSlot);
+                        completeSlotRelease(releasing);
                     }
                 });
     }
 
     private void completeSlotRelease(ReleasingSlot releasing) {
-        if (!releasing.tryFinalize()) {
-            return;
-        }
         synchronized (this) {
             // Guard against reset(), duplicate callbacks, and delayed callbacks from an earlier
             // allocation that previously used the same slot ID.
-            if (this.releasingSlots != releasing.ownerReleasingSlots
-                    || !this.releasingSlots.remove(releasing.slotId, releasing)) {
+            if (!isCurrentReleasingLocked(releasing)
+                    || releasing.state == SlotReleaseState.RELEASED
+                    || releasing.state == SlotReleaseState.WORKER_DRAINING
+                    || !releasing.tryFinalize()) {
                 return;
             }
+            this.releasingSlots.remove(releasing.slotId, releasing);
+            releasing.state = SlotReleaseState.RELEASED;
+            releasing.attemptInFlight = false;
             SlotProfile assignedSlot = releasing.slotProfile;
             assignedResource.accumulateAndGet(
                     assignedSlot.getResourceProfile(), ResourceProfile::subtract);
@@ -310,21 +392,282 @@ public class DefaultSlotService implements SlotService {
             LOGGER.info(
                     String.format(
                             "completed slot release after task cleanup, jobID: %d, slotId: %d,"
-                                    + " sequence: %s",
-                            releasing.jobId, releasing.slotId, releasing.sequence));
+                                    + " sequence: %s, retryCount: %d, state: %s",
+                            releasing.jobId,
+                            releasing.slotId,
+                            releasing.sequence,
+                            releasing.retryCount,
+                            releasing.state));
         }
     }
 
-    private void handleSlotReleaseFailure(ReleasingSlot releasing, Throwable failure) {
+    private void handleSlotReleaseFailure(
+            ReleasingSlot releasing, Throwable failure, int attempt) {
+        boolean scheduleRetry = false;
+        int nextAttempt = 0;
+        long delayMillis = 0L;
+        ScheduledExecutorService retryExecutor = null;
+        Throwable rootFailure = null;
+        synchronized (this) {
+            if (!isCurrentReleasingLocked(releasing)
+                    || releasing.state == SlotReleaseState.RELEASED
+                    || releasing.state == SlotReleaseState.WORKER_DRAINING
+                    || releasing.retryCount != attempt) {
+                return;
+            }
+            releasing.attemptInFlight = false;
+            releasing.recordFailure(failure);
+            rootFailure = releasing.firstFailure;
+            boolean nonRetryable =
+                    isNonRetryableCleanupFailure(failure)
+                            || isNonRetryableCleanupFailure(releasing.firstFailure);
+            if (!nonRetryable && releasing.retryCount < maxCleanupRetries) {
+                releasing.retryCount++;
+                nextAttempt = releasing.retryCount;
+                releasing.state = SlotReleaseState.CLEANUP_RETRY_PENDING;
+                delayMillis = computeRetryDelayMillis(nextAttempt);
+                retryExecutor = this.cleanupRetryExecutor;
+                if (retryExecutor != null && !retryExecutor.isShutdown()) {
+                    scheduleRetry = true;
+                } else {
+                    transitionToDrainingLocked(releasing, "cleanup retry executor is unavailable");
+                }
+            } else {
+                String reason =
+                        nonRetryable
+                                ? "non-retryable task cleanup failure"
+                                : "cleanup retry limit exhausted (" + maxCleanupRetries + ")";
+                transitionToDrainingLocked(releasing, reason);
+            }
+        }
+        // Schedule retries outside the slot-service monitor so execution or rejection cannot
+        // invert lock ordering or block concurrent slot operations.
+        if (scheduleRetry) {
+            LOGGER.warning(
+                    String.format(
+                            "slot release cleanup attempt failed; scheduling bounded retry,"
+                                    + " jobID: %d, slotId: %d, sequence: %s, retryCount: %d/%d,"
+                                    + " delayMs: %d, state: %s",
+                            releasing.jobId,
+                            releasing.slotId,
+                            releasing.sequence,
+                            nextAttempt,
+                            maxCleanupRetries,
+                            delayMillis,
+                            SlotReleaseState.CLEANUP_RETRY_PENDING),
+                    rootFailure);
+            int scheduledAttempt = nextAttempt;
+            try {
+                retryExecutor.schedule(
+                        () -> executeCleanupAttempt(releasing, scheduledAttempt),
+                        delayMillis,
+                        TimeUnit.MILLISECONDS);
+            } catch (RejectedExecutionException rejected) {
+                synchronized (this) {
+                    if (isCurrentReleasingLocked(releasing)
+                            && releasing.state != SlotReleaseState.RELEASED
+                            && releasing.state != SlotReleaseState.WORKER_DRAINING) {
+                        releasing.recordFailure(rejected);
+                        transitionToDrainingLocked(releasing, "cleanup retry scheduling rejected");
+                    }
+                }
+            }
+        }
+    }
+
+    private void transitionToDrainingLocked(ReleasingSlot releasing, String reason) {
         if (!releasing.tryFinalize()) {
             return;
         }
+        releasing.state = SlotReleaseState.WORKER_DRAINING;
+        releasing.drainReason = reason;
+        this.draining = true;
+        this.drainReason =
+                String.format(
+                        "slot cleanup failed for jobID=%d, slotId=%d, sequence=%s (%s)",
+                        releasing.jobId, releasing.slotId, releasing.sequence, reason);
         LOGGER.severe(
                 String.format(
-                        "slot release cleanup failed; keeping capacity unavailable for reuse,"
-                                + " jobID: %d, slotId: %d, sequence: %s",
-                        releasing.jobId, releasing.slotId, releasing.sequence),
-                failure);
+                        "slot release cleanup failed; transitioning worker to %s and keeping"
+                                + " capacity unavailable, jobID: %d, slotId: %d, sequence: %s,"
+                                + " retryCount: %d, state: %s, reason: %s",
+                        SlotReleaseState.WORKER_DRAINING,
+                        releasing.jobId,
+                        releasing.slotId,
+                        releasing.sequence,
+                        releasing.retryCount,
+                        releasing.state,
+                        reason),
+                releasing.firstFailure);
+    }
+
+    private boolean isCurrentReleasingLocked(ReleasingSlot releasing) {
+        return this.releasingSlots == releasing.ownerReleasingSlots
+                && this.releasingSlots.get(releasing.slotId) == releasing;
+    }
+
+    private int countFailedReleasesLocked() {
+        int count = 0;
+        for (ReleasingSlot releasing : releasingSlots.values()) {
+            if (releasing.state == SlotReleaseState.WORKER_DRAINING) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private long computeRetryDelayMillis(int retryAttempt) {
+        if (cleanupRetryBaseDelayMs == 0L) {
+            return 0L;
+        }
+        int shift = Math.min(Math.max(retryAttempt - 1, 0), 10);
+        return Math.min(MAX_CLEANUP_RETRY_DELAY_MS, cleanupRetryBaseDelayMs * (1L << shift));
+    }
+
+    private static Throwable unwrapCompletionException(Throwable failure) {
+        Throwable current = failure;
+        while (current instanceof CompletionException && current.getCause() != null) {
+            current = current.getCause();
+        }
+        return current;
+    }
+
+    private static boolean isNonRetryableCleanupFailure(Throwable failure) {
+        if (failure == null) {
+            return false;
+        }
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        return containsNonRetryableFailure(failure, visited);
+    }
+
+    private static boolean containsNonRetryableFailure(Throwable failure, Set<Throwable> visited) {
+        if (failure == null || !visited.add(failure)) {
+            return false;
+        }
+        if (failure instanceof TaskExecutionService.NonRetryableCleanupException) {
+            return true;
+        }
+        if (containsNonRetryableFailure(failure.getCause(), visited)) {
+            return true;
+        }
+        for (Throwable suppressed : failure.getSuppressed()) {
+            if (containsNonRetryableFailure(suppressed, visited)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Returns whether this worker has entered draining state due to unresolved slot cleanup. */
+    public synchronized boolean isDraining() {
+        return draining;
+    }
+
+    /** Returns the reason this worker transitioned into draining state, or {@code null}. */
+    public synchronized String getDrainReason() {
+        return drainReason;
+    }
+
+    /** Returns immutable snapshots of all slot releases that transitioned the worker to drain. */
+    public synchronized List<FailedSlotRelease> getFailedSlotReleases() {
+        if (releasingSlots == null || releasingSlots.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<FailedSlotRelease> failed = new ArrayList<>();
+        for (ReleasingSlot releasing : releasingSlots.values()) {
+            if (releasing.state == SlotReleaseState.WORKER_DRAINING) {
+                failed.add(
+                        new FailedSlotRelease(
+                                releasing.jobId,
+                                releasing.slotId,
+                                releasing.sequence,
+                                releasing.retryCount,
+                                releasing.state,
+                                releasing.drainReason,
+                                releasing.firstFailure));
+            }
+        }
+        return Collections.unmodifiableList(failed);
+    }
+
+    /** Returns the current release lifecycle state for the exact allocation, if tracked. */
+    public synchronized Optional<SlotReleaseState> getReleaseState(
+            long jobId, SlotProfile profile) {
+        if (profile == null || releasingSlots == null) {
+            return Optional.empty();
+        }
+        ReleasingSlot releasing = releasingSlots.get(profile.getSlotID());
+        if (releasing != null
+                && releasing.jobId == jobId
+                && Objects.equals(releasing.sequence, profile.getSequence())) {
+            return Optional.of(releasing.state);
+        }
+        return Optional.empty();
+    }
+
+    /** Lifecycle states for a released slot allocation awaiting task cleanup. */
+    public enum SlotReleaseState {
+        RELEASE_PENDING,
+        CLEANUP_IN_PROGRESS,
+        CLEANUP_RETRY_PENDING,
+        RELEASED,
+        WORKER_DRAINING
+    }
+
+    /** Observable snapshot of a slot release whose cleanup failed permanently. */
+    public static final class FailedSlotRelease {
+        private final long jobId;
+        private final int slotId;
+        private final String sequence;
+        private final int retryCount;
+        private final SlotReleaseState state;
+        private final String reason;
+        private final Throwable rootFailure;
+
+        private FailedSlotRelease(
+                long jobId,
+                int slotId,
+                String sequence,
+                int retryCount,
+                SlotReleaseState state,
+                String reason,
+                Throwable rootFailure) {
+            this.jobId = jobId;
+            this.slotId = slotId;
+            this.sequence = sequence;
+            this.retryCount = retryCount;
+            this.state = state;
+            this.reason = reason;
+            this.rootFailure = rootFailure;
+        }
+
+        public long getJobId() {
+            return jobId;
+        }
+
+        public int getSlotId() {
+            return slotId;
+        }
+
+        public String getSequence() {
+            return sequence;
+        }
+
+        public int getRetryCount() {
+            return retryCount;
+        }
+
+        public SlotReleaseState getState() {
+            return state;
+        }
+
+        public String getReason() {
+            return reason;
+        }
+
+        public Throwable getRootFailure() {
+            return rootFailure;
+        }
     }
 
     private static final class ReleasingSlot {
@@ -334,6 +677,11 @@ public class DefaultSlotService implements SlotService {
         private final SlotProfile slotProfile;
         private final ConcurrentMap<Integer, ReleasingSlot> ownerReleasingSlots;
         private final AtomicBoolean finalized = new AtomicBoolean(false);
+        private SlotReleaseState state = SlotReleaseState.RELEASE_PENDING;
+        private boolean attemptInFlight;
+        private int retryCount;
+        private Throwable firstFailure;
+        private String drainReason;
 
         private ReleasingSlot(
                 long jobId,
@@ -351,6 +699,18 @@ public class DefaultSlotService implements SlotService {
         private boolean tryFinalize() {
             return finalized.compareAndSet(false, true);
         }
+
+        private void recordFailure(Throwable failure) {
+            if (failure == null) {
+                return;
+            }
+            Throwable unwrapped = unwrapCompletionException(failure);
+            if (firstFailure == null) {
+                firstFailure = unwrapped;
+            } else if (firstFailure != unwrapped) {
+                firstFailure.addSuppressed(unwrapped);
+            }
+        }
     }
 
     private SlotProfile requireAssignedSlot(long expectedJobId, SlotProfile profile) {
@@ -359,6 +719,16 @@ public class DefaultSlotService implements SlotService {
         }
         SlotProfile assignedSlot = assignedSlots.get(profile.getSlotID());
         if (assignedSlot == null) {
+            ReleasingSlot releasing = releasingSlots.get(profile.getSlotID());
+            if (releasing != null
+                    && releasing.jobId == expectedJobId
+                    && Objects.equals(releasing.sequence, profile.getSequence())) {
+                throw new WrongTargetSlotException(
+                        String.format(
+                                "Slot is already releasing (state=%s, retryCount=%d), slot"
+                                        + " profile: %s",
+                                releasing.state, releasing.retryCount, profile));
+            }
             throw new WrongTargetSlotException(
                     "Not exist this slot in slot service, slot profile: " + profile);
         }
@@ -390,6 +760,9 @@ public class DefaultSlotService implements SlotService {
     public void close() {
         if (scheduledExecutorService != null) {
             scheduledExecutorService.shutdownNow();
+        }
+        if (cleanupRetryExecutor != null) {
+            cleanupRetryExecutor.shutdownNow();
         }
     }
 
@@ -459,8 +832,14 @@ public class DefaultSlotService implements SlotService {
         WorkerProfile workerProfile = new WorkerProfile(nodeEngine.getThisAddress());
         workerProfile.setProfile(getNodeResource());
         workerProfile.setAssignedSlots(assignedSlots.values().toArray(new SlotProfile[0]));
-        workerProfile.setUnassignedSlots(unassignedSlots.values().toArray(new SlotProfile[0]));
-        workerProfile.setUnassignedResource(unassignedResource.get());
+        if (draining) {
+            // Stop advertising usable capacity while unresolved failed slot cleanup remains.
+            workerProfile.setUnassignedSlots(new SlotProfile[0]);
+            workerProfile.setUnassignedResource(new ResourceProfile());
+        } else {
+            workerProfile.setUnassignedSlots(unassignedSlots.values().toArray(new SlotProfile[0]));
+            workerProfile.setUnassignedResource(unassignedResource.get());
+        }
         workerProfile.setAttributes(nodeEngine.getLocalMember().getAttributes());
         workerProfile.setDynamicSlot(config.isDynamicSlot());
         return workerProfile;

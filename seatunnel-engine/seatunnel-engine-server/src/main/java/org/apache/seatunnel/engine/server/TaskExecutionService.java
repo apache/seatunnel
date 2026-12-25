@@ -2159,8 +2159,17 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         private void recycleClassLoader(
                 TaskGroupLocation taskGroupLocation, TaskGroupContext context) {
             context.setClassLoaders(null);
-            for (Collection<URL> jars : context.getJars().values()) {
-                classLoaderService.releaseClassLoader(taskGroupLocation.getJobId(), jars);
+            Map<Long, Collection<URL>> jarsByTask = context.getJars();
+            if (jarsByTask == null) {
+                return;
+            }
+            for (Collection<URL> jars : jarsByTask.values()) {
+                try {
+                    classLoaderService.releaseClassLoader(taskGroupLocation.getJobId(), jars);
+                } catch (Throwable t) {
+                    recordCleanupFailure(t);
+                    logger.severe("recycle classloader failed", t);
+                }
             }
         }
 
@@ -2220,7 +2229,19 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             cleanupFutures.remove(context, cleanupFuture);
             Throwable cleanupFailure = cleanupException.get();
             if (cleanupFailure != null) {
-                cleanupFuture.completeExceptionally(cleanupFailure);
+                // Once the context leaves executionContexts and cleanupFutures, re-calling
+                // cancelTaskGroupsForSlotAsync cannot re-run task close or safely decrement
+                // classloader ref counts, so mark this failure non-retryable to force worker drain.
+                cleanupFuture.completeExceptionally(
+                        new NonRetryableCleanupException(
+                                String.format(
+                                        "Non-retryable cleanup failure for task group %s"
+                                                + " (executionId=%d, slotId=%s, slotSequence=%s)",
+                                        taskGroupLocation,
+                                        context.getExecutionId(),
+                                        context.getSlotId(),
+                                        context.getSlotSequence()),
+                                cleanupFailure));
             } else {
                 cleanupFuture.complete(null);
             }
@@ -2228,6 +2249,17 @@ public class TaskExecutionService implements DynamicMetricsProvider {
 
         boolean executionCompletedExceptionally() {
             return executionException.get() != null;
+        }
+    }
+
+    /**
+     * Signals a cleanup failure that occurred after a task group already left {@code
+     * executionContexts} and {@code cleanupFutures}, where blindly retrying slot cancellation would
+     * falsely report success or corrupt classloader reference counts.
+     */
+    public static final class NonRetryableCleanupException extends RuntimeException {
+        public NonRetryableCleanupException(String message, Throwable cause) {
+            super(message, cause);
         }
     }
 
