@@ -53,7 +53,7 @@ If you use SeaTunnel Engine, It automatically integrated the hadoop jar when you
 | password                              | string  | no       | -                                          | Required when `keyfile` is not set.                                                                                                                                             |
 | keyfile                               | string  | no       | -                                          | Private key file path used for SFTP public key authentication.                                                                                                                   |
 | path                                  | string  | yes      | -                                          |                                                                                                                                                                                 |
-| tmp_path                              | string  | no       | /tmp/seatunnel                             | The result file will write to a tmp path first and then use `mv` to submit tmp dir to target dir. Need a FTP dir.                                                               |
+| tmp_path                              | string  | no       | /tmp/seatunnel                             | The result file will write to a tmp path first and then use `mv` to submit tmp dir to target dir. Need a SFTP dir.                                                              |
 | custom_filename                       | boolean | no       | false                                      | Whether you need custom the filename                                                                                                                                            |
 | file_name_expression                  | string  | no       | "${transactionId}"                         | Only used when custom_filename is true                                                                                                                                          |
 | filename_time_format                  | string  | no       | "yyyy.MM.dd"                               | Only used when custom_filename is true                                                                                                                                          |
@@ -234,6 +234,8 @@ Writer the sheet of the workbook
 ### csv_string_quote_mode [enum]
 
 When File Format is CSV,The string quote mode of CSV.
+
+ARRAY, MAP and ROW columns are quoted in the `ALL` and `MINIMAL` modes when their value contains the field delimiter, a quote or a line break.
 
 - ALL: All String fields will be quoted.
 - MINIMAL: Quotes fields which contain special characters such as a the field delimiter, quote character or any of the characters in the line separator string.
