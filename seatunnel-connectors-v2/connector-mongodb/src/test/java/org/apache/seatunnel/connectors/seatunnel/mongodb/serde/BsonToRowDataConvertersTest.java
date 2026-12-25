@@ -28,6 +28,7 @@ import org.bson.BsonDocument;
 import org.bson.BsonDouble;
 import org.bson.BsonInt32;
 import org.bson.BsonInt64;
+import org.bson.BsonNull;
 import org.bson.BsonObjectId;
 import org.bson.BsonString;
 import org.bson.BsonTimestamp;
@@ -96,6 +97,45 @@ public class BsonToRowDataConvertersTest {
         Assertions.assertEquals(
                 new BigDecimal("3.14"),
                 converter.convert(new BsonDecimal128(Decimal128.parse("3.1415926"))));
+    }
+
+    @Test
+    public void testConvertBsonDecimal128RoundsWithinDeclaredPrecision() {
+        BsonToRowDataConverters.BsonToRowDataConverter converter =
+                converterFactory.createConverter(new DecimalType(5, 2));
+
+        // 999.994 rounds down to 999.99, which still fits DECIMAL(5, 2)
+        Assertions.assertEquals(
+                new BigDecimal("999.99"),
+                converter.convert(new BsonDecimal128(Decimal128.parse("999.994"))));
+        Assertions.assertEquals(
+                new BigDecimal("999.99"),
+                converter.convert(new BsonDecimal128(Decimal128.parse("999.990"))));
+        // a BSON null is a missing value, not a conversion failure
+        Assertions.assertNull(converter.convert(BsonNull.VALUE));
+    }
+
+    @Test
+    public void testConvertBsonDecimal128FailsOnPrecisionOverflowAfterRounding() {
+        BsonToRowDataConverters.BsonToRowDataConverter converter =
+                converterFactory.createConverter(new DecimalType(5, 2));
+
+        // 999.995 rounds to 1000.00, which needs six digits for DECIMAL(5, 2)
+        MongodbConnectorException roundedOverflow =
+                Assertions.assertThrows(
+                        MongodbConnectorException.class,
+                        () -> converter.convert(new BsonDecimal128(Decimal128.parse("999.995"))));
+        Assertions.assertTrue(roundedOverflow.getMessage().contains("DECIMAL(5, 2)"));
+
+        // a value that already overflows before rounding must fail as well
+        Assertions.assertThrows(
+                MongodbConnectorException.class,
+                () -> converter.convert(new BsonDecimal128(Decimal128.parse("1000.00"))));
+
+        // the same rule applies to negative values
+        Assertions.assertThrows(
+                MongodbConnectorException.class,
+                () -> converter.convert(new BsonDecimal128(Decimal128.parse("-999.995"))));
     }
 
     @Test
