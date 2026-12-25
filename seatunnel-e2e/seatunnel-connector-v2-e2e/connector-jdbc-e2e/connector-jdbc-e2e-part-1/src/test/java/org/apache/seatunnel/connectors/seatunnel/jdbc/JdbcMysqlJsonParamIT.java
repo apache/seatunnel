@@ -241,7 +241,7 @@ public class JdbcMysqlJsonParamIT extends TestSuiteBase implements TestResource 
                         + "'");
         variables.add("-i mysql_password=" + MYSQL_PASSWORD);
         variables.add(
-                "-i table_filter='{\"plugin_input\":\"mysql_source\",\"plugin_output\":\"table_filter\",\"include_fields\":[movie_id,unix_time]}'");
+                "-i table_filter='{\"plugin_input\":\"mysql_source\",\"plugin_output\":\"table_filter\",\"include_fields\":[\"movie_id\",\"unix_time\"]}'");
 
         Container.ExecResult result =
                 container.executeBaseCommand(variables.toArray(new String[0]));
