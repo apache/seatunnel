@@ -4,6 +4,12 @@
 
 ## dev
 
+### Zeta SQL：舍入时保留 FLOAT 结果类型
+
+`ROUND`、`CEIL`/`CEILING`、`FLOOR` 和 `TRUNC`/`TRUNCATE` 现在对 FLOAT 输入返回 FLOAT 值，与其声明的输出 schema 一致。此前它们在声明 FLOAT 的同时返回 DOUBLE 值，可能导致 JDBC Sink 将结果绑定到 FLOAT 列时抛出 `ClassCastException`。
+
+无需修改配置、schema 或 checkpoint 格式。DOUBLE、整数、DECIMAL 输入以及各函数内部的浮点中间计算保持不变。将舍入结果写入 FLOAT 列的作业不再需要额外转换。嵌套表达式现在使用修正后的 FLOAT 结果，数值可能与此前使用 DOUBLE 中间结果时不同。如需显式获得 DOUBLE 结果，请在舍入前转换参数，例如 `ROUND(CAST(value AS DOUBLE), 1)`。
+
 ### IoTDB 与 IoTDBv2：`zone_id` 应用于时间戳转换
 
 - **行为变更**：显式配置的 Sink `zone_id` 现在既设置 IoTDB 客户端会话时区，也决定如何将 SeaTunnel `TIMESTAMP`（`LocalDateTime`）转换为纪元毫秒值。此前，即使客户端配置了其他时区，转换也始终使用 UTC。影响范围包括两个连接器的时间戳键，以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。两个 Source 现在都支持可选的 `zone_id`，按该时区将纪元毫秒值转换为 `TIMESTAMP`，并设置客户端会话时区。

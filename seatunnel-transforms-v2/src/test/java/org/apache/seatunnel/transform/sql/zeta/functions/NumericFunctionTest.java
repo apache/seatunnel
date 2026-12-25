@@ -28,12 +28,17 @@ import org.apache.seatunnel.transform.sql.SQLEngineFactory;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.stream.Stream;
 
 public class NumericFunctionTest {
 
@@ -253,6 +258,74 @@ public class NumericFunctionTest {
         Assertions.assertEquals(new BigDecimal("12346"), NumericFunction.ceil(Arrays.asList(bd)));
         Assertions.assertEquals(new BigDecimal("12345"), NumericFunction.floor(Arrays.asList(bd)));
         Assertions.assertEquals(new BigDecimal("12345"), NumericFunction.trunc(Arrays.asList(bd)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("floatRoundingCases")
+    public void testRoundingKeepsFloatType(
+            Float value, Integer scale, Float ceil, Float floor, Float round, Float trunc) {
+        List<Object> args =
+                scale == null ? Collections.singletonList(value) : Arrays.asList(value, scale);
+        Assertions.assertEquals(ceil, NumericFunction.ceil(args));
+        Assertions.assertEquals(floor, NumericFunction.floor(args));
+        Assertions.assertEquals(round, NumericFunction.round(args));
+        Assertions.assertEquals(trunc, NumericFunction.trunc(args));
+    }
+
+    private static Stream<Arguments> floatRoundingCases() {
+        return Stream.of(
+                Arguments.of(1.25f, null, 2f, 1f, 1f, 1f),
+                Arguments.of(-1.25f, null, -1f, -2f, -1f, -1f),
+                Arguments.of(1.25f, 0, 2f, 1f, 1f, 1f),
+                Arguments.of(-1.25f, 0, -1f, -2f, -1f, -1f),
+                Arguments.of(1.25f, 1, 1.3f, 1.2f, 1.3f, 1.2f),
+                Arguments.of(-1.25f, 1, -1.2f, -1.3f, -1.3f, -1.2f),
+                Arguments.of(12.5f, -1, 20f, 10f, 10f, 10f),
+                Arguments.of(-12.5f, -1, -10f, -20f, -10f, -10f),
+                // Preserve the existing intermediate double value of 1.15f, below exact 1.15.
+                Arguments.of(1.15f, 1, 1.2f, 1.1f, 1.1f, 1.1f),
+                Arguments.of(0f, 0, 0f, 0f, 0f, 0f),
+                Arguments.of(-0f, 0, -0f, -0f, 0f, -0f),
+                Arguments.of(Float.MIN_VALUE, 0, 1f, 0f, 0f, 0f),
+                Arguments.of(
+                        Float.MAX_VALUE,
+                        0,
+                        Float.MAX_VALUE,
+                        Float.MAX_VALUE,
+                        Float.MAX_VALUE,
+                        Float.MAX_VALUE),
+                Arguments.of(null, null, null, null, null, null),
+                Arguments.of(null, 1, null, null, null, null));
+    }
+
+    @Test
+    public void testFloatRoundingWithNullScale() {
+        List<Object> args = Arrays.asList(1.25f, null);
+        Assertions.assertEquals(2f, NumericFunction.ceil(args));
+        Assertions.assertEquals(1f, NumericFunction.floor(args));
+        Assertions.assertEquals(1f, NumericFunction.round(args));
+        Assertions.assertEquals(1f, NumericFunction.trunc(args));
+    }
+
+    @ParameterizedTest
+    @ValueSource(floats = {Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY})
+    public void testNonFiniteFloatRounding(float value) {
+        List<Object> args = Collections.singletonList(value);
+        Assertions.assertEquals(Float.valueOf(value), NumericFunction.ceil(args));
+        Assertions.assertEquals(Float.valueOf(value), NumericFunction.floor(args));
+        Assertions.assertEquals(Float.valueOf(value), NumericFunction.trunc(args));
+        Assertions.assertThrows(NumberFormatException.class, () -> NumericFunction.round(args));
+
+        // Nonzero scales still require a finite BigDecimal, as before this type correction.
+        List<Object> scaledArgs = Arrays.asList(value, 1);
+        Assertions.assertThrows(
+                NumberFormatException.class, () -> NumericFunction.ceil(scaledArgs));
+        Assertions.assertThrows(
+                NumberFormatException.class, () -> NumericFunction.floor(scaledArgs));
+        Assertions.assertThrows(
+                NumberFormatException.class, () -> NumericFunction.round(scaledArgs));
+        Assertions.assertThrows(
+                NumberFormatException.class, () -> NumericFunction.trunc(scaledArgs));
     }
 
     @Test
