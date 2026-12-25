@@ -21,7 +21,7 @@ different API endpoints.
 | single_vectorized_input_number | int    | no       | 1             | The number of inputs vectorized in one request. Default is 1.                                                                                                           |
 | vectorization_fields           | map    | yes      | -             | A mapping between input fields and their corresponding output vector fields.                                                                                            |
 | model                          | string | yes      | -             | The specific model to use for embedding (e.g: `text-embedding-3-small` for OPENAI).                                                                                     |
-| api_path                       | string | no       | -             | The API endpoint for the embedding service. Typically provided by the model provider. Legacy alias: `openai.api_path`.                                                   |
+| api_path                       | string | no       | provider-specific, see below | The API endpoint for the embedding service. Typically provided by the model provider. Legacy alias: `openai.api_path`.                                                   |
 | dimension                      | int    | conditional | 2048       | The vector dimension defaults to 2048. Required when `model_provider` is `AMAZON` or `ZHIPU`. The Embedding-3 model supports custom vector dimensions, and it is recommended to choose dimensions of 256, 512, 1024, or 2048. |
 | oauth_path                     | string | conditional | -          | The API endpoint for the oauth service. Required when `model_provider` is `QIANFAN`.                                                                                     |
 | custom_config                  | map    | conditional |            | Custom configurations for the model. Required when `model_provider` is `CUSTOM`.                                                                                        |
@@ -259,6 +259,14 @@ might specify `text-embedding-3-small`.
 
 The API endpoint to use for making requests to the embedding service. This might vary based on the provider and model
 used. Generally, this is provided by the model provider.
+
+When unset, a provider-specific built-in default endpoint is used, for example OPENAI
+`https://api.openai.com/v1/embeddings`, DOUBAO
+`https://ark.cn-beijing.volces.com/api/v3/embeddings` (multimodal fields use
+`https://ark.cn-beijing.volces.com/api/v3/embeddings/multimodal`), QIANFAN
+`https://aip.baidubce.com/rpc/2.0/ai_custom/v1/wenxinworkshop/embeddings` and ZHIPU
+`https://open.bigmodel.cn/api/paas/v4/embeddings`. Other providers have no built-in default and
+require this option to be set.
 
 ### oauth_path
 
