@@ -17,10 +17,10 @@
 
 package org.apache.seatunnel.connectors.seatunnel.rocketmq.sink;
 
+import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated;
-import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSinkWriter;
 import org.apache.seatunnel.connectors.seatunnel.rocketmq.exception.RocketMqConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.rocketmq.serialize.DefaultSeaTunnelRowSerializer;
 import org.apache.seatunnel.connectors.seatunnel.rocketmq.serialize.SeaTunnelRowSerializer;
@@ -31,33 +31,58 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 
-public class RocketMqSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void> {
+public class RocketMqSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void> {
     private final ProducerMetadata producerMetadata;
     private final SeaTunnelRowSerializer seaTunnelRowSerializer;
     private final RocketMqProducerSender rocketMqProducerSender;
 
     public RocketMqSinkWriter(
             ProducerMetadata producerMetadata, SeaTunnelRowType seaTunnelRowType) {
-        this.producerMetadata = producerMetadata;
-        this.seaTunnelRowSerializer = getSerializer(seaTunnelRowType);
-        if (producerMetadata.isExactlyOnce()) {
-            this.rocketMqProducerSender =
-                    new RocketMqTransactionSender(producerMetadata.getConfiguration());
-        } else {
-            this.rocketMqProducerSender =
-                    new RocketMqNoTransactionSender(
-                            producerMetadata.getConfiguration(), producerMetadata.isSync());
-        }
+        this(producerMetadata, seaTunnelRowType, createSender(producerMetadata));
         // Set `rocketmq.client.logUseSlf4j` to `true` to avoid create many
         // `AsyncAppender-Dispatcher-Thread`
         System.setProperty("rocketmq.client.logUseSlf4j", "true");
+    }
+
+    RocketMqSinkWriter(
+            ProducerMetadata producerMetadata,
+            SeaTunnelRowType seaTunnelRowType,
+            RocketMqProducerSender rocketMqProducerSender) {
+        this.producerMetadata = producerMetadata;
+        this.seaTunnelRowSerializer = getSerializer(seaTunnelRowType);
+        this.rocketMqProducerSender = rocketMqProducerSender;
+    }
+
+    private static RocketMqProducerSender createSender(ProducerMetadata producerMetadata) {
+        return producerMetadata.isExactlyOnce()
+                ? new RocketMqTransactionSender(producerMetadata.getConfiguration())
+                : new RocketMqNoTransactionSender(
+                        producerMetadata.getConfiguration(), producerMetadata.isSync());
     }
 
     @Override
     public void write(SeaTunnelRow element) throws IOException {
         Message message = seaTunnelRowSerializer.serializeRow(element);
         rocketMqProducerSender.send(message);
+    }
+
+    /** Waits for the messages sent so far, so that a checkpoint only covers accepted messages. */
+    @Override
+    public Optional<Void> prepareCommit() {
+        rocketMqProducerSender.flush();
+        return Optional.empty();
+    }
+
+    /**
+     * Called by Spark when a write or {@link #prepareCommit()} fails, and by Zeta when a checkpoint
+     * fails. Spark does not call {@link #close()} after it, so the threads of the producer would
+     * keep a local Spark job running after it failed.
+     */
+    @Override
+    public void abortPrepare() {
+        rocketMqProducerSender.abort();
     }
 
     @Override
