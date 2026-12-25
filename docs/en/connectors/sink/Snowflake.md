@@ -81,6 +81,9 @@ When the sink creates a table, a SeaTunnel `DECIMAL(p, s)` column with `p > 38` 
 | properties                                | Map     | No       | -       | Extra JDBC connection properties. When the same key appears in both `properties` and `url`, the precedence is driver-specific.                                                            |
 | common-options                            |         | No       | -       | Sink plugin common parameters, please refer to [Sink Common Options](../common-options/sink-common-options.md) for details.                                                              |
 | enable_upsert                             | Boolean | No       | true    | When `primary_keys` is set with `generate_sink_sql = true`, generate upsert SQL. The Snowflake dialect has no native upsert statement, so upsert is executed as client-side insert-or-update. Set to `false` if your input has no duplicate keys and you want the faster insert-only path.       |
+| is_primary_key_updated                    | Boolean | No       | true    | Whether the primary key columns are updated when performing the update part of the client-side insert-or-update.                                                                                                                            |
+| support_upsert_by_insert_only             | Boolean | No       | false   | Execute the upsert as an insert-only statement when the target table can tolerate it.                                                                                                                                                      |
+| upsert_batch_key_ordered                  | Boolean | No       | false   | Sort standard upsert batches by primary key before flushing to reduce lock-order deadlocks; disabled by default and does not change custom query ordering.                                                                                  |
 
 ## Notes
 
