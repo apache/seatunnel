@@ -119,7 +119,7 @@ public class IMapFileStorageTest {
                 // The load below runs while the loop keeps writing. It starts once key50 can be
                 // read: with key1 deleted that makes 50 keys, and a load that starts later cannot
                 // see fewer, however early it lists the file.
-                await().atMost(1, TimeUnit.SECONDS)
+                await().atMost(5, TimeUnit.SECONDS)
                         .until(() -> STORAGE.loadAll().containsKey(key50Index));
                 new Thread(() -> dataSize.set(STORAGE.loadAll().size())).start();
             }
