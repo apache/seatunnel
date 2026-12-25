@@ -4,6 +4,14 @@
 
 ## dev
 
+### Email Sink 使用每个 Writer 独占的临时附件文件
+
+`email_attachment_name` 现在仅作为邮件附件的 MIME 显示文件名。每个 Writer 会把数据写入
+`java.io.tmpdir` 下自己独占的临时文件（`seatunnel-email-*.tmp`），并在发送尝试结束后删除该文件。
+连接器不再在工作目录中创建、覆盖、删除或读取同名文件。如果作业依赖从本地磁盘的
+`email_attachment_name` 路径读取附件，请改为从已发送邮件中读取，或使用文件 Sink 将数据持久化到本地。
+配置项名称、默认值和附件行格式均不变，多个并行任务或多个作业可以安全地复用同一个显示文件名。
+
 ### Paimon source：稳定的分片标识
 
 Paimon source 改用已有生成 ID，而非底层 Paimon split 的字符串表示来分配 reader。

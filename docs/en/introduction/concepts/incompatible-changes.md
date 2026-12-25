@@ -5,6 +5,16 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Email sink uses per-writer temporary attachment files
+
+`email_attachment_name` now only sets the MIME display name of the attachment. Each writer stores
+rows in its own temporary file under `java.io.tmpdir` (`seatunnel-email-*.tmp`) and deletes that
+file after the send attempt. The connector no longer creates, overwrites, deletes, or reads a file
+with that name in the working directory. Jobs that relied on reading the attachment from
+`email_attachment_name` on local disk should read it from the delivered email instead, or use a
+file sink to persist the data locally. No option names, defaults, or attachment row formats change,
+and parallel tasks or jobs can safely reuse the same display name.
+
 ### Paimon source: stable split identifiers
 
 Paimon source now uses its generated split ID instead of the underlying Paimon split string
