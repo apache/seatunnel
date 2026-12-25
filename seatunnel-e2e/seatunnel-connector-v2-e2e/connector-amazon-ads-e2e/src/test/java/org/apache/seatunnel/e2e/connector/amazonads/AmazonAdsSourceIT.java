@@ -41,6 +41,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -759,7 +761,7 @@ class AmazonAdsSourceIT extends TestSuiteBase {
         return owned(
                 fixture.scenario(),
                 () ->
-                        await(
+                        awaitCommand(
                                 launch(
                                         job,
                                         () ->
@@ -1048,7 +1050,7 @@ class AmazonAdsSourceIT extends TestSuiteBase {
         return command;
     }
 
-    private static <T> T await(Command<T> command, int seconds) throws Exception {
+    private static <T> T awaitCommand(Command<T> command, int seconds) throws Exception {
         try {
             return command.result.get(seconds, TimeUnit.SECONDS);
         } catch (InterruptedException error) {
@@ -1130,7 +1132,7 @@ class AmazonAdsSourceIT extends TestSuiteBase {
             }
             try {
                 // Observe the result even after an exit wait failed; it can retain a native error.
-                await(command, 1);
+                awaitCommand(command, 1);
             } catch (InterruptedException error) {
                 clean = false;
                 failure = append(failure, new AmazonAdsFixture.CleanupInterrupted(error));
@@ -1355,7 +1357,7 @@ class AmazonAdsSourceIT extends TestSuiteBase {
                 throws IOException, InterruptedException {
             Command<Container.ExecResult> command = owner.launch(job, action);
             try {
-                Container.ExecResult result = await(command, seconds);
+                Container.ExecResult result = awaitCommand(command, seconds);
                 if (job == null) {
                     if (!command.exited.await(5, TimeUnit.SECONDS)) {
                         owner.cleanupUnproven = true;
