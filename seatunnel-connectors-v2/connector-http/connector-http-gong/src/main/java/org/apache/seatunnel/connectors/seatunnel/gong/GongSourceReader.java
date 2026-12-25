@@ -120,9 +120,9 @@ public class GongSourceReader extends HttpSourceReader {
     }
 
     /**
-     * Extracts only {@code requestId} and {@code errors} from the final error response,
-     * sanitized and length-capped, so users can report the failure to Gong without leaking
-     * credentials or arbitrary response content into logs.
+     * Extracts only {@code requestId} and {@code errors} from the final error response, sanitized
+     * and length-capped, so users can report the failure to Gong without leaking credentials or
+     * arbitrary response content into logs.
      */
     private String errorDetails(HttpResponse response) {
         try {
