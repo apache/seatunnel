@@ -103,6 +103,10 @@ Sink-specific table options applied when SaveMode auto-creates the target table.
 
 `table_options` are merged into the schema options used by auto-create. **On key conflict, `paimon.table.write-props` wins**, so existing jobs that only set write-props keep their current behavior. `paimon.table.write-props` remains the runtime writer config. Use CoreOptions keys from the [Paimon CoreOptions documentation](https://paimon.apache.org/docs/master/maintenance/configurations/#coreoptions); SeaTunnel does not maintain an allowlist—invalid keys fail when Paimon creates the table. Blank keys and null values are rejected at job submission.
 
+> **Upgrade Note**
+>
+> Starting with dynamic `paimon.table.write-props` overlay on existing tables, mutable Paimon options configured in `paimon.table.write-props` (for example `write-buffer-size`, `file.format`, compaction, or snapshot retention options) now take effect at runtime even when the target table already exists, without altering the persisted catalog/metastore table options. Immutable table-creation options (such as `bucket`, `bucket-key`, `merge-engine`) and `changelog-producer` / `changelog-tmp-path` remain skipped on existing tables. Before upgrading, review existing jobs that write to pre-existing Paimon tables and remove any unintended `paimon.table.write-props` entries that were previously ignored.
+
 Example:
 
 ```hocon

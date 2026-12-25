@@ -133,7 +133,7 @@ public class PaimonSinkConfig extends PaimonConfig {
         }
         log.info(
                 "Applying runtime write-props {} to Paimon table '{}'.",
-                dynamicProps,
+                dynamicProps.keySet(),
                 table.name());
         return (FileStoreTable) table.copy(dynamicProps);
     }

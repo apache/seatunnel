@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.event.EventListener;
+import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
@@ -28,25 +29,49 @@ import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.common.constants.JobMode;
 import org.apache.seatunnel.connectors.seatunnel.paimon.catalog.PaimonCatalog;
 import org.apache.seatunnel.connectors.seatunnel.paimon.sink.PaimonSink;
 import org.apache.seatunnel.connectors.seatunnel.paimon.sink.PaimonSinkWriter;
+import org.apache.seatunnel.connectors.seatunnel.paimon.sink.commit.PaimonAggregatedCommitInfo;
+import org.apache.seatunnel.connectors.seatunnel.paimon.sink.commit.PaimonCommitInfo;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.Appender;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
 import org.apache.paimon.CoreOptions;
+import org.apache.paimon.data.InternalRow;
+import org.apache.paimon.io.DataFileMeta;
+import org.apache.paimon.reader.RecordReader;
 import org.apache.paimon.table.FileStoreTable;
+import org.apache.paimon.table.source.ReadBuilder;
+import org.apache.paimon.table.source.ScanMode;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
 
 import java.lang.reflect.Field;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.stream.Collectors;
+
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class PaimonSinkConfigDynamicWritePropsTest {
 
@@ -196,6 +221,183 @@ class PaimonSinkConfigDynamicWritePropsTest {
         Assertions.assertEquals("feature", loaded.coreOptions().branch());
         Assertions.assertEquals("64mb", loaded.options().get(CoreOptions.WRITE_BUFFER_SIZE.key()));
         Assertions.assertEquals(3, loaded.coreOptions().snapshotNumRetainMin());
+    }
+
+    @Test
+    void testApplyDynamicWritePropsLogsKeysWithoutValues(@TempDir Path tempDir) {
+        String warehouse = tempDir.toUri().toString();
+        TablePath tablePath = TablePath.of("test_db", "log_redaction_table");
+        CatalogTable catalogTable = createCatalogTable(tablePath);
+        FileStoreTable existingTable =
+                createAndLoadTable(
+                        warehouse,
+                        tablePath,
+                        catalogTable,
+                        Collections.singletonMap(CoreOptions.BUCKET.key(), "2"));
+
+        String sentinelDynamicValue = "sentinel-dynamic-value-do-not-log";
+        String sentinelSkippedValue = "sentinel-skipped-value-do-not-log";
+        Map<String, String> writeProps = new HashMap<>();
+        writeProps.put("custom.dynamic.option", sentinelDynamicValue);
+        writeProps.put(CoreOptions.FILE_FORMAT.key(), "parquet");
+        writeProps.put(CoreOptions.BUCKET_KEY.key(), sentinelSkippedValue);
+        PaimonSinkConfig config =
+                new PaimonSinkConfig(buildSinkConfig(warehouse, tablePath, writeProps));
+
+        Logger logger = (Logger) LogManager.getLogger(PaimonSinkConfig.class);
+        Level previousLevel = logger.getLevel();
+        Appender appender = mock(Appender.class);
+        when(appender.getName()).thenReturn("paimon-write-props-log-test");
+        when(appender.isStarted()).thenReturn(true);
+        logger.addAppender(appender);
+        logger.setLevel(Level.INFO);
+        try {
+            config.applyDynamicWriteProps(existingTable);
+            ArgumentCaptor<LogEvent> eventCaptor = ArgumentCaptor.forClass(LogEvent.class);
+            verify(appender, atLeastOnce()).append(eventCaptor.capture());
+            List<String> messages =
+                    eventCaptor.getAllValues().stream()
+                            .map(event -> event.getMessage().getFormattedMessage())
+                            .collect(Collectors.toList());
+            Assertions.assertTrue(
+                    messages.stream()
+                            .anyMatch(
+                                    msg ->
+                                            msg.contains("custom.dynamic.option")
+                                                    && msg.contains(CoreOptions.FILE_FORMAT.key())
+                                                    && msg.contains(existingTable.name())),
+                    "Expected applied option keys and table name in INFO logs: " + messages);
+            Assertions.assertTrue(
+                    messages.stream()
+                            .anyMatch(
+                                    msg ->
+                                            msg.contains(CoreOptions.BUCKET_KEY.key())
+                                                    && msg.contains(existingTable.name())),
+                    "Expected skipped option key and table name in INFO logs: " + messages);
+            for (String msg : messages) {
+                Assertions.assertFalse(
+                        msg.contains(sentinelDynamicValue),
+                        "Dynamic write-prop value must not appear in logs: " + msg);
+                Assertions.assertFalse(
+                        msg.contains(sentinelSkippedValue),
+                        "Skipped write-prop value must not appear in logs: " + msg);
+                Assertions.assertFalse(
+                        msg.contains("parquet"),
+                        "Dynamic file.format value must not appear in logs: " + msg);
+            }
+        } finally {
+            logger.removeAppender(appender);
+            logger.setLevel(previousLevel);
+        }
+    }
+
+    @Test
+    void testDynamicWritePropsTakeEffectBeforeAndAfterReopenWithoutAlteringMetastore(
+            @TempDir Path tempDir) throws Exception {
+        String warehouse = tempDir.toUri().toString();
+        TablePath tablePath = TablePath.of("test_db", "dynamic_reopen_write_table");
+        CatalogTable catalogTable = createCatalogTable(tablePath);
+
+        Map<String, String> createProps = new HashMap<>();
+        createProps.put(CoreOptions.BUCKET.key(), "2");
+        createProps.put(CoreOptions.FILE_FORMAT.key(), "orc");
+        createAndLoadTable(warehouse, tablePath, catalogTable, createProps);
+
+        Map<String, String> runtimeWriteProps = new HashMap<>();
+        runtimeWriteProps.put(CoreOptions.FILE_FORMAT.key(), "parquet");
+        runtimeWriteProps.put(CoreOptions.BUCKET.key(), "8");
+
+        ReadonlyConfig sinkConfig = buildSinkConfig(warehouse, tablePath, runtimeWriteProps);
+        PaimonSink sink = new PaimonSink(sinkConfig, catalogTable);
+        JobContext jobContext = new JobContext(1L);
+        jobContext.setJobMode(JobMode.BATCH);
+        sink.setJobContext(jobContext);
+
+        SinkAggregatedCommitter<PaimonCommitInfo, PaimonAggregatedCommitInfo> committer =
+                sink.createAggregatedCommitter().orElseThrow(AssertionError::new);
+        PaimonSinkWriter writer = sink.createWriter(noopWriterContext());
+        try {
+            // Write and commit before planned schema-change reopen
+            writer.write(new SeaTunnelRow(new Object[] {1L, "before-reopen"}));
+            Optional<PaimonCommitInfo> commit1 = writer.prepareCommit(1L);
+            Assertions.assertTrue(commit1.isPresent());
+            committer.commit(
+                    Collections.singletonList(
+                            committer.combine(Collections.singletonList(commit1.get()))));
+
+            FileStoreTable persistedAfterFirst = loadPersistedTable(sinkConfig, tablePath);
+            Assertions.assertEquals(
+                    "orc", persistedAfterFirst.options().get(CoreOptions.FILE_FORMAT.key()));
+            Assertions.assertEquals(2, persistedAfterFirst.coreOptions().bucket());
+            long snapshot1 = persistedAfterFirst.snapshotManager().latestSnapshotId();
+            List<String> snapshot1Formats = deltaFileFormats(persistedAfterFirst, snapshot1);
+            Assertions.assertFalse(snapshot1Formats.isEmpty());
+            Assertions.assertTrue(
+                    snapshot1Formats.stream().allMatch("parquet"::equalsIgnoreCase),
+                    "Expected parquet files before reopen, got: " + snapshot1Formats);
+
+            // Trigger planned reload via schema change (PaimonSinkWriter#reOpenTableWrite)
+            writer.applySchemaChange(
+                    AlterTableAddColumnEvent.add(
+                            catalogTable.getTableId(),
+                            PhysicalColumn.of(
+                                    "note", BasicType.STRING_TYPE, 64L, true, null, "note")));
+            writer.write(new SeaTunnelRow(new Object[] {2L, "after-reopen", "ok"}));
+            Optional<PaimonCommitInfo> commit2 = writer.prepareCommit(2L);
+            Assertions.assertTrue(commit2.isPresent());
+            committer.commit(
+                    Collections.singletonList(
+                            committer.combine(Collections.singletonList(commit2.get()))));
+
+            FileStoreTable persistedAfterReopen = loadPersistedTable(sinkConfig, tablePath);
+            Assertions.assertEquals(
+                    "orc", persistedAfterReopen.options().get(CoreOptions.FILE_FORMAT.key()));
+            Assertions.assertEquals(2, persistedAfterReopen.coreOptions().bucket());
+            long snapshot2 = persistedAfterReopen.snapshotManager().latestSnapshotId();
+            Assertions.assertTrue(snapshot2 > snapshot1);
+            List<String> snapshot2Formats = deltaFileFormats(persistedAfterReopen, snapshot2);
+            Assertions.assertFalse(snapshot2Formats.isEmpty());
+            Assertions.assertTrue(
+                    snapshot2Formats.stream().allMatch("parquet"::equalsIgnoreCase),
+                    "Expected parquet files after reopen, got: " + snapshot2Formats);
+
+            Map<Long, String> rows = new HashMap<>();
+            ReadBuilder readBuilder = persistedAfterReopen.newReadBuilder();
+            try (RecordReader<InternalRow> reader =
+                    readBuilder.newRead().createReader(readBuilder.newScan().plan())) {
+                reader.forEachRemaining(
+                        row ->
+                                rows.put(
+                                        row.getLong(0),
+                                        row.getString(1).toString()
+                                                + "|"
+                                                + (row.isNullAt(2)
+                                                        ? "null"
+                                                        : row.getString(2).toString())));
+            }
+            Assertions.assertEquals(2, rows.size());
+            Assertions.assertEquals("before-reopen|null", rows.get(1L));
+            Assertions.assertEquals("after-reopen|ok", rows.get(2L));
+        } finally {
+            writer.close();
+            committer.close();
+        }
+    }
+
+    private static FileStoreTable loadPersistedTable(
+            ReadonlyConfig sinkConfig, TablePath tablePath) {
+        try (PaimonCatalog catalog = PaimonCatalog.loadPaimonCatalog(sinkConfig)) {
+            catalog.open();
+            return (FileStoreTable) catalog.getPaimonTable(tablePath);
+        }
+    }
+
+    private static List<String> deltaFileFormats(FileStoreTable table, long snapshotId) {
+        return table.newSnapshotReader().withMode(ScanMode.DELTA).withSnapshot(snapshotId).read()
+                .dataSplits().stream()
+                .flatMap(split -> split.dataFiles().stream())
+                .map(DataFileMeta::fileFormat)
+                .collect(Collectors.toList());
     }
 
     private static FileStoreTable createAndLoadTable(
