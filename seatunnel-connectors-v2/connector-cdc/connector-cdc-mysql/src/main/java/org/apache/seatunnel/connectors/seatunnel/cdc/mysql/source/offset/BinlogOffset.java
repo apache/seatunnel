@@ -24,7 +24,9 @@ import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
 import io.debezium.connector.mysql.GtidSet;
 
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * A structure describes a fine grained offset in a binlog event including binlog position and gtid
@@ -111,10 +113,179 @@ public class BinlogOffset extends Offset {
         return longOffsetValue(offset, TIMESTAMP_KEY);
     }
 
+    @Override
     public boolean isTimestampOffset() {
         return offset.containsKey(TIMESTAMP_KEY)
                 && !offset.containsKey(BINLOG_FILENAME_OFFSET_KEY)
                 && !offset.containsKey(BINLOG_POSITION_OFFSET_KEY);
+    }
+
+    @Override
+    public boolean supportsRecordBoundary() {
+        return true;
+    }
+
+    @Override
+    public Optional<Boolean> isAtOrBeforeEmittedRecord(
+            String currentRecordTxId, Offset emittedBoundary, String emittedBoundaryTxId) {
+        if (!(emittedBoundary instanceof BinlogOffset)) {
+            return Optional.empty();
+        }
+        BinlogOffset that = (BinlogOffset) emittedBoundary;
+        if (this.isNeverStop()
+                || that.isNeverStop()
+                || this.isTimestampOffset()
+                || that.isTimestampOffset()
+                || INITIAL_OFFSET.equals(this)
+                || INITIAL_OFFSET.equals(that)) {
+            return Optional.empty();
+        }
+
+        String thisGtidStr = this.getGtidSet();
+        String thatGtidStr = that.getGtidSet();
+        boolean hasGtidContext =
+                StringUtils.isNotEmpty(thisGtidStr)
+                        || StringUtils.isNotEmpty(thatGtidStr)
+                        || StringUtils.isNotEmpty(currentRecordTxId)
+                        || StringUtils.isNotEmpty(emittedBoundaryTxId);
+
+        if (hasGtidContext) {
+            // In GTID mode, never fall back to binlog filenames/positions because replicas have
+            // independent binlog numbering while preserving the originating server_id.
+            if (!isValidSingleGtid(currentRecordTxId) || !isValidSingleGtid(emittedBoundaryTxId)) {
+                return Optional.empty();
+            }
+            if (currentRecordTxId.equalsIgnoreCase(emittedBoundaryTxId)) {
+                return Optional.of(compareEventAndRow(this, that) <= 0);
+            }
+            if (containsSingleGtid(thatGtidStr, currentRecordTxId)) {
+                return Optional.of(true);
+            }
+            if (containsSingleGtid(thisGtidStr, emittedBoundaryTxId)) {
+                return Optional.of(false);
+            }
+            return Optional.empty();
+        }
+
+        long thisServerId = this.getServerId();
+        long thatServerId = that.getServerId();
+        if (thisServerId != 0L && thatServerId != 0L && thisServerId != thatServerId) {
+            return Optional.empty();
+        }
+        String thisFilename = this.getFilename();
+        String thatFilename = that.getFilename();
+        if (StringUtils.isNotEmpty(thisFilename) && StringUtils.isNotEmpty(thatFilename)) {
+            return Optional.of(compareFilePositionEventRow(this, that) <= 0);
+        }
+        return Optional.empty();
+    }
+
+    @Override
+    public Optional<Boolean> isAfterWatermark(String currentRecordTxId, Offset watermark) {
+        if (!(watermark instanceof BinlogOffset)) {
+            return Optional.empty();
+        }
+        BinlogOffset that = (BinlogOffset) watermark;
+        if (this.isNeverStop()
+                || that.isNeverStop()
+                || this.isTimestampOffset()
+                || that.isTimestampOffset()
+                || INITIAL_OFFSET.equals(this)
+                || INITIAL_OFFSET.equals(that)) {
+            return Optional.empty();
+        }
+        String watermarkGtidStr = that.getGtidSet();
+        if (StringUtils.isNotEmpty(watermarkGtidStr) && isValidSingleGtid(currentRecordTxId)) {
+            return Optional.of(!containsSingleGtid(watermarkGtidStr, currentRecordTxId));
+        }
+        return Optional.empty();
+    }
+
+    @Override
+    public boolean isStrictlyBeforeLegacyBoundary(String currentRecordTxId, Offset boundary) {
+        if (!(boundary instanceof BinlogOffset)) {
+            return false;
+        }
+        BinlogOffset that = (BinlogOffset) boundary;
+        if (this.isNeverStop()
+                || that.isNeverStop()
+                || this.isTimestampOffset()
+                || that.isTimestampOffset()
+                || INITIAL_OFFSET.equals(this)
+                || INITIAL_OFFSET.equals(that)) {
+            return false;
+        }
+        String boundaryGtidStr = that.getGtidSet();
+        if (StringUtils.isEmpty(boundaryGtidStr) || !isValidSingleGtid(currentRecordTxId)) {
+            return false;
+        }
+        int sep = currentRecordTxId.indexOf(':');
+        long txNo = Long.parseLong(currentRecordTxId.substring(sep + 1));
+        if (txNo == Long.MAX_VALUE) {
+            return false;
+        }
+        String nextTxId = currentRecordTxId.substring(0, sep + 1) + (txNo + 1L);
+        GtidSet boundaryGtidSet = new GtidSet(boundaryGtidStr.toLowerCase(Locale.ROOT));
+        // A legacy prefix opened by timestamp seek starts at its first transaction after the seek
+        // position, so older transactions of the same server precede the boundary as long as the
+        // current stream position has not already passed that first legacy transaction (preserving
+        // late-arriving out-of-order replica GTID gap transactions).
+        String txUuid = currentRecordTxId.substring(0, sep).toLowerCase(Locale.ROOT);
+        GtidSet.UUIDSet boundaryUuidSet = boundaryGtidSet.forServerWithId(txUuid);
+        if (boundaryUuidSet != null && !boundaryUuidSet.getIntervals().isEmpty()) {
+            long firstStart = boundaryUuidSet.getIntervals().get(0).getStart();
+            if (firstStart > 1L
+                    && txNo < firstStart
+                    && !containsSingleGtid(this.getGtidSet(), txUuid + ":" + firstStart)) {
+                return true;
+            }
+        }
+        return boundaryGtidSet.contains(currentRecordTxId.toLowerCase(Locale.ROOT))
+                && boundaryGtidSet.contains(nextTxId.toLowerCase(Locale.ROOT));
+    }
+
+    private static boolean isValidSingleGtid(String gtid) {
+        if (StringUtils.isEmpty(gtid)) {
+            return false;
+        }
+        int sep = gtid.indexOf(':');
+        if (sep <= 0 || sep == gtid.length() - 1 || gtid.indexOf(':', sep + 1) >= 0) {
+            return false;
+        }
+        try {
+            Long.parseLong(gtid.substring(sep + 1));
+            return true;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    private static boolean containsSingleGtid(String gtidSetStr, String singleGtid) {
+        if (StringUtils.isEmpty(gtidSetStr) || !isValidSingleGtid(singleGtid)) {
+            return false;
+        }
+        return new GtidSet(gtidSetStr.toLowerCase(Locale.ROOT))
+                .contains(singleGtid.toLowerCase(Locale.ROOT));
+    }
+
+    private static int compareFilePositionEventRow(BinlogOffset left, BinlogOffset right) {
+        int filenameCompare = left.getFilename().compareToIgnoreCase(right.getFilename());
+        if (filenameCompare != 0) {
+            return filenameCompare;
+        }
+        int posCompare = Long.compare(left.getPosition(), right.getPosition());
+        if (posCompare != 0) {
+            return posCompare;
+        }
+        return compareEventAndRow(left, right);
+    }
+
+    private static int compareEventAndRow(BinlogOffset left, BinlogOffset right) {
+        int eventCompare = Long.compare(left.getRestartSkipEvents(), right.getRestartSkipEvents());
+        if (eventCompare != 0) {
+            return eventCompare;
+        }
+        return Long.compare(left.getRestartSkipRows(), right.getRestartSkipRows());
     }
 
     public Long getServerId() {
@@ -159,17 +330,15 @@ public class BinlogOffset extends Offset {
             // The target offset uses GTIDs, so we ideally compare using GTIDs ...
             if (StringUtils.isNotEmpty(gtidSetStr)) {
                 // Both have GTIDs, so base the comparison entirely on the GTID sets.
-                GtidSet gtidSet = new GtidSet(gtidSetStr);
-                GtidSet targetGtidSet = new GtidSet(targetGtidSetStr);
+                if (gtidSetStr.equalsIgnoreCase(targetGtidSetStr)) {
+                    return compareEventAndRow(this, that);
+                }
+                GtidSet gtidSet = new GtidSet(gtidSetStr.toLowerCase(Locale.ROOT));
+                GtidSet targetGtidSet = new GtidSet(targetGtidSetStr.toLowerCase(Locale.ROOT));
                 if (gtidSet.equals(targetGtidSet)) {
-                    // Same GTID set means both offsets are within the same transaction
-                    // boundary, so ordering must also consider per-event and per-row progress.
-                    int eventCompare =
-                            Long.compare(this.getRestartSkipEvents(), that.getRestartSkipEvents());
-                    if (eventCompare != 0) {
-                        return eventCompare;
-                    }
-                    return Long.compare(this.getRestartSkipRows(), that.getRestartSkipRows());
+                    // Same GTID set means both offsets are within the same transaction boundary, so
+                    // ordering must also consider per-event and per-row progress.
+                    return compareEventAndRow(this, that);
                 }
                 // The GTIDs are not an exact match, so figure out if this is a subset of the target
                 // offset

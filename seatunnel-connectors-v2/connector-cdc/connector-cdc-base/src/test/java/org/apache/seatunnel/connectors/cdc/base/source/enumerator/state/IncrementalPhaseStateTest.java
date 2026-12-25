@@ -100,6 +100,46 @@ class IncrementalPhaseStateTest {
         Assertions.assertEquals(2, restored.getNextSplitIndex());
     }
 
+    @Test
+    void shouldPreserveEmittedBoundariesAndPendingTimestampsInRemainingSplitsRoundTrip()
+            throws Exception {
+        TableId tableA = TableId.parse("database.schema.table_a");
+        TableId tableB = TableId.parse("database.schema.table_b");
+        Offset startupOffset = new TestOffset("startup", 1L);
+        Offset stopOffset = new TestOffset("stop", 9L);
+        IncrementalSplit remainingSplit =
+                new IncrementalSplit(
+                        "incremental-split-0",
+                        java.util.Arrays.asList(tableA, tableB),
+                        startupOffset,
+                        stopOffset,
+                        Collections.emptyList(),
+                        Collections.emptyList(),
+                        Collections.emptyMap(),
+                        Collections.singletonMap(tableA, new TestOffset("startup", 4L)),
+                        Collections.singletonMap(tableA, "uuid-1:4"),
+                        Collections.singletonMap(tableB, 1_716_076_800_500L));
+        IncrementalPhaseState state =
+                new IncrementalPhaseState(
+                        startupOffset,
+                        stopOffset,
+                        true,
+                        Collections.singletonList(remainingSplit),
+                        new LinkedHashSet<>(remainingSplit.getTableIds()),
+                        1);
+
+        IncrementalPhaseState restored = roundTrip(state);
+        IncrementalSplit restoredSplit = restored.getRemainingSplits().get(0);
+        Assertions.assertEquals(
+                Collections.singleton(tableA), restoredSplit.getEmittedBoundaryTables());
+        Assertions.assertEquals(
+                Collections.singletonMap(tableA, "uuid-1:4"),
+                restoredSplit.getEmittedBoundaryTransactionIds());
+        Assertions.assertEquals(
+                Collections.singletonMap(tableB, 1_716_076_800_500L),
+                restoredSplit.getPendingTableStartupTimestamps());
+    }
+
     private static IncrementalPhaseState roundTrip(IncrementalPhaseState state) throws Exception {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         try (ObjectOutputStream output = new ObjectOutputStream(buffer)) {

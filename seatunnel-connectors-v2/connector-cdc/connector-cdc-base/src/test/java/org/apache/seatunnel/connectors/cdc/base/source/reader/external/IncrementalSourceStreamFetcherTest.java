@@ -53,8 +53,12 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.debezium.config.CommonConnectorConfig.TRANSACTION_TOPIC;
@@ -499,6 +503,177 @@ public class IncrementalSourceStreamFetcherTest {
     }
 
     @Test
+    public void testPollSplitRecordsDoesNotReturnPrematureEofAfterFilteredBoundedBatch()
+            throws Exception {
+        TableId tableA = new TableId("testdb", "public", "table_a");
+        RecordBoundaryTestOffset boundary400 = new RecordBoundaryTestOffset(400);
+        IncrementalSplit incrementalSplit =
+                new IncrementalSplit(
+                        "incremental-0",
+                        Collections.singletonList(tableA),
+                        new RecordBoundaryTestOffset(100),
+                        new RecordBoundaryTestOffset(600),
+                        Collections.emptyList(),
+                        null,
+                        Collections.emptyMap(),
+                        Collections.singletonMap(tableA, boundary400),
+                        Collections.singletonMap(tableA, ""),
+                        Collections.emptyMap());
+
+        FetchTask.Context taskContext = recordBoundaryTaskContext(true);
+        SchemaChangeResolver resolver = mock(SchemaChangeResolver.class);
+        when(resolver.support(any())).thenReturn(true);
+        IncrementalSourceStreamFetcher fetcher =
+                new IncrementalSourceStreamFetcher(taskContext, 0, resolver);
+        FetchTask<SourceSplitBase> fetchTask = mock(FetchTask.class);
+        when(fetchTask.isRunning()).thenReturn(false);
+        when(fetchTask.getSplit()).thenReturn(incrementalSplit);
+        ChangeEventQueue<DataChangeEvent> queue = mock(ChangeEventQueue.class);
+        when(queue.poll())
+                .thenReturn(
+                        Collections.singletonList(
+                                new DataChangeEvent(createDataEventWithSource(tableA, 400))),
+                        Collections.singletonList(
+                                new DataChangeEvent(createDataEventWithSource(tableA, 500))),
+                        Collections.emptyList());
+
+        setField(fetcher, "queue", queue);
+        setField(fetcher, "streamFetchTask", fetchTask);
+        setField(fetcher, "currentIncrementalSplit", incrementalSplit);
+        setField(fetcher, "taskStarted", true);
+        setField(fetcher, "executing", false);
+        java.lang.reflect.Method configureFilter =
+                IncrementalSourceStreamFetcher.class.getDeclaredMethod("configureFilter");
+        configureFilter.setAccessible(true);
+        configureFilter.invoke(fetcher);
+
+        try {
+            // Batch 1 is non-empty in the queue, but A@400 is filtered out by the exclusive
+            // boundary, yielding an empty iterator. Because the queue was not yet drained, poll
+            // must NOT return null and drop Batch 2 (A@500).
+            Iterator<SourceRecords> first = fetcher.pollSplitRecords();
+            Assertions.assertNotNull(first);
+            Assertions.assertFalse(first.hasNext());
+
+            Iterator<SourceRecords> second = fetcher.pollSplitRecords();
+            Assertions.assertNotNull(second);
+            Assertions.assertTrue(second.hasNext());
+            SourceRecords records = second.next();
+            Assertions.assertEquals(1, records.getSourceRecordList().size());
+            Assertions.assertEquals(
+                    "500", records.getSourceRecordList().get(0).sourceOffset().get("pos"));
+
+            Assertions.assertNull(fetcher.pollSplitRecords());
+        } finally {
+            fetcher.close();
+        }
+    }
+
+    @Test
+    public void testPollSplitRecordsDoesNotReturnEofWhenTaskFinishesDuringEmptyPoll()
+            throws Exception {
+        IncrementalSourceStreamFetcher fetcher = createFetcher();
+        Offset stopOffset = mock(Offset.class);
+        IncrementalSplit incrementalSplit =
+                new IncrementalSplit(
+                        "incremental-0",
+                        Collections.emptyList(),
+                        null,
+                        stopOffset,
+                        Collections.emptyList());
+
+        AtomicBoolean running = new AtomicBoolean(true);
+        FetchTask<SourceSplitBase> fetchTask = mock(FetchTask.class);
+        when(fetchTask.isRunning()).thenAnswer(invocation -> running.get());
+        when(fetchTask.getSplit()).thenReturn(incrementalSplit);
+
+        // Simulate the background thread finishing and enqueuing its last batch right as the first
+        // queue.poll() returns empty.
+        ChangeEventQueue<DataChangeEvent> queue = mock(ChangeEventQueue.class);
+        when(queue.poll())
+                .thenAnswer(
+                        invocation -> {
+                            running.set(false);
+                            setField(fetcher, "executing", false);
+                            return Collections.emptyList();
+                        })
+                .thenReturn(
+                        Collections.singletonList(new DataChangeEvent(createDataEvent())),
+                        Collections.emptyList());
+
+        setField(fetcher, "queue", queue);
+        setField(fetcher, "streamFetchTask", fetchTask);
+        setField(fetcher, "currentIncrementalSplit", incrementalSplit);
+        setField(fetcher, "taskStarted", true);
+        setField(fetcher, "executing", true);
+
+        // Poll 1: task was NOT finished before poll -> must return empty iterator, NOT null!
+        Iterator<SourceRecords> first = fetcher.pollSplitRecords();
+        Assertions.assertNotNull(first);
+        Assertions.assertFalse(first.hasNext());
+
+        // Poll 2: drains the final batch enqueued just before task exit.
+        Iterator<SourceRecords> second = fetcher.pollSplitRecords();
+        Assertions.assertNotNull(second);
+        Assertions.assertTrue(second.hasNext());
+        Assertions.assertEquals(1, second.next().getSourceRecordList().size());
+
+        // Poll 3: task was finished before poll and queue is now drained -> returns null.
+        Assertions.assertNull(fetcher.pollSplitRecords());
+    }
+
+    @Test
+    public void testPollSplitRecordsNormalStreamProcessesLastBatchWhenTaskStopsBeforeExecutorExits()
+            throws Exception {
+        IncrementalSourceStreamFetcher fetcher = createPlainFetcher();
+        IncrementalSourceStreamFetcher spyFetcher = spy(fetcher);
+        doReturn(true).when(spyFetcher).shouldEmit(any());
+
+        Offset stopOffset = mock(Offset.class);
+        IncrementalSplit incrementalSplit =
+                new IncrementalSplit(
+                        "incremental-0",
+                        Collections.emptyList(),
+                        null,
+                        stopOffset,
+                        Collections.emptyList());
+
+        AtomicBoolean taskRunning = new AtomicBoolean(true);
+        FetchTask<SourceSplitBase> fetchTask = mock(FetchTask.class);
+        when(fetchTask.isRunning()).thenAnswer(invocation -> taskRunning.get());
+        when(fetchTask.getSplit()).thenReturn(incrementalSplit);
+
+        // Simulate the MySQL fetch task flipping taskRunning=false after enqueueing its last batch
+        // while the executor lambda's finally block has not yet cleared executing=false.
+        ChangeEventQueue<DataChangeEvent> queue = mock(ChangeEventQueue.class);
+        when(queue.poll())
+                .thenAnswer(
+                        invocation -> {
+                            taskRunning.set(false);
+                            return Collections.singletonList(
+                                    new DataChangeEvent(createDataEvent()));
+                        })
+                .thenReturn(Collections.emptyList());
+
+        setField(spyFetcher, "queue", queue);
+        setField(spyFetcher, "streamFetchTask", fetchTask);
+        setField(spyFetcher, "currentIncrementalSplit", incrementalSplit);
+        setField(spyFetcher, "taskStarted", true);
+        setField(spyFetcher, "executing", true);
+
+        // Poll 1: the already-dequeued batch MUST be emitted even though taskRunning is now false
+        // and executing is still true.
+        Iterator<SourceRecords> first = spyFetcher.pollSplitRecords();
+        Assertions.assertNotNull(first);
+        Assertions.assertTrue(first.hasNext());
+        Assertions.assertEquals(1, first.next().getSourceRecordList().size());
+
+        // Once the executor finishes and queue is drained, the next poll returns null (EOF).
+        setField(spyFetcher, "executing", false);
+        Assertions.assertNull(spyFetcher.pollSplitRecords());
+    }
+
+    @Test
     public void testNeverStopSentinelIsNotSignaledAsBoundedCompletion() throws Exception {
         IncrementalSourceStreamFetcher fetcher = createFetcher();
 
@@ -797,6 +972,225 @@ public class IncrementalSourceStreamFetcherTest {
         }
     }
 
+    @Test
+    public void testEmittedRecordBoundaryIsExclusiveWhileInitialStartupRemainsInclusive() {
+        TableId emittedTableA = new TableId("testdb", "public", "table_a");
+        TableId emittedTableB = new TableId("testdb", "public", "table_b");
+        TableId initialTableC = new TableId("testdb", "public", "table_c");
+        Map<TableId, Offset> tableOffsets = new HashMap<>();
+        tableOffsets.put(emittedTableA, new RecordBoundaryTestOffset(400));
+        tableOffsets.put(initialTableC, new RecordBoundaryTestOffset(400));
+        Map<TableId, String> emittedTxIds = new HashMap<>();
+        emittedTxIds.put(emittedTableA, "");
+        emittedTxIds.put(emittedTableB, "");
+        IncrementalSplit split =
+                new IncrementalSplit(
+                        "incremental-split-0",
+                        Arrays.asList(emittedTableA, emittedTableB, initialTableC),
+                        new RecordBoundaryTestOffset(100),
+                        null,
+                        Collections.emptyList(),
+                        null,
+                        Collections.emptyMap(),
+                        tableOffsets,
+                        emittedTxIds,
+                        Collections.emptyMap());
+
+        for (boolean exactlyOnce : new boolean[] {true, false}) {
+            FetchTask.Context taskContext = recordBoundaryTaskContext(exactlyOnce);
+            IncrementalSourceStreamFetcher fetcher = submitTask(taskContext, split);
+            try {
+                // Table A: emitted checkpoint boundary 400 -> strictly > 400.
+                Assertions.assertFalse(
+                        fetcher.shouldEmit(createDataEventWithSource(emittedTableA, 399)));
+                Assertions.assertFalse(
+                        fetcher.shouldEmit(createDataEventWithSource(emittedTableA, 400)));
+                Assertions.assertTrue(
+                        fetcher.shouldEmit(createDataEventWithSource(emittedTableA, 401)));
+
+                // Table B: emitted checkpoint boundary 100 (shared startupOffset) -> strictly >
+                // 100.
+                Assertions.assertFalse(
+                        fetcher.shouldEmit(createDataEventWithSource(emittedTableB, 100)));
+                Assertions.assertTrue(
+                        fetcher.shouldEmit(createDataEventWithSource(emittedTableB, 101)));
+
+                // Table C: unconsumed specific(400) without emitted provenance -> stays >= 400.
+                Assertions.assertFalse(
+                        fetcher.shouldEmit(createDataEventWithSource(initialTableC, 399)));
+                Assertions.assertTrue(
+                        fetcher.shouldEmit(createDataEventWithSource(initialTableC, 400)));
+                Assertions.assertTrue(
+                        fetcher.shouldEmit(createDataEventWithSource(initialTableC, 401)));
+
+                // Pure binlog phase cache still avoids offset lookups once strictly past C.
+                if (exactlyOnce) {
+                    clearInvocations(taskContext);
+                    Assertions.assertTrue(
+                            fetcher.shouldEmit(createDataEventWithSource(emittedTableA, 402)));
+                    verify(taskContext, never()).getStreamOffset(any());
+                }
+            } finally {
+                fetcher.close();
+            }
+        }
+    }
+
+    @Test
+    public void testEmittedRecordBoundaryHonorsSnapshotHighWatermarkCombinations() {
+        TableId hLessThanC = new TableId("testdb", "public", "t_h_lt_c");
+        TableId hEqualsC = new TableId("testdb", "public", "t_h_eq_c");
+        TableId hGreaterThanC = new TableId("testdb", "public", "t_h_gt_c");
+        Map<TableId, Offset> tableOffsets = new HashMap<>();
+        tableOffsets.put(hLessThanC, new RecordBoundaryTestOffset(400));
+        tableOffsets.put(hEqualsC, new RecordBoundaryTestOffset(400));
+        tableOffsets.put(hGreaterThanC, new RecordBoundaryTestOffset(400));
+        Map<TableId, String> emittedTxIds = new HashMap<>();
+        emittedTxIds.put(hLessThanC, "");
+        emittedTxIds.put(hEqualsC, "");
+        emittedTxIds.put(hGreaterThanC, "");
+        IncrementalSplit split =
+                new IncrementalSplit(
+                        "incremental-split-0",
+                        Arrays.asList(hLessThanC, hEqualsC, hGreaterThanC),
+                        new RecordBoundaryTestOffset(100),
+                        null,
+                        Arrays.asList(
+                                completedSnapshotSplitInfo(
+                                        hLessThanC,
+                                        "t1:0",
+                                        null,
+                                        null,
+                                        new RecordBoundaryTestOffset(150)),
+                                completedSnapshotSplitInfo(
+                                        hEqualsC,
+                                        "t2:0",
+                                        null,
+                                        null,
+                                        new RecordBoundaryTestOffset(400)),
+                                completedSnapshotSplitInfo(
+                                        hGreaterThanC,
+                                        "t3:0",
+                                        null,
+                                        new Object[] {10L},
+                                        new RecordBoundaryTestOffset(420)),
+                                completedSnapshotSplitInfo(
+                                        hGreaterThanC,
+                                        "t3:1",
+                                        new Object[] {10L},
+                                        null,
+                                        new RecordBoundaryTestOffset(500))),
+                        null,
+                        Collections.emptyMap(),
+                        tableOffsets,
+                        emittedTxIds,
+                        Collections.emptyMap());
+
+        FetchTask.Context taskContext = recordBoundaryTaskContext(true);
+        when(taskContext.isRecordBetween(any(), any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            SourceRecord record = invocation.getArgument(0);
+                            Object[] splitStart = invocation.getArgument(1);
+                            Object[] splitEnd = invocation.getArgument(2);
+                            return SourceRecordUtils.splitKeyRangeContains(
+                                    SourceRecordUtils.getSplitKey(record, "id"),
+                                    splitStart,
+                                    splitEnd);
+                        });
+        IncrementalSourceStreamFetcher fetcher = submitTask(taskContext, split);
+        try {
+            // H (150) < C (400): 400 blocked, 401 emitted & enters pure phase.
+            Assertions.assertFalse(fetcher.shouldEmit(createDataEventWithSource(hLessThanC, 400)));
+            Assertions.assertTrue(fetcher.shouldEmit(createDataEventWithSource(hLessThanC, 401)));
+
+            // H (400) == C (400): 400 blocked, 401 emitted & enters pure phase.
+            Assertions.assertFalse(fetcher.shouldEmit(createDataEventWithSource(hEqualsC, 400)));
+            Assertions.assertTrue(fetcher.shouldEmit(createDataEventWithSource(hEqualsC, 401)));
+
+            // H (500) > C (400): 400 blocked, 450 checked per split range, 500 enters pure phase.
+            Assertions.assertFalse(
+                    fetcher.shouldEmit(createDataEventWithKey(hGreaterThanC, 400, 5L)));
+            Assertions.assertTrue(
+                    fetcher.shouldEmit(createDataEventWithKey(hGreaterThanC, 450, 5L)));
+            Assertions.assertFalse(
+                    fetcher.shouldEmit(createDataEventWithKey(hGreaterThanC, 450, 15L)));
+            Assertions.assertTrue(
+                    fetcher.shouldEmit(createDataEventWithKey(hGreaterThanC, 500, 15L)));
+        } finally {
+            fetcher.close();
+        }
+    }
+
+    @Test
+    public void testSharedOffsetDialectRemainsInclusiveEvenWhenMarkedEmitted() {
+        // Simulates dialects like Oracle SCN where multiple records share the same offset
+        // (supportsRecordBoundary() == false).
+        TableId table = new TableId("testdb", "public", "oracle_table");
+        IncrementalSplit split =
+                new IncrementalSplit(
+                        "incremental-split-0",
+                        Collections.singletonList(table),
+                        new TestOffset(100),
+                        null,
+                        Collections.emptyList(),
+                        null,
+                        Collections.emptyMap(),
+                        Collections.singletonMap(table, new TestOffset(400)),
+                        Collections.singletonMap(table, ""),
+                        Collections.emptyMap());
+        IncrementalSourceStreamFetcher fetcher = submitTask(exactlyOnceTaskContext(), split);
+        try {
+            Assertions.assertFalse(fetcher.shouldEmit(createDataEventWithSource(table, 399)));
+            Assertions.assertTrue(fetcher.shouldEmit(createDataEventWithSource(table, 400)));
+            Assertions.assertTrue(fetcher.shouldEmit(createDataEventWithSource(table, 400)));
+        } finally {
+            fetcher.close();
+        }
+    }
+
+    @Test
+    public void testUnprovenEmittedBoundaryPreservesRecordsWithoutEnteringPurePhase() {
+        TableId table = new TableId("testdb", "public", "unproven_table");
+        IncrementalSplit split =
+                new IncrementalSplit(
+                        "incremental-split-0",
+                        Collections.singletonList(table),
+                        new UnprovenRecordBoundaryOffset(100),
+                        null,
+                        Collections.emptyList(),
+                        null,
+                        Collections.emptyMap(),
+                        Collections.singletonMap(table, new UnprovenRecordBoundaryOffset(400)),
+                        Collections.singletonMap(table, "tx-400"),
+                        Collections.emptyMap());
+
+        for (boolean exactlyOnce : new boolean[] {true, false}) {
+            FetchTask.Context taskContext = mock(FetchTask.Context.class);
+            when(taskContext.isExactlyOnce()).thenReturn(exactlyOnce);
+            when(taskContext.isDataChangeRecord(any())).thenReturn(true);
+            when(taskContext.getStreamOffset(any()))
+                    .thenAnswer(
+                            invocation -> {
+                                SourceRecord record = invocation.getArgument(0);
+                                return new UnprovenRecordBoundaryOffset(
+                                        Long.parseLong((String) record.sourceOffset().get("pos")));
+                            });
+            IncrementalSourceStreamFetcher fetcher = submitTask(taskContext, split);
+            try {
+                // Even though coarse compareTo orders 200 < 400, Optional.empty() must NOT fall
+                // back to compareTo and drop the record, and must NOT cache table in
+                // pureBinlogPhaseTables.
+                Assertions.assertTrue(fetcher.shouldEmit(createDataEventWithSource(table, 200)));
+                clearInvocations(taskContext);
+                Assertions.assertTrue(fetcher.shouldEmit(createDataEventWithSource(table, 201)));
+                verify(taskContext).getStreamOffset(any());
+            } finally {
+                fetcher.close();
+            }
+        }
+    }
+
     private static FetchTask.Context splitRangeTaskContext() {
         FetchTask.Context taskContext = exactlyOnceTaskContext();
         // The real bounded-range check of the connector, so the test observes the production
@@ -817,6 +1211,36 @@ public class IncrementalSourceStreamFetcherTest {
 
     private static IncrementalSourceStreamFetcher submitExactlyOnceTask(IncrementalSplit split) {
         return submitTask(exactlyOnceTaskContext(), split);
+    }
+
+    private static FetchTask.Context recordBoundaryTaskContext(boolean exactlyOnce) {
+        FetchTask.Context taskContext = mock(FetchTask.Context.class);
+        when(taskContext.isExactlyOnce()).thenReturn(exactlyOnce);
+        when(taskContext.isDataChangeRecord(any())).thenReturn(true);
+        when(taskContext.getStreamOffset(any()))
+                .thenAnswer(
+                        invocation -> {
+                            SourceRecord record = invocation.getArgument(0);
+                            return new RecordBoundaryTestOffset(
+                                    Long.parseLong((String) record.sourceOffset().get("pos")));
+                        });
+        return taskContext;
+    }
+
+    private static CompletedSnapshotSplitInfo completedSnapshotSplitInfo(
+            TableId tableId,
+            String splitId,
+            Object[] splitStart,
+            Object[] splitEnd,
+            Offset highWatermark) {
+        return new CompletedSnapshotSplitInfo(
+                splitId,
+                tableId,
+                null,
+                splitStart,
+                splitEnd,
+                new SnapshotSplitWatermark(
+                        splitId, new RecordBoundaryTestOffset(0), highWatermark));
     }
 
     private static FetchTask.Context exactlyOnceTaskContext() {
@@ -922,7 +1346,7 @@ public class IncrementalSourceStreamFetcherTest {
     static class TestOffset extends Offset {
         private static final long serialVersionUID = 1L;
 
-        private final long position;
+        protected final long position;
 
         TestOffset(long position) {
             this.position = position;
@@ -932,6 +1356,48 @@ public class IncrementalSourceStreamFetcherTest {
         @Override
         public int compareTo(Offset o) {
             return Long.compare(position, ((TestOffset) o).position);
+        }
+    }
+
+    static class RecordBoundaryTestOffset extends TestOffset {
+        private static final long serialVersionUID = 1L;
+
+        RecordBoundaryTestOffset(long position) {
+            super(position);
+        }
+
+        @Override
+        public boolean supportsRecordBoundary() {
+            return true;
+        }
+
+        @Override
+        public Optional<Boolean> isAtOrBeforeEmittedRecord(
+                String currentRecordTxId, Offset emittedBoundary, String emittedBoundaryTxId) {
+            if (emittedBoundary instanceof RecordBoundaryTestOffset) {
+                return Optional.of(
+                        this.position <= ((RecordBoundaryTestOffset) emittedBoundary).position);
+            }
+            return Optional.empty();
+        }
+    }
+
+    static class UnprovenRecordBoundaryOffset extends TestOffset {
+        private static final long serialVersionUID = 1L;
+
+        UnprovenRecordBoundaryOffset(long position) {
+            super(position);
+        }
+
+        @Override
+        public boolean supportsRecordBoundary() {
+            return true;
+        }
+
+        @Override
+        public Optional<Boolean> isAtOrBeforeEmittedRecord(
+                String currentRecordTxId, Offset emittedBoundary, String emittedBoundaryTxId) {
+            return Optional.empty();
         }
     }
 

@@ -33,8 +33,11 @@ import org.apache.seatunnel.connectors.cdc.base.utils.MessageDelayedEventLimiter
 import org.apache.seatunnel.connectors.cdc.debezium.DebeziumDeserializationSchema;
 import org.apache.seatunnel.connectors.seatunnel.common.source.reader.RecordEmitter;
 
+import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.source.SourceRecord;
 
+import io.debezium.data.Envelope;
+import io.debezium.relational.TableId;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.Duration;
@@ -48,7 +51,9 @@ import static org.apache.seatunnel.connectors.cdc.base.source.split.wartermark.W
 import static org.apache.seatunnel.connectors.cdc.base.source.split.wartermark.WatermarkEvent.isSchemaChangeBeforeWatermarkEvent;
 import static org.apache.seatunnel.connectors.cdc.base.source.split.wartermark.WatermarkEvent.isWatermarkEvent;
 import static org.apache.seatunnel.connectors.cdc.base.utils.SourceRecordUtils.getFetchTimestamp;
+import static org.apache.seatunnel.connectors.cdc.base.utils.SourceRecordUtils.getGtid;
 import static org.apache.seatunnel.connectors.cdc.base.utils.SourceRecordUtils.getMessageTimestamp;
+import static org.apache.seatunnel.connectors.cdc.base.utils.SourceRecordUtils.getTableId;
 import static org.apache.seatunnel.connectors.cdc.base.utils.SourceRecordUtils.isDataChangeRecord;
 import static org.apache.seatunnel.connectors.cdc.base.utils.SourceRecordUtils.isHeartbeatRecord;
 import static org.apache.seatunnel.connectors.cdc.base.utils.SourceRecordUtils.isSchemaChangeEvent;
@@ -164,7 +169,31 @@ public class IncrementalSourceRecordEmitter<T>
             Offset position = resolvePosition(element);
             splitState.asIncrementalSplitState().setStartupOffset(position);
             emitElement(element, output);
-        } else if (isDataChangeRecord(element) || isHeartbeatRecord(element)) {
+        } else if (isDataChangeRecord(element)) {
+            if (splitState.isIncrementalSplitState()) {
+                Offset position = resolvePosition(element);
+                IncrementalSplitState incrementalSplitState = splitState.asIncrementalSplitState();
+                emitElement(element, output);
+                if (isPrimaryKeyUpdateDelete(element)) {
+                    // Debezium splits a primary-key UPDATE into a DELETE (with __debezium.newkey)
+                    // followed by a CREATE at the exact same offset/row. Defer advancing
+                    // startupOffset and recording an emitted boundary until the paired CREATE
+                    // finishes so a checkpoint/crash in between replays both halves.
+                } else if (position != null
+                        && (position.supportsRecordBoundary()
+                                || incrementalSplitState.hasPendingTableStartupTimestamps())) {
+                    incrementalSplitState.recordEmittedData(
+                            tryGetTableId(element),
+                            position,
+                            tryGetTransactionId(element),
+                            getMessageTimestamp(element));
+                } else {
+                    incrementalSplitState.setStartupOffset(position);
+                }
+            } else {
+                emitElement(element, output);
+            }
+        } else if (isHeartbeatRecord(element)) {
             if (splitState.isIncrementalSplitState()) {
                 Offset position = resolvePosition(element);
                 splitState.asIncrementalSplitState().setStartupOffset(position);
@@ -175,6 +204,36 @@ public class IncrementalSourceRecordEmitter<T>
         }
     }
 
+    private static boolean isPrimaryKeyUpdateDelete(SourceRecord element) {
+        return element.headers() != null
+                && element.headers().lastWithName("__debezium.newkey") != null;
+    }
+
+    private static TableId tryGetTableId(SourceRecord element) {
+        if (!(element.value() instanceof Struct)) {
+            return null;
+        }
+        Struct value = (Struct) element.value();
+        if (value.schema() == null || value.schema().field(Envelope.FieldName.SOURCE) == null) {
+            return null;
+        }
+        if (value.getStruct(Envelope.FieldName.SOURCE) == null) {
+            return null;
+        }
+        return getTableId(element);
+    }
+
+    private static String tryGetTransactionId(SourceRecord element) {
+        if (!(element.value() instanceof Struct)) {
+            return null;
+        }
+        Struct value = (Struct) element.value();
+        if (value.schema() == null || value.schema().field(Envelope.FieldName.SOURCE) == null) {
+            return null;
+        }
+        return getGtid(element);
+    }
+
     private void markEnterPureIncrementPhase(
             SourceRecord element, SourceSplitStateBase splitState) {
         if (splitState.isIncrementalSplitState()) {
@@ -182,8 +241,12 @@ public class IncrementalSourceRecordEmitter<T>
             if (incrementalSplitState.isEnterPureIncrementPhase()) {
                 return;
             }
+            if (isDataChangeRecord(element) && isPrimaryKeyUpdateDelete(element)) {
+                return;
+            }
             Offset position = resolvePosition(element);
-            if (incrementalSplitState.markEnterPureIncrementPhaseIfNeed(position)) {
+            if (incrementalSplitState.markEnterPureIncrementPhaseIfNeed(
+                    position, tryGetTransactionId(element))) {
                 log.info(
                         "The current record position {} is after the maxSnapshotSplitsHighWatermark {}, "
                                 + "mark enter pure increment phase.",

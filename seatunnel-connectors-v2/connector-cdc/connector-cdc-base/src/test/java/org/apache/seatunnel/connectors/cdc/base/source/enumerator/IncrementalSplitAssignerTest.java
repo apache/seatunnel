@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.cdc.base.source.enumerator;
 
 import org.apache.seatunnel.shade.org.apache.commons.lang3.SerializationUtils;
 
+import org.apache.seatunnel.api.serialization.DefaultSerializer;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.type.BasicType;
@@ -33,32 +34,47 @@ import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.Incremen
 import org.apache.seatunnel.connectors.cdc.base.source.event.SnapshotSplitWatermark;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.OffsetFactory;
+import org.apache.seatunnel.connectors.cdc.base.source.reader.external.FetchTask;
+import org.apache.seatunnel.connectors.cdc.base.source.reader.external.IncrementalSourceStreamFetcher;
 import org.apache.seatunnel.connectors.cdc.base.source.split.CompletedSnapshotSplitInfo;
 import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SnapshotSplit;
+import org.apache.seatunnel.connectors.cdc.base.source.split.SourceSplitBase;
+import org.apache.seatunnel.connectors.cdc.base.source.split.state.IncrementalSplitState;
+
+import org.apache.kafka.connect.data.Schema;
+import org.apache.kafka.connect.data.SchemaBuilder;
+import org.apache.kafka.connect.data.Struct;
+import org.apache.kafka.connect.source.SourceRecord;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import io.debezium.data.Envelope;
 import io.debezium.relational.TableId;
 
+import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static io.debezium.connector.AbstractSourceInfo.DEBEZIUM_CONNECTOR_KEY;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -1296,6 +1312,409 @@ class IncrementalSplitAssignerTest {
         assertFalse(singleRestoreLatest.getNext().isPresent());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @SuppressWarnings("unchecked")
+    void testScaleDownDoesNotReplayCheckpointedBoundaryRecord(boolean exactlyOnce)
+            throws Exception {
+        TableId tableA = TableId.parse("database.schema.table_a");
+        TableId tableB = TableId.parse("database.schema.table_b");
+        Set<TableId> bothTables = new LinkedHashSet<>(Arrays.asList(tableA, tableB));
+        Offset stopOffset = new RecordBoundaryTestOffset(Long.MAX_VALUE);
+
+        // Two readers in incremental.parallelism=2 emit A4@400 and B1@100 through real
+        // IncrementalSplitState and serialize their checkpoint splits via DefaultSerializer.
+        IncrementalSplitState readerAState =
+                new IncrementalSplitState(
+                        new IncrementalSplit(
+                                "incremental-split-0",
+                                Collections.singletonList(tableA),
+                                new RecordBoundaryTestOffset(10L),
+                                stopOffset,
+                                Collections.emptyList()));
+        readerAState.recordEmittedData(tableA, new RecordBoundaryTestOffset(400L), 1000L);
+
+        IncrementalSplitState readerBState =
+                new IncrementalSplitState(
+                        new IncrementalSplit(
+                                "incremental-split-1",
+                                Collections.singletonList(tableB),
+                                new RecordBoundaryTestOffset(10L),
+                                stopOffset,
+                                Collections.emptyList()));
+        readerBState.recordEmittedData(tableB, new RecordBoundaryTestOffset(100L), 1000L);
+
+        DefaultSerializer<IncrementalSplit> splitSerializer = new DefaultSerializer<>();
+        IncrementalSplit serializedA =
+                splitSerializer.deserialize(
+                        splitSerializer.serialize(readerAState.toSourceSplit()));
+        IncrementalSplit serializedB =
+                splitSerializer.deserialize(
+                        splitSerializer.serialize(readerBState.toSourceSplit()));
+
+        DefaultSerializer<IncrementalPhaseState> phaseSerializer = new DefaultSerializer<>();
+        IncrementalPhaseState checkpoint =
+                phaseSerializer.deserialize(
+                        phaseSerializer.serialize(
+                                new IncrementalPhaseState(
+                                        new RecordBoundaryTestOffset(10L),
+                                        stopOffset,
+                                        true,
+                                        Arrays.asList(serializedA, serializedB),
+                                        bothTables,
+                                        2)));
+
+        SourceConfig sourceConfig = mock(SourceConfig.class);
+        when(sourceConfig.isExactlyOnce()).thenReturn(exactlyOnce);
+        when(sourceConfig.getStartupConfig())
+                .thenReturn(new StartupConfig(StartupMode.INITIAL, null, null, null));
+        when(sourceConfig.getStopConfig())
+                .thenReturn(new StopConfig(StopMode.NEVER, null, null, null));
+
+        // Scale down from 2 readers to 1 reader.
+        IncrementalSplitAssigner<SourceConfig> assigner =
+                new IncrementalSplitAssigner<>(
+                        createContext(sourceConfig, bothTables),
+                        1,
+                        mock(OffsetFactory.class),
+                        checkpoint);
+        IncrementalSplit regrouped = assigner.getNext().get().asIncrementalSplit();
+        assertEquals(new RecordBoundaryTestOffset(100L), regrouped.getStartupOffset());
+        assertEquals(
+                Collections.singletonMap(tableA, new RecordBoundaryTestOffset(400L)),
+                regrouped.getTableStartupOffsets());
+        assertEquals(bothTables, regrouped.getEmittedBoundaryTables());
+        assertFalse(assigner.getNext().isPresent());
+
+        // Replay physical stream through real IncrementalSourceStreamFetcher.
+        List<String> emitted =
+                replayThroughFetcher(
+                        regrouped,
+                        exactlyOnce,
+                        new Object[][] {
+                            {tableB, 100L, "B1"},
+                            {tableA, 200L, "A2"},
+                            {tableB, 300L, "B3"},
+                            {tableA, 400L, "A4"},
+                            {tableA, 500L, "A5"},
+                            {tableB, 600L, "B6"}
+                        });
+        assertEquals(Arrays.asList("B3", "A5", "B6"), emitted);
+        assertEquals(0, Collections.frequency(emitted, "A4"));
+        assertEquals(1, Collections.frequency(emitted, "A5"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void testScaleDownKeepsUnconsumedSpecificBoundaryInclusive(boolean exactlyOnce)
+            throws Exception {
+        TableId tableA = TableId.parse("database.schema.table_a");
+        TableId tableB = TableId.parse("database.schema.table_b");
+        Set<TableId> bothTables = new LinkedHashSet<>(Arrays.asList(tableA, tableB));
+        Offset stopOffset = new RecordBoundaryTestOffset(Long.MAX_VALUE);
+
+        // Table A is queued at specific(400) and has NOT emitted any records yet.
+        IncrementalSplit unconsumedA =
+                new IncrementalSplit(
+                        "incremental-split-0",
+                        Collections.singletonList(tableA),
+                        new RecordBoundaryTestOffset(400L),
+                        stopOffset,
+                        Collections.emptyList());
+
+        // Table B has emitted B1@100.
+        IncrementalSplitState readerBState =
+                new IncrementalSplitState(
+                        new IncrementalSplit(
+                                "incremental-split-1",
+                                Collections.singletonList(tableB),
+                                new RecordBoundaryTestOffset(10L),
+                                stopOffset,
+                                Collections.emptyList()));
+        readerBState.recordEmittedData(tableB, new RecordBoundaryTestOffset(100L), 1000L);
+
+        IncrementalPhaseState checkpoint =
+                new IncrementalPhaseState(
+                        new RecordBoundaryTestOffset(10L),
+                        stopOffset,
+                        true,
+                        Arrays.asList(unconsumedA, readerBState.toSourceSplit()),
+                        bothTables,
+                        2);
+
+        SourceConfig sourceConfig = mock(SourceConfig.class);
+        when(sourceConfig.isExactlyOnce()).thenReturn(exactlyOnce);
+        when(sourceConfig.getStartupConfig())
+                .thenReturn(new StartupConfig(StartupMode.SPECIFIC, "bin.001", 400L, null));
+        when(sourceConfig.getStopConfig())
+                .thenReturn(new StopConfig(StopMode.NEVER, null, null, null));
+
+        IncrementalSplitAssigner<SourceConfig> assigner =
+                new IncrementalSplitAssigner<>(
+                        createContext(sourceConfig, bothTables),
+                        1,
+                        mock(OffsetFactory.class),
+                        checkpoint);
+        IncrementalSplit regrouped = assigner.getNext().get().asIncrementalSplit();
+        assertEquals(new RecordBoundaryTestOffset(100L), regrouped.getStartupOffset());
+        assertEquals(
+                Collections.singletonMap(tableA, new RecordBoundaryTestOffset(400L)),
+                regrouped.getTableStartupOffsets());
+        assertEquals(Collections.singleton(tableB), regrouped.getEmittedBoundaryTables());
+
+        List<String> emitted =
+                replayThroughFetcher(
+                        regrouped,
+                        exactlyOnce,
+                        new Object[][] {
+                            {tableB, 100L, "B100"},
+                            {tableB, 101L, "B101"},
+                            {tableA, 399L, "A399"},
+                            {tableA, 400L, "A400"},
+                            {tableA, 401L, "A401"}
+                        });
+        assertEquals(Arrays.asList("B101", "A400", "A401"), emitted);
+    }
+
+    @Test
+    void testNewlyAddedTableWithLaterSpecificStartupOffsetKeepsInclusiveBoundary()
+            throws Exception {
+        TableId tableA = TableId.parse("database.schema.table_a");
+        TableId tableB = TableId.parse("database.schema.table_b");
+        Set<TableId> bothTables = new LinkedHashSet<>(Arrays.asList(tableA, tableB));
+        Offset stopOffset = new RecordBoundaryTestOffset(Long.MAX_VALUE);
+
+        IncrementalSplitState readerBState =
+                new IncrementalSplitState(
+                        new IncrementalSplit(
+                                "incremental-split-0",
+                                Collections.singletonList(tableB),
+                                new RecordBoundaryTestOffset(10L),
+                                stopOffset,
+                                Collections.emptyList()));
+        readerBState.recordEmittedData(tableB, new RecordBoundaryTestOffset(100L), 1000L);
+
+        OffsetFactory offsetFactory = mock(OffsetFactory.class);
+        when(offsetFactory.specific("bin.001", 400L))
+                .thenReturn(new RecordBoundaryTestOffset(400L));
+
+        SourceConfig sourceConfig = mock(SourceConfig.class);
+        when(sourceConfig.isExactlyOnce()).thenReturn(true);
+        when(sourceConfig.getStartupConfig())
+                .thenReturn(new StartupConfig(StartupMode.SPECIFIC, "bin.001", 400L, null));
+        when(sourceConfig.getStopConfig())
+                .thenReturn(new StopConfig(StopMode.NEVER, null, null, null));
+
+        // Checkpoint only covered table B (emitted at 100); table A is newly added with
+        // specific(400).
+        IncrementalPhaseState checkpoint =
+                new IncrementalPhaseState(
+                        null,
+                        stopOffset,
+                        true,
+                        Collections.singletonList(readerBState.toSourceSplit()),
+                        Collections.singleton(tableB),
+                        1);
+
+        IncrementalSplitAssigner<SourceConfig> assigner =
+                new IncrementalSplitAssigner<>(
+                        createContext(sourceConfig, bothTables), 1, offsetFactory, checkpoint);
+        IncrementalSplit regrouped = assigner.getNext().get().asIncrementalSplit();
+        assertEquals(new RecordBoundaryTestOffset(100L), regrouped.getStartupOffset());
+        assertEquals(
+                Collections.singletonMap(tableA, new RecordBoundaryTestOffset(400L)),
+                regrouped.getTableStartupOffsets());
+        assertEquals(Collections.singleton(tableB), regrouped.getEmittedBoundaryTables());
+
+        List<String> emitted =
+                replayThroughFetcher(
+                        regrouped,
+                        true,
+                        new Object[][] {
+                            {tableB, 100L, "B100"},
+                            {tableA, 399L, "A399"},
+                            {tableA, 400L, "A400"},
+                            {tableB, 450L, "B450"}
+                        });
+        assertEquals(Arrays.asList("A400", "B450"), emitted);
+    }
+
+    @Test
+    void testDirectAddSplitsBackKeepsSingleRestoreOffsetSemantics() {
+        TableId tableA = TableId.parse("database.schema.table_a");
+        TableId tableB = TableId.parse("database.schema.table_b");
+        Set<TableId> bothTables = new LinkedHashSet<>(Arrays.asList(tableA, tableB));
+        Offset stopOffset = new RecordBoundaryTestOffset(Long.MAX_VALUE);
+        OffsetFactory offsetFactory = mock(OffsetFactory.class);
+        when(offsetFactory.specific("bin.001", 400L))
+                .thenReturn(new RecordBoundaryTestOffset(400L));
+        when(offsetFactory.timestamp(0L)).thenReturn(new TimestampPlaceholderTestOffset(0L));
+
+        // Splits returned by readers are combined without regrouping queued splits: a newly added
+        // table joins at the restored position instead of rewinding to the configured startup.
+        for (StartupConfig startupConfig :
+                Arrays.asList(
+                        new StartupConfig(StartupMode.SPECIFIC, "bin.001", 400L, null),
+                        new StartupConfig(StartupMode.TIMESTAMP, null, null, 0L))) {
+            for (long restoredPosition : new long[] {100L, 900L}) {
+                SourceConfig sourceConfig = mock(SourceConfig.class);
+                when(sourceConfig.isExactlyOnce()).thenReturn(true);
+                when(sourceConfig.getStartupConfig()).thenReturn(startupConfig);
+                when(sourceConfig.getStopConfig())
+                        .thenReturn(new StopConfig(StopMode.NEVER, null, null, null));
+                IncrementalSplitAssigner<SourceConfig> assigner =
+                        new IncrementalSplitAssigner<>(
+                                createContext(sourceConfig, bothTables),
+                                1,
+                                offsetFactory,
+                                new IncrementalPhaseState(
+                                        null,
+                                        stopOffset,
+                                        true,
+                                        Collections.emptyList(),
+                                        Collections.singleton(tableB),
+                                        1));
+                assigner.addSplits(
+                        Collections.singletonList(
+                                new IncrementalSplit(
+                                        "incremental-split-0",
+                                        Collections.singletonList(tableB),
+                                        new RecordBoundaryTestOffset(restoredPosition),
+                                        stopOffset,
+                                        Collections.emptyList())));
+
+                IncrementalSplit split = assigner.getNext().get().asIncrementalSplit();
+                assertEquals(bothTables, new HashSet<>(split.getTableIds()));
+                assertEquals(
+                        new RecordBoundaryTestOffset(restoredPosition), split.getStartupOffset());
+                assertTrue(split.getTableStartupOffsets().isEmpty());
+                assertTrue(split.getPendingTableStartupTimestamps().isEmpty());
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> replayThroughFetcher(
+            IncrementalSplit split, boolean exactlyOnce, Object[][] events) throws Exception {
+        FetchTask.Context taskContext = mock(FetchTask.Context.class);
+        when(taskContext.isExactlyOnce()).thenReturn(exactlyOnce);
+        when(taskContext.isDataChangeRecord(any())).thenReturn(true);
+        when(taskContext.getStreamOffset(any()))
+                .thenAnswer(
+                        invocation -> {
+                            SourceRecord record = invocation.getArgument(0);
+                            return new RecordBoundaryTestOffset(
+                                    Long.parseLong((String) record.sourceOffset().get("pos")));
+                        });
+        FetchTask<SourceSplitBase> fetchTask = mock(FetchTask.class);
+        when(fetchTask.getSplit()).thenReturn(split);
+        Method shouldEmit =
+                IncrementalSourceStreamFetcher.class.getDeclaredMethod(
+                        "shouldEmit", SourceRecord.class);
+        shouldEmit.setAccessible(true);
+
+        IncrementalSourceStreamFetcher fetcher =
+                new IncrementalSourceStreamFetcher(taskContext, 0, null);
+        List<String> emitted = new ArrayList<>();
+        try {
+            fetcher.submitTask(fetchTask);
+            for (Object[] event : events) {
+                TableId tableId = (TableId) event[0];
+                long pos = (Long) event[1];
+                String label = (String) event[2];
+                if ((boolean) shouldEmit.invoke(fetcher, createDataRecord(tableId, pos))) {
+                    emitted.add(label);
+                }
+            }
+        } finally {
+            fetcher.close();
+        }
+        return emitted;
+    }
+
+    private static SourceRecord createDataRecord(TableId tableId, long position) {
+        Schema sourceSchema =
+                SchemaBuilder.struct()
+                        .name("io.debezium.connector.postgresql.Source")
+                        .field("db", Schema.STRING_SCHEMA)
+                        .field("schema", Schema.STRING_SCHEMA)
+                        .field("table", Schema.STRING_SCHEMA)
+                        .field(DEBEZIUM_CONNECTOR_KEY, Schema.STRING_SCHEMA)
+                        .build();
+        Struct sourceStruct =
+                new Struct(sourceSchema)
+                        .put("db", tableId.catalog())
+                        .put("schema", tableId.schema())
+                        .put("table", tableId.table())
+                        .put(DEBEZIUM_CONNECTOR_KEY, "postgresql");
+        Schema valueSchema =
+                SchemaBuilder.struct()
+                        .field(Envelope.FieldName.SOURCE, sourceSchema)
+                        .field(Envelope.FieldName.OPERATION, Schema.STRING_SCHEMA)
+                        .build();
+        Struct value =
+                new Struct(valueSchema)
+                        .put(Envelope.FieldName.SOURCE, sourceStruct)
+                        .put(Envelope.FieldName.OPERATION, "c");
+        return new SourceRecord(
+                Collections.emptyMap(),
+                Collections.singletonMap("pos", String.valueOf(position)),
+                tableId.toString(),
+                null,
+                null,
+                valueSchema,
+                value);
+    }
+
+    private static final class RecordBoundaryTestOffset extends Offset {
+        private static final long serialVersionUID = 1L;
+        private final long position;
+
+        private RecordBoundaryTestOffset(long position) {
+            this.position = position;
+            this.offset = Collections.singletonMap("pos", String.valueOf(position));
+        }
+
+        @Override
+        public boolean supportsRecordBoundary() {
+            return true;
+        }
+
+        @Override
+        public Optional<Boolean> isAtOrBeforeEmittedRecord(
+                String currentRecordTxId, Offset emittedBoundary, String emittedBoundaryTxId) {
+            if (emittedBoundary instanceof RecordBoundaryTestOffset) {
+                return Optional.of(
+                        this.position <= ((RecordBoundaryTestOffset) emittedBoundary).position);
+            }
+            return Optional.empty();
+        }
+
+        @Override
+        public int compareTo(Offset o) {
+            if (o instanceof TimestampPlaceholderTestOffset) {
+                return 1;
+            }
+            return Long.compare(this.position, ((RecordBoundaryTestOffset) o).position);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof RecordBoundaryTestOffset
+                    && this.position == ((RecordBoundaryTestOffset) o).position;
+        }
+
+        @Override
+        public int hashCode() {
+            return Long.hashCode(position);
+        }
+
+        @Override
+        public String toString() {
+            return "RecordBoundaryTestOffset(" + position + ")";
+        }
+    }
+
     private SplitAssigner.Context<SourceConfig> createContext(SourceConfig sourceConfig) {
         return createContext(
                 sourceConfig, Collections.singleton(TableId.parse("database.schema.table")));
@@ -1320,6 +1739,30 @@ class IncrementalSplitAssignerTest {
         @Override
         public int compareTo(Offset o) {
             throw new NullPointerException("timestamp placeholder has no binlog filename");
+        }
+    }
+
+    private static class TimestampPlaceholderTestOffset extends Offset {
+        private static final long serialVersionUID = 1L;
+        private final long timestampSec;
+
+        TimestampPlaceholderTestOffset(long timestampSec) {
+            this.timestampSec = timestampSec;
+            this.offset = Collections.singletonMap("ts_sec", String.valueOf(timestampSec));
+        }
+
+        @Override
+        public boolean isTimestampOffset() {
+            return true;
+        }
+
+        @Override
+        public int compareTo(Offset o) {
+            if (o instanceof TimestampPlaceholderTestOffset) {
+                return Long.compare(
+                        timestampSec, ((TimestampPlaceholderTestOffset) o).timestampSec);
+            }
+            return -1;
         }
     }
 

@@ -29,9 +29,11 @@ import org.apache.seatunnel.connectors.cdc.base.source.split.SourceSplitBase;
 import org.apache.seatunnel.connectors.cdc.base.source.split.wartermark.WatermarkEvent;
 import org.apache.seatunnel.connectors.cdc.base.utils.SourceRecordUtils;
 
+import org.apache.kafka.connect.data.Struct;
 import org.apache.kafka.connect.source.SourceRecord;
 
 import io.debezium.connector.base.ChangeEventQueue;
+import io.debezium.data.Envelope;
 import io.debezium.pipeline.DataChangeEvent;
 import io.debezium.relational.TableId;
 import lombok.extern.slf4j.Slf4j;
@@ -43,6 +45,7 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -83,10 +86,16 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
 
     // maximum watermark for each table
     private Map<TableId, Offset> maxSplitHighWatermarkMap;
+    // actual maximum snapshot high watermark for each table (excluding restored table offsets)
+    private Map<TableId, Offset> snapshotMaxHighWatermarkMap;
     // finished spilt info
     private Map<TableId, List<CompletedSnapshotSplitInfo>> finishedSplitsInfo;
     // offsets restored tables had already been read up to
     private Map<TableId, Offset> tableStartupOffsets;
+    // exclusive boundaries for tables whose recovery offset came from an already emitted record
+    private Map<TableId, Offset> emittedRecordBoundaries;
+    // dialect transaction IDs (e.g. MySQL source.gtid) paired with emittedRecordBoundaries
+    private Map<TableId, String> emittedRecordBoundaryTxIds;
 
     private static final long READER_CLOSE_TIMEOUT_SECONDS = 30L;
 
@@ -152,13 +161,17 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
             throws InterruptedException, SeaTunnelException {
         checkReadException();
 
-        // Always drain the queue first, so the last batch produced before the bounded
-        // reader stopped is not dropped. Only after the queue is drained AND the split
-        // is finished do we signal split completion by returning null.
+        // Capture completion status before polling the queue: if the background task finishes and
+        // enqueues its final batch right after an empty poll, returning null immediately would
+        // drop that final batch. Only signal completion when the task was already finished before
+        // polling and the queue is drained.
+        boolean boundedFinishedBeforePoll = isBoundedReadFinished();
+        boolean queueDrained = true;
         Iterator<SourceRecords> sourceRecordsIterator = Collections.emptyIterator();
-        if (streamFetchTask.isRunning() || isBoundedReadFinished()) {
+        if (streamFetchTask.isRunning() || boundedFinishedBeforePoll || isBoundedReadFinished()) {
             List<DataChangeEvent> batch = queue.poll();
             if (!batch.isEmpty()) {
+                queueDrained = false;
                 if (schemaChangeResolver != null) {
                     sourceRecordsIterator = splitSchemaChangeStream(batch);
                 } else {
@@ -167,12 +180,11 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
             }
         }
 
-        // If the fetch task is finished and this is a bounded read (stop.mode = "specific"),
-        // return null to signal split completion. This is important for bounded reads
-        // to properly terminate the task. For unbounded reads (stop.mode = "never"),
-        // we should never return null even if the task is not running due to errors,
+        // If the fetch task was already finished before polling and this is a bounded read
+        // (stop.mode = "specific"), return null to signal split completion. For unbounded reads
+        // (stop.mode = "never"), never return null even if the task is not running due to errors,
         // because that would incorrectly mark the job as FINISHED.
-        if (isBoundedReadFinished() && !sourceRecordsIterator.hasNext()) {
+        if (boundedFinishedBeforePoll && queueDrained && !sourceRecordsIterator.hasNext()) {
             log.info("Bounded read completed, returning null to signal split completion");
             return null;
         }
@@ -188,11 +200,9 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
 
     private Iterator<SourceRecords> splitNormalStream(List<DataChangeEvent> batchEvents) {
         List<SourceRecord> sourceRecords = new ArrayList<>();
-        if (streamFetchTask.isRunning() || isBoundedReadFinished()) {
-            for (DataChangeEvent event : batchEvents) {
-                if (shouldEmit(event.getRecord())) {
-                    sourceRecords.add(event.getRecord());
-                }
+        for (DataChangeEvent event : batchEvents) {
+            if (shouldEmit(event.getRecord())) {
+                sourceRecords.add(event.getRecord());
             }
         }
         List<SourceRecords> sourceRecordsSet = new ArrayList<>();
@@ -275,6 +285,42 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
                 return true;
             }
             Offset position = taskContext.getStreamOffset(sourceRecord);
+            String currentRecordTxId = tryGetTransactionId(sourceRecord);
+            Offset emittedBoundary =
+                    emittedRecordBoundaries == null ? null : emittedRecordBoundaries.get(tableId);
+            if (emittedBoundary != null) {
+                String emittedBoundaryTxId =
+                        emittedRecordBoundaryTxIds == null
+                                ? null
+                                : emittedRecordBoundaryTxIds.get(tableId);
+                Optional<Boolean> atOrBeforeBoundary =
+                        position.isAtOrBeforeEmittedRecord(
+                                currentRecordTxId, emittedBoundary, emittedBoundaryTxId);
+                if (atOrBeforeBoundary.isPresent()) {
+                    if (atOrBeforeBoundary.get()) {
+                        return false;
+                    }
+                    if (!taskContext.isExactlyOnce()) {
+                        return true;
+                    }
+                    return passesSnapshotBoundary(
+                            tableId, sourceRecord, position, currentRecordTxId, true);
+                }
+                // Exact record ordering could not be proven (e.g. missing transaction ID or
+                // cross-server non-GTID stream): preserve the record conservatively without
+                // entering pureBinlogPhaseTables so the exclusive boundary remains guarded.
+                if (!taskContext.isExactlyOnce()) {
+                    return true;
+                }
+                return passesSnapshotBoundary(
+                        tableId, sourceRecord, position, currentRecordTxId, false);
+            }
+            Offset legacyBoundary =
+                    tableStartupOffsets == null ? null : tableStartupOffsets.get(tableId);
+            if (legacyBoundary != null
+                    && position.isStrictlyBeforeLegacyBoundary(currentRecordTxId, legacyBoundary)) {
+                return false;
+            }
             if (!taskContext.isExactlyOnce()) {
                 log.trace(
                         "The table {} is not support exactly-once, so ignore the watermark check",
@@ -290,7 +336,7 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
                 return position.isAtOrAfter(effectiveStartWatermark);
             }
             // check whether the pure binlog mode has been entered
-            if (hasEnterPureBinlogPhase(tableId, position)) {
+            if (hasEnterPureBinlogPhase(tableId, position, currentRecordTxId)) {
                 return true;
             }
             // not enter pure binlog mode and need to check whether the current record meets the
@@ -305,7 +351,10 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
                                     sourceRecord,
                                     splitInfo.getSplitStart(),
                                     splitInfo.getSplitEnd())
-                            && position.isAfter(splitInfo.getWatermark().getHighWatermark())) {
+                            && isAfterSnapshotHighWatermark(
+                                    position,
+                                    currentRecordTxId,
+                                    splitInfo.getWatermark().getHighWatermark())) {
                         return true;
                     }
                 }
@@ -313,6 +362,17 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
             return false;
         }
         return true;
+    }
+
+    private static String tryGetTransactionId(SourceRecord record) {
+        if (!(record.value() instanceof Struct)) {
+            return null;
+        }
+        Struct value = (Struct) record.value();
+        if (value.schema() == null || value.schema().field(Envelope.FieldName.SOURCE) == null) {
+            return null;
+        }
+        return SourceRecordUtils.getGtid(record);
     }
 
     /**
@@ -329,24 +389,91 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
         return taskContext.isExactlyOnce() && pureBinlogPhaseTables.contains(tableId);
     }
 
-    private boolean hasEnterPureBinlogPhase(TableId tableId, Offset position) {
+    private boolean hasEnterPureBinlogPhase(
+            TableId tableId, Offset position, String currentRecordTxId) {
         // only the table who captured snapshot splits need to filter
         if (pureBinlogPhaseTables.contains(tableId)) {
             return true;
         }
         // the existed tables those have finished snapshot reading
-        if (maxSplitHighWatermarkMap.containsKey(tableId)
-                && position.isAtOrAfter(maxSplitHighWatermarkMap.get(tableId))) {
-            pureBinlogPhaseTables.add(tableId);
-            return true;
+        if (maxSplitHighWatermarkMap.containsKey(tableId)) {
+            Offset maxHighWatermark = maxSplitHighWatermarkMap.get(tableId);
+            Offset snapshotMaxHighWatermark =
+                    snapshotMaxHighWatermarkMap == null
+                            ? null
+                            : snapshotMaxHighWatermarkMap.get(tableId);
+            boolean reached =
+                    snapshotMaxHighWatermark != null
+                                    && snapshotMaxHighWatermark.equals(maxHighWatermark)
+                            ? isAtOrAfterSnapshotHighWatermark(
+                                    position, currentRecordTxId, maxHighWatermark)
+                            : position.isAtOrAfter(maxHighWatermark);
+            if (reached) {
+                pureBinlogPhaseTables.add(tableId);
+                return true;
+            }
         }
         return false;
+    }
+
+    private boolean passesSnapshotBoundary(
+            TableId tableId,
+            SourceRecord sourceRecord,
+            Offset position,
+            String currentRecordTxId,
+            boolean allowEnterPurePhase) {
+        Offset snapshotMaxHighWatermark =
+                snapshotMaxHighWatermarkMap == null
+                        ? null
+                        : snapshotMaxHighWatermarkMap.get(tableId);
+        if (snapshotMaxHighWatermark == null
+                || isAtOrAfterSnapshotHighWatermark(
+                        position, currentRecordTxId, snapshotMaxHighWatermark)) {
+            if (allowEnterPurePhase) {
+                pureBinlogPhaseTables.add(tableId);
+            }
+            return true;
+        }
+        if (finishedSplitsInfo.containsKey(tableId)) {
+            for (CompletedSnapshotSplitInfo splitInfo : finishedSplitsInfo.get(tableId)) {
+                if (taskContext.isRecordBetween(
+                                sourceRecord, splitInfo.getSplitStart(), splitInfo.getSplitEnd())
+                        && isAfterSnapshotHighWatermark(
+                                position,
+                                currentRecordTxId,
+                                splitInfo.getWatermark().getHighWatermark())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isAfterSnapshotHighWatermark(
+            Offset position, String currentRecordTxId, Offset highWatermark) {
+        Optional<Boolean> afterWatermark =
+                position.isAfterWatermark(currentRecordTxId, highWatermark);
+        if (afterWatermark.isPresent()) {
+            return afterWatermark.get();
+        }
+        return position.isAfter(highWatermark);
+    }
+
+    private static boolean isAtOrAfterSnapshotHighWatermark(
+            Offset position, String currentRecordTxId, Offset highWatermark) {
+        Optional<Boolean> afterWatermark =
+                position.isAfterWatermark(currentRecordTxId, highWatermark);
+        if (afterWatermark.isPresent()) {
+            return afterWatermark.get();
+        }
+        return position.isAtOrAfter(highWatermark);
     }
 
     private void configureFilter() {
         splitStartWatermark = currentIncrementalSplit.getStartupOffset();
         Map<TableId, List<CompletedSnapshotSplitInfo>> splitsInfoMap = new HashMap<>();
         Map<TableId, Offset> tableIdBinlogPositionMap = new HashMap<>();
+        Map<TableId, Offset> snapshotMaxHighWatermarks = new HashMap<>();
         Map<TableId, Offset> restoredTableOffsets =
                 currentIncrementalSplit.getTableStartupOffsets();
         List<CompletedSnapshotSplitInfo> completedSnapshotSplitInfos =
@@ -364,31 +491,49 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
             Offset maxHighWatermark = tableIdBinlogPositionMap.get(tableId);
             if (maxHighWatermark == null || highWatermark.isAfter(maxHighWatermark)) {
                 tableIdBinlogPositionMap.put(tableId, highWatermark);
+                snapshotMaxHighWatermarks.put(tableId, highWatermark);
             }
         }
 
-        for (TableId tableId : currentIncrementalSplit.getTableIds()) {
-            Offset restoredOffset = restoredTableOffsets.get(tableId);
-            Offset maxHighWatermark = tableIdBinlogPositionMap.get(tableId);
-            if (maxHighWatermark == null) {
-                // The table has no snapshot split in this split: either the split starts from a
-                // log offset (latest-offset mode), or the table was already in the pure
-                // incremental phase before a restore that added other tables. Emit its changes
-                // from the offset it was already read up to. As in latest-offset mode, a record
-                // at exactly that offset is emitted: some dialects (e.g. Oracle SCN) share one
-                // offset between several records, so skipping it could lose data.
-                Offset tableStartupOffset =
+        Map<TableId, Offset> emittedBoundaries = new HashMap<>();
+        Map<TableId, String> emittedBoundaryTxIds = new HashMap<>();
+        Map<TableId, String> splitEmittedTxIds =
+                currentIncrementalSplit.getEmittedBoundaryTransactionIds();
+        if (currentIncrementalSplit.getTableIds() != null) {
+            for (TableId tableId : currentIncrementalSplit.getTableIds()) {
+                Offset restoredOffset = restoredTableOffsets.get(tableId);
+                Offset effectiveBoundary =
                         restoredOffset != null ? restoredOffset : splitStartWatermark;
-                if (tableStartupOffset != null) {
-                    tableIdBinlogPositionMap.put(tableId, tableStartupOffset);
+                if (splitEmittedTxIds.containsKey(tableId)
+                        && effectiveBoundary != null
+                        && effectiveBoundary.supportsRecordBoundary()) {
+                    emittedBoundaries.put(tableId, effectiveBoundary);
+                    emittedBoundaryTxIds.put(tableId, splitEmittedTxIds.get(tableId));
                 }
-            } else if (restoredOffset != null && restoredOffset.isAfter(maxHighWatermark)) {
-                tableIdBinlogPositionMap.put(tableId, restoredOffset);
+                Offset maxHighWatermark = tableIdBinlogPositionMap.get(tableId);
+                if (maxHighWatermark == null) {
+                    // The table has no snapshot split in this split: either the split starts from a
+                    // log offset (latest-offset mode), or the table was already in the pure
+                    // incremental phase before a restore that added other tables. Emit its changes
+                    // from the offset it was already read up to. As in latest-offset mode, a record
+                    // at exactly that offset is emitted: some dialects (e.g. Oracle SCN) share one
+                    // offset between several records, so skipping it could lose data.
+                    Offset tableStartupOffset =
+                            restoredOffset != null ? restoredOffset : splitStartWatermark;
+                    if (tableStartupOffset != null) {
+                        tableIdBinlogPositionMap.put(tableId, tableStartupOffset);
+                    }
+                } else if (restoredOffset != null && restoredOffset.isAfter(maxHighWatermark)) {
+                    tableIdBinlogPositionMap.put(tableId, restoredOffset);
+                }
             }
         }
         this.finishedSplitsInfo = splitsInfoMap;
         this.maxSplitHighWatermarkMap = tableIdBinlogPositionMap;
+        this.snapshotMaxHighWatermarkMap = snapshotMaxHighWatermarks;
         this.tableStartupOffsets = restoredTableOffsets;
+        this.emittedRecordBoundaries = emittedBoundaries;
+        this.emittedRecordBoundaryTxIds = emittedBoundaryTxIds;
         this.pureBinlogPhaseTables.clear();
     }
 

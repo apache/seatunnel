@@ -85,6 +85,19 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
      */
     private final Map<TableId, Offset> tableStartupOffsets = new HashMap<>();
 
+    /**
+     * Tables whose entry in {@link #tableStartupOffsets} comes from an already emitted record on a
+     * dialect that supports exclusive record positioning, mapped to the dialect transaction
+     * identifier (e.g. MySQL {@code source.gtid}, or empty string when non-GTID).
+     */
+    private final Map<TableId, String> emittedBoundaryTransactionIds = new HashMap<>();
+
+    /**
+     * Configured millisecond startup timestamps still pending for tables that have not yet emitted
+     * a qualifying record after a mixed timestamp regrouping.
+     */
+    private final Map<TableId, Long> pendingTableStartupTimestamps = new HashMap<>();
+
     private boolean splitAssigned = false;
 
     private final List<IncrementalSplit> remainingSplits = new ArrayList<>();
@@ -359,6 +372,10 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
                                 }
                             }
                             List<TableId> splitTables = incrementalSplit.getTableIds();
+                            Map<TableId, String> splitEmittedTxIds =
+                                    incrementalSplit.getEmittedBoundaryTransactionIds();
+                            Map<TableId, Long> splitPendingTimestamps =
+                                    incrementalSplit.getPendingTableStartupTimestamps();
                             Set<TableId> splitOwnedTables = new HashSet<>();
                             if (splitTables != null) {
                                 for (TableId tableId : splitTables) {
@@ -369,16 +386,37 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
                                     returnedTables.add(tableId);
                                     pendingReturnedTables.add(tableId);
                                     tableWatermarks.put(tableId, startupOffset);
-                                    tableStartupOffsets.put(
-                                            tableId,
-                                            laterOf(
-                                                    startupOffset,
-                                                    incrementalSplit
-                                                            .getTableStartupOffsets()
-                                                            .get(tableId)));
+                                    Offset perTableOffset =
+                                            incrementalSplit.getTableStartupOffsets().get(tableId);
+                                    Offset restoredTableOffset =
+                                            laterOf(startupOffset, perTableOffset);
+                                    tableStartupOffsets.put(tableId, restoredTableOffset);
+                                    boolean boundaryMatchesEmittedSource =
+                                            perTableOffset != null
+                                                    ? restoredTableOffset != null
+                                                            && restoredTableOffset.equals(
+                                                                    perTableOffset)
+                                                    : restoredTableOffset != null
+                                                            && restoredTableOffset.equals(
+                                                                    startupOffset);
+                                    if (splitEmittedTxIds.containsKey(tableId)
+                                            && boundaryMatchesEmittedSource
+                                            && restoredTableOffset.supportsRecordBoundary()) {
+                                        emittedBoundaryTransactionIds.put(
+                                                tableId, splitEmittedTxIds.get(tableId));
+                                    } else {
+                                        emittedBoundaryTransactionIds.remove(tableId);
+                                    }
+                                    Long pendingTs = splitPendingTimestamps.get(tableId);
+                                    if (pendingTs != null && pendingTs >= 0L) {
+                                        pendingTableStartupTimestamps.put(tableId, pendingTs);
+                                    } else {
+                                        pendingTableStartupTimestamps.remove(tableId);
+                                    }
                                 }
                             }
-                            if (this.startupOffset == null) {
+                            if (this.startupOffset == null
+                                    && !usesConfiguredStartupOffset(context.getSourceConfig())) {
                                 this.startupOffset = startupOffset;
                             }
                             // Mirror the startupOffset restoration for the resolved latest
@@ -571,6 +609,14 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
                 split.getTableStartupOffsets().entrySet().stream()
                         .filter(entry -> keptTableSet.contains(entry.getKey()))
                         .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+        Map<TableId, String> keptEmittedBoundaryTxIds =
+                split.getEmittedBoundaryTransactionIds().entrySet().stream()
+                        .filter(entry -> keptTableSet.contains(entry.getKey()))
+                        .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+        Map<TableId, Long> keptPendingTableStartupTimestamps =
+                split.getPendingTableStartupTimestamps().entrySet().stream()
+                        .filter(entry -> keptTableSet.contains(entry.getKey()))
+                        .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
         return new IncrementalSplit(
                 split.splitId(),
                 keptTables,
@@ -579,7 +625,9 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
                 keptCompletedSnapshotSplitInfos,
                 split.getCheckpointTables(),
                 keptHistoryTableChanges,
-                keptTableStartupOffsets);
+                keptTableStartupOffsets,
+                keptEmittedBoundaryTxIds,
+                keptPendingTableStartupTimestamps);
     }
 
     private IncrementalSplit createIncrementalSplit(
@@ -658,6 +706,17 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
                         "The restored committed-offset checkpoint does not contain its startup offset");
             }
             inputs.startupOffset = sourceConfig.getStartupConfig().getStartupOffset(offsetFactory);
+        } else if (hasTableNeedingStartupOffset
+                && sourceConfig != null
+                && sourceConfig.getStartupConfig() != null
+                && sourceConfig.getStartupConfig().getStartupMode() == StartupMode.TIMESTAMP
+                && inputs.startupOffset != null) {
+            Offset configuredStartupOffset =
+                    sourceConfig.getStartupConfig().getStartupOffset(offsetFactory);
+            if (configuredStartupOffset != null
+                    && isBefore(configuredStartupOffset, inputs.startupOffset)) {
+                inputs.startupOffset = configuredStartupOffset;
+            }
         }
         if (hasTableNeedingStartupOffset
                 && inputs.startupOffset != null
@@ -669,12 +728,52 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
         // the earliest of their offsets. Keep the offset of every table that was already read
         // further, so the reader does not emit those records a second time.
         Map<TableId, Offset> splitTableStartupOffsets = new HashMap<>();
+        Map<TableId, String> splitEmittedBoundaryTxIds = new HashMap<>();
+        Map<TableId, Long> splitPendingTableStartupTimestamps = new HashMap<>();
         for (TableId tableId : capturedTables) {
             Offset tableStartupOffset = inputs.tableStartupOffsets.get(tableId);
+            boolean emitted = inputs.emittedBoundaryTransactionIds.containsKey(tableId);
+            String emittedTxId = inputs.emittedBoundaryTransactionIds.get(tableId);
+            if (tableStartupOffset == null
+                    && usesIncrementalStartupOffset
+                    && !tablesWithSnapshotSplits.contains(tableId)
+                    && !inputs.tableWatermarks.containsKey(tableId)) {
+                tableStartupOffset = inputs.startupOffset;
+                emitted = false;
+                emittedTxId = null;
+            }
             if (tableStartupOffset != null
                     && incrementalSplitStartOffset != null
                     && isAfter(tableStartupOffset, incrementalSplitStartOffset)) {
                 splitTableStartupOffsets.put(tableId, tableStartupOffset);
+                if (emitted && tableStartupOffset.supportsRecordBoundary()) {
+                    splitEmittedBoundaryTxIds.put(tableId, emittedTxId);
+                }
+            } else if (emitted
+                    && tableStartupOffset != null
+                    && incrementalSplitStartOffset != null
+                    && tableStartupOffset.supportsRecordBoundary()
+                    && tableStartupOffset.equals(incrementalSplitStartOffset)) {
+                splitEmittedBoundaryTxIds.put(tableId, emittedTxId);
+            }
+            Long pendingTs = inputs.pendingTableStartupTimestamps.get(tableId);
+            if (pendingTs != null && pendingTs >= 0L) {
+                splitPendingTableStartupTimestamps.put(tableId, pendingTs);
+            }
+        }
+        if (sourceConfig != null
+                && sourceConfig.getStartupConfig() != null
+                && sourceConfig.getStartupConfig().getStartupMode() == StartupMode.TIMESTAMP
+                && incrementalSplitStartOffset != null
+                && incrementalSplitStartOffset.isTimestampOffset()
+                && !splitTableStartupOffsets.isEmpty()) {
+            Long configuredTs = sourceConfig.getStartupConfig().getTimestamp();
+            if (configuredTs != null && configuredTs >= 0L) {
+                for (TableId tableId : capturedTables) {
+                    if (!splitTableStartupOffsets.containsKey(tableId)) {
+                        splitPendingTableStartupTimestamps.putIfAbsent(tableId, configuredTs);
+                    }
+                }
             }
         }
         // stop.mode=latest: resolve the stop offset exactly once here, at the first
@@ -707,13 +806,23 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
                 inputs.historyTableChanges == null
                         ? null
                         : new HashMap<>(inputs.historyTableChanges),
-                splitTableStartupOffsets);
+                splitTableStartupOffsets,
+                splitEmittedBoundaryTxIds,
+                splitPendingTableStartupTimestamps);
     }
 
     private static boolean isLatestStopMode(SourceConfig sourceConfig) {
         return sourceConfig != null
                 && sourceConfig.getStopConfig() != null
                 && sourceConfig.getStopConfig().getStopMode() == StopMode.LATEST;
+    }
+
+    private static boolean usesConfiguredStartupOffset(SourceConfig sourceConfig) {
+        if (sourceConfig == null || sourceConfig.getStartupConfig() == null) {
+            return false;
+        }
+        StartupMode mode = sourceConfig.getStartupConfig().getStartupMode();
+        return mode == StartupMode.SPECIFIC || mode == StartupMode.TIMESTAMP;
     }
 
     private static boolean isOwnedCatalogTable(CatalogTable table, Set<TableId> ownedTables) {
@@ -788,6 +897,8 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
     private static final class SplitCreationInputs {
         private final Map<TableId, Offset> tableWatermarks;
         private final Map<TableId, Offset> tableStartupOffsets;
+        private final Map<TableId, String> emittedBoundaryTransactionIds;
+        private final Map<TableId, Long> pendingTableStartupTimestamps;
         private final Map<String, SnapshotSplit> extraAssignedSnapshotSplits = new HashMap<>();
         private final Map<String, SnapshotSplitWatermark> extraSplitCompletedOffsets =
                 new HashMap<>();
@@ -801,6 +912,10 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
         private <C extends SourceConfig> SplitCreationInputs(IncrementalSplitAssigner<C> assigner) {
             this.tableWatermarks = new HashMap<>(assigner.tableWatermarks);
             this.tableStartupOffsets = new HashMap<>(assigner.tableStartupOffsets);
+            this.emittedBoundaryTransactionIds =
+                    new HashMap<>(assigner.emittedBoundaryTransactionIds);
+            this.pendingTableStartupTimestamps =
+                    new HashMap<>(assigner.pendingTableStartupTimestamps);
             this.startWithSnapshotMinimumOffset = assigner.startWithSnapshotMinimumOffset;
             this.startupOffset = assigner.startupOffset;
             this.resolvedStopOffset = assigner.resolvedStopOffset;
@@ -826,6 +941,9 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
                 }
             }
             List<TableId> splitTables = queuedSplit.getTableIds();
+            Map<TableId, String> splitEmittedTxIds = queuedSplit.getEmittedBoundaryTransactionIds();
+            Map<TableId, Long> splitPendingTimestamps =
+                    queuedSplit.getPendingTableStartupTimestamps();
             Set<TableId> splitOwnedTables =
                     splitTables == null ? Collections.emptySet() : new HashSet<>(splitTables);
             if (splitTables != null) {
@@ -834,16 +952,39 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
                     if (splitStartupOffset != null) {
                         tableWatermarks.putIfAbsent(tableId, splitStartupOffset);
                     }
-                    Offset restoredTableOffset =
-                            laterOf(
-                                    splitStartupOffset,
-                                    queuedSplit.getTableStartupOffsets().get(tableId));
-                    if (restoredTableOffset != null) {
-                        tableStartupOffsets.putIfAbsent(tableId, restoredTableOffset);
+                    boolean hadExistingBoundary =
+                            tableStartupOffsets.containsKey(tableId)
+                                    || pendingTableStartupTimestamps.containsKey(tableId);
+                    Offset perTableOffset = queuedSplit.getTableStartupOffsets().get(tableId);
+                    Offset restoredTableOffset = laterOf(splitStartupOffset, perTableOffset);
+                    if (!hadExistingBoundary) {
+                        if (restoredTableOffset != null) {
+                            tableStartupOffsets.put(tableId, restoredTableOffset);
+                            boolean boundaryMatchesEmittedSource =
+                                    perTableOffset != null
+                                            ? restoredTableOffset.equals(perTableOffset)
+                                            : restoredTableOffset.equals(splitStartupOffset);
+                            if (splitEmittedTxIds.containsKey(tableId)
+                                    && boundaryMatchesEmittedSource
+                                    && restoredTableOffset.supportsRecordBoundary()) {
+                                emittedBoundaryTransactionIds.put(
+                                        tableId, splitEmittedTxIds.get(tableId));
+                            }
+                        }
+                        Long pendingTs = splitPendingTimestamps.get(tableId);
+                        if (pendingTs != null && pendingTs >= 0L) {
+                            pendingTableStartupTimestamps.put(tableId, pendingTs);
+                        }
                     }
                 }
             }
-            if (this.startupOffset == null) {
+            if (this.startupOffset == null
+                    && !usesConfiguredStartupOffset(context.getSourceConfig())) {
+                this.startupOffset = splitStartupOffset;
+            } else if (splitStartupOffset != null
+                    && splitStartupOffset.isTimestampOffset()
+                    && this.startupOffset != null
+                    && isBefore(splitStartupOffset, this.startupOffset)) {
                 this.startupOffset = splitStartupOffset;
             }
             if (this.resolvedStopOffset == null
@@ -885,6 +1026,10 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
             assigner.tableWatermarks.putAll(tableWatermarks);
             assigner.tableStartupOffsets.clear();
             assigner.tableStartupOffsets.putAll(tableStartupOffsets);
+            assigner.emittedBoundaryTransactionIds.clear();
+            assigner.emittedBoundaryTransactionIds.putAll(emittedBoundaryTransactionIds);
+            assigner.pendingTableStartupTimestamps.clear();
+            assigner.pendingTableStartupTimestamps.putAll(pendingTableStartupTimestamps);
             assigner.startWithSnapshotMinimumOffset = startWithSnapshotMinimumOffset;
             assigner.startupOffset = startupOffset;
             assigner.resolvedStopOffset = resolvedStopOffset;
