@@ -222,6 +222,8 @@ sink {
 ```
 
 ### keep_params_as_form
+
+对于 `format = binary` 的 `POST` 请求，`keep_params_as_form = false` 会将 `params` 放入 URL 查询参数，无论是否设置 `body`。已有查询参数会保留，`body` 按原内容发送。如果接口需要表单字段，请设置 `keep_params_as_form = true`。
 为了兼容旧版本的 http。
 当设置为 true 时，`<params>` 和 `<pageing>` 将以表单形式提交。
 当设置为 false 时，`<params>` 将添加到 url 路径中，而 `<pageing>` 不会添加到 body 或表单中。它将替换 params 和 body 中的占位符。
@@ -245,6 +247,23 @@ params={
 ### params
 默认情况下，参数将添加到 url 路径中。
 如果您需要保持旧版本行为，请检查 keep_params_as_form。
+
+
+### 表单 Content-Type 参数
+
+`keep_params_as_form = false` 时，params 保留在 URL 中。
+对于文本/JSON 响应，不带参数的 `application/x-www-form-urlencoded` 请求头会将对象请求体编码为表单字段；
+文本模式仍支持原有的不带花括号的 HOCON 请求体。带参数的请求头（例如
+`application/x-www-form-urlencoded; charset=UTF-8`）会原样发送配置的请求体，
+包括 `{"data":{"type":1},"tags":[1,2]}`、`{}` 和已编码的文本，避免把原有作业的
+嵌套键展开或改变数组文本。
+
+对于二进制响应，`keep_params_as_form = false` 时，无论表单请求头是否带参数，
+配置的请求体均原样发送；未配置请求体时保持为空。
+
+`keep_params_as_form = true` 时，params 合并到表单并覆盖请求体中的同名键。
+请求头名称和表单媒体类型不区分大小写；表单编码使用声明的字符集，默认为 UTF-8。
+这些规则适用于文本和二进制响应。JSON 及其他非表单请求体保持不变。
 
 ### body
 HTTP body 用于在请求或响应中携带实际数据，包括 JSON、表单提交。
