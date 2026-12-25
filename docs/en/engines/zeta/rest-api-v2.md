@@ -996,6 +996,54 @@ Each member is asked in parallel and awaited against one shared deadline (`seatu
 
 ------------------------------------------------------------------------------------------
 
+### Check The Connector Jars Of Running Jobs
+
+<details>
+ <summary><code>GET</code> <code><b>/connector-jar-check</b></code> <code>(Returns, per node, the jars of running jobs that the node cannot find.)</code></summary>
+
+#### Parameters
+
+None.
+
+#### Responses
+
+```json
+[
+  {
+    "host": "10.0.0.8",
+    "port": 5801,
+    "missingJars": []
+  },
+  {
+    "host": "10.0.0.9",
+    "port": 5801,
+    "missingJars": [
+      {
+        "jobId": "733584788375666689",
+        "jobName": "orders_to_warehouse",
+        "jar": "file:/opt/seatunnel/connectors/connector-jdbc-3.1.0.jar"
+      }
+    ]
+  },
+  {
+    "host": "10.0.0.10",
+    "port": 5801,
+    "error": "timeout"
+  }
+]
+```
+
+#### Notes
+
+- There is one entry per cluster node that was asked. `missingJars` lists the jars of running jobs that the node cannot find. Only jars recorded directly under `$SEATUNNEL_HOME/connectors` can fall back to `previous-version-connector-dir`. The check verifies file presence only. It does not compare jar contents. A task that requires a missing jar fails with `NOT-FOUND-JAR` on that node.
+- An entry with `error` (`timeout`, `dispatch-failure`, `execution-failure` or `interrupted`) has no `missingJars`: the jar status is unknown. If collection is interrupted, each outstanding request is marked `interrupted`. A node on a release that does not have this check answers with `execution-failure`.
+- For a job whose jars are kept in the connector jar storage, the stored files are checked on each node instead of the recorded paths, and `jar` is the storage path. The previous-version directory is not used for them.
+- The check reads the file system of every node on each call. Nodes are asked in parallel and awaited for 10 seconds in total.
+
+</details>
+
+------------------------------------------------------------------------------------------
+
 ### Submit A Job
 
 <details>

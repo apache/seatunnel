@@ -232,6 +232,26 @@ seatunnel:
 在高并发竞争的情况下，增加分区数量可能会提高并行度；但如果设置过大，会引入额外的分布与合并开销，从而降低整体性能。
 分区数量应在作业启动前进行配置。如果在作业已启动后更改，可能导致指标键不匹配，因此建议在修改此选项后重启 SeaTunnel。
 
+### 4.9 上一版本连接器目录
+
+作业会记录提交时所用连接器 jar 的路径，并在整个运行期间从这些 jar 加载任务。如果在作业运行期间升级某个节点，这些路径下的 jar 会被新版本的 jar 替换，而新版本 jar 的文件名不同，此后部署到该节点的该作业任务都会因 `NOT-FOUND-JAR` 失败。
+
+`previous-version-connector-dir` 指定节点上存放上一版本连接器 jar 的目录。SeaTunnel 优先使用作业记录的原路径。仅当 jar 原本直接位于 `$SEATUNNEL_HOME/connectors` 下且已缺失时，才会按文件名从上一版本目录加载。如果安装路径发生变化，请在升级后的节点上将旧版连接器目录挂载到作业记录的原路径。其他目录下的 jar（包括同名的插件依赖）必须保留在原路径。
+
+- 默认值：未设置
+- 请使用绝对路径。只读取该目录本身，不包含子目录：请在升级节点之前，将上一版本 `connectors` 目录中的 jar 文件复制到该目录中。
+- Master 节点和 Worker 节点都需要设置。Master 在主节点切换后恢复作业时需要这些 jar。
+
+示例：
+
+```yaml
+seatunnel:
+  engine:
+    previous-version-connector-dir: /opt/seatunnel/connectors-previous
+```
+
+`GET /connector-jar-check` 按节点列出正在运行的作业中，节点在两个位置都找不到的 jar。请参阅 [REST API](rest-api-v2.md)。
+
 ## 5. 配置 SeaTunnel Engine 网络服务
 
 所有 SeaTunnel Engine 网络相关的配置都在 `hazelcast.yaml` 文件中.
