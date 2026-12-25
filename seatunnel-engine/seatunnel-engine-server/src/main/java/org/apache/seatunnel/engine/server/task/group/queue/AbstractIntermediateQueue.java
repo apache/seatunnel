@@ -47,5 +47,10 @@ public abstract class AbstractIntermediateQueue<T> {
 
     public abstract void collect(Collector<Record<?>> collector) throws Exception;
 
+    /** Returns whether consumption has finished, propagating any asynchronous consumer failure. */
+    public boolean isReadyToClose() {
+        return true;
+    }
+
     public abstract void close() throws IOException;
 }
