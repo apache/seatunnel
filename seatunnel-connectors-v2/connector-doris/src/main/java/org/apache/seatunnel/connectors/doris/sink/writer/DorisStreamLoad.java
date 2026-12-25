@@ -135,6 +135,10 @@ public class DorisStreamLoad implements Serializable {
         loadBatchFirstRecord = true;
     }
 
+    /**
+     * Probes checkpoint labels and aborts pending transactions until the first unused label. A
+     * rejected probe must stop recovery before it can be mistaken for an unused label.
+     */
     public void abortPreCommit(String labelPrefix, long chkID) throws Exception {
         long startChkID = chkID;
         log.info("abort for labelPrefix {}. start chkId {}.", labelPrefix, chkID);
@@ -163,8 +167,31 @@ public class DorisStreamLoad implements Serializable {
                                         "pre-commit"),
                                 "pre-commit",
                                 loadUrlStr);
-                checkState("true".equals(respContent.getTwoPhaseCommit()));
-                if (LoadStatus.LABEL_ALREADY_EXIST.equals(respContent.getStatus())) {
+                String status = respContent.getStatus();
+                boolean existingLabel = LoadStatus.LABEL_ALREADY_EXIST.equals(status);
+                if (!existingLabel
+                        && !LoadStatus.SUCCESS.equals(status)
+                        && !LoadStatus.PUBLISH_TIMEOUT.equals(status)) {
+                    throw new DorisConnectorException(
+                            DorisConnectorErrorCode.STREAM_LOAD_FAILED,
+                            String.format(
+                                    "Doris pre-commit failed for label %s: status=%s, message=%s",
+                                    label, status, respContent.getMessage()));
+                }
+                // Even an empty 2PC probe opens a transaction. Existing labels identify the
+                // pending transaction in the message instead of the response's TxnId field.
+                if (!"true".equals(respContent.getTwoPhaseCommit())
+                        || (!existingLabel && respContent.getTxnId() <= 0)) {
+                    throw new DorisConnectorException(
+                            DorisConnectorErrorCode.STREAM_LOAD_FAILED,
+                            String.format(
+                                    "Incomplete Doris pre-commit for label %s: status=%s, TwoPhaseCommit=%s, TxnId=%d",
+                                    label,
+                                    status,
+                                    respContent.getTwoPhaseCommit(),
+                                    respContent.getTxnId()));
+                }
+                if (existingLabel) {
                     // label already exist and job finished
                     if (JOB_EXIST_FINISHED.equals(respContent.getExistingJobStatus())) {
                         throw new DorisConnectorException(

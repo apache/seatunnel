@@ -84,6 +84,12 @@ Doris Sink连接器的内部实现是通过stream load批量缓存和导入的�
 
 这种“数据面走 BE、控制面走 FE”的混合路径可以在保持 FE 控制路径的同时，绕过不稳定的 FE redirect 场景。
 
+### 预提交检查（2PC）
+
+初始化和恢复时，Sink 会探测检查点对应的标签，以清理待处理的事务。如果 Doris 拒绝探测请求，Sink 会报告标签、状态和 Doris 返回的错误信息。遇到 `Label format error` 时，请检查生成的完整标签（包括检查点后缀）是否符合 Doris 的标签要求。
+
+探测未使用的标签时，即使请求体为空，Doris 也会开启事务。如果响应未确认两阶段提交，或没有返回正数事务 ID，Sink 会停止恢复，以免遗留待处理的事务。
+
 ### 数据可见性等待（2PC）
 
 2PC stream load 提交完成后，Doris 可能先报告事务为 COMMITTED，而数据尚未对查询可见（VISIBLE）。当 `sink.enable-2pc=true` 时，提交阶段会携带 stream load 标签轮询 FE 的 `get_load_state` 接口，等待 load 达到 VISIBLE 状态后才完成 checkpoint；`ABORTED` 和 `CANCELLED` 会被视为终态失败。可通过 `sink.visibility-timeout-ms` 限制该等待时长（默认 300000 毫秒）。轮询循环和底层控制类 HTTP 请求都有超时上限，FE 无响应时不会无限阻塞 checkpoint 完成。

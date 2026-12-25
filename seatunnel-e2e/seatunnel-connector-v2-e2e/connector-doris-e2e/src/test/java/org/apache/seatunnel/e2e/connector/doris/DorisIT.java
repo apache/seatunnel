@@ -17,10 +17,21 @@
 
 package org.apache.seatunnel.e2e.connector.doris;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.sink.DefaultSinkWriterContext;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.JsonUtils;
+import org.apache.seatunnel.connectors.doris.config.DorisSinkConfig;
 import org.apache.seatunnel.connectors.doris.exception.DorisConnectorErrorCode;
+import org.apache.seatunnel.connectors.doris.exception.DorisConnectorException;
+import org.apache.seatunnel.connectors.doris.sink.writer.DorisSinkState;
+import org.apache.seatunnel.connectors.doris.sink.writer.DorisSinkWriter;
 import org.apache.seatunnel.connectors.doris.util.DorisCatalogUtil;
 import org.apache.seatunnel.e2e.common.container.ContainerExtendedFactory;
 import org.apache.seatunnel.e2e.common.container.EngineType;
@@ -31,6 +42,7 @@ import org.apache.seatunnel.e2e.common.util.DependencyJar;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
 import org.testcontainers.containers.Container;
 
@@ -56,6 +68,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -454,6 +467,103 @@ public class DorisIT extends AbstractDorisIT {
         } finally {
             dropTable(sinkDB, TZ_UNSET_TABLE);
             dropTable(sinkDB, TZ_EXPLICIT_TABLE);
+        }
+    }
+
+    @Test
+    public void testRecoveryStopsOnRejectedProbeAndAbortsPendingLoad() throws Exception {
+        String table = "doris_recovery";
+        try (Statement statement = jdbcConnection.createStatement()) {
+            statement.execute(createDatabase(sinkDB));
+            statement.execute(
+                    "CREATE TABLE "
+                            + sinkDB
+                            + "."
+                            + table
+                            + " (id BIGINT) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1"
+                            + " PROPERTIES (\"replication_num\" = \"1\")");
+            try {
+                DorisSinkWriter first = recoveryWriter(table, Collections.emptyList());
+                List<DorisSinkState> state;
+                long pending;
+                try {
+                    state = first.snapshotState(3L);
+                    first.write(new SeaTunnelRow(new Object[] {7L}));
+                    pending = first.prepareCommit().get().getTxbID();
+                } finally {
+                    first.close();
+                }
+                assertTransactionStatus(statement, pending, "PRECOMMITTED");
+
+                // A rejected restored prefix must stop initialization before active-prefix cleanup.
+                List<DorisSinkState> invalid =
+                        Collections.singletonList(new DorisSinkState("bad prefix", 3L));
+                DorisConnectorException rejection =
+                        Assertions.assertThrows(
+                                DorisConnectorException.class,
+                                () -> recoveryWriter(table, invalid));
+                Assertions.assertTrue(rejection.getCause().getMessage().contains("bad prefix_4"));
+                assertTransactionStatus(statement, pending, "PRECOMMITTED");
+
+                // Recovery must abort checkpoint 4 and finish the empty probe for checkpoint 5.
+                DorisSinkWriter restored = recoveryWriter(table, state);
+                try {
+                    assertTransactionStatus(statement, pending, "ABORTED");
+                    restored.snapshotState(4L);
+                    restored.write(new SeaTunnelRow(new Object[] {8L}));
+                    long reused = restored.prepareCommit().get().getTxbID();
+                    assertTransactionStatus(statement, reused, "PRECOMMITTED");
+                    restored.abortPrepare();
+                    assertTransactionStatus(statement, reused, "ABORTED");
+                } finally {
+                    restored.close();
+                }
+            } finally {
+                statement.execute("DROP TABLE IF EXISTS " + sinkDB + "." + table);
+            }
+        }
+    }
+
+    private DorisSinkWriter recoveryWriter(String table, List<DorisSinkState> state) {
+        // From the test JVM, use the mapped BE port for both Stream Load endpoints.
+        // An FE redirect would point at the container's private network address.
+        Map<String, Object> options = new HashMap<>();
+        options.put("fenodes", container.getHost() + ":" + container.getMappedPort(BE_HTTP_PORT));
+        options.put("username", USERNAME);
+        options.put("password", PASSWORD);
+        options.put("database", sinkDB);
+        options.put("table", table);
+        options.put("sink.enable-2pc", true);
+        options.put("sink.label-prefix", "recovery");
+        Map<String, String> properties = new HashMap<>();
+        properties.put("format", "json");
+        properties.put("read_json_by_line", "true");
+        options.put("doris.config", properties);
+        DorisSinkConfig config = DorisSinkConfig.of(ReadonlyConfig.fromMap(options));
+        TableSchema schema =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.of(
+                                        "id", BasicType.LONG_TYPE, (Long) null, true, null, null))
+                        .build();
+        CatalogTable target =
+                CatalogTable.of(
+                        TableIdentifier.of("doris", sinkDB, table),
+                        schema,
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        "");
+        return new DorisSinkWriter(
+                new DefaultSinkWriterContext(0, 1), state, target, config, "job");
+    }
+
+    private void assertTransactionStatus(Statement statement, long txnId, String expected)
+            throws SQLException {
+        try (ResultSet result =
+                statement.executeQuery(
+                        "SHOW TRANSACTION FROM " + sinkDB + " WHERE ID = " + txnId)) {
+            Assertions.assertTrue(result.next());
+            Assertions.assertEquals(expected, result.getString("TransactionStatus"));
         }
     }
 
