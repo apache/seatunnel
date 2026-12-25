@@ -87,6 +87,10 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
     protected final CompressFormat compressFormat;
     // Non-final: rebuilt on each applySchemaChange call. Defensive copy in constructor.
     protected List<Integer> sinkColumnsIndexInRow;
+    // Derived from sinkColumnsIndexInRow and rebuilt whenever that mapping is rebuilt, so the
+    // per-record projection does not re-derive it for every row. Transient because it is a pure
+    // cache: it is rebuilt on first use after deserialization.
+    private transient volatile Projection projection;
     // Tracks which column names to write. Updated on each schema change event.
     protected List<String> sinkColumnNames;
     // Writer-local partition indices: rebuilt on each applySchemaChange so that ADD COLUMN before
@@ -294,6 +298,8 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
 
         // Step 4: rebuild sinkColumnsIndexInRow from sinkColumnNames + new seaTunnelRowType.
         this.sinkColumnsIndexInRow = rebuildSinkColumnsIndex();
+        // The cached projection is derived from the mapping above, so it has to be dropped.
+        this.projection = null;
 
         // Step 4b: rebuild partitionFieldsIndexInRow so partition keys read from correct row
         // positions after ADD/DROP column shifts. Without this, ADD COLUMN before a partition
@@ -342,18 +348,99 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
      * Projects a row to only the sink columns, substituting null for any column whose index exceeds
      * the row's arity. This mirrors {@link SeaTunnelRow#copy(int[])} but is safe for in-flight
      * old-schema rows arriving after an ADD_COLUMN schema change event.
+     *
+     * <p>The returned row is always owned by the caller: it never aliases {@code row}, so a
+     * strategy that retains the result - an extension that keeps the written row, or a changelog
+     * serializer that holds an {@code UPDATE_BEFORE} row until the paired {@code UPDATE_AFTER}
+     * arrives - is not affected when the caller reuses or mutates its own row. A built-in write
+     * method whose serializer was traced to read the row only inside {@code write} calls {@link
+     * #borrowProjectedRow(SeaTunnelRow)} instead and takes the fast path.
      */
     protected SeaTunnelRow safeProjectedRow(SeaTunnelRow row) {
-        int[] indexMapping = sinkColumnsIndexInRow.stream().mapToInt(Integer::intValue).toArray();
+        return copyProjectedRow(row, projection());
+    }
+
+    /**
+     * Projects a row for a write method that serializes the row synchronously inside {@code write}
+     * and never reads it again afterwards.
+     *
+     * <p>When the sink writes every column in row order and the row already has that width, the
+     * projection is a no-op and the caller's row is returned as is, so the identity path allocates
+     * neither an index array nor a projected row. Any other projection - reordered, narrower or an
+     * old-schema row - returns the same owned row as {@link #safeProjectedRow(SeaTunnelRow)}.
+     *
+     * <p>The method is {@code final} on purpose: borrowing must be an explicit decision of the
+     * write method that owns the serializer, never an inherited default. A subclass of a built-in
+     * strategy keeps the owned-row contract of {@link #safeProjectedRow(SeaTunnelRow)} unless its
+     * own write method asks for the borrowed row.
+     *
+     * @param row the row handed to {@code write}
+     * @return the caller's row when the projection is an identity, otherwise an owned copy
+     */
+    protected final SeaTunnelRow borrowProjectedRow(SeaTunnelRow row) {
+        Projection current = projection();
+        if (current.identity && current.indices.length == row.getArity()) {
+            return row;
+        }
+        return copyProjectedRow(row, current);
+    }
+
+    /**
+     * Projects a row for a built-in write method, reserving the borrowed fast path for the audited
+     * built-in runtime class.
+     *
+     * <p>A built-in {@code write} method used to call the overridable {@link
+     * #safeProjectedRow(SeaTunnelRow)}, so an extension that overrode the hook and inherited the
+     * built-in {@code write} method saw every row it wrote. Calling {@link
+     * #borrowProjectedRow(SeaTunnelRow)} directly from those methods would silently skip such an
+     * override. This helper keeps the fast path for the runtime class whose serializer was traced
+     * and routes every subclass that inherits the method through the protected hook, so the
+     * historical dispatch is preserved.
+     *
+     * @param row the row handed to {@code write}
+     * @param auditedClass the built-in strategy class whose serializer only reads the row inside
+     *     {@code write}
+     * @return the caller's row when the audited built-in class writes an identity projection,
+     *     otherwise an owned copy
+     */
+    protected final SeaTunnelRow projectedRowForWrite(SeaTunnelRow row, Class<?> auditedClass) {
+        return getClass() == auditedClass ? borrowProjectedRow(row) : safeProjectedRow(row);
+    }
+
+    private SeaTunnelRow copyProjectedRow(SeaTunnelRow row, Projection current) {
+        int[] indexMapping = current.indices;
+        int arity = row.getArity();
         Object[] newFields = new Object[indexMapping.length];
         for (int i = 0; i < indexMapping.length; i++) {
-            newFields[i] = indexMapping[i] < row.getArity() ? row.getField(indexMapping[i]) : null;
+            int index = indexMapping[i];
+            newFields[i] = index < arity ? row.getField(index) : null;
         }
         SeaTunnelRow newRow = new SeaTunnelRow(newFields);
         newRow.setRowKind(row.getRowKind());
         newRow.setTableId(row.getTableId());
         newRow.setOptions(row.getOptions());
         return newRow;
+    }
+
+    /**
+     * Returns the projection derived from {@link #sinkColumnsIndexInRow}, deriving it on first use
+     * after the mapping changed. The mapping is fixed between schema changes, so the index array
+     * and its identity flag are computed once per schema instead of once per record.
+     */
+    private Projection projection() {
+        Projection current = this.projection;
+        if (current == null) {
+            List<Integer> columnIndexes = sinkColumnsIndexInRow;
+            int[] indices = new int[columnIndexes.size()];
+            boolean identity = true;
+            for (int i = 0; i < indices.length; i++) {
+                indices[i] = columnIndexes.get(i);
+                identity &= indices[i] == i;
+            }
+            current = new Projection(indices, identity);
+            this.projection = current;
+        }
+        return current;
     }
 
     private void updateSinkColumnNames(SchemaChangeEvent event) {
@@ -857,6 +944,21 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
                 hadoopFileSystemProxy.close();
             }
         } catch (Exception ignore) {
+        }
+    }
+
+    /**
+     * Immutable projection of a row onto the sink columns, derived from {@code
+     * sinkColumnsIndexInRow}. {@code identity} is true when the projection keeps every column in
+     * row order, which makes the projection a copy of the row.
+     */
+    private static final class Projection {
+        private final int[] indices;
+        private final boolean identity;
+
+        private Projection(int[] indices, boolean identity) {
+            this.indices = indices;
+            this.identity = identity;
         }
     }
 }
