@@ -150,6 +150,28 @@ for connector requirements and the restrictions on shared physical destinations.
   - **Impact**: A dataset created by this version has an `int64` column where an earlier version created `int32`. A dataset that already exists keeps its column types, because the sink writes to the schema it finds, so its `int32` column still wraps large values.
   - **Migration Guide**: No configuration change is needed. If a consumer expects `int32` for these columns, update it to read `int64`. To store large values in a dataset created by an earlier version, recreate the dataset and write the rows again from the source.
 
+### Flink sinks: reconcile restored commits and fail unresolved commits
+
+When Flink recombines restored and live writers, the adapter retains writer boundaries
+and reconciles restored transactions through `restoreCommit` before calling `commit`
+for new transactions. If recovery still has pending work, the error reports that the
+live commit was deferred. No live transaction in that batch was attempted.
+
+An unresolved aggregated commit fails the task. Recovery follows the Flink restart
+strategy and the last completed checkpoint. A bounded job without a recoverable
+checkpoint fails. Resolve the sink failure before restarting. No new setting is required.
+
+For mixed multi-table JDBC XA recovery, #13109 scopes prepared-transaction cleanup to
+the owning table. An absent transaction ID alone cannot distinguish a prior commit
+from a rollback. For Iceberg, #12881 uses the commit payload to protect against replay
+because writer checkpoint counters are not globally unique.
+
+Flink 1.13 and 1.15–1.18 retain their existing committable format and operator identities.
+Flink 1.20 reads existing version-0 committable state but writes version 1, which includes the
+checkpoint id. Savepoints containing version-1 committables cannot be restored by older
+SeaTunnel versions. Retain a pre-upgrade savepoint if rollback is required; do not use a
+post-upgrade savepoint to roll back.
+
 ### Databend: BINARY and VARBINARY columns are read and written as bytes
 
 - **Behavior change: a Databend `BINARY` or `VARBINARY` column is `BYTES` in the job, and the sink writes a `BYTES` value as its bytes**
