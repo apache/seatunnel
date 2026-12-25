@@ -128,6 +128,7 @@ connector-s3-redshift
 connector-sentry
 connector-slack
 connector-socket
+connector-coap
 connector-udp
 connector-syslog
 connector-edge-socket
