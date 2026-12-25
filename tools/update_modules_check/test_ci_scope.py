@@ -16,7 +16,10 @@
 
 """Regression tests for backend workflow CI scoping decisions."""
 
+import re
 import unittest
+from fnmatch import fnmatch
+from pathlib import Path
 
 from ci_scope import should_force_full_api_check, should_run_full_api_check
 
@@ -107,6 +110,29 @@ class CiScopeTest(unittest.TestCase):
                 ],
             )
         )
+
+    def test_maven_build_files_trigger_full_api_check_on_forks(self) -> None:
+        workflow = Path(__file__).resolve().parents[2] / ".github/workflows/backend.yml"
+        probe = re.search(
+            r"shared_files=`([^`]*)`", workflow.read_text(encoding="utf-8")
+        ).group(1)
+        patterns = re.findall(r'"([^"]+)"', probe)
+        for path, expected in (
+            ("pom.xml", True),
+            (".mvn/maven.config", True),
+            (".mvn/wrapper/maven-wrapper.properties", True),
+            ("mvnw", True),
+            ("mvnw.cmd", True),
+            ("seatunnel-connectors-v2/connector-hugegraph/pom.xml", False),
+        ):
+            with self.subTest(path=path):
+                matched = any(fnmatch(path, pattern) for pattern in patterns)
+                self.assertEqual(
+                    expected,
+                    should_run_full_api_check(
+                        "fork", "refs/heads/build", matched, [path] if matched else []
+                    ),
+                )
 
     def test_run_full_api_check_for_mixed_lightweight_and_source_change(self) -> None:
         self.assertTrue(
