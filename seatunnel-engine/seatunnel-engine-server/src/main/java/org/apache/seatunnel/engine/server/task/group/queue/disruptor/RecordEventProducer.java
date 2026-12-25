@@ -22,6 +22,7 @@ import org.apache.seatunnel.api.signal.Signal;
 import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
+import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.flow.IntermediateQueueFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.trace.StainTraceStage;
@@ -30,6 +31,9 @@ import org.apache.seatunnel.engine.server.trace.StainTraceUtils;
 import com.lmax.disruptor.InsufficientCapacityException;
 import com.lmax.disruptor.RingBuffer;
 import lombok.extern.slf4j.Slf4j;
+
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.locks.LockSupport;
 
 @Slf4j
 public class RecordEventProducer {
@@ -54,7 +58,7 @@ public class RecordEventProducer {
                     intermediateQueueFlowLifeCycle.getRunningTask().getTaskLocation())) {
                 intermediateQueueFlowLifeCycle.setPrepareClose(true);
             }
-            publishRecord(record, ringBuffer, totalQueueSize);
+            publishRecord(record, ringBuffer, intermediateQueueFlowLifeCycle, totalQueueSize);
         } else if (record.getData() instanceof Signal) {
             if (intermediateQueueFlowLifeCycle.getPrepareClose()) {
                 return;
@@ -81,13 +85,47 @@ public class RecordEventProducer {
 
     /** Publishes a barrier record without backpressure metrics, but tracks queue size. */
     private static void publishRecord(
-            Record<?> record, RingBuffer<RecordEvent> ringBuffer, Counter totalQueueSize) {
-        long sequence = ringBuffer.next();
+            Record<?> record,
+            RingBuffer<RecordEvent> ringBuffer,
+            IntermediateQueueFlowLifeCycle<?> flow,
+            Counter totalQueueSize) {
+        long sequence = claimSequence(ringBuffer, flow, null);
         try {
             ringBuffer.get(sequence).setRecord(record);
         } finally {
             ringBuffer.publish(sequence);
             totalQueueSize.inc();
+        }
+    }
+
+    /**
+     * A registered consumer may never start if the task group is cancelled. RingBuffer.next()
+     * ignores interrupts, so retry a full ring only while the producer is active.
+     */
+    private static long claimSequence(
+            RingBuffer<RecordEvent> ringBuffer,
+            IntermediateQueueFlowLifeCycle<?> flow,
+            Counter putBlockedNs) {
+        long blockedStartNs = 0L;
+        while (true) {
+            try {
+                long sequence = ringBuffer.tryNext();
+                if (blockedStartNs != 0L) {
+                    putBlockedNs.inc(System.nanoTime() - blockedStartNs);
+                }
+                return sequence;
+            } catch (InsufficientCapacityException full) {
+                if (putBlockedNs != null && blockedStartNs == 0L) {
+                    blockedStartNs = System.nanoTime();
+                }
+                LockSupport.parkNanos(1L);
+                SeaTunnelTask task = flow.getRunningTask();
+                if (Thread.currentThread().isInterrupted()
+                        || (task != null && task.isCancelRequested())) {
+                    throw new CancellationException(
+                            "Cancelled while waiting for Disruptor capacity");
+                }
+            }
         }
     }
 
@@ -121,18 +159,11 @@ public class RecordEventProducer {
                         && intermediateQueueFlowLifeCycle.getRunningTask() != null
                         && intermediateQueueFlowLifeCycle.getRunningTask().isObservabilityEnabled();
 
-        long sequence;
-        if (metricsEnabled) {
-            try {
-                sequence = ringBuffer.tryNext();
-            } catch (InsufficientCapacityException ignored) {
-                long blockedStartNs = System.nanoTime();
-                sequence = ringBuffer.next();
-                putBlockedNs.inc(System.nanoTime() - blockedStartNs);
-            }
-        } else {
-            sequence = ringBuffer.next();
-        }
+        long sequence =
+                claimSequence(
+                        ringBuffer,
+                        intermediateQueueFlowLifeCycle,
+                        metricsEnabled ? putBlockedNs : null);
         try {
             RecordEvent recordEvent = ringBuffer.get(sequence);
             recordEvent.setRecord(record);

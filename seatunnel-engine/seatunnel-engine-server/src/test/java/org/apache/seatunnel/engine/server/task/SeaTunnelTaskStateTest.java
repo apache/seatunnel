@@ -17,26 +17,46 @@
 
 package org.apache.seatunnel.engine.server.task;
 
+import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
+import org.apache.seatunnel.engine.core.dag.internal.IntermediateQueue;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
+import org.apache.seatunnel.engine.server.dag.physical.config.IntermediateQueueConfig;
+import org.apache.seatunnel.engine.server.dag.physical.flow.IntermediateExecutionFlow;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.flow.AbstractFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.flow.FlowLifeCycle;
+import org.apache.seatunnel.engine.server.task.flow.IntermediateQueueFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.flow.SourceFlowLifeCycle;
+import org.apache.seatunnel.engine.server.task.group.TaskGroupWithIntermediateDisruptor;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 
 import java.lang.reflect.Field;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
+import static org.apache.seatunnel.api.common.metrics.MetricNames.INTERMEDIATE_QUEUE_SIZE;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doCallRealMethod;
@@ -98,6 +118,118 @@ public class SeaTunnelTaskStateTest {
     }
 
     // ==================== State Machine Transition Tests ====================
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testDisruptorCancellationBeforeFirstCollect(boolean barrier) throws Exception {
+        TaskGroupWithIntermediateDisruptor group =
+                new TaskGroupWithIntermediateDisruptor(
+                        new TaskGroupLocation(1L, 1, 1L), "test", Collections.emptyList());
+        group.init();
+        SeaTunnelMetricsContext metrics = new SeaTunnelMetricsContext();
+        IntermediateQueueFlowLifeCycle<?> consumer =
+                new IntermediateQueueFlowLifeCycle<>(
+                        mock(SeaTunnelTask.class),
+                        new CompletableFuture<>(),
+                        group.getQueueCache(1L, 2, metrics));
+        IntermediateQueueFlowLifeCycle<?> producer =
+                new IntermediateQueueFlowLifeCycle<>(
+                        task, new CompletableFuture<>(), group.getQueueCache(1L, 2, metrics));
+        task.allCycles.add(producer);
+        doNothing().when(task).ack(any());
+        consumer.registerConsumer(new SeaTunnelTransformCollector(Collections.emptyList()));
+        producer.received(new Record<>(0));
+        producer.received(new Record<>(1));
+        Record<?> pending = new Record<>(barrier ? mock(CheckpointBarrier.class) : 2);
+        FutureTask<Void> write =
+                new FutureTask<>(
+                        () -> {
+                            Assertions.assertThrows(
+                                    CancellationException.class, () -> producer.received(pending));
+                            if (!barrier) {
+                                Assertions.assertTrue(Thread.currentThread().isInterrupted());
+                            }
+                            return null;
+                        });
+        Thread writer = new Thread(write, "disruptor-blocked-writer");
+        writer.setDaemon(true);
+        writer.start();
+        // Wait until the third write is blocked on the registered consumer's gating sequence.
+        await().atMost(5, TimeUnit.SECONDS)
+                .until(() -> writer.getState() == Thread.State.TIMED_WAITING);
+        if (barrier) {
+            // A chained producer runs on a Disruptor thread outside the worker executor.
+            task.cancel();
+        } else {
+            writer.interrupt();
+        }
+        Assertions.assertAll(
+                () -> write.get(5, TimeUnit.SECONDS),
+                () ->
+                        Assertions.assertTimeoutPreemptively(
+                                Duration.ofSeconds(5),
+                                () -> {
+                                    producer.close();
+                                    consumer.close();
+                                }));
+        Assertions.assertEquals(2L, metrics.counter(INTERMEDIATE_QUEUE_SIZE).getCount());
+    }
+
+    @Test
+    void testDisruptorPreservesRecordsPublishedBeforeFirstCollect() throws Exception {
+        TaskGroupLocation groupLocation = new TaskGroupLocation(1L, 1, 1L);
+        TaskLocation location = new TaskLocation(groupLocation, 1L, 0);
+        IntermediateExecutionFlow<IntermediateQueueConfig> input =
+                new IntermediateExecutionFlow<>(new IntermediateQueue(1L, "input", 1));
+        input.setConfig(new IntermediateQueueConfig(1L, 32));
+        TransformSeaTunnelTask consumer =
+                Mockito.spy(
+                        new TransformSeaTunnelTask(1L, location, 0, input, Collections.emptyMap()));
+        doNothing().when(consumer).ack(any());
+        TaskExecutionContext context = mock(TaskExecutionContext.class);
+        SeaTunnelMetricsContext metrics = new SeaTunnelMetricsContext();
+        when(context.getOrCreateMetricsContext(location)).thenReturn(metrics);
+        consumer.setTaskExecutionContext(context);
+        TaskGroupWithIntermediateDisruptor group =
+                new TaskGroupWithIntermediateDisruptor(
+                        groupLocation, "test", Collections.singletonList(consumer));
+        group.init();
+        consumer.init();
+        LinkedBlockingQueue<Object> received = new LinkedBlockingQueue<>();
+        consumer.outputs.add(record -> received.add(record.getData()));
+        IntermediateQueueFlowLifeCycle<?> producer =
+                new IntermediateQueueFlowLifeCycle<>(
+                        mock(SeaTunnelTask.class),
+                        new CompletableFuture<>(),
+                        group.getQueueCache(1L, 32, metrics));
+        CheckpointBarrier barrier =
+                new CheckpointBarrier(
+                        1L,
+                        0L,
+                        CheckpointType.COMPLETED_POINT_TYPE,
+                        Collections.emptySet(),
+                        Collections.emptySet());
+        try {
+            // Hold back the consumer until the first split is already in the ring buffer.
+            for (int i = 0; i < 8; i++) {
+                producer.received(new Record<>(i));
+            }
+            consumer.collect();
+            for (int i = 8; i < 16; i++) {
+                producer.received(new Record<>(i));
+            }
+            producer.received(new Record<>(barrier));
+
+            for (int i = 0; i < 16; i++) {
+                Assertions.assertEquals(i, received.poll(5, TimeUnit.SECONDS));
+            }
+            Assertions.assertSame(barrier, received.poll(5, TimeUnit.SECONDS));
+            Assertions.assertTrue(received.isEmpty());
+        } finally {
+            consumer.close();
+            producer.close();
+        }
+    }
 
     @Test
     void testFullStateMachineTransition() throws Exception {

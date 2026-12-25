@@ -56,6 +56,11 @@ public class IntermediateQueueFlowLifeCycle<T extends AbstractIntermediateQueue<
         queue.received(record);
     }
 
+    /** Connects the downstream collector before the task reports that it is ready. */
+    public void registerConsumer(Collector<Record<?>> collector) {
+        queue.registerConsumer(collector);
+    }
+
     @Override
     public void collect(Collector<Record<?>> collector) throws Exception {
         queue.collect(collector);
