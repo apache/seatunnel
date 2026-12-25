@@ -366,12 +366,18 @@ public class OrcReadStrategy extends AbstractReadStrategy {
         }
     }
 
+    private static int vectorIndex(ColumnVector vector, int row) {
+        // ORC stores both the null flag and the value of a repeating vector at index zero.
+        return vector.isRepeating ? 0 : row;
+    }
+
     private Object readColumn(
             ColumnVector colVec,
             TypeDescription colType,
             @Nullable SeaTunnelDataType<?> dataType,
-            int rowNum,
+            int row,
             Charset charset) {
+        int rowNum = vectorIndex(colVec, row);
         Object columnObj = null;
         if (!colVec.isNull[rowNum]) {
             switch (colVec.type) {
@@ -449,16 +455,9 @@ public class OrcReadStrategy extends AbstractReadStrategy {
             ColumnVector colVec,
             TypeDescription typeDescription,
             SeaTunnelDataType<?> dataType,
-            int rowNum,
+            int row,
             Charset charset) {
-
-        if (colVec.isNull[rowNum]) {
-            return null;
-        }
-
         BytesColumnVector bytesVector = (BytesColumnVector) colVec;
-        int row = bytesVector.isRepeating ? 0 : rowNum;
-
         int vecStart = bytesVector.start[row];
         int vecLen = bytesVector.length[row];
         byte[] rawBytes = Arrays.copyOfRange(bytesVector.vector[row], vecStart, vecStart + vecLen);
@@ -683,8 +682,9 @@ public class OrcReadStrategy extends AbstractReadStrategy {
             LongColumnVector longVector, TypeDescription childType, int offset, int numValues) {
         List<Object> longList = new ArrayList<>();
         for (int i = 0; i < numValues; i++) {
-            if (!longVector.isNull[offset + i]) {
-                long longVal = longVector.vector[offset + i];
+            int index = vectorIndex(longVector, offset + i);
+            if (!longVector.isNull[index]) {
+                long longVal = longVector.vector[index];
                 if (childType.getCategory() == TypeDescription.Category.BOOLEAN) {
                     Boolean boolVal = longVal == 0 ? Boolean.valueOf(false) : Boolean.valueOf(true);
                     longList.add(boolVal);
@@ -729,8 +729,9 @@ public class OrcReadStrategy extends AbstractReadStrategy {
             DoubleColumnVector doubleVec, TypeDescription colType, int offset, int numValues) {
         List<Object> doubleList = new ArrayList<>();
         for (int i = 0; i < numValues; i++) {
-            if (!doubleVec.isNull[offset + i]) {
-                Double doubleVal = doubleVec.vector[offset + i];
+            int index = vectorIndex(doubleVec, offset + i);
+            if (!doubleVec.isNull[index]) {
+                Double doubleVal = doubleVec.vector[index];
                 if (colType.getCategory() == TypeDescription.Category.FLOAT) {
                     doubleList.add(doubleVal.floatValue());
                 } else {
@@ -759,10 +760,11 @@ public class OrcReadStrategy extends AbstractReadStrategy {
             BytesColumnVector bytesVec, TypeDescription childType, int offset, int numValues) {
         List<Object> bytesValList = new ArrayList<>();
         for (int i = 0; i < numValues; i++) {
-            if (!bytesVec.isNull[offset + i]) {
-                byte[] byteArray = bytesVec.vector[offset + i];
-                int vecLen = bytesVec.length[offset + i];
-                int vecStart = bytesVec.start[offset + i];
+            int index = vectorIndex(bytesVec, offset + i);
+            if (!bytesVec.isNull[index]) {
+                byte[] byteArray = bytesVec.vector[index];
+                int vecLen = bytesVec.length[index];
+                int vecStart = bytesVec.start[index];
                 byte[] vecCopy = Arrays.copyOfRange(byteArray, vecStart, vecStart + vecLen);
                 if (childType.getCategory() == TypeDescription.Category.STRING) {
                     String str = new String(vecCopy);
@@ -792,9 +794,10 @@ public class OrcReadStrategy extends AbstractReadStrategy {
             DecimalColumnVector decimalVector, int offset, int numValues) {
         List<Object> decimalList = new ArrayList<>();
         for (int i = 0; i < numValues; i++) {
-            if (!decimalVector.isNull[offset + i]) {
+            int index = vectorIndex(decimalVector, offset + i);
+            if (!decimalVector.isNull[index]) {
                 BigDecimal bigDecimal =
-                        decimalVector.vector[offset + i].getHiveDecimal().bigDecimalValue();
+                        decimalVector.vector[index].getHiveDecimal().bigDecimalValue();
                 decimalList.add(bigDecimal);
             } else {
                 decimalList.add(null);
@@ -818,9 +821,10 @@ public class OrcReadStrategy extends AbstractReadStrategy {
             int numValues) {
         List<Object> timestampList = new ArrayList<>();
         for (int i = 0; i < numValues; i++) {
-            if (!timestampVector.isNull[offset + i]) {
-                int nanos = timestampVector.nanos[offset + i];
-                long millis = timestampVector.time[offset + i];
+            int index = vectorIndex(timestampVector, offset + i);
+            if (!timestampVector.isNull[index]) {
+                int nanos = timestampVector.nanos[index];
+                long millis = timestampVector.time[index];
                 Timestamp timestamp = new Timestamp(millis);
                 timestamp.setNanos(nanos);
                 if (childType.getCategory() == TypeDescription.Category.DATE) {
