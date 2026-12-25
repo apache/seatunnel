@@ -15,27 +15,19 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.connectors.seatunnel.nebulagraph.sink;
+package org.apache.seatunnel.connectors.seatunnel.clevertap.source;
 
-import java.util.Collections;
-import java.util.LinkedHashMap;
-import java.util.Map;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 
-final class NebulaGraphVertex {
+public class CleverTapSourceFactoryTest {
 
-    private final Object vid;
-    private final Map<String, Object> properties;
+    @Test
+    public void testFactoryMetadata() {
+        CleverTapSourceFactory factory = new CleverTapSourceFactory();
 
-    NebulaGraphVertex(Object vid, Map<String, Object> properties) {
-        this.vid = vid;
-        this.properties = Collections.unmodifiableMap(new LinkedHashMap<>(properties));
-    }
-
-    Object getVid() {
-        return vid;
-    }
-
-    Map<String, Object> getProperties() {
-        return properties;
+        Assertions.assertEquals("CleverTap", factory.factoryIdentifier());
+        Assertions.assertEquals(CleverTapSource.class, factory.getSourceClass());
+        Assertions.assertNotNull(factory.optionRule());
     }
 }
