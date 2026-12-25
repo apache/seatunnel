@@ -44,8 +44,7 @@ public class GongIT extends TestSuiteBase {
 
     private static final int GATEWAY_PORT = 18080;
     private static final List<String> REQUESTS = Collections.synchronizedList(new ArrayList<>());
-    private static final List<String> AUTHORIZATIONS =
-            Collections.synchronizedList(new ArrayList<>());
+    private static final List<String> AUTHORIZATIONS = Collections.synchronizedList(new ArrayList<>());
     private static final HttpServer SERVER = startServer();
 
     static {
