@@ -53,6 +53,7 @@ import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -69,6 +70,7 @@ import java.util.stream.LongStream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -636,6 +638,237 @@ public class FixedChunkSplitterTest {
         }
     }
 
+    @Test
+    public void testFloatingPointSplitsReadEveryRowExactlyOnce() throws Exception {
+        for (SeaTunnelDataType<?> type :
+                new SeaTunnelDataType<?>[] {BasicType.DOUBLE_TYPE, BasicType.FLOAT_TYPE}) {
+            try (Connection connection = new DuckDBDriver().connect(DUCKDB_URL, new Properties());
+                    DuckDbFixedChunkSplitter splitter =
+                            new DuckDbFixedChunkSplitter(duckDbConfig(), connection)) {
+                try (Statement statement = connection.createStatement()) {
+                    statement.execute("CREATE TABLE t (id BIGINT, price " + type + ")");
+                    statement.execute(
+                            "INSERT INTO t SELECT g, (g - 500) / 10.0 FROM range(1, 1001) r(g)");
+                }
+                for (int partitions : new int[] {1, 2, 3, 4, 7, 20, 1500}) {
+                    Collection<JdbcSourceSplit> splits =
+                            splitter.createSplits(
+                                    priceTable(null, null, partitions), priceKey(type));
+                    assertEquals(partitions, splits.size());
+                    List<Long> ids = readAllIds(splitter, splits);
+                    Collections.sort(ids);
+                    assertEquals(
+                            LongStream.rangeClosed(1, 1000).boxed().collect(Collectors.toList()),
+                            ids,
+                            type + " with " + partitions + " partitions");
+                }
+            }
+        }
+    }
+
+    @Test
+    public void testFloatingPointSplitsWithLargeAndSmallValues() throws Exception {
+        // The DuckDB driver rejects a BigDecimal such as 1.0E+7
+        for (String factor : new String[] {"5000000", "1e30", "1e-30"}) {
+            try (Connection connection = new DuckDBDriver().connect(DUCKDB_URL, new Properties());
+                    DuckDbFixedChunkSplitter splitter =
+                            new DuckDbFixedChunkSplitter(duckDbConfig(), connection)) {
+                try (Statement statement = connection.createStatement()) {
+                    statement.execute("CREATE TABLE t (id BIGINT, price DOUBLE)");
+                    statement.execute(
+                            "INSERT INTO t SELECT g, g * CAST('"
+                                    + factor
+                                    + "' AS DOUBLE) FROM range(1, 6) r(g)");
+                }
+                for (int partitions : new int[] {1, 2, 3, 7}) {
+                    List<Long> ids =
+                            readAllIds(
+                                    splitter,
+                                    splitter.createSplits(
+                                            priceTable(null, null, partitions),
+                                            priceKey(BasicType.DOUBLE_TYPE)));
+                    Collections.sort(ids);
+                    assertEquals(Arrays.asList(1L, 2L, 3L, 4L, 5L), ids, factor);
+                }
+            }
+        }
+    }
+
+    @Test
+    public void testFloatSplitsCoverBoundsRoundedByTheDatabase() throws Exception {
+        try (Connection connection = new DuckDBDriver().connect(DUCKDB_URL, new Properties());
+                DuckDbFixedChunkSplitter splitter =
+                        new DuckDbFixedChunkSplitter(duckDbConfig(), connection) {
+                            @Override
+                            protected Pair<Object, Object> queryMinMax(
+                                    JdbcSourceTable table, String columnName) {
+                                // 1234567 and 7654321 with 6 significant digits
+                                return Pair.of(1234570f, 7654320f);
+                            }
+                        }) {
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("CREATE TABLE t (id BIGINT, price FLOAT)");
+                statement.execute("INSERT INTO t VALUES (1, 1234567), (2, 5000000), (3, 7654321)");
+            }
+            List<Long> ids =
+                    readAllIds(
+                            splitter,
+                            splitter.createSplits(
+                                    priceTable(null, null, 3), priceKey(BasicType.FLOAT_TYPE)));
+            Collections.sort(ids);
+            assertEquals(Arrays.asList(1L, 2L, 3L), ids);
+        }
+    }
+
+    /** DB2 DECFLOAT is mapped to DOUBLE and can hold values that no double can. */
+    @Test
+    public void testValuesOutsideTheDoubleRangeAreReadWithOneSplit() throws Exception {
+        BigDecimal maxDouble = new BigDecimal(Double.MAX_VALUE);
+        BigDecimal one = BigDecimal.ONE;
+        assertEquals(3, decfloatSplits(one, maxDouble).size());
+        assertEquals(3, decfloatSplits(maxDouble.negate(), one).size());
+        for (Pair<BigDecimal, BigDecimal> range :
+                Arrays.asList(
+                        Pair.of(one, maxDouble.add(one)),
+                        Pair.of(one, new BigDecimal("1E+400")),
+                        Pair.of(new BigDecimal("-1E+400"), one))) {
+            List<JdbcSourceSplit> splits = decfloatSplits(range.getLeft(), range.getRight());
+            assertEquals(1, splits.size());
+            assertNull(splits.get(0).getSplitStart());
+            assertNull(splits.get(0).getSplitEnd());
+        }
+    }
+
+    private static List<JdbcSourceSplit> decfloatSplits(BigDecimal min, BigDecimal max)
+            throws Exception {
+        try (FixedChunkSplitter splitter =
+                new FixedChunkSplitter(duckDbConfig()) {
+                    @Override
+                    protected Pair<Object, Object> queryMinMax(
+                            JdbcSourceTable table, String columnName) {
+                        return Pair.of(min, max);
+                    }
+                }) {
+            return new ArrayList<>(
+                    splitter.createSplits(
+                            priceTable(null, null, 3), priceKey(BasicType.DOUBLE_TYPE)));
+        }
+    }
+
+    @Test
+    public void testConfiguredBoundsOutsideTheDoubleRangeAreKept() throws Exception {
+        CapturingFixedChunkSplitter splitter = new CapturingFixedChunkSplitter(mysqlConfig());
+        List<JdbcSourceSplit> splits =
+                new ArrayList<>(
+                        splitter.createSplits(
+                                priceTable("1E+309", "1E+400", 3),
+                                priceKey(BasicType.DOUBLE_TYPE)));
+        assertEquals(1, splits.size());
+        assertEquals(new BigDecimal("1E+309"), splits.get(0).getSplitStart());
+        assertEquals(new BigDecimal("1E+400"), splits.get(0).getSplitEnd());
+        assertFalse(splits.get(0).isSplitEndExclusive());
+    }
+
+    @Test
+    public void testFloatingPointBoundsAreInclusiveAndSplitsTouch() throws Exception {
+        try (Connection connection = new DuckDBDriver().connect(DUCKDB_URL, new Properties());
+                DuckDbFixedChunkSplitter splitter =
+                        new DuckDbFixedChunkSplitter(duckDbConfig(), connection)) {
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("CREATE TABLE t (id BIGINT, price DOUBLE)");
+                statement.execute(
+                        "INSERT INTO t VALUES (1, 0.49), (2, 0.5), (3, 1.0), (4, 1.5), (5, 1.51)");
+            }
+            List<JdbcSourceSplit> splits =
+                    new ArrayList<>(
+                            splitter.createSplits(
+                                    priceTable("0.5", "1.5", 2), priceKey(BasicType.DOUBLE_TYPE)));
+
+            assertEquals(2, splits.size());
+            assertEquals(splits.get(0).getSplitEnd(), splits.get(1).getSplitStart());
+            assertTrue(splits.get(0).isSplitEndExclusive());
+            assertFalse(splits.get(1).isSplitEndExclusive());
+            assertEquals(
+                    Collections.singletonList(2L),
+                    readAllIds(splitter, Collections.singletonList(splits.get(0))));
+            assertEquals(
+                    Arrays.asList(3L, 4L),
+                    readAllIds(splitter, Collections.singletonList(splits.get(1))));
+            assertEquals(
+                    1,
+                    splitter.createSplits(
+                                    priceTable("0.5", "0.5", 4), priceKey(BasicType.DOUBLE_TYPE))
+                            .size());
+        }
+    }
+
+    @Test
+    public void testSplitFromOlderVersionKeepsItsInclusiveEnd() throws Exception {
+        // new JdbcSourceSplit(TablePath.of("db", "tbl"), "split-0", null, "price",
+        //         BasicType.DOUBLE_TYPE, new BigDecimal("0.1"), new BigDecimal("25.1"))
+        // serialized before splitEndExclusive was added
+        JdbcSourceSplit split =
+                new DefaultSerializer<JdbcSourceSplit>()
+                        .deserialize(Base64.getDecoder().decode(OLD_SPLIT));
+        assertEquals(new BigDecimal("25.1"), split.getSplitEnd());
+        assertFalse(split.isSplitEndExclusive());
+
+        CapturingFixedChunkSplitter splitter = new CapturingFixedChunkSplitter(mysqlConfig());
+        splitter.generateSplitStatement(split, TableSchema.builder().build());
+        assertEquals("SELECT * FROM `db`.`tbl` WHERE `price` >= ? AND `price` <= ?", splitter.sql);
+    }
+
+    private static final String OLD_SPLIT =
+            "rO0ABXNyAEVvcmcuYXBhY2hlLnNlYXR1bm5lbC5jb25uZWN0b3JzLnNlYXR1bm5lbC5qZGJjLnNv"
+                    + "dXJjZS5KZGJjU291cmNlU3BsaXT0rpxG2/j37QIAB0wACHNwbGl0RW5kdAASTGphdmEvbGFuZy9P"
+                    + "YmplY3Q7TAAHc3BsaXRJZHQAEkxqYXZhL2xhbmcvU3RyaW5nO0wADHNwbGl0S2V5TmFtZXEAfgAC"
+                    + "TAAMc3BsaXRLZXlUeXBldAA3TG9yZy9hcGFjaGUvc2VhdHVubmVsL2FwaS90YWJsZS90eXBlL1Nl"
+                    + "YVR1bm5lbERhdGFUeXBlO0wACnNwbGl0UXVlcnlxAH4AAkwACnNwbGl0U3RhcnRxAH4AAUwACXRh"
+                    + "YmxlUGF0aHQAMkxvcmcvYXBhY2hlL3NlYXR1bm5lbC9hcGkvdGFibGUvY2F0YWxvZy9UYWJsZVBh"
+                    + "dGg7eHBzcgAUamF2YS5tYXRoLkJpZ0RlY2ltYWxUxxVX+YEoTwMAAkkABXNjYWxlTAAGaW50VmFs"
+                    + "dAAWTGphdmEvbWF0aC9CaWdJbnRlZ2VyO3hyABBqYXZhLmxhbmcuTnVtYmVyhqyVHQuU4IsCAAB4"
+                    + "cAAAAAFzcgAUamF2YS5tYXRoLkJpZ0ludGVnZXKM/J8fqTv7HQMABkkACGJpdENvdW50SQAJYml0"
+                    + "TGVuZ3RoSQATZmlyc3ROb256ZXJvQnl0ZU51bUkADGxvd2VzdFNldEJpdEkABnNpZ251bVsACW1h"
+                    + "Z25pdHVkZXQAAltCeHEAfgAI///////////////+/////gAAAAF1cgACW0Ks8xf4BghU4AIAAHhw"
+                    + "AAAAAft4eHQAB3NwbGl0LTB0AAVwcmljZXNyAC1vcmcuYXBhY2hlLnNlYXR1bm5lbC5hcGkudGFi"
+                    + "bGUudHlwZS5CYXNpY1R5cGUAAAAAAAAAAgIAAkwAB3NxbFR5cGV0AC1Mb3JnL2FwYWNoZS9zZWF0"
+                    + "dW5uZWwvYXBpL3RhYmxlL3R5cGUvU3FsVHlwZTtMAAl0eXBlQ2xhc3N0ABFMamF2YS9sYW5nL0Ns"
+                    + "YXNzO3hwfnIAK29yZy5hcGFjaGUuc2VhdHVubmVsLmFwaS50YWJsZS50eXBlLlNxbFR5cGUAAAAA"
+                    + "AAAAABIAAHhyAA5qYXZhLmxhbmcuRW51bQAAAAAAAAAAEgAAeHB0AAZET1VCTEV2cgAQamF2YS5s"
+                    + "YW5nLkRvdWJsZYCzwkopa/sEAgABRAAFdmFsdWV4cQB+AAhwc3EAfgAGAAAAAXNxAH4ACv//////"
+                    + "/////////v////4AAAABdXEAfgANAAAAAQF4eHNyADBvcmcuYXBhY2hlLnNlYXR1bm5lbC5hcGku"
+                    + "dGFibGUuY2F0YWxvZy5UYWJsZVBhdGgAAAAAAAAAAQIAA0wADGRhdGFiYXNlTmFtZXEAfgACTAAK"
+                    + "c2NoZW1hTmFtZXEAfgACTAAJdGFibGVOYW1lcQB+AAJ4cHQAAmRicHQAA3RibA==";
+
+    private static JdbcSourceTable priceTable(String lower, String upper, int partitions) {
+        TableSchema schema =
+                TableSchema.builder()
+                        .column(PhysicalColumn.of("id", BasicType.LONG_TYPE, 0L, true, null, null))
+                        .column(
+                                PhysicalColumn.of(
+                                        "price", BasicType.DOUBLE_TYPE, 0L, true, null, null))
+                        .build();
+        return JdbcSourceTable.builder()
+                .tablePath(TablePath.of("main", "t"))
+                .query("SELECT id, price FROM t")
+                .partitionColumn("price")
+                .partitionStart(lower)
+                .partitionEnd(upper)
+                .partitionNumber(partitions)
+                .catalogTable(
+                        CatalogTable.of(
+                                TableIdentifier.of("catalog", "main", "t"),
+                                schema,
+                                Collections.emptyMap(),
+                                Collections.emptyList(),
+                                ""))
+                .build();
+    }
+
+    private static SeaTunnelRowType priceKey(SeaTunnelDataType<?> type) {
+        return new SeaTunnelRowType(new String[] {"price"}, new SeaTunnelDataType<?>[] {type});
+    }
+
     private static List<Long> readAllIds(ChunkSplitter splitter, Collection<JdbcSourceSplit> splits)
             throws SQLException {
         List<Long> ids = new ArrayList<>();
@@ -666,13 +899,18 @@ public class FixedChunkSplitterTest {
                 new String[] {"id"}, new SeaTunnelDataType<?>[] {BasicType.LONG_TYPE});
     }
 
-    private static final class DuckDbFixedChunkSplitter extends FixedChunkSplitter {
+    private static class DuckDbFixedChunkSplitter extends FixedChunkSplitter {
 
         private final Connection connection;
 
         private DuckDbFixedChunkSplitter(JdbcSourceConfig config, Connection connection) {
             super(config);
             this.connection = connection;
+        }
+
+        @Override
+        protected Connection getOrEstablishConnection() {
+            return connection;
         }
 
         @Override

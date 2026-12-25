@@ -21,13 +21,22 @@ package org.apache.seatunnel.connectors.seatunnel.jdbc;
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.tuple.Pair;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.common.utils.JdbcUrlUtil;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.db2.DB2Catalog;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcSourceConfig;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.source.ChunkSplitter;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.source.JdbcSourceSplit;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.source.JdbcSourceTable;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.utils.JdbcCatalogUtils;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
 import org.testcontainers.containers.Db2Container;
@@ -38,12 +47,15 @@ import org.testcontainers.utility.DockerLoggerFactory;
 
 import java.math.BigDecimal;
 import java.sql.Date;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -127,6 +139,90 @@ public class JdbcDb2IT extends AbstractJdbcIT {
                 buildTableInfoWithSchema(DB2_DATABASE, VIEW_SOURCE),
                 TablePath.of(DB2_DATABASE, DB2_DATABASE, VIEW_SOURCE),
                 VIEW_COLUMNS);
+    }
+
+    /** DECFLOAT is mapped to DOUBLE, but a DECFLOAT value can be larger than any double. */
+    @Test
+    public void testDecfloatPartitionColumnReadsEveryRow() throws Exception {
+        String table = buildTableInfoWithSchema(DB2_DATABASE, "DECFLOAT_SPLIT");
+        Map<Integer, BigDecimal> expected = new HashMap<>();
+        expected.put(1, new BigDecimal("-2.5"));
+        expected.put(2, new BigDecimal("0.1"));
+        expected.put(3, new BigDecimal("7.25"));
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE " + table + " (ID INTEGER, PRICE DECFLOAT(34))");
+            for (Map.Entry<Integer, BigDecimal> row : expected.entrySet()) {
+                insertDecfloat(statement, table, row.getKey(), row.getValue());
+            }
+            connection.commit();
+        }
+        try {
+            Assertions.assertEquals(3, assertDecfloatSplits(table, expected));
+
+            BigDecimal aboveDouble = new BigDecimal("1E+400");
+            expected.put(4, aboveDouble);
+            try (Statement statement = connection.createStatement()) {
+                insertDecfloat(statement, table, 4, aboveDouble);
+                connection.commit();
+            }
+            Assertions.assertEquals(1, assertDecfloatSplits(table, expected));
+        } finally {
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("DROP TABLE " + table);
+                connection.commit();
+            }
+        }
+    }
+
+    private static void insertDecfloat(Statement statement, String table, int id, BigDecimal value)
+            throws SQLException {
+        statement.execute(
+                String.format("INSERT INTO %s VALUES (%d, DECFLOAT('%s'))", table, id, value));
+    }
+
+    /** Reads the table through the splits of the source and returns their number. */
+    private int assertDecfloatSplits(String table, Map<Integer, BigDecimal> expected)
+            throws Exception {
+        Map<String, Object> options = new HashMap<>();
+        options.put("url", jdbcCase.getJdbcUrl().replace(HOST, dbServer.getHost()));
+        options.put("driver", DRIVER_CLASS);
+        options.put("username", DB2_USER);
+        options.put("password", DB2_PASSWORD);
+        options.put("query", "SELECT ID, PRICE FROM " + table);
+        options.put("partition_column", "PRICE");
+        options.put("partition_num", 3);
+        JdbcSourceConfig config = JdbcSourceConfig.of(ReadonlyConfig.fromMap(options));
+        JdbcSourceTable sourceTable =
+                JdbcCatalogUtils.getTables(
+                                config.getJdbcConnectionConfig(),
+                                config.getTableConfigList(),
+                                config.getMultiTableFailurePolicy())
+                        .values()
+                        .iterator()
+                        .next();
+        TableSchema schema = sourceTable.getCatalogTable().getTableSchema();
+        Assertions.assertEquals(
+                BasicType.DOUBLE_TYPE, schema.toPhysicalRowDataType().getFieldType(1));
+
+        try (ChunkSplitter splitter = ChunkSplitter.create(config)) {
+            Collection<JdbcSourceSplit> splits = splitter.generateSplits(sourceTable);
+            Map<Integer, BigDecimal> actual = new HashMap<>();
+            for (JdbcSourceSplit split : splits) {
+                try (PreparedStatement statement = splitter.generateSplitStatement(split, schema);
+                        ResultSet resultSet = statement.executeQuery()) {
+                    while (resultSet.next()) {
+                        int id = resultSet.getInt(1);
+                        Assertions.assertNull(
+                                actual.put(id, resultSet.getBigDecimal(2)),
+                                "Row " + id + " was read twice");
+                    }
+                }
+            }
+            Assertions.assertEquals(expected.keySet(), actual.keySet());
+            expected.forEach(
+                    (id, value) -> Assertions.assertEquals(0, value.compareTo(actual.get(id))));
+            return splits.size();
+        }
     }
 
     private String createViewSql() {

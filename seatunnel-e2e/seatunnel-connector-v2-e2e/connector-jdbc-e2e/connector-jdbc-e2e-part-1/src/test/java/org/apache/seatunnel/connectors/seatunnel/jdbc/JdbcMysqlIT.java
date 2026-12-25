@@ -537,6 +537,38 @@ public class JdbcMysqlIT extends AbstractJdbcIT {
         }
     }
 
+    /** MySQL returns FLOAT values rounded to 6 digits, so MIN and MAX can lie inside the range. */
+    @TestTemplate
+    public void testFloatingPointPartitionColumn(TestContainer container) throws Exception {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("DROP TABLE IF EXISTS price_split");
+            statement.execute(
+                    "CREATE TABLE price_split (id INT PRIMARY KEY, c_double DOUBLE, c_float FLOAT)");
+            StringBuilder insert = new StringBuilder("INSERT INTO price_split VALUES ");
+            for (int i = 1; i <= 1000; i++) {
+                insert.append(i == 1 ? "" : ", ")
+                        .append(String.format("(%d, %d.%d, %d)", i, i / 10, i % 10, 1234566 + i));
+            }
+            statement.execute(insert.toString());
+            if (!connection.getAutoCommit()) {
+                connection.commit();
+            }
+        }
+        try {
+            for (String column : new String[] {"c_double", "c_float"}) {
+                Container.ExecResult result =
+                        container.executeJob(
+                                "/jdbc_mysql_floating_point_partition_to_assert.conf",
+                                Collections.singletonList("partition_column=" + column));
+                Assertions.assertEquals(0, result.getExitCode(), column + result.getStderr());
+            }
+        } finally {
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("DROP TABLE IF EXISTS price_split");
+            }
+        }
+    }
+
     /**
      * Checks the MySQL process list for the in-flight source query, identified by the marker
      * comment in {@code jdbc_mysql_source_cancel.conf}. Excludes this control connection itself so
