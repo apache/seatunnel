@@ -138,7 +138,8 @@ public class GongSourceReader extends HttpSourceReader {
             StringBuilder details = new StringBuilder();
             JsonNode requestId = root.get("requestId");
             if (requestId != null && !requestId.isNull()) {
-                String sanitized = sanitize(requestId.isTextual() ? requestId.asText() : requestId.toString());
+                String sanitized =
+                        sanitize(requestId.isTextual() ? requestId.asText() : requestId.toString());
                 if (!sanitized.isEmpty()) {
                     details.append(", requestId=").append(sanitized);
                 }
@@ -146,12 +147,14 @@ public class GongSourceReader extends HttpSourceReader {
             JsonNode errors = root.get("errors");
             if (errors != null && !errors.isNull()) {
                 List<String> sanitizedErrors = new ArrayList<>();
-                for (JsonNode error : errors.isArray() ? errors : Collections.singletonList(errors)) {
+                for (JsonNode error :
+                        errors.isArray() ? errors : Collections.singletonList(errors)) {
                     if (sanitizedErrors.size() >= 5) {
                         break;
                     }
                     if (!error.isNull()) {
-                        String sanitized = sanitize(error.isTextual() ? error.asText() : error.toString());
+                        String sanitized =
+                                sanitize(error.isTextual() ? error.asText() : error.toString());
                         if (!sanitized.isEmpty()) {
                             sanitizedErrors.add(sanitized);
                         }
@@ -184,8 +187,7 @@ public class GongSourceReader extends HttpSourceReader {
                     try {
                         String decoded =
                                 new String(
-                                        Base64.getDecoder().decode(token),
-                                        StandardCharsets.UTF_8);
+                                        Base64.getDecoder().decode(token), StandardCharsets.UTF_8);
                         for (String part : decoded.split(":", -1)) {
                             if (part.length() >= 4) {
                                 result = result.replace(part, "***");
@@ -222,8 +224,7 @@ public class GongSourceReader extends HttpSourceReader {
                         try {
                             String decoded =
                                     new String(
-                                            Base64.getDecoder().decode(token),
-                                            StandardCharsets.UTF_8);
+                                            Base64.getDecoder().decode(token), StandardCharsets.UTF_8);
                             for (String part : decoded.split(":", -1)) {
                                 if (part.length() >= 4) {
                                     result = result.replace(part, "***");
