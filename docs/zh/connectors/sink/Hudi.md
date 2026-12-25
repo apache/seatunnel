@@ -255,6 +255,9 @@ sink {
 ```
 
 ### 多表
+
+当上游 source 产出多张表时，使用 `table_list`。
+
 ```hocon
 env {
   parallelism = 1
@@ -277,7 +280,7 @@ transform {
 
 sink {
   Hudi {
-    table_dfs_path = "hdfs://nameserivce/data/"
+    table_dfs_path = "hdfs://nameservice/data/"
     conf_files_path = "/home/test/hdfs-site.xml;/home/test/core-site.xml;/home/test/yarn-site.xml"
     table_list = [
       {
