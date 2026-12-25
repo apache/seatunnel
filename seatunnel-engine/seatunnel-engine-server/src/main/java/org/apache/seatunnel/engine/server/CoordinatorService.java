@@ -1004,7 +1004,9 @@ public class CoordinatorService {
      * <p>The restore process scans shared job metadata, skips jobs that are already owned by the
      * local coordinator, waits for workers to register, and then recreates each missing {@link
      * JobMaster}. Each restored job is re-enqueued as a pending job so it can re-enter the normal
-     * scheduling path on the new master.
+     * scheduling path on the new master. The exception is a job persisted as {@link
+     * JobStatus#CANCELING}: it skips the pending queue and resumes its accepted cancellation
+     * through {@link #resumeCancelledJobFromMasterSwitch(Long, JobMaster)}.
      */
     private void restoreAllRunningJobFromMasterNodeSwitch() {
         List<Map.Entry<Long, JobInfo>> needRestoreFromMasterNodeSwitchJobs;
@@ -1120,6 +1122,14 @@ public class CoordinatorService {
      * restart mode and re-enqueued as {@link PendingSourceState#RESTORE}, allowing the job to reuse
      * the standard pending-job scheduling flow on the new master.
      *
+     * <p>A job that was persisted as {@link JobStatus#CANCELING} is the exception: the previous
+     * active master had already accepted a stop request, so re-enqueuing it as a new run would
+     * silently undo the operator's cancellation and restart the job. Such a job skips the pending
+     * queue and resumes its cancellation on the new master through {@link
+     * #resumeCancelledJobFromMasterSwitch(Long, JobMaster)}. It still waits for a registered worker
+     * and is still initialized through {@link JobMaster#init(long, boolean)}; only the
+     * pending-queue step is skipped.
+     *
      * @param jobId restored job identifier
      * @param jobInfo distributed immutable job metadata captured before the master switch
      */
@@ -1174,6 +1184,11 @@ public class CoordinatorService {
             throw new SeaTunnelEngineException(String.format("Job id %s init failed", jobId), e);
         }
 
+        if (JobStatus.CANCELING.equals(jobState)) {
+            resumeCancelledJobFromMasterSwitch(jobId, jobMaster);
+            return;
+        }
+
         PendingJobInfo pendingJobInfo = new PendingJobInfo(PendingSourceState.RESTORE, jobMaster);
         try {
             pendingJobQueue.put(pendingJobInfo);
@@ -1186,6 +1201,42 @@ public class CoordinatorService {
         }
         jobMaster.getPhysicalPlan().updateJobState(JobStatus.PENDING);
         logger.info(String.format("The restore job enter pending queue, JobId: %s", jobId));
+    }
+
+    /**
+     * Takes over a job that was already {@link JobStatus#CANCELING} when the previous active master
+     * died, and drives it to its terminal state instead of restarting it.
+     *
+     * <p>The cancel request was accepted by the previous master, so the new master must not revive
+     * the job: putting it back into the pending queue would transition it to {@code PENDING} and
+     * then {@code RUNNING}, silently discarding the operator's stop request. The cancellation is
+     * resumed through {@link JobMaster#runRestoredCancellation()}, which restores the pipeline
+     * execution state (so the still running task groups can be reached) with restore disabled, so
+     * that a pipeline the previous master had already cancelled is not redeployed on the new
+     * master.
+     *
+     * @param jobId restored job identifier
+     * @param jobMaster newly initialized master for the persisted cancellation
+     */
+    private void resumeCancelledJobFromMasterSwitch(
+            @NonNull Long jobId, @NonNull JobMaster jobMaster) {
+        runningJobMasterMap.put(jobId, jobMaster);
+        CompletableFuture.runAsync(
+                () -> {
+                    try {
+                        jobMaster.runRestoredCancellation();
+                    } catch (Exception e) {
+                        logger.severe(ExceptionUtils.getMessage(e));
+                    } finally {
+                        if (!jobMaster.getJobMasterCompleteFuture().isCompletedExceptionally()) {
+                            runningJobMasterMap.remove(jobId);
+                        }
+                    }
+                },
+                MDCTracer.tracing(jobId, executorService));
+        logger.info(
+                String.format(
+                        "The restored job resumes its accepted cancellation, JobId: %s", jobId));
     }
 
     private void cleanupTerminalZombieJob(long jobId, JobInfo jobInfo, JobStatus finalStatus) {
