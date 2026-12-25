@@ -72,19 +72,35 @@ public final class CoapDatagramPeer {
     private static void send(int port, int from, String[] messages) throws Exception {
         try (DatagramSocket socket = client(port, from)) {
             for (String description : messages) {
-                Frame request = Frame.from(description);
-                send(socket, request, new InetSocketAddress(LOOPBACK, port));
                 try {
-                    Frame response = receive(socket);
-                    if (!Arrays.equals(request.token, response.token)) {
-                        throw new IOException("response token differs");
-                    }
+                    Frame response = exchange(socket, port, description);
                     System.out.println(response.code);
                 } catch (SocketTimeoutException e) {
                     System.out.println("timeout");
                 }
             }
         }
+    }
+
+    static List<Integer> exchange(int port, String... descriptions) throws IOException {
+        List<Integer> codes = new ArrayList<>();
+        try (DatagramSocket socket = client(port, 0)) {
+            for (String description : descriptions) {
+                codes.add(exchange(socket, port, description).code);
+            }
+        }
+        return codes;
+    }
+
+    private static Frame exchange(DatagramSocket socket, int port, String description)
+            throws IOException {
+        Frame request = Frame.from(description);
+        send(socket, request, new InetSocketAddress(LOOPBACK, port));
+        Frame response = receive(socket);
+        if (!Arrays.equals(request.token, response.token)) {
+            throw new IOException("response token differs");
+        }
+        return response;
     }
 
     private static DatagramSocket client(int port, int from) throws IOException {

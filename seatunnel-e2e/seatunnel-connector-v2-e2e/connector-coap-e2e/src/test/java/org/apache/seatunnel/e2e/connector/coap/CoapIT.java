@@ -20,6 +20,15 @@ package org.apache.seatunnel.e2e.connector.coap;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.source.Collector;
+import org.apache.seatunnel.api.source.SeaTunnelSource;
+import org.apache.seatunnel.api.source.SourceReader;
+import org.apache.seatunnel.api.source.SourceSplit;
+import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.connectors.seatunnel.coap.CoapSourceFactory;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.seatunnel.SeaTunnelContainer;
 
@@ -30,11 +39,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.mockito.ArgumentCaptor;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.utility.MountableFile;
 
 import java.io.IOException;
+import java.io.Serializable;
+import java.net.DatagramSocket;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Paths;
@@ -42,8 +54,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -56,6 +70,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /** Checks persisted Source rows and Sink datagrams through a real Zeta job. */
 @Execution(ExecutionMode.SAME_THREAD)
@@ -175,32 +193,87 @@ class CoapIT extends TestSuiteBase {
         }
     }
 
+    /**
+     * Hold the listener between polls so the second request reaches a full queue independently of
+     * how quickly Zeta drains a UDP burst.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void sourceRefusesTheSecondRequestUntilTheReaderDrainsTheFirst() throws Exception {
+        int port;
+        try (DatagramSocket available = new DatagramSocket(0)) {
+            port = available.getLocalPort();
+        }
+        Map<String, Object> options = new HashMap<>();
+        options.put("bind_host", "127.0.0.1");
+        options.put("port", port);
+        options.put("resource_path", PATH);
+        options.put("format", "TEXT");
+        options.put("queue_capacity", 1);
+        TableSourceFactoryContext factory =
+                new TableSourceFactoryContext(
+                        ReadonlyConfig.fromMap(options), getClass().getClassLoader());
+        SeaTunnelSource<SeaTunnelRow, SourceSplit, Serializable> source =
+                new CoapSourceFactory()
+                        .<SeaTunnelRow, SourceSplit, Serializable>createSource(factory)
+                        .createSource();
+        SourceSplitEnumerator.Context<SourceSplit> context =
+                mock(SourceSplitEnumerator.Context.class);
+        when(context.currentParallelism()).thenReturn(1);
+        when(context.registeredReaders()).thenReturn(Collections.singleton(0));
+        Collector<SeaTunnelRow> output = mock(Collector.class);
+        when(output.getCheckpointLock()).thenReturn(new Object());
+        try (SourceReader<SeaTunnelRow, SourceSplit> reader =
+                        source.createReader(mock(SourceReader.Context.class));
+                SourceSplitEnumerator<SourceSplit, Serializable> enumerator =
+                        source.createEnumerator(context)) {
+            reader.open();
+            enumerator.open();
+            enumerator.run();
+            ArgumentCaptor<SourceSplit> split = ArgumentCaptor.forClass(SourceSplit.class);
+            verify(context).assignSplit(eq(0), split.capture());
+            reader.addSplits(Collections.singletonList(split.getValue()));
+            reader.pollNext(output);
+            assertEquals(
+                    Arrays.asList(67, 163),
+                    CoapDatagramPeer.exchange(
+                            port,
+                            message(0, 2, 1, 1, PATH, TEXT, -1, -1, utf8("accepted")),
+                            message(0, 2, 2, 2, PATH, TEXT, -1, -1, utf8("refused"))));
+            reader.pollNext(output);
+            ArgumentCaptor<SeaTunnelRow> row = ArgumentCaptor.forClass(SeaTunnelRow.class);
+            verify(output).collect(row.capture());
+            assertEquals("accepted", row.getValue().getField(0));
+        }
+    }
+
     @Test
     void sourceBoundsQueueAndRefusesNewPeersAtCapacity() throws Exception {
         try (Running source = source(SOURCE, "burst", "STREAMING", "TEXT", 0, 1024, 1, 1)) {
             Container.ExecResult burst = engine.peer("burst", Integer.toString(SOURCE_PORT), "450");
             success(burst);
             Set<String> admitted = new HashSet<>();
-            int refused = 0;
             for (String response : lines(burst.getStdout())) {
                 String[] parts = response.split(":");
                 if ("67".equals(parts[1])) {
                     assertTrue(admitted.add("burst-" + parts[0]));
                 } else {
                     assertEquals("163", parts[1]);
-                    refused++;
                 }
             }
             assertFalse(admitted.isEmpty());
-            assertTrue(refused > 0, () -> burst.getStdout());
             assertEquals(
                     Collections.singletonList(-1),
                     exchange(message(0, 2, 71, 1, PATH, TEXT, -1, -1, utf8("new-peer"))));
+            // A successful CoAP receipt precedes publication to the transactional file sink.
+            String[] expected = admitted.toArray(new String[0]);
             awaitCheckpoint(source.id);
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(() -> assertRows("burst", expected));
             success(engine.savepointJob(source.id));
             source.result();
-            assertEquals(admitted, new HashSet<>(payloads("burst")));
-            assertEquals(admitted.size(), payloads("burst").size());
+            assertRows("burst", expected);
         }
     }
 
