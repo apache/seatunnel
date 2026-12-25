@@ -107,12 +107,18 @@ public class GongSourceReader extends HttpSourceReader {
      * second per company. Called before every attempt, so cursor pages and retries are paced as
      * well; retry backoff alone does not bound the page request rate.
      */
-    private static synchronized void paceRequest() throws InterruptedException {
+    private static synchronized void paceRequest() {
         long now = System.nanoTime();
         if (lastRequestStartNanos != 0L) {
             long waitNanos = lastRequestStartNanos + MIN_REQUEST_INTERVAL_NANOS - now;
             if (waitNanos > 0L) {
-                Thread.sleep(waitNanos / 1_000_000L, (int) (waitNanos % 1_000_000L));
+                try {
+                    Thread.sleep(waitNanos / 1_000_000L, (int) (waitNanos % 1_000_000L));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new RuntimeException(
+                            "Interrupted while pacing Gong request", e);
+                }
             }
         }
         lastRequestStartNanos = System.nanoTime();
