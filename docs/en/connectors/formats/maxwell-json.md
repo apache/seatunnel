@@ -61,6 +61,9 @@ Note: please refer to MaxWell documentation about the meaning of each fields.
 
 The MySQL products table has 4 columns (id, name, description and weight).
 The above JSON message is the insert change event on the products table that inserts the row with id = 111 and weight = 5.18.
+
+Suppose a later update changes `weight` from 5.18 to 5.15. With `"old": {"weight": 5.18}`, SeaTunnel reconstructs the before image using `weight` from `old` and `id`, `name` and `description` from `data`. Only direct keys in `old` identify changed columns. A nested key with the same name has no effect on a top-level column. An explicit JSON `null` in `old` preserves the previous null value.
+
 Assuming the messages have been synchronized to Kafka topic products_binlog, then we can use the following Seatunnel to consume this topic and interpret the change events.
 
 ```bash

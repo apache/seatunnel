@@ -60,6 +60,9 @@ Maxwell 为变更日志提供了一种统一的格式，以下是一个从 MySQL
 
 MySQL products 表有 4 列（id、name、description 和 weight）。
 上面的 JSON 消息是 products 表上的一个插入变更事件，插入了 id = 111、weight = 5.18 的行。
+
+假设随后将 `weight` 从 5.18 更新为 5.15，消息中包含 `"old": {"weight": 5.18}`。SeaTunnel 重建前镜像时，从 `old` 取出 `weight`，从 `data` 取出 `id`、`name` 和 `description`。只有直接出现在 `old` 中的键才表示对应列发生了变更。嵌套对象中的同名键不会影响顶层列。若 `old` 中的列值显式为 JSON `null`，前镜像会保留该空值。
+
 假设消息已同步到 Kafka 主题 products_binlog，那么我们可以使用以下 SeaTunnel 来消费此主题并解释变更事件。
 
 ```bash
