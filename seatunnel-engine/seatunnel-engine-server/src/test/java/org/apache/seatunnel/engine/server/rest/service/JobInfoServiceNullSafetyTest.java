@@ -17,13 +17,22 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
+
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
+import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.serializable.JobDataSerializerHook;
+import org.apache.seatunnel.engine.server.NodeExtension;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDriver;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 
 import org.junit.jupiter.api.Assertions;
@@ -31,6 +40,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.hazelcast.core.HazelcastInstance;
+import com.hazelcast.instance.impl.Node;
 import com.hazelcast.internal.json.JsonArray;
 import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.internal.nio.IOUtil;
@@ -42,6 +52,7 @@ import com.hazelcast.spi.impl.NodeEngineImpl;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -49,6 +60,7 @@ import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -263,6 +275,72 @@ class JobInfoServiceNullSafetyTest {
                 result.get(0).asObject().getString(RestConstant.JOB_ID, null));
         Assertions.assertEquals(
                 jobId.toString(), result.get(1).asObject().getString(RestConstant.JOB_ID, null));
+    }
+
+    @Test
+    void shouldRejectRestJobSubmissionsInApplicationMode() {
+        Assertions.assertFalse(new ResourceManagerFactory().isApplicationMode());
+
+        ApplicationSpecification specification =
+                SeatunnelApplicationConfig.parse(
+                        "env { job.mode = BATCH }", Collections.emptyMap());
+        ResourceManagerFactory applicationFactory =
+                new ResourceManagerFactory(
+                        DeployType.KUBERNETES,
+                        "app-1",
+                        specification,
+                        mock(ResourceManagerDriver.class));
+        Assertions.assertTrue(applicationFactory.isApplicationMode());
+
+        Node node = mock(Node.class);
+        NodeExtension nodeExtension = mock(NodeExtension.class);
+        SeaTunnelServer seaTunnelServer = mock(SeaTunnelServer.class);
+        when(nodeEngine.getNode()).thenReturn(node);
+        when(node.getNodeExtension()).thenReturn(nodeExtension);
+        when(nodeExtension.getSeaTunnelServer()).thenReturn(seaTunnelServer);
+        when(seaTunnelServer.getResourceManagerFactory()).thenReturn(applicationFactory);
+
+        String hoconJob =
+                "env { job.mode = BATCH }\n"
+                        + "source { FakeSource {} }\n"
+                        + "sink { Console {} }\n";
+        IllegalArgumentException singleFailure =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                jobInfoService.submitJob(
+                                        Collections.singletonMap(
+                                                RestConstant.CONFIG_FORMAT, "hocon"),
+                                        hoconJob.getBytes(StandardCharsets.UTF_8)));
+        Assertions.assertTrue(
+                singleFailure.getMessage().contains("Application Mode"),
+                singleFailure.getMessage());
+
+        IllegalArgumentException uploadFailure =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                jobInfoService.submitJob(
+                                        Collections.emptyMap(),
+                                        ConfigFactory.parseString(hoconJob)));
+        Assertions.assertTrue(
+                uploadFailure.getMessage().contains("Application Mode"),
+                uploadFailure.getMessage());
+
+        String batchJobs =
+                "[{\"params\":{\"jobName\":\"batch-job\"},\"env\":{\"job.mode\":\"BATCH\"},"
+                        + "\"source\":[{\"plugin_name\":\"FakeSource\"}],"
+                        + "\"sink\":[{\"plugin_name\":\"Console\"}]}]";
+        IllegalArgumentException batchFailure =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                jobInfoService.submitJobs(
+                                        batchJobs.getBytes(StandardCharsets.UTF_8)));
+        Assertions.assertTrue(
+                batchFailure.getMessage().contains("Application Mode"), batchFailure.getMessage());
+
+        verify(seaTunnelServer, never()).getCoordinatorService();
     }
 
     private Object invokeDecodeJobBasicInfo(JobInfo jobInfo) throws Exception {

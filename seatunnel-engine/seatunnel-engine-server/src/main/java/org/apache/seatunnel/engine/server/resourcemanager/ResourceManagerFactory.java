@@ -53,6 +53,11 @@ public class ResourceManagerFactory {
         this.driver = driver;
     }
 
+    /** Returns whether this factory configures an application-mode deployment. */
+    public boolean isApplicationMode() {
+        return specification != null;
+    }
+
     /** Creates an uninitialized manager once its node is available; the coordinator owns it. */
     public ResourceManager createResourceManager(NodeEngine nodeEngine, EngineConfig engineConfig) {
         if (DeployType.STANDALONE.equals(deployType)) {

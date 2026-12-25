@@ -92,4 +92,11 @@ public final class ApplicationOptions {
                     .intType()
                     .defaultValue(5801)
                     .withDescription("Hazelcast port advertised by the application master.");
+
+    public static final Option<Integer> MASTER_HTTP_PORT =
+            Options.key("application.master.http-port")
+                    .intType()
+                    .noDefaultValue()
+                    .withDescription(
+                            "Optional HTTP port published for the application master service; must match seatunnel.engine.http.port in seatunnel.yaml when set.");
 }
