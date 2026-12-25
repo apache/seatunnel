@@ -81,10 +81,11 @@ public class GongSourceParameter extends HttpParameter {
                 || uri.getQuery() != null
                 || uri.getFragment() != null
                 || !("https".equalsIgnoreCase(scheme)
-                        || (loopback && "http".equalsIgnoreCase(scheme)))) {
+                        || loopback && "http".equalsIgnoreCase(scheme))) {
             throw new IllegalArgumentException(
                     "Gong option 'base_url' must be the company-specific HTTPS Gong API base URL"
-                            + " (for example https://na-12345.api.gong.io or https://eu-12345.api.gong.io).");
+                            + " (for example https://na-12345.api.gong.io or"
+                + " https://eu-12345.api.gong.io).");
         }
         return baseUrl.trim();
     }
