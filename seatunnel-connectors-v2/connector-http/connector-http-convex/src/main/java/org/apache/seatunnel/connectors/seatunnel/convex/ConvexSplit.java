@@ -104,6 +104,10 @@ final class ConvexSplit implements SourceSplit {
                 published);
     }
 
+    /**
+     * Retains the input cursor and pins the page digest until the entire page has been published.
+     * Restore must verify that page before skipping the already emitted prefix.
+     */
     ConvexSplit partial(String digest, int rows) {
         return new ConvexSplit(
                 scope,
@@ -117,6 +121,10 @@ final class ConvexSplit implements SourceSplit {
                 rows);
     }
 
+    /**
+     * Follows opaque continuations at the pinned timestamp. The final snapshot page hands its
+     * watermark to the exclusive delta cursor unless the job requested a snapshot only.
+     */
     ConvexSplit afterSnapshot(ConvexSourceOptions config, long watermark, String next, boolean more)
             throws ConvexReadException {
         if (!more) {
@@ -143,6 +151,10 @@ final class ConvexSplit implements SourceSplit {
                 0);
     }
 
+    /**
+     * Advances the exclusive cursor after publishing the page. A caught-up stream keeps polling
+     * with a fresh page budget, while a bounded catch-up finishes.
+     */
     ConvexSplit afterDeltas(ConvexSourceOptions config, long next, boolean more) {
         if (!more && config.mode == ConvexSourceOptions.Mode.SNAPSHOT_AND_DELTAS) {
             return finished();

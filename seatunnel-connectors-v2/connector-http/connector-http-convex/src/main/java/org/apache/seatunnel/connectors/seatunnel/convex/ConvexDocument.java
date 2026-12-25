@@ -206,6 +206,10 @@ final class ConvexDocument {
         return record;
     }
 
+    /**
+     * Resolves a delete key through rows and maps with the same native scalar encoding as an
+     * upsert. Deletes need only the indexed fields, even if the other fields are absent.
+     */
     private static JsonNode keyValue(
             Object parent, SeaTunnelDataType<?> type, String[] path, int index, Budget budget)
             throws ConvexReadException {

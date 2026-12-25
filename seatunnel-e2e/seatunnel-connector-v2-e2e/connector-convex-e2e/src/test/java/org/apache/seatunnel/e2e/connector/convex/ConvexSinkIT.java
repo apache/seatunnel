@@ -425,12 +425,14 @@ class ConvexSinkIT extends TestSuiteBase {
     @Test
     void cancelsAnOutstandingPurgeBeforeAnyNewMutation() throws Exception {
         Job job = new Job("cancel-purge", "overwrite");
-        job.deadline = 20000;
+        // Both the setup and individual request budgets must outlast observation and cancellation.
+        job.deadline = 90000;
+        job.setup = 120000;
         List<ObjectNode> script =
                 List.of(
                         readyGeneration(),
                         snapshot(null, null, false, null),
-                        purge().put("delay_ms", 30000));
+                        purge().put("mode", "hold"));
         program(job.name, script);
         String id = jobId();
         Future<Container.ExecResult> pending =
@@ -445,6 +447,7 @@ class ConvexSinkIT extends TestSuiteBase {
             assertEquals("CANCELED", engine.getJobStatus(id));
             consumed(job.name, 3);
         } finally {
+            engine.touch(job.name + ".release");
             if (!pending.isDone()) {
                 engine.cancelJob(id);
                 pending.cancel(true);
@@ -711,6 +714,7 @@ class ConvexSinkIT extends TestSuiteBase {
         String jobMode = "BATCH";
         int parallelism = 1;
         int deadline = 12000;
+        int setup = 20000;
         int attempts = 1;
         int batch = 100;
         int pages = 4096;
@@ -735,7 +739,7 @@ class ConvexSinkIT extends TestSuiteBase {
                                     "api.certificate=" + Engine.HOME + "/" + trust + ".pem",
                                     "api.deadline=" + deadline,
                                     "api.attempts=" + attempts,
-                                    "api.setup=20000",
+                                    "api.setup=" + setup,
                                     "api.manage=" + manage,
                                     "api.batch=" + batch));
             if (resource.equals("append")

@@ -61,6 +61,14 @@ public final class ConvexRecoveryProbe {
         options.put("trust_certificate", args[0]);
         options.put("max_attempts", 1);
         options.put("min_request_interval_ms", 0);
+        if (mode.equals("streaming")) {
+            options.put("read_mode", "STREAMING");
+            options.put("start_cursor", 0L);
+            options.put("max_pages", 2);
+            options.put("poll_interval_ms", 500);
+            streaming(new ConvexSourceOptions(ReadonlyConfig.fromMap(options)));
+            return;
+        }
         if (mode.startsWith("delta-")) {
             options.put("read_mode", "SNAPSHOT_AND_DELTAS");
             options.put("start_cursor", 0L);
@@ -117,6 +125,48 @@ public final class ConvexRecoveryProbe {
             rejected = true;
         }
         require(rejected == mode.contains("changed"), "replay disposition is exact");
+    }
+
+    /**
+     * Uses both pages of each catch-up before restoring a stream at its exclusive cursor. The peer
+     * checks that the restored reader skips discovery and the committed changes.
+     */
+    private static void streaming(ConvexSourceOptions config) throws Exception {
+        Rows rows = new Rows();
+        ConvexSplit saved;
+        Context context = new Context(Boundedness.UNBOUNDED);
+        try (ConvexReader reader = opened(config, context)) {
+            reader.addSplits(List.of(ConvexSplit.first(config)));
+            saved = roundTrip(caughtUp(reader, rows, context, 2L));
+            require(rows.values.size() == 2, "two catch-ups emit one upsert and one delete");
+            exact(rows.values.get(0), 0, true);
+            exact(rows.values.get(1), 1, true);
+        }
+        Context restored = new Context(Boundedness.UNBOUNDED);
+        try (ConvexReader reader = opened(config, restored)) {
+            reader.addSplits(List.of(saved));
+            caughtUp(reader, rows, restored, 3L);
+            require(rows.values.size() == 3, "restore emits only the later change");
+            exact(rows.values.get(2), 2, true);
+        }
+    }
+
+    private static ConvexSplit caughtUp(
+            ConvexReader reader, Rows rows, Context context, long cursor) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (System.nanoTime() - deadline < 0) {
+            reader.pollNext(rows);
+            ConvexSplit split = reader.snapshotState(1).get(0);
+            require(
+                    !context.done && split.phase != ConvexSplit.Phase.DONE,
+                    "stream ended at catch-up");
+            if (split.phase == ConvexSplit.Phase.DELTAS
+                    && split.timestamp == cursor
+                    && split.pages == 0) {
+                return split;
+            }
+        }
+        throw new AssertionError("stream did not reset its page budget at cursor " + cursor);
     }
 
     private static void exact(SeaTunnelRow row, int index, boolean delta) {
@@ -247,7 +297,16 @@ public final class ConvexRecoveryProbe {
      * <p>The probe supplies no metrics service or enumerator-side behavior.
      */
     private static final class Context implements SourceReader.Context {
+        private final Boundedness boundedness;
         private boolean done;
+
+        private Context() {
+            this(Boundedness.BOUNDED);
+        }
+
+        private Context(Boundedness boundedness) {
+            this.boundedness = boundedness;
+        }
 
         @Override
         public int getIndexOfSubtask() {
@@ -256,7 +315,7 @@ public final class ConvexRecoveryProbe {
 
         @Override
         public Boundedness getBoundedness() {
-            return Boundedness.BOUNDED;
+            return boundedness;
         }
 
         @Override

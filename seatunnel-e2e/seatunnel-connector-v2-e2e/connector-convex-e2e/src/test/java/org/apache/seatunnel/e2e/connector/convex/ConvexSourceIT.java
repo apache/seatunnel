@@ -490,6 +490,25 @@ class ConvexSourceIT extends TestSuiteBase {
             success(engine.probe(mode));
             consumed(name, 3);
         }
+        // Each catch-up consumes the full two-page budget. The empty final page must delay
+        // polling without ending the stream. Restore resumes after the tombstone at cursor 2.
+        String marker = ",\"marker\":\"synthetic-response-record\"";
+        String stream = "probe-streaming";
+        program(
+                stream,
+                List.of(
+                        schema(false),
+                        delta(0, 1, true, document("", "items", "doc0", 1, false, marker)),
+                        delta(1, 1, false),
+                        delta(1, 2, true, document("", "items", "doc1", 2, true, marker)),
+                        delta(2, 2, false),
+                        delta(2, 3, false, document("", "items", "doc2", 3, false, marker))));
+        success(engine.probe("streaming"));
+        consumed(stream, 6);
+        List<String> times = engine.lines(stream + ".times");
+        assertTrue(
+                Long.parseLong(times.get(3)) - Long.parseLong(times.get(2)) >= 500,
+                times.toString());
         program("probe-zero", List.of());
         success(engine.probe("zero"));
         consumed("probe-zero", 0);
@@ -670,6 +689,8 @@ class ConvexSourceIT extends TestSuiteBase {
     }
 
     private String saveBlocked(Settings s, List<ObjectNode> steps) throws Exception {
+        // Allow for both observation waits and the savepoint command while the response is held.
+        s.request = 120000;
         program(s.name, steps);
         String id = jobId();
         Future<Container.ExecResult> running =

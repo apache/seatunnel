@@ -176,6 +176,11 @@ public final class ConvexPeer {
                     exchange.getResponseHeaders().set(header, step.path(header).asText());
                 }
             }
+            // Hold the purge before its response headers so cancellation cannot race an
+            // acknowledgement or depend on a fixed delay.
+            if ("hold".equals(step.path("mode").asText()) && !release(name)) {
+                return;
+            }
             if (step.has("delay_ms")) {
                 try {
                     Thread.sleep(step.path("delay_ms").asLong());

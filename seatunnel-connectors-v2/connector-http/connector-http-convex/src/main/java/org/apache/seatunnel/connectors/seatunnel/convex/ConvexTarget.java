@@ -106,6 +106,10 @@ final class ConvexTarget {
         mutation("write target batch", "apply_fivetran_operations", payload, deadline);
     }
 
+    /**
+     * Checks ordered key fields and backfill status before mutation. An existing incompatible index
+     * cannot be replaced automatically because another writer may own it.
+     */
     private Indexes indexes(Map<String, List<String>> required, long deadline)
             throws ConvexReadException, InterruptedException {
         ObjectNode body =
@@ -261,6 +265,10 @@ final class ConvexTarget {
         return result;
     }
 
+    /**
+     * Requires a single empty acknowledgement within both the operation and request budgets. A
+     * missing acknowledgement leaves the remote outcome unknown and cannot be retried here.
+     */
     private void mutation(String operation, String route, String body, long deadline)
             throws ConvexReadException, InterruptedException {
         long expires =
