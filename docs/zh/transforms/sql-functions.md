@@ -140,6 +140,8 @@ FROM_BASE64(TO_BASE64(NAME, 'UTF-16'), 'UTF-16')
 
 INSERT(NAME, 1, 1, ' ')
 
+`INSERT('abc', 2, 2147483647, 'X')` 返回 `aX`。
+
 ### LOWER / LCASE
 
 ```LOWER | LCASE (string) -> STRING```
@@ -393,6 +395,8 @@ SPACE(80)
 
 CALL SUBSTRING('[Hello]', 2);
 CALL SUBSTRING('hour', 3, 2);
+
+`SUBSTRING('abc', 2, 2147483647)` 返回 `bc`。
 
 ### TO_CHAR
 
