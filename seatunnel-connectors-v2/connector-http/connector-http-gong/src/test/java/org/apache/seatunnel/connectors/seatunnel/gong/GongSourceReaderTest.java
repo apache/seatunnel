@@ -102,7 +102,13 @@ public class GongSourceReaderTest {
     public void testGivesUpAfterRetries() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
             for (int i = 0; i < 4; i++) {
-                server.enqueue(new MockResponse().setResponseCode(500));
+                server.enqueue(
+                        new MockResponse()
+                                .setResponseCode(500)
+                                .setBody(
+                                        i < 3
+                                                ? "{\"requestId\":\"req-early\",\"errors\":[\"early failure\"]}"
+                                                : "{\"requestId\":\"req-final\",\"errors\":[\"final failure test-secret\"]}"));
             }
             server.start();
             GongSourceReader reader = newReader(server, 3);
@@ -112,6 +118,10 @@ public class GongSourceReaderTest {
                         Assertions.assertThrows(
                                 RuntimeException.class, () -> reader.executeRequest());
                 Assertions.assertTrue(ex.getMessage().contains("HTTP 500"));
+                Assertions.assertTrue(ex.getMessage().contains("req-final"));
+                Assertions.assertTrue(ex.getMessage().contains("final failure"));
+                Assertions.assertFalse(ex.getMessage().contains("req-early"));
+                Assertions.assertFalse(ex.getMessage().contains("test-secret"));
                 Assertions.assertEquals(4, server.getRequestCount());
             } finally {
                 reader.close();
