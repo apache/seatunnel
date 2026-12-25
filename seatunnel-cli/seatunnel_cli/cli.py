@@ -1682,6 +1682,12 @@ _SEVERITY_STYLE = {"error": "error", "warning": "warning", "info": "info"}
 # id pasted with the newline still got interpolated into the URL path.
 _JOB_ID_RE = re.compile(r"-?\d+\Z")
 
+# States in which a job is waiting to start rather than running, so the
+# scheduler queue is worth a look. A RUNNING job has already been given its
+# slots and is not in the pending queue, and a finished one never will be, so
+# asking about either is a request that cannot tell us anything.
+_WAITING_TO_START = frozenset({"INITIALIZING", "CREATED", "PENDING", "SCHEDULED"})
+
 # An engine error body is bounded only by rest.MAX_RESPONSE_BYTES (8 MiB).
 # That is the right limit for a response being parsed; it is the wrong amount
 # of text to print into someone's terminal, so the printed form is clipped.
@@ -1707,6 +1713,7 @@ def run_diagnose(job_id: str, console: Console) -> int:
     from .connectors import _ENGINE_API_BASE
     from .diagnostics.checkpoints import diagnose_checkpoints
     from .diagnostics.jobs import as_int, diagnose_job, is_non_terminal, sort_findings
+    from .diagnostics.pending import diagnose_pending
     from .diagnostics.realtime import diagnose_realtime
     from .memory import redact_credentials
 
@@ -1814,6 +1821,43 @@ def run_diagnose(job_id: str, console: Console) -> int:
 
     findings = diagnose_job(job_info)
 
+    # job-info can say a job has been PENDING for twenty minutes but not why.
+    # /pending-jobs holds the answer -- cluster slots, who is holding them,
+    # which task groups went unsatisfied -- so it is worth one extra request
+    # for exactly the states where a job is waiting to start. Fetched
+    # best-effort for the same reason as the checkpoint overview: an older
+    # engine has no such endpoint, and that must not turn a working diagnosis
+    # into a failure.
+    waiting_to_start = status.upper() in _WAITING_TO_START
+    # Only meaningful for a waiting job; left True otherwise so it cannot
+    # withhold the "nothing to report" line for a job that was never queued.
+    queue_usable = True
+    if waiting_to_start:
+        try:
+            pending = rest.request_json(
+                f"{_ENGINE_API_BASE}/pending-jobs?jobId={job_id}", timeout=10
+            )
+        except Exception as e:
+            pending = None
+            logger.debug("Pending-job diagnostics for job %s unavailable: %s", job_id, e)
+        # A 200 is not the same as data, the same trap as the checkpoint
+        # overview: an older server can answer 200 with a body that has no
+        # `pendingJobs` at all. An empty list, though, is real data -- it
+        # means the job has left the queue, which is the good outcome.
+        queue_usable = isinstance(pending, dict) and isinstance(
+            pending.get("pendingJobs"), list
+        )
+        pending_findings = diagnose_pending(pending, job_id, job_info)
+        if pending_findings:
+            findings = sort_findings(findings + pending_findings)
+        elif not queue_usable:
+            console.print(
+                "  Could not read the scheduler queue, so the reason this job has "
+                "not started was not determined (the cluster may predate the "
+                "/pending-jobs endpoint).",
+                style="info",
+            )
+
     # Checkpoint history answers "why did it get slower", which job-info alone
     # cannot. It is fetched best-effort on purpose: an older engine has no
     # such endpoint and a cluster with the monitor service off returns nothing
@@ -1867,7 +1911,9 @@ def run_diagnose(job_id: str, console: Console) -> int:
     if not findings:
         # Only claim a clean bill of health when the rules actually had their
         # input; otherwise the notices above are the whole story.
-        inputs_complete = not live_job or (diagnostics_present and checkpoints_usable)
+        inputs_complete = not live_job or (
+            diagnostics_present and checkpoints_usable and queue_usable
+        )
         if inputs_complete:
             console.print("  Nothing to report: no rule matched this job's state.", style="info")
         return 0
