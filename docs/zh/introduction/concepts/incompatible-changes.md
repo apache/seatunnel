@@ -668,6 +668,13 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
     `FLOAT`/`DOUBLE` 输入使用 `HALF_UP`，且无法恢复浮点求值时已丢失的精度。
     示例与限制见[数值比较](../../transforms/sql.md#数值比较)。无需更改配置、输出结构或状态格式。
 
+### SQL Transform：涉及 NULL 的条件遵循标准 SQL
+
+- **影响范围**：`seatunnel-transforms-v2`，`Sql` 转换（`ZETA` 和 `INTERNAL`）。
+- **变更说明**：只有一侧为 NULL 时，`<>` 和 `!=` 不再保留该行。列表中包含 NULL 时，`NOT IN` 不再保留该行，`IN` 也不再将 NULL 与列表中的 NULL 视为匹配。这些比较在标准 SQL 中的结果是未知。
+- **影响**：`WHERE` 保留的行可能减少，`CASE WHEN`、`IF` 和 `MULTI_IF` 可能选择另一个分支。例如，`WHERE status <> 'deleted'` 不再返回 `status` 为 NULL 的行。
+- **迁移指南**：如需保留这些行，请添加 `OR status IS NULL`。请从 `NOT IN` 列表中移除 NULL。参见[条件中的 NULL](../../transforms/sql.md#条件中的-null)。无需修改配置。
+
 ### DataValidator 数组长度
 
 `LENGTH` 规则现在计算数组元素个数，而非数组的 Java 标识字符串长度。

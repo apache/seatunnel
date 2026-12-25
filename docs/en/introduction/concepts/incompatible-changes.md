@@ -793,6 +793,13 @@ If you project a timestamp as a string in the source query and keep it a `STRING
     precision already lost to floating-point evaluation. See [Numeric comparisons](../../transforms/sql.md#numeric-comparisons)
     for examples and limits. No configuration, output schema or state format changes are required.
 
+### SQL Transform: conditions on NULL follow standard SQL
+
+- **Affected component**: `seatunnel-transforms-v2`, `Sql` transform (`ZETA` and `INTERNAL`).
+- **Description**: `<>` and `!=` no longer keep a row when only one side is NULL. `NOT IN` no longer keeps a row when the list contains NULL, and `IN` no longer matches NULL with a NULL in the list. These comparisons are unknown in standard SQL.
+- **Impact**: `WHERE` can keep fewer rows, and `CASE WHEN`, `IF` and `MULTI_IF` can take the other branch. For example, `WHERE status <> 'deleted'` no longer returns rows where `status` is NULL.
+- **Migration Guide**: To keep these rows, add `OR status IS NULL`. Remove NULL from `NOT IN` lists. See [NULL in conditions](../../transforms/sql.md#null-in-conditions). No configuration change is needed.
+
 ### DataValidator Array Length
 
 The `LENGTH` rule now counts array elements rather than characters in the
