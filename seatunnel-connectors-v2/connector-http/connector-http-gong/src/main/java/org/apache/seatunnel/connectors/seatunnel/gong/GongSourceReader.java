@@ -116,8 +116,7 @@ public class GongSourceReader extends HttpSourceReader {
                     Thread.sleep(waitNanos / 1_000_000L, (int) (waitNanos % 1_000_000L));
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    throw new RuntimeException(
-                            "Interrupted while pacing Gong request", e);
+                    throw new RuntimeException("Interrupted while pacing Gong request", e);
                 }
             }
         }
