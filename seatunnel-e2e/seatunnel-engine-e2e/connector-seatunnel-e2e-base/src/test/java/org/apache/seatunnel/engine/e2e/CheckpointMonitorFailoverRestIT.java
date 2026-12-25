@@ -47,7 +47,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
-import java.net.ServerSocket;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -171,14 +170,10 @@ public class CheckpointMonitorFailoverRestIT {
         SeaTunnelClient engineClient = null;
         FailoverProbe probe = null;
 
-        int master1HttpPort = getAvailablePort();
-        int master2HttpPort = getAvailablePort();
-        int workerHttpPort = getAvailablePort();
-
         try {
-            SeaTunnelConfig masterNode1Config = buildNodeConfig(clusterName, master1HttpPort);
-            SeaTunnelConfig masterNode2Config = buildNodeConfig(clusterName, master2HttpPort);
-            SeaTunnelConfig workerNodeConfig = buildNodeConfig(clusterName, workerHttpPort);
+            SeaTunnelConfig masterNode1Config = buildNodeConfig(clusterName);
+            SeaTunnelConfig masterNode2Config = buildNodeConfig(clusterName);
+            SeaTunnelConfig workerNodeConfig = buildNodeConfig(clusterName);
             workerNodeConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(WORKER_SLOT_NUM);
 
             masterNode1 = SeaTunnelServerStarter.createMasterHazelcastInstance(masterNode1Config);
@@ -195,6 +190,15 @@ public class CheckpointMonitorFailoverRestIT {
                                             finalWorkerNode.getCluster().getMembers().size(),
                                             "two masters and one worker must form one cluster"));
 
+            // Resolve each live listener after startup. Probing and releasing ephemeral ports
+            // ahead of time could assign both masters the same port and mask a standby bind
+            // failure.
+            int master1HttpPort = serverOf(masterNode1).getHttpPort();
+            int master2HttpPort = serverOf(masterNode2).getHttpPort();
+            int workerHttpPort = serverOf(workerNode).getHttpPort();
+            Assertions.assertNotEquals(master1HttpPort, master2HttpPort);
+            Assertions.assertNotEquals(master1HttpPort, workerHttpPort);
+            Assertions.assertNotEquals(master2HttpPort, workerHttpPort);
             awaitHttpReady(master1HttpPort);
             awaitHttpReady(master2HttpPort);
             awaitHttpReady(workerHttpPort);
@@ -706,14 +710,14 @@ public class CheckpointMonitorFailoverRestIT {
     // Cluster and job helpers
     // --------------------------------------------------------------------------------------------
 
-    private static SeaTunnelConfig buildNodeConfig(String clusterName, int httpPort) {
+    private static SeaTunnelConfig buildNodeConfig(String clusterName) {
         SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
         seaTunnelConfig.getHazelcastConfig().setClusterName(clusterName);
         // The job must queue instead of being rejected if the worker registers its slot pool after
         // the first resource pre-application.
         seaTunnelConfig.getEngineConfig().setScheduleStrategy(ScheduleStrategy.WAIT);
         seaTunnelConfig.getEngineConfig().getHttpConfig().setEnabled(true);
-        seaTunnelConfig.getEngineConfig().getHttpConfig().setPort(httpPort);
+        seaTunnelConfig.getEngineConfig().getHttpConfig().setEnableDynamicPort(true);
         seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setDynamicSlot(false);
         // Read once by SeaTunnelServer when the checkpoint monitor service is created, so it has to
         // be set before the node starts.
@@ -1227,12 +1231,6 @@ public class CheckpointMonitorFailoverRestIT {
                                     result.status > 0,
                                     "the REST endpoint on port " + port + " must answer");
                         });
-    }
-
-    private static int getAvailablePort() throws IOException {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
     }
 
     private static final class PipelineSnapshot {

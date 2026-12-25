@@ -583,6 +583,8 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
             String name = cleanNodeName(node);
             if (ServerConfigOptions.TELEMETRY_METRIC_ENABLED.key().equals(name)) {
                 metricConfig.setEnabled(getBooleanValue(getTextContent(node)));
+            } else if (ServerConfigOptions.TELEMETRY_JOB_STATUS_ENABLED.key().equals(name)) {
+                metricConfig.setJobStatusEnabled(getBooleanValue(getTextContent(node)));
             } else {
                 LOGGER.warning("Unrecognized element: " + name);
             }
