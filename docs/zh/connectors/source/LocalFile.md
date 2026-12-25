@@ -61,7 +61,7 @@ import ChangeLog from '../changelog/connector-file-local.md';
 | file_format_type           | string  | 视情况而定 | -                |
 | read_columns               | list    | 否    | -                   |
 | read_partitions | list | 否 | - |
-| delimiter/field_delimiter  | string  | 否    | \001                |
+| delimiter/field_delimiter  | string  | 否    | \001 for text; `,` for csv                |
 | row_delimiter              | string  | 否    | \n                  |
 | parse_partition_from_path  | boolean | 否    | true                |
 | date_format                | string  | 否    | yyyy-MM-dd          |
@@ -264,7 +264,7 @@ PDF 特有的解析行为如下：
 
 字段分隔符，用于告诉连接器如何分割字段。
 
-默认 `\001`，与 hive 的默认分隔符相同
+未设置时，text 默认 `\001`，csv 默认 `,`
 
 ### row_delimiter [string]
 

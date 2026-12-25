@@ -48,11 +48,11 @@ import ChangeLog from '../changelog/connector-cloudberry.md';
 
 ## 数据类型映射
 
-Cloudberry 使用 PostgreSQL 的数据类型实现。有关数据类型的兼容性和映射关系，请参考 PostgreSQL 文档。
+Cloudberry 使用 PostgreSQL 的数据类型实现。有关数据类型的兼容性和映射关系，请参考 [PostgreSQL 连接器文档](./PostgreSQL.md)。
 
 ## 配置项
 
-Cloudberry 连接器使用与 PostgreSQL 相同的配置项。有关详细的配置选项，请参考 PostgreSQL 连接器文档。
+Cloudberry 连接器使用与 SeaTunnel [PostgreSQL 连接器](./PostgreSQL.md) 相同的配置项。有关详细的配置选项，请参考 [PostgreSQL 连接器文档](./PostgreSQL.md)。
 
 关键配置项包括：
 
@@ -64,7 +64,7 @@ Cloudberry 连接器使用与 PostgreSQL 相同的配置项。有关详细的配
 
 ## 并行读取
 
-Cloudberry 支持与 PostgreSQL 连接器相同的并行读取规则。有关切片策略和并行读取选项的详细信息，请参考 PostgreSQL 连接器文档。
+Cloudberry 支持与 PostgreSQL 连接器相同的并行读取规则。有关切片策略和并行读取选项的详细信息，请参考 [PostgreSQL 连接器文档](./PostgreSQL.md)。
 
 ## 注意事项
 
@@ -153,7 +153,7 @@ sink {
 }
 ```
 
-有关更详细的示例和配置，请参阅PostgreSQL连接器文档。
+有关更详细的示例和配置，请参阅 [PostgreSQL 连接器文档](./PostgreSQL.md)。
 
 ## 变更日志
 

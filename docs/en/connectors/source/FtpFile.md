@@ -54,15 +54,15 @@ If you use SeaTunnel Engine, It automatically integrated the hadoop jar when you
 | host                        | string  | yes      | -                           |
 | port                        | int     | yes      | -                           |
 | user                        | string  | yes      | -                           |
-| password                    | string  | yes      | -                           |
-| path                        | string  | yes      | -                           |
+| password                    | string  | no       | -                           |
+| path                        | string  | conditionally yes | -                           |
 | tables_configs              | list    | no       | -                           |
 | file_format_type            | string  | yes      | -                           |
 | connection_mode             | string  | no       | active_local                |
 | remote_verification_enabled | boolean | no       | true                        |
 | control_encoding            | string  | no       | UTF-8                       |
 | control_timeout             | int     | no       | 60000                       |
-| delimiter/field_delimiter   | string  | no       | \001                        |
+| delimiter/field_delimiter   | string  | no       | \001 for text; `,` for csv                        |
 | row_delimiter               | string  | no       | \n                          |
 | read_columns                | list    | no       | -                           |
 | read_partitions | list | no | - |
@@ -124,7 +124,7 @@ The target ftp user name is required
 
 ### password [string]
 
-The target ftp password is required
+The target ftp password (optional; required only if the FTP server enforces authentication, which is the common case)
 
 ### path [string]
 
@@ -368,7 +368,7 @@ Only need to be configured when file_format is text.
 
 Field delimiter, used to tell connector how to slice and dice fields.
 
-default `\001`, the same as hive's default delimiter
+When unset, defaults to `\001` for text and `,` for csv.
 
 ### row_delimiter [string]
 
@@ -418,7 +418,7 @@ default `HH:mm:ss`
 
 ### skip_header_row_number [long]
 
-Skip the first few lines, but only for the txt and csv.
+Skip the first few lines, for text, csv, and excel files.
 
 For example, set like following:
 
