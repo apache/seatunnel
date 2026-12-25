@@ -158,20 +158,17 @@ public class GongSourceReaderTest {
                             .setResponseCode(200)
                             .setBody("{\"calls\":[{\"id\":\"call-2\"}],\"records\":{}}"));
             server.start();
-            Assertions.assertEquals(
-                    Arrays.asList("call-1", "call-2"), drainCallIds(server));
+            Assertions.assertEquals(Arrays.asList("call-1", "call-2"), drainCallIds(server));
             Assertions.assertEquals(2, server.getRequestCount());
             server.takeRequest();
             RecordedRequest second = server.takeRequest();
-            Assertions.assertTrue(
-                    second.getPath().contains("cursor=cursor-2"), second.getPath());
+            Assertions.assertTrue(second.getPath().contains("cursor=cursor-2"), second.getPath());
         }
     }
 
     @Test
     public void testRestartReplaysFullWindowWithDuplicates() throws Exception {
-        String page1 =
-                "{\"calls\":[{\"id\":\"call-1\"}],\"records\":{\"cursor\":\"cursor-2\"}}";
+        String page1 = "{\"calls\":[{\"id\":\"call-1\"}],\"records\":{\"cursor\":\"cursor-2\"}}";
         String page2 = "{\"calls\":[{\"id\":\"call-2\"}],\"records\":{}}";
         try (MockWebServer server = new MockWebServer()) {
             server.enqueue(new MockResponse().setResponseCode(200).setBody(page1));
