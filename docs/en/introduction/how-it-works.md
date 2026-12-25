@@ -153,4 +153,4 @@ flowchart LR
 - [Getting Started Overview](../getting-started/overview.md)
 - [Quick Start With SeaTunnel Engine](../getting-started/locally/quick-start-seatunnel-engine.md)
 - [Architecture Overview](../architecture/overview.md)
-- [Connector List](../connectors)
+- [Connector List](../connectors/overview.md)
