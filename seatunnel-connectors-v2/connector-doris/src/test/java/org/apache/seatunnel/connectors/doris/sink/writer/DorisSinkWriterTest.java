@@ -43,7 +43,15 @@ import org.apache.seatunnel.connectors.doris.rest.models.RespContent;
 import org.apache.seatunnel.connectors.doris.schema.SchemaChangeManager;
 import org.apache.seatunnel.connectors.doris.sink.LoadStatus;
 import org.apache.seatunnel.connectors.doris.sink.committer.DorisCommitInfo;
+import org.apache.seatunnel.connectors.doris.sink.committer.DorisCommitter;
 
+import org.apache.http.HttpVersion;
+import org.apache.http.client.methods.CloseableHttpResponse;
+import org.apache.http.client.methods.HttpUriRequest;
+import org.apache.http.entity.StringEntity;
+import org.apache.http.impl.client.CloseableHttpClient;
+import org.apache.http.message.BasicStatusLine;
+import org.apache.http.protocol.HttpContext;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LogEvent;
@@ -53,6 +61,8 @@ import org.apache.logging.log4j.core.config.Property;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
@@ -207,11 +217,21 @@ public class DorisSinkWriterTest {
         }
     }
 
-    @Test
-    void testDirectToBeUsesBackendForWriteButFrontendForTwoPhaseCommit() throws Exception {
+    @ParameterizedTest
+    @CsvSource({
+        "doris_label, doris_label",
+        ", client_label",
+        "'', client_label",
+        "'   ', client_label"
+    })
+    void testDirectToBeUsesBackendForWriteButFrontendForTwoPhaseCommit(
+            String responseLabel, String expectedLabel) throws Exception {
         DorisStreamLoad frontendLoad = mock(DorisStreamLoad.class);
         DorisStreamLoad backendLoad = mock(DorisStreamLoad.class);
-        when(backendLoad.stopLoad()).thenReturn(successRespContent(22L));
+        RespContent response = successRespContent(22L);
+        response.setLabel(responseLabel);
+        when(backendLoad.stopLoad()).thenReturn(response);
+        when(backendLoad.getLabel()).thenReturn("client_label");
         when(backendLoad.getDb()).thenReturn("test_db");
         doNothing().when(frontendLoad).abortPreCommit(anyString(), anyLong());
 
@@ -219,6 +239,7 @@ public class DorisSinkWriterTest {
         factory.register("fe1:8030", frontendLoad);
         factory.register("be1:8040", backendLoad);
 
+        DorisSinkConfig config = createSinkConfig(true, true);
         DorisSinkWriter writer = null;
         try {
             writer =
@@ -226,7 +247,7 @@ public class DorisSinkWriterTest {
                             new DefaultSinkWriterContext(0, 1),
                             new ArrayList<>(),
                             mockCatalogTable(),
-                            createSinkConfig(true, true),
+                            config,
                             "job_1",
                             factory);
 
@@ -239,6 +260,9 @@ public class DorisSinkWriterTest {
             Assertions.assertTrue(commitInfo.isPresent());
             Assertions.assertEquals("fe1:8030", commitInfo.get().getHostPort());
             Assertions.assertEquals("test_db", commitInfo.get().getDb());
+            Assertions.assertEquals(22L, commitInfo.get().getTxbID());
+            Assertions.assertEquals(expectedLabel, commitInfo.get().getLabel());
+            assertCommitAndVisibilityRequests(config, commitInfo.get(), expectedLabel);
 
             writer.abortPrepare();
             verify(frontendLoad, times(2)).abortPreCommit(anyString(), anyLong());
@@ -247,6 +271,38 @@ public class DorisSinkWriterTest {
                 writer.close();
             }
         }
+    }
+
+    private void assertCommitAndVisibilityRequests(
+            DorisSinkConfig config, DorisCommitInfo info, String expectedLabel) throws IOException {
+        CloseableHttpClient client = mock(CloseableHttpClient.class);
+        CloseableHttpResponse committed = okResponse("{\"status\":\"Success\",\"msg\":\"\"}");
+        CloseableHttpResponse visible = okResponse("{\"data\":\"VISIBLE\"}");
+        when(client.execute(any(HttpUriRequest.class), any(HttpContext.class)))
+                .thenReturn(committed, visible);
+        new DorisCommitter(config, client).commit(Collections.singletonList(info));
+
+        ArgumentCaptor<HttpUriRequest> requests = ArgumentCaptor.forClass(HttpUriRequest.class);
+        verify(client, times(2)).execute(requests.capture(), any(HttpContext.class));
+        HttpUriRequest commit = requests.getAllValues().get(0);
+        Assertions.assertEquals("PUT", commit.getMethod());
+        Assertions.assertEquals(
+                "http://fe1:8030/api/test_db/_stream_load_2pc", commit.getURI().toString());
+        Assertions.assertEquals("commit", commit.getFirstHeader("txn_operation").getValue());
+        Assertions.assertEquals("22", commit.getFirstHeader("txn_id").getValue());
+        HttpUriRequest poll = requests.getAllValues().get(1);
+        Assertions.assertEquals("GET", poll.getMethod());
+        Assertions.assertEquals(
+                "http://fe1:8030/api/test_db/get_load_state?label=" + expectedLabel,
+                poll.getURI().toString());
+    }
+
+    private CloseableHttpResponse okResponse(String json) throws IOException {
+        CloseableHttpResponse response = mock(CloseableHttpResponse.class);
+        when(response.getStatusLine())
+                .thenReturn(new BasicStatusLine(HttpVersion.HTTP_1_1, 200, "OK"));
+        when(response.getEntity()).thenReturn(new StringEntity(json));
+        return response;
     }
 
     @Test
