@@ -66,6 +66,7 @@ connector-google-bigtable
 connector-google-ads
 connector-google-analytics4
 connector-google-search-console
+connector-openai
 connector-facebook-ads
 connector-tiktok-ads
 connector-graphql
