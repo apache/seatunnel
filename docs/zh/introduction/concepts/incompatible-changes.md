@@ -4,6 +4,15 @@
 
 ## dev
 
+### Typesense Sink 写入文档失败时作业会失败
+
+旧版本收到 HTTP 200 就会将整批导入视为成功，即使 Typesense 拒绝了其中部分文档。
+现在 Sink 只重试明确写入失败的文档。如果重试耗尽，或响应无法为每个文档提供一条有效结果，作业会失败。
+
+升级前请检查输入值是否符合目标集合的字段定义。作业失败后，请先修正被拒绝的数据再重启。
+Typesense 会保留已写入的文档。如果由 Typesense 自动生成 ID，从检查点回放可能产生重复文档。
+建议配置稳定的 `primary_keys` 以实现幂等 upsert，并在回放前核对已使用自动生成 ID 写入的文档。
+
 ### IoTDB 与 IoTDBv2：`zone_id` 应用于时间戳转换
 
 - **行为变更**：显式配置的 Sink `zone_id` 现在既设置 IoTDB 客户端会话时区，也决定如何将 SeaTunnel `TIMESTAMP`（`LocalDateTime`）转换为纪元毫秒值。此前，即使客户端配置了其他时区，转换也始终使用 UTC。影响范围包括两个连接器的时间戳键，以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。两个 Source 现在都支持可选的 `zone_id`，按该时区将纪元毫秒值转换为 `TIMESTAMP`，并设置客户端会话时区。

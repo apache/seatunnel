@@ -99,7 +99,7 @@ public class TypesenseSinkWriter
                 String indexRequestRow = seaTunnelRowSerializer.serializeRow(element);
                 requestEsList.add(indexRequestRow);
                 if (requestEsList.size() >= maxBatchSize) {
-                    insert(collection, requestEsList);
+                    flush();
                 }
                 break;
             case UPDATE_BEFORE:
@@ -116,22 +116,22 @@ public class TypesenseSinkWriter
 
     @Override
     public Optional<TypesenseCommitInfo> prepareCommit() {
-        insert(this.collection, this.requestEsList);
+        flush();
         return Optional.empty();
     }
 
-    private void insert(String collection, List<String> requestEsList) {
+    private void flush() {
         if (requestEsList.isEmpty()) {
             return;
         }
-        List<String> documentsToInsert = new ArrayList<>(requestEsList);
         try {
             RetryUtils.retryWithException(
                     () -> {
                         try {
-                            typesenseClient.insert(collection, documentsToInsert);
+                            typesenseClient.insert(collection, requestEsList);
                         } catch (TypesenseBulkImportException e) {
-                            replaceWithFailedDocuments(documentsToInsert, e);
+                            // close() can flush again even after the last retry fails.
+                            replaceWithFailedDocuments(e);
                             throw e;
                         }
                         return null;
@@ -145,17 +145,16 @@ public class TypesenseSinkWriter
         }
     }
 
-    private void replaceWithFailedDocuments(
-            List<String> documentsToInsert, TypesenseBulkImportException exception) {
+    private void replaceWithFailedDocuments(TypesenseBulkImportException exception) {
         if (exception.getFailedDocumentIndexes().isEmpty()) {
             return;
         }
         List<String> failedDocuments = new ArrayList<>(exception.getFailedDocumentIndexes().size());
         for (Integer index : exception.getFailedDocumentIndexes()) {
-            failedDocuments.add(documentsToInsert.get(index));
+            failedDocuments.add(requestEsList.get(index));
         }
-        documentsToInsert.clear();
-        documentsToInsert.addAll(failedDocuments);
+        requestEsList.clear();
+        requestEsList.addAll(failedDocuments);
     }
 
     @Override
@@ -163,6 +162,6 @@ public class TypesenseSinkWriter
 
     @Override
     public void close() {
-        insert(collection, requestEsList);
+        flush();
     }
 }

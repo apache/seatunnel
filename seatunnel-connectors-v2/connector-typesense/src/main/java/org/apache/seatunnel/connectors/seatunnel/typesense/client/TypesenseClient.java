@@ -163,12 +163,13 @@ public class TypesenseClient {
             }
             if (!success.booleanValue()) {
                 failedDocumentIndexes.add(index);
-                String error = result.path("error").asText("unknown error");
-                JsonNode code = result.get("code");
-                failures.add(
-                        String.format(
-                                "document index %d: %s%s",
-                                index, error, code == null ? "" : " (code " + code.asText() + ")"));
+                // Server error text can contain values from the submitted document.
+                String failure = "document index " + index;
+                JsonNode code = result.path("code");
+                if (code.isInt() && code.intValue() >= 400 && code.intValue() <= 599) {
+                    failure += " (code " + code.intValue() + ")";
+                }
+                failures.add(failure);
             }
         }
 
