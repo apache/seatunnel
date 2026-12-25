@@ -126,6 +126,7 @@ class WebSocketSinkIT extends TestSuiteBase {
     private MockWebServer untrusted;
     private WebSocketFaultPeer raw;
     private WebSocketProxyFixture proxy;
+    private WebSocketProxyFixture socksProxy;
     private Path directory;
     private SeaTunnelContainer engine;
     private ExecutorService commands;
@@ -147,6 +148,7 @@ class WebSocketSinkIT extends TestSuiteBase {
         untrusted = server(untrustedKey, request -> new MockResponse().setResponseCode(403));
         raw = new WebSocketFaultPeer();
         proxy = new WebSocketProxyFixture(plain.getPort(), tls.getPort());
+        socksProxy = new WebSocketProxyFixture(plain.getPort(), tls.getPort());
         commands = Executors.newCachedThreadPool();
         engine =
                 new SeaTunnelContainer() {
@@ -192,6 +194,9 @@ class WebSocketSinkIT extends TestSuiteBase {
             if (proxy != null) {
                 proxy.close();
             }
+            if (socksProxy != null) {
+                socksProxy.close();
+            }
             if (raw != null) {
                 raw.close();
             }
@@ -213,7 +218,7 @@ class WebSocketSinkIT extends TestSuiteBase {
     @Test
     void sendsOrderedUtf8JsonWithExactPrecisionAndFinalDrainOverAuthenticatedTls()
             throws Exception {
-        Capture capture = new Capture(true);
+        Capture capture = new Capture();
         List<String> authorization = new CopyOnWriteArrayList<>();
         tlsResponder =
                 request -> {
@@ -245,7 +250,7 @@ class WebSocketSinkIT extends TestSuiteBase {
 
     @Test
     void sendsRawTextAndBinaryMessages() throws Exception {
-        Capture text = new Capture(true);
+        Capture text = new Capture();
         plainResponder = request -> text.upgrade();
         succeeded(
                 execute(PAYLOAD_CONF, typed(url(plain, false, "/sink"), "TEXT", "text", 8, 10000)));
@@ -253,7 +258,7 @@ class WebSocketSinkIT extends TestSuiteBase {
         Assertions.assertEquals(Collections.singletonList(TEXT), text.text);
         Assertions.assertTrue(text.binary.isEmpty());
 
-        Capture binary = new Capture(true);
+        Capture binary = new Capture();
         plainResponder = request -> binary.upgrade();
         succeeded(
                 execute(
@@ -317,16 +322,21 @@ class WebSocketSinkIT extends TestSuiteBase {
         rejected(PAYLOAD_CONF, opening, "opening handshake");
         Assertions.assertEquals(before + 1, plain.getRequestCount());
 
-        Capture noReply = new Capture(false);
-        plainResponder = request -> noReply.upgrade();
+        WebSocketFaultPeer.Scenario noReply =
+                new WebSocketFaultPeer.Scenario(WebSocketFaultPeer.Mode.WITHHOLD_CLOSE_REPLY);
+        raw.use(noReply);
         rejected(
                 PAYLOAD_CONF,
-                typed(url(plain, false, "/sink"), "TEXT", "text", 8, 2000),
+                typed(raw.url(), "TEXT", "text", 8, 2000),
                 "close handshake timed out");
-        Assertions.assertTrue(noReply.closeReceived.await(10, TimeUnit.SECONDS));
-        Assertions.assertEquals(Collections.singletonList(TEXT), noReply.text);
         Assertions.assertTrue(
-                noReply.ended.await(10, TimeUnit.SECONDS), "timed-out writer canceled its socket");
+                noReply.closeReceived.await(10, TimeUnit.SECONDS), "received normal close");
+        Assertions.assertEquals(TEXT, noReply.message);
+        Assertions.assertTrue(
+                noReply.disconnected.await(10, TimeUnit.SECONDS),
+                "timed-out writer canceled its socket");
+        Assertions.assertNull(noReply.failure);
+        Assertions.assertEquals(1, noReply.connections.get());
     }
 
     @Test
@@ -403,8 +413,8 @@ class WebSocketSinkIT extends TestSuiteBase {
     @Test
     void checkpointDrainsWithoutAnApplicationAckAndSourceReplayCanRepeatAFrame() throws Exception {
         AtomicInteger sources = new AtomicInteger();
-        Capture initial = new Capture(true);
-        Capture restored = new Capture(true);
+        Capture initial = new Capture();
+        Capture restored = new Capture();
         AtomicReference<Capture> output = new AtomicReference<>(initial);
         plainResponder =
                 request -> {
@@ -498,12 +508,12 @@ class WebSocketSinkIT extends TestSuiteBase {
     @Test
     void preservesJvmHttpForwardingAndConnectWithVerifiedTls() throws Exception {
         int before = proxy.routes.size();
-        Capture text = new Capture(true);
+        Capture text = new Capture();
         plainResponder = request -> text.upgrade();
         succeeded(execute(PAYLOAD_CONF, typed(proxy.url(false), "TEXT", "text", 8, 10000)));
         text.assertClosed();
         Assertions.assertEquals(Collections.singletonList(TEXT), text.text);
-        Capture json = new Capture(true);
+        Capture json = new Capture();
         List<String> authorization = new CopyOnWriteArrayList<>();
         tlsResponder =
                 request -> {
@@ -532,18 +542,18 @@ class WebSocketSinkIT extends TestSuiteBase {
 
     @Test
     void preservesJvmSocksRemoteDnsAndLazyUsernameFallback() throws Exception {
-        Capture capture = new Capture(true);
+        Capture capture = new Capture();
         plainResponder = request -> capture.upgrade();
-        int before = proxy.routes.size();
-        int users = proxy.users.size();
         SeaTunnelContainer socks =
                 new SeaTunnelContainer() {
                     @Override
                     protected String getJavaToolOptions() {
-                        return "-DsocksProxyHost="
+                        // Keep ordinary socket:// traffic from Zeta off this fixture. The sink
+                        // selects its SOCKS route through the http:// URI and http.nonProxyHosts.
+                        return "-DsocksNonProxyHosts=* -DsocksProxyHost="
                                 + HOST
                                 + " -DsocksProxyPort="
-                                + proxy.port()
+                                + socksProxy.port()
                                 + " -Dhttp.nonProxyHosts="
                                 + HOST
                                 + "|localhost|127.*|[::1]"
@@ -555,7 +565,9 @@ class WebSocketSinkIT extends TestSuiteBase {
             String job = nextJob();
             succeeded(
                     socks.executeJob(
-                            PAYLOAD_CONF, job, typed(proxy.url(false), "TEXT", "text", 8, 10000)));
+                            PAYLOAD_CONF,
+                            job,
+                            typed(socksProxy.url(false), "TEXT", "text", 8, 10000)));
             Awaitility.await()
                     .atMost(20, TimeUnit.SECONDS)
                     .untilAsserted(
@@ -565,11 +577,10 @@ class WebSocketSinkIT extends TestSuiteBase {
             Assertions.assertEquals(
                     Collections.singletonList(
                             "SOCKS5 " + WebSocketProxyFixture.ORIGIN + ":" + plain.getPort()),
-                    proxy.routes.subList(before, proxy.routes.size()));
+                    socksProxy.routes);
             Assertions.assertEquals(
-                    Collections.singletonList("websocket-proxy-user"),
-                    proxy.users.subList(users, proxy.users.size()));
-            Assertions.assertTrue(proxy.failures.isEmpty(), proxy.failures.toString());
+                    Collections.singletonList("websocket-proxy-user"), socksProxy.users);
+            Assertions.assertTrue(socksProxy.failures.isEmpty(), socksProxy.failures.toString());
         } finally {
             socks.tearDown();
         }
@@ -739,7 +750,7 @@ class WebSocketSinkIT extends TestSuiteBase {
 
     private void assertPayload(SeaTunnelRowType type, SeaTunnelRow row, int cap, String expected)
             throws Exception {
-        Capture capture = new Capture(true);
+        Capture capture = new Capture();
         plainResponder = request -> capture.upgrade();
         SinkWriter<SeaTunnelRow, Void, Void> writer = payloadWriter(type, cap);
         try {
@@ -965,15 +976,9 @@ class WebSocketSinkIT extends TestSuiteBase {
         final List<String> text = new CopyOnWriteArrayList<>();
         final List<ByteString> binary = new CopyOnWriteArrayList<>();
         final AtomicInteger connections = new AtomicInteger();
-        final CountDownLatch closeReceived = new CountDownLatch(1);
         final CountDownLatch ended = new CountDownLatch(1);
-        final boolean reply;
         volatile int closeCode;
         volatile boolean cleanClose;
-
-        Capture(boolean reply) {
-            this.reply = reply;
-        }
 
         MockResponse upgrade() {
             connections.incrementAndGet();
@@ -1000,10 +1005,7 @@ class WebSocketSinkIT extends TestSuiteBase {
         @Override
         public void onClosing(WebSocket socket, int code, String reason) {
             closeCode = code;
-            closeReceived.countDown();
-            if (reply) {
-                socket.close(code, null);
-            }
+            socket.close(code, null);
         }
 
         @Override

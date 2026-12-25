@@ -27,7 +27,9 @@ import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -57,6 +59,7 @@ final class WebSocketFaultPeer implements AutoCloseable {
         STALL,
         RESET_AFTER_UPGRADE,
         RESET_AFTER_MESSAGE,
+        WITHHOLD_CLOSE_REPLY,
         OVERSIZED_INBOUND,
         FRAGMENTED_INBOUND,
         EXTENSION_INBOUND
@@ -77,6 +80,7 @@ final class WebSocketFaultPeer implements AutoCloseable {
         // Incoming challenges remain incomplete; successful rejection cannot wait for a final
         // message.
         final CountDownLatch challengeSent = new CountDownLatch(1);
+        final CountDownLatch closeReceived = new CountDownLatch(1);
         final CountDownLatch disconnected = new CountDownLatch(1);
         volatile boolean extensionOffered;
 
@@ -139,8 +143,28 @@ final class WebSocketFaultPeer implements AutoCloseable {
             plan.upgraded.countDown();
             if (plan.mode == Mode.STALL) {
                 sendWhileStalled(plan, socket);
-            } else if (plan.mode == Mode.RESET_AFTER_MESSAGE) {
-                plan.message = readSmallTextFrame(socket.getInputStream());
+            } else if (plan.mode == Mode.RESET_AFTER_MESSAGE
+                    || plan.mode == Mode.WITHHOLD_CLOSE_REPLY) {
+                InputStream input = socket.getInputStream();
+                plan.message = new String(readSmallFrame(input, 0x81), StandardCharsets.UTF_8);
+                if (plan.mode == Mode.WITHHOLD_CLOSE_REPLY) {
+                    // MockWebServer stops reading after a close frame. Keep reading here to
+                    // verify that the timed-out writer actually closes its own TCP connection.
+                    byte[] close = readSmallFrame(input, 0x88);
+                    if (close.length < 2 || ByteBuffer.wrap(close).getShort() != 1000) {
+                        throw new IOException("Expected normal WebSocket close code 1000");
+                    }
+                    plan.closeReceived.countDown();
+                    try {
+                        if (input.read() != -1) {
+                            throw new IOException("Unexpected data after WebSocket close");
+                        }
+                    } catch (SocketException reset) {
+                        // A peer reset also proves disconnect. A read timeout must fail the test.
+                    }
+                    plan.disconnected.countDown();
+                    return;
+                }
             } else if (plan.mode == Mode.OVERSIZED_INBOUND
                     || plan.mode == Mode.FRAGMENTED_INBOUND
                     || plan.mode == Mode.EXTENSION_INBOUND) {
@@ -251,13 +275,15 @@ final class WebSocketFaultPeer implements AutoCloseable {
         }
     }
 
-    private static String readSmallTextFrame(InputStream stream) throws IOException {
+    private static byte[] readSmallFrame(InputStream stream, int expectedOpcode)
+            throws IOException {
         DataInputStream input = new DataInputStream(stream);
         int opcode = input.readUnsignedByte();
         int maskedLength = input.readUnsignedByte();
         int length = maskedLength & 127;
-        if (opcode != 0x81 || (maskedLength & 128) == 0 || length > 125) {
-            throw new IOException("Expected one short, masked text message");
+        if (opcode != expectedOpcode || (maskedLength & 128) == 0 || length > 125) {
+            throw new IOException(
+                    "Expected a short, masked WebSocket frame with opcode " + expectedOpcode);
         }
         byte[] mask = new byte[4];
         input.readFully(mask);
@@ -266,7 +292,7 @@ final class WebSocketFaultPeer implements AutoCloseable {
         for (int index = 0; index < length; index++) {
             payload[index] ^= mask[index % mask.length];
         }
-        return new String(payload, StandardCharsets.UTF_8);
+        return payload;
     }
 
     @Override
