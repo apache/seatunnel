@@ -20,11 +20,16 @@ package org.apache.seatunnel.connectors.seatunnel.jdbc;
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.tuple.Pair;
 
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 
+import org.junit.jupiter.api.Assertions;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.output.Slf4jLogConsumer;
 import org.testcontainers.utility.DockerImageName;
@@ -41,6 +46,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 public class JdbcSybaseIT extends AbstractJdbcIT {
 
@@ -122,6 +129,29 @@ public class JdbcSybaseIT extends AbstractJdbcIT {
                 .tablePathFullName(
                         TablePath.of(SYBASE_DATABASE, SYBASE_SCHEMA, SYBASE_SOURCE).getFullName())
                 .build();
+    }
+
+    @Override
+    protected void verifyQueryCatalogTable(CatalogTable catalogTable) {
+        super.verifyQueryCatalogTable(catalogTable);
+        Map<String, Column> columns =
+                catalogTable.getTableSchema().getColumns().stream()
+                        .collect(Collectors.toMap(Column::getName, Function.identity()));
+        Assertions.assertEquals(17, columns.size());
+
+        Column intColumn = columns.get("INT_TEST");
+        Assertions.assertNotNull(intColumn);
+        Assertions.assertEquals(BasicType.INT_TYPE, intColumn.getDataType());
+
+        Column decimalColumn = columns.get("DECIMAL_TEST");
+        Assertions.assertNotNull(decimalColumn);
+        Assertions.assertEquals(new DecimalType(18, 2), decimalColumn.getDataType());
+        Assertions.assertEquals(Integer.valueOf(2), decimalColumn.getScale());
+
+        Column varcharColumn = columns.get("VARCHAR_TEST");
+        Assertions.assertNotNull(varcharColumn);
+        Assertions.assertEquals(BasicType.STRING_TYPE, varcharColumn.getDataType());
+        Assertions.assertEquals(Long.valueOf(255L), varcharColumn.getColumnLength());
     }
 
     @Override
