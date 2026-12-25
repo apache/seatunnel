@@ -721,7 +721,14 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
             } else if (MetadataOptions.KIND.key().equals(name)) {
                 providerKind = getTextContent(node);
                 metadataConfig.setKind(providerKind);
-            } else if (providerKind != null && providerKind.equalsIgnoreCase(name)) {
+            }
+        }
+
+        if (providerKind == null) {
+            return metadataConfig;
+        }
+        for (Node node : childElements(dataSourceNode)) {
+            if (providerKind.equalsIgnoreCase(cleanNodeName(node))) {
                 // Parse nested provider properties (e.g., gravitino.uri, gravitino.metalake)
                 for (Node propertyNode : childElements(node)) {
                     String propertyName = cleanNodeName(propertyNode);

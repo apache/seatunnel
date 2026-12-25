@@ -42,7 +42,7 @@ seatunnel:
          scheduled-deletion-enable: false
     metadata:
       enabled: true
-      kind: gravitino
       gravitino:
         uri: http://gravitino:8090
         metalake: test_metalake
+      kind: gravitino
