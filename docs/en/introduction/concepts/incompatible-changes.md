@@ -251,6 +251,17 @@ The MySQL JDBC sink now binds SeaTunnel `TIMESTAMP` (`LocalDateTime`) directly i
 
 Remove any manual offset used to compensate for this defect. Existing stored values are not changed automatically; verify them against the original source before correcting or reloading them. No new configuration is required.
 
+### JDBC PostgreSQL: TIMESTAMP writes no longer depend on the JVM time zone
+
+The PostgreSQL JDBC sink, and the dialects that share its converter, now write SeaTunnel `TIMESTAMP` (`LocalDateTime`) as `timestamp` text instead of converting it through `java.sql.Timestamp`, with both the insert path and `use_copy_statement`. Affected versions moved a value in a daylight saving gap of the worker JVM time zone forward by the gap (usually one hour), stored values from 1582-10-05 to 1582-10-14 10 days later, and dropped the BC era with `use_copy_statement`.
+
+Other visible changes:
+
+- A `varchar` or `text` target column now receives plain text such as `2026-03-08 02:30:00`. Before, the insert path added the JVM offset (for example `+00` or `-08`) and `use_copy_statement` added `.0` for whole seconds.
+- In a JVM time zone other than UTC, a `timestamptz` target column with a value from before the zone's standard time (1883 for `America/Los_Angeles`) now uses the zone's historical offset, as `use_copy_statement` and PostgreSQL already did. Before, the insert path used the standard offset.
+
+Existing stored values are not changed automatically; verify them against the original source before correcting or reloading them. No new configuration is required.
+
 ### Doris and StarRocks sources: a null MAP or ROW column no longer reads as an empty map or fails the job
 
 - **Behavior change: a null complex cell from an Arrow stream now reads as `null`**

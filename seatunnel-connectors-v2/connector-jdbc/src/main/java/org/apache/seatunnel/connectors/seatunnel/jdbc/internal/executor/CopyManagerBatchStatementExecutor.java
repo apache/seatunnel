@@ -24,6 +24,7 @@ import org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.exception.JdbcConnectorErrorCode;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.exception.JdbcConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.connection.JdbcConnectionProvider;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresTimestampFormatter;
 
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVPrinter;
@@ -144,8 +145,7 @@ public class CopyManagerBatchStatementExecutor implements JdbcBatchStatementExec
                     csvRecord.add(localTime.toString());
                     break;
                 case TIMESTAMP:
-                    LocalDateTime localDateTime = (LocalDateTime) record.getField(fieldIndex);
-                    csvRecord.add((java.sql.Timestamp) java.sql.Timestamp.valueOf(localDateTime));
+                    csvRecord.add(PostgresTimestampFormatter.format((LocalDateTime) fieldValue));
                     break;
                 case TIMESTAMP_TZ:
                     OffsetDateTime offsetDateTime = (OffsetDateTime) record.getField(fieldIndex);

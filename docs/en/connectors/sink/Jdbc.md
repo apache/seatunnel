@@ -22,6 +22,12 @@ MySQL `DATETIME` maps to SeaTunnel `TIMESTAMP` (`LocalDateTime`). The MySQL JDBC
 
 When upgrading from a version affected by [#13024](https://github.com/apache/seatunnel/issues/13024), remove any manual hour offset added to compensate for shifted `DATETIME` writes. Previously stored values are not repaired automatically; compare them with the original source before correcting or reloading data.
 
+## PostgreSQL temporal values
+
+PostgreSQL `timestamp` maps to SeaTunnel `TIMESTAMP` (`LocalDateTime`). The PostgreSQL JDBC sink, with the insert path and with `use_copy_statement`, writes the value as `timestamp` text built from its own fields, so the worker JVM time zone does not change it. This also applies to the dialects that share the PostgreSQL converter (HighGo, OpenGauss, CockroachDB and Amazon Aurora DSQL). PostgreSQL `timestamptz` maps to `TIMESTAMP_TZ` and keeps its instant-based handling.
+
+When upgrading from a version affected by [#14113](https://github.com/apache/seatunnel/issues/14113), values written in a daylight saving gap of the worker JVM time zone were moved forward by the gap (usually one hour), and values from 1582-10-05 to 1582-10-14 were stored 10 days later. Previously stored values are not repaired automatically; compare them with the original source before correcting or reloading data.
+
 ## GoldenDB
 
 To use the MySQL-compatible JDBC dialect and catalog with a GoldenDB driver, explicitly set `dialect = "GoldenDB"` along with its matching driver class and URL, for example:

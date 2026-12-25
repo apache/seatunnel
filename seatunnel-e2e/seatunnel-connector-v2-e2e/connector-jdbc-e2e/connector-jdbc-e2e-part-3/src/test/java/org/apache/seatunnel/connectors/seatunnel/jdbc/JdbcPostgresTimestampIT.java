@@ -42,7 +42,11 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.IOException;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.ResultSet;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -148,16 +152,65 @@ public class JdbcPostgresTimestampIT extends TestSuiteBase implements TestResour
                 "PostgreSQL TIMESTAMPTZ (LTZ) assertion failed:\n" + result.getStderr());
     }
 
+    /**
+     * Verifies that the JDBC sink stores {@code TIMESTAMP WITHOUT TIME ZONE} values unchanged, with
+     * the insert path and with the COPY path.
+     *
+     * <p>Before the fix both paths converted the value through {@link java.sql.Timestamp}, which
+     * moved {@code 1582-10-10} to {@code 1582-10-20}, and the COPY path also dropped the BC era.
+     * The stored text is compared, so no JDBC temporal conversion can hide a change.
+     */
+    @TestTemplate
+    public void testPgTimestampWriteRoundTrip(TestContainer container) throws Exception {
+        for (boolean useCopy : Arrays.asList(false, true)) {
+            try (Connection connection = pgConnection();
+                    Statement statement = connection.createStatement()) {
+                statement.execute("TRUNCATE TABLE ts_write_sink");
+            }
+            Container.ExecResult result =
+                    container.executeJob(
+                            "/jdbc_pg_timestamp_write_round_trip.conf",
+                            Arrays.asList("use_copy=" + useCopy));
+            Assertions.assertEquals(
+                    0,
+                    result.getExitCode(),
+                    "TIMESTAMP write failed, useCopy=" + useCopy + "\n" + result.getStderr());
+            Assertions.assertEquals(
+                    storedTimestamps("ts_write_source"),
+                    storedTimestamps("ts_write_sink"),
+                    "Stored TIMESTAMP values changed, useCopy=" + useCopy);
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
 
-    private void initPgData() throws Exception {
-        String jdbcUrl =
+    private Connection pgConnection() throws Exception {
+        return DriverManager.getConnection(
                 String.format(
                         "jdbc:postgresql://%s:%d/%s",
-                        pgContainer.getHost(), pgContainer.getFirstMappedPort(), PG_DATABASE);
-        try (Connection conn = DriverManager.getConnection(jdbcUrl, PG_USER, PG_PASSWORD);
+                        pgContainer.getHost(), pgContainer.getFirstMappedPort(), PG_DATABASE),
+                PG_USER,
+                PG_PASSWORD);
+    }
+
+    private List<String> storedTimestamps(String table) throws Exception {
+        List<String> values = new ArrayList<>();
+        try (Connection connection = pgConnection();
+                Statement statement = connection.createStatement();
+                ResultSet resultSet =
+                        statement.executeQuery(
+                                "SELECT id, ts_col::text FROM " + table + " ORDER BY id")) {
+            while (resultSet.next()) {
+                values.add(resultSet.getInt(1) + ":" + resultSet.getString(2));
+            }
+        }
+        return values;
+    }
+
+    private void initPgData() throws Exception {
+        try (Connection conn = pgConnection();
                 Statement stmt = conn.createStatement()) {
             stmt.execute(
                     "CREATE TABLE IF NOT EXISTS ts_source ("
@@ -170,6 +223,26 @@ public class JdbcPostgresTimestampIT extends TestSuiteBase implements TestResour
             stmt.execute(
                     "INSERT INTO ts_source (id, ts_col, tstz_col) VALUES"
                             + " (1, '2026-01-01 00:00:00', '2026-01-01 00:00:00+00')");
+            // Values that a conversion through java.sql.Timestamp used to change
+            stmt.execute(
+                    "CREATE TABLE IF NOT EXISTS ts_write_source ("
+                            + "  id     INT PRIMARY KEY,"
+                            + "  ts_col TIMESTAMP WITHOUT TIME ZONE"
+                            + ")");
+            stmt.execute(
+                    "CREATE TABLE IF NOT EXISTS ts_write_sink ("
+                            + "  id     INT PRIMARY KEY,"
+                            + "  ts_col TIMESTAMP WITHOUT TIME ZONE"
+                            + ")");
+            stmt.execute(
+                    "INSERT INTO ts_write_source (id, ts_col) VALUES"
+                            + " (1, '2026-01-15 10:20:30.123456'),"
+                            + " (2, '2026-06-01 12:34:56.1'),"
+                            + " (3, '1582-10-10 12:00:00'),"
+                            + " (4, '0999-01-01 00:00:00'),"
+                            + " (5, '0045-03-15 12:00:00 BC'),"
+                            + " (6, NULL)"
+                            + " ON CONFLICT (id) DO NOTHING");
         }
     }
 }
