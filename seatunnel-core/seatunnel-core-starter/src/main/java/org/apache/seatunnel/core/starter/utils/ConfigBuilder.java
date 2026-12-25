@@ -29,6 +29,7 @@ import org.apache.seatunnel.api.configuration.ConfigAdapter;
 import org.apache.seatunnel.api.configuration.util.ConfigMapPathUtils;
 import org.apache.seatunnel.api.options.table.FieldOptions;
 import org.apache.seatunnel.api.sink.TablePlaceholder;
+import org.apache.seatunnel.api.table.catalog.SeaTunnelDataTypeConvertorUtil;
 import org.apache.seatunnel.common.Constants;
 import org.apache.seatunnel.common.utils.ConfigValueUtils;
 import org.apache.seatunnel.common.utils.JsonUtils;
@@ -67,23 +68,51 @@ public class ConfigBuilder {
     private static final String PLACEHOLDER_REGEX = "\\$\\{([^:{}]+)(?::[^}]*)?\\}";
     private static final String MASKED_VALUE = "******";
     private static final String CONFIG_PATH_SEPARATOR = ".";
-    // Map paths whose keys are user table column names rather than credentials.
-    private static final Set<String> COLUMN_MAP_PATHS =
+    // Transform map paths whose flat String -> String entries map column names.
+    private static final Set<String> COLUMN_MAPPING_PATHS =
             Collections.unmodifiableSet(
                     new HashSet<>(
                             Arrays.asList(
-                                    FieldOptions.FIELDS.key(),
                                     Constants.TRANSFORM + ".fields",
                                     Constants.TRANSFORM + ".table_transform.fields",
                                     Constants.TRANSFORM + ".field_mapper",
                                     Constants.TRANSFORM + ".table_transform.field_mapper",
                                     Constants.TRANSFORM + ".metadata_fields",
-                                    Constants.TRANSFORM + ".table_transform.metadata_fields",
+                                    Constants.TRANSFORM + ".table_transform.metadata_fields")));
+    private static final Set<String> VECTORIZATION_FIELDS_PATHS =
+            Collections.unmodifiableSet(
+                    new HashSet<>(
+                            Arrays.asList(
                                     Constants.TRANSFORM + ".vectorization_fields",
                                     Constants.TRANSFORM
                                             + ".table_transform.vectorization_fields")));
+    private static final Set<String> VECTORIZATION_SPEC_KEYS =
+            Collections.unmodifiableSet(
+                    new HashSet<>(Arrays.asList("field", "modality", "format")));
+    private static final Pattern DECIMAL_TYPE_PATTERN =
+            Pattern.compile("(?i)^decimal\\s*\\(\\s*\\d+\\s*,\\s*\\d+\\s*\\)$");
+    private static final Pattern ARRAY_TYPE_PATTERN = Pattern.compile("(?i)^array\\s*<.+>$");
+    private static final Pattern MAP_TYPE_PATTERN = Pattern.compile("(?i)^map\\s*<.+,.+>$");
     // Treat common option separators as equivalent when matching config paths in logs.
     private static final Pattern CONFIG_OPTION_SEPARATOR_PATTERN = Pattern.compile("[._-]+");
+    private static final Set<String> DEFAULT_LOG_SENSITIVE_KEYWORDS =
+            Collections.unmodifiableSet(
+                    ConfigShadeUtils.getLogDesensitizationOptions(null).stream()
+                            .map(ConfigBuilder::normalizeConfigOption)
+                            .collect(Collectors.toSet()));
+
+    private enum ColumnMapContext {
+        NONE,
+        SCHEMA_FIELDS,
+        COLUMN_MAPPING,
+        VECTORIZATION_FIELDS
+    }
+
+    private enum SensitivityMatch {
+        NONE,
+        DEFAULT_KEY,
+        EXPLICIT
+    }
 
     private ConfigBuilder() {
         // utility class and cannot be instantiated
@@ -149,7 +178,8 @@ public class ConfigBuilder {
                 sensitiveKeywords.stream()
                         .map(ConfigBuilder::normalizeConfigOption)
                         .collect(Collectors.toSet());
-        return configDesensitization(configMap, normalizedSensitiveKeywords, null);
+        return configDesensitization(
+                configMap, normalizedSensitiveKeywords, null, ColumnMapContext.NONE);
     }
 
     /**
@@ -161,7 +191,8 @@ public class ConfigBuilder {
     private static Map<String, Object> configDesensitization(
             Map<String, Object> configMap,
             Set<String> normalizedSensitiveKeywords,
-            String parentPath) {
+            String parentPath,
+            ColumnMapContext columnMapContext) {
         return configMap.entrySet().stream()
                 .collect(
                         LinkedHashMap::new,
@@ -172,7 +203,14 @@ public class ConfigBuilder {
                                     parentPath == null
                                             ? key
                                             : parentPath + CONFIG_PATH_SEPARATOR + key;
-                            if (isSensitiveOption(key, configPath, normalizedSensitiveKeywords)) {
+                            SensitivityMatch sensitivityMatch =
+                                    matchSensitivity(key, configPath, normalizedSensitiveKeywords);
+                            boolean shouldMask =
+                                    sensitivityMatch == SensitivityMatch.EXPLICIT
+                                            || (sensitivityMatch == SensitivityMatch.DEFAULT_KEY
+                                                    && !isExemptMetadataEntry(
+                                                            columnMapContext, key, value));
+                            if (shouldMask) {
                                 if (value instanceof List<?>) {
                                     List<Object> maskedList =
                                             ((List<?>) value)
@@ -183,20 +221,20 @@ public class ConfigBuilder {
                                 } else {
                                     m.put(key, MASKED_VALUE);
                                 }
-                            } else if (value instanceof String
-                                    && ((String) value)
-                                            .regionMatches(true, 0, "jdbc:", 0, "jdbc:".length())) {
+                            } else if (value instanceof String && isJdbcUrl((String) value)) {
                                 m.put(key, MASKED_VALUE);
                             } else {
                                 if (value instanceof Map<?, ?>) {
+                                    ColumnMapContext childContext =
+                                            resolveChildColumnMapContext(
+                                                    configPath, columnMapContext);
                                     m.put(
                                             key,
-                                            isColumnMapPath(configPath)
-                                                    ? copyWithoutMasking(value)
-                                                    : configDesensitization(
-                                                            (Map<String, Object>) value,
-                                                            normalizedSensitiveKeywords,
-                                                            configPath));
+                                            configDesensitization(
+                                                    (Map<String, Object>) value,
+                                                    normalizedSensitiveKeywords,
+                                                    configPath,
+                                                    childContext));
                                 } else if (value instanceof List<?>) {
                                     List<?> listValue = (List<?>) value;
                                     List<Object> newList =
@@ -207,7 +245,8 @@ public class ConfigBuilder {
                                                                     return configDesensitization(
                                                                             (Map<String, Object>) v,
                                                                             normalizedSensitiveKeywords,
-                                                                            configPath);
+                                                                            configPath,
+                                                                            ColumnMapContext.NONE);
                                                                 } else {
                                                                     return v;
                                                                 }
@@ -222,26 +261,164 @@ public class ConfigBuilder {
                         LinkedHashMap::putAll);
     }
 
-    private static boolean isColumnMapPath(String configPath) {
+    private static ColumnMapContext resolveChildColumnMapContext(
+            String configPath, ColumnMapContext currentContext) {
+        if (currentContext == ColumnMapContext.SCHEMA_FIELDS) {
+            return ColumnMapContext.SCHEMA_FIELDS;
+        }
+        if (currentContext != ColumnMapContext.NONE) {
+            return ColumnMapContext.NONE;
+        }
         String lowerPath = configPath.toLowerCase(Locale.ROOT);
-        return COLUMN_MAP_PATHS.stream()
-                .anyMatch(
-                        path ->
-                                lowerPath.equals(path)
-                                        || lowerPath.endsWith(CONFIG_PATH_SEPARATOR + path));
+        if (matchesPath(lowerPath, FieldOptions.FIELDS.key())) {
+            return ColumnMapContext.SCHEMA_FIELDS;
+        }
+        if (COLUMN_MAPPING_PATHS.stream().anyMatch(path -> matchesPath(lowerPath, path))) {
+            return ColumnMapContext.COLUMN_MAPPING;
+        }
+        if (VECTORIZATION_FIELDS_PATHS.stream().anyMatch(path -> matchesPath(lowerPath, path))) {
+            return ColumnMapContext.VECTORIZATION_FIELDS;
+        }
+        return ColumnMapContext.NONE;
     }
 
-    private static Object copyWithoutMasking(Object value) {
-        if (value instanceof Map<?, ?>) {
-            Map<Object, Object> copy = new LinkedHashMap<>();
-            ((Map<?, ?>) value).forEach((k, v) -> copy.put(k, copyWithoutMasking(v)));
-            return copy;
+    private static boolean matchesPath(String lowerPath, String suffixPath) {
+        return lowerPath.equals(suffixPath)
+                || lowerPath.endsWith(CONFIG_PATH_SEPARATOR + suffixPath);
+    }
+
+    private static boolean isExemptMetadataEntry(
+            ColumnMapContext context, String key, Object value) {
+        switch (context) {
+            case SCHEMA_FIELDS:
+                if (value instanceof String) {
+                    return isRecognizedSchemaDataType(key, (String) value);
+                }
+                if (value instanceof Map<?, ?>) {
+                    return isRecognizedSchemaFieldsMap((Map<?, ?>) value);
+                }
+                return false;
+            case COLUMN_MAPPING:
+                return value instanceof String && isRecognizedColumnName((String) value);
+            case VECTORIZATION_FIELDS:
+                if (value instanceof String) {
+                    return isRecognizedColumnName((String) value);
+                }
+                if (value instanceof Map<?, ?>) {
+                    return isRecognizedVectorFieldSpecMap((Map<?, ?>) value);
+                }
+                if (value instanceof List<?>) {
+                    return isRecognizedVectorFieldSpecList((List<?>) value);
+                }
+                return false;
+            case NONE:
+            default:
+                return false;
         }
-        if (value instanceof List<?>) {
-            return ((List<?>) value)
-                    .stream().map(ConfigBuilder::copyWithoutMasking).collect(Collectors.toList());
+    }
+
+    private static boolean isRecognizedSchemaDataType(String field, String value) {
+        if (value == null) {
+            return false;
         }
-        return value;
+        String trimmed = value.trim();
+        if (trimmed.isEmpty() || isJdbcUrl(trimmed)) {
+            return false;
+        }
+        String upperNoSpace = trimmed.toUpperCase(Locale.ROOT).replace(" ", "");
+        if ((upperNoSpace.startsWith("DECIMAL") && !DECIMAL_TYPE_PATTERN.matcher(trimmed).matches())
+                || (upperNoSpace.startsWith("ARRAY")
+                        && !ARRAY_TYPE_PATTERN.matcher(trimmed).matches())
+                || (upperNoSpace.startsWith("MAP") && !MAP_TYPE_PATTERN.matcher(trimmed).matches())
+                || (trimmed.startsWith("{") && !trimmed.endsWith("}"))) {
+            return false;
+        }
+        try {
+            SeaTunnelDataTypeConvertorUtil.deserializeSeaTunnelDataType(field, trimmed);
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static boolean isRecognizedSchemaFieldsMap(Map<?, ?> map) {
+        if (map.isEmpty()) {
+            return false;
+        }
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            if (!(entry.getKey() instanceof String)) {
+                return false;
+            }
+            String fieldName = (String) entry.getKey();
+            Object fieldValue = entry.getValue();
+            if (fieldValue instanceof String) {
+                if (!isRecognizedSchemaDataType(fieldName, (String) fieldValue)) {
+                    return false;
+                }
+            } else if (fieldValue instanceof Map<?, ?>) {
+                if (!isRecognizedSchemaFieldsMap((Map<?, ?>) fieldValue)) {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isRecognizedColumnName(String value) {
+        if (value == null) {
+            return false;
+        }
+        String trimmed = value.trim();
+        return !trimmed.isEmpty()
+                && !isJdbcUrl(trimmed)
+                && !trimmed.contains("://")
+                && trimmed.indexOf('=') < 0
+                && trimmed.indexOf(';') < 0
+                && trimmed.indexOf('\n') < 0
+                && trimmed.indexOf('\r') < 0;
+    }
+
+    private static boolean isRecognizedVectorFieldSpecMap(Map<?, ?> map) {
+        if (map.isEmpty() || !(map.get("field") instanceof String)) {
+            return false;
+        }
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            if (!(entry.getKey() instanceof String)
+                    || !VECTORIZATION_SPEC_KEYS.contains(entry.getKey())) {
+                return false;
+            }
+            if (!(entry.getValue() instanceof String)
+                    || !isRecognizedColumnName((String) entry.getValue())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isRecognizedVectorFieldSpecList(List<?> list) {
+        if (list.isEmpty()) {
+            return false;
+        }
+        for (Object element : list) {
+            if (element instanceof String) {
+                if (!isRecognizedColumnName((String) element)) {
+                    return false;
+                }
+            } else if (element instanceof Map<?, ?>) {
+                if (!isRecognizedVectorFieldSpecMap((Map<?, ?>) element)) {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isJdbcUrl(String value) {
+        return value.regionMatches(true, 0, "jdbc:", 0, "jdbc:".length());
     }
 
     /**
@@ -252,19 +429,38 @@ public class ConfigBuilder {
      * kafka.config.sasl.jaas.config} can match {@code sasl.jaas.config}. Suffix matching is applied
      * only to multi-segment sensitive options such as {@code access_key}; single-word options such
      * as {@code token} still require an exact leaf-key or full-path match.
+     *
+     * <p>Returns {@link SensitivityMatch#EXPLICIT} when matched by a path-qualified rule or a
+     * non-default sensitive keyword so explicitly selected masks always retain precedence inside
+     * recognized column maps.
      */
-    private static boolean isSensitiveOption(
+    private static SensitivityMatch matchSensitivity(
             String key, String configPath, Set<String> normalizedSensitiveKeywords) {
         String normalizedKey = normalizeConfigOption(key);
         String normalizedConfigPath = normalizeConfigOption(configPath);
-        if (normalizedSensitiveKeywords.contains(normalizedKey)
-                || normalizedSensitiveKeywords.contains(normalizedConfigPath)) {
-            return true;
+        boolean matchedDefaultKey = false;
+        for (String sensitiveKeyword : normalizedSensitiveKeywords) {
+            boolean matchesKey =
+                    normalizedKey.equals(sensitiveKeyword)
+                            || (isMultiSegmentOption(sensitiveKeyword)
+                                    && normalizedKey.endsWith("_" + sensitiveKeyword));
+            boolean matchesPathOnly =
+                    !matchesKey
+                            && (normalizedConfigPath.equals(sensitiveKeyword)
+                                    || (isMultiSegmentOption(sensitiveKeyword)
+                                            && normalizedConfigPath.endsWith(
+                                                    "_" + sensitiveKeyword)));
+            if (matchesPathOnly) {
+                return SensitivityMatch.EXPLICIT;
+            }
+            if (matchesKey) {
+                if (!DEFAULT_LOG_SENSITIVE_KEYWORDS.contains(sensitiveKeyword)) {
+                    return SensitivityMatch.EXPLICIT;
+                }
+                matchedDefaultKey = true;
+            }
         }
-        return normalizedSensitiveKeywords.stream()
-                .filter(ConfigBuilder::isMultiSegmentOption)
-                .anyMatch(
-                        sensitiveKeyword -> normalizedConfigPath.endsWith("_" + sensitiveKeyword));
+        return matchedDefaultKey ? SensitivityMatch.DEFAULT_KEY : SensitivityMatch.NONE;
     }
 
     /**
