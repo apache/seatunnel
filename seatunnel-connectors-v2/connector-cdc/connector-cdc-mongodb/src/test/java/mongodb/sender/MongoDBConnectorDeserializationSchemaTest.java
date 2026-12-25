@@ -264,6 +264,25 @@ public class MongoDBConnectorDeserializationSchemaTest {
                 new BigDecimal("3.14"),
                 schema.convertToObject(
                         getDataType("decimal"), new BsonDecimal128(Decimal128.parse("3.1415926"))));
+        // a value that only overflows because of rounding must not become a null amount
+        MongodbConnectorException roundedOverflow =
+                Assertions.assertThrows(
+                        MongodbConnectorException.class,
+                        () ->
+                                schema.convertToObject(
+                                        new DecimalType(5, 2),
+                                        new BsonDecimal128(Decimal128.parse("999.995"))));
+        Assertions.assertTrue(roundedOverflow.getMessage().contains("DECIMAL(5, 2)"));
+        Assertions.assertThrows(
+                MongodbConnectorException.class,
+                () ->
+                        schema.convertToObject(
+                                new DecimalType(5, 2),
+                                new BsonDecimal128(Decimal128.parse("1000.00"))));
+        Assertions.assertEquals(
+                new BigDecimal("999.99"),
+                schema.convertToObject(
+                        new DecimalType(5, 2), new BsonDecimal128(Decimal128.parse("999.994"))));
         // check string
         Assertions.assertEquals(
                 "123456", schema.convertToObject(getDataType("string"), new BsonString("123456")));

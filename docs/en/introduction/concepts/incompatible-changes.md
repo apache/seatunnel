@@ -939,6 +939,10 @@ initialization. Replace such values with a positive size that fits the worker
 heap, or remove the option to use the unchanged 10 MiB default. This does not
 change text/JSON sources or the buffered binary collector API.
 
+### MongoDB: DECIMAL precision overflow fails instead of returning null
+
+The MongoDB batch and CDC readers now raise a conversion error when a `DECIMAL` value does not fit the declared `DECIMAL(p, s)` after `HALF_UP` rounding, for example `999.995` for `DECIMAL(5, 2)`. Previously, both readers returned `null` for such values, so a non-null amount was indistinguishable from a missing value. The error names the offending value and the target type. In-range values and positive rounding such as `999.994` for `DECIMAL(5, 2)` keep the existing behavior, and BSON nulls still convert to `null`. The MongoDB sink shares the same conversion helper and previously failed with a `NullPointerException` for the same values; it now reports the same conversion error instead.
+
 
 ## 3.0.0
 

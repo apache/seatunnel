@@ -510,12 +510,38 @@ public class MongoDBConnectorDeserializationSchema
         };
     }
 
+    /**
+     * Rounds the given value to {@code scale} using {@link RoundingMode#HALF_UP} and verifies that
+     * the result still fits into {@code DECIMAL(precision, scale)}.
+     *
+     * <p>Rounding can push a value out of the declared precision, for example {@code 999.995}
+     * rounds to {@code 1000.00} for {@code DECIMAL(5, 2)}. Such a value cannot be represented
+     * without loss, so a conversion error is raised instead of returning {@code null}, which would
+     * make the CDC reader report a non-null amount as a missing value.
+     *
+     * @param bd the decimal value read from the change stream document
+     * @param precision the declared precision of the target column
+     * @param scale the declared scale of the target column
+     * @return the value rounded to the declared scale
+     * @throws MongodbConnectorException if the rounded value does not fit the declared precision
+     */
     public static BigDecimal fromBigDecimal(BigDecimal bd, int precision, int scale) {
-        bd = bd.setScale(scale, RoundingMode.HALF_UP);
-        if (bd.precision() > precision) {
-            return null;
+        BigDecimal rounded = bd.setScale(scale, RoundingMode.HALF_UP);
+        if (rounded.precision() > precision) {
+            throw new MongodbConnectorException(
+                    ILLEGAL_ARGUMENT,
+                    "Unable to convert value '"
+                            + bd.toPlainString()
+                            + "' to DECIMAL("
+                            + precision
+                            + ", "
+                            + scale
+                            + "): the value does not fit the declared precision after rounding to "
+                            + "scale "
+                            + scale
+                            + ".");
         }
-        return bd;
+        return rounded;
     }
 
     private static boolean convertToBoolean(@Nonnull BsonValue bsonValue) {
