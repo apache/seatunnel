@@ -52,8 +52,9 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 |--------------------------------------------------------------------------------------|---------------------|
 | INTEGER                                                                              | DECIMAL(38,0)       |
 | FLOAT                                                                                | DECIMAL(38, 18)     |
-| NUMBER(precision <= 9, scale == 0)                                                   | INT                 |
-| NUMBER(9 < precision <= 18, scale == 0)                                              | BIGINT              |
+| NUMBER(precision == 1, scale == 0)                                                   | `decimal_type_narrowing` 为 `true`（默认）时为 BOOLEAN；否则为 `DECIMAL(1, 0)` |
+| NUMBER(2 <= precision <= 9, scale == 0)                                              | `decimal_type_narrowing` 为 `true`（默认）时为 INT；否则为 `DECIMAL(precision, 0)` |
+| NUMBER(9 < precision <= 18, scale == 0)                                              | `decimal_type_narrowing` 为 `true`（默认）时为 BIGINT；否则为 `DECIMAL(precision, 0)` |
 | NUMBER(18 < precision < 38, scale == 0)                                              | DECIMAL(precision, 0) |
 | NUMBER(precision >= 38, scale == 0)                                                  | DECIMAL(38, 0)      |
 | NUMBER(scale > 0)                                                                    | DECIMAL(precision, min(scale, 18)) |
@@ -89,6 +90,7 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | transaction_timeout_sec      | Int     | 否       | -1                           | 事务打开后的超时，默认值为-1（永不超时）。请注意，设置超时可能会影响＜br/＞精确一次语义                                                                                            |
 | auto_commit                  | Boolean | 否       | true                         | 默认情况下启用自动事务提交。Oracle Sink 即使配置为 `true`，实际写入时也会在内部使用手动提交，以保证失败批次的原子性并保留原始数据错误。                                                                                                                                                                                              |
 | properties                   | Map     | 否       | -                            | 其他连接配置参数，当属性和URL具有相同的参数时，优先级由驱动程序的特定实现决定。例如，在MySQL中，属性优先于URL。 |
+| handle_blob_as_string        | Boolean | 否       | false                        | 为 `true` 时，Oracle catalog 在映射表元数据时会将 BLOB 列读取为 STRING 而不是 BYTES。该选项不会覆盖自动生成 CREATE TABLE 语句时选择的目标列类型。仅支持 Oracle。                       |
 | common-options               |         | 否       | -                            | Sink插件常用参数，请参考 [Sink Common Options](../common-options/sink-common-options.md)                                                                                                                                     |
 | schema_save_mode             | Enum    | 否       | CREATE_SCHEMA_WHEN_NOT_EXIST | 在启动同步任务之前，对目标侧的现有表面结构选择不同的处理方案。                                                                                                      |
 | data_save_mode               | Enum    | 否       | APPEND_DATA                  | 在启动同步任务之前，对目标端的现有数据选择不同的处理方案。                                                                                                                 |
@@ -98,7 +100,8 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 
 ### 提示
 
->如果未设置partition_column，它将以单并发运行，如果设置了partition_column，它将根据任务的并发数并行执行。
+> Sink 的写入并发度由作业或管道的并行度决定。`partition_column` 是 JDBC Source
+> 用于拆分读取的选项，不控制 Sink 的写入分配。
 
 ## 任务示例
 

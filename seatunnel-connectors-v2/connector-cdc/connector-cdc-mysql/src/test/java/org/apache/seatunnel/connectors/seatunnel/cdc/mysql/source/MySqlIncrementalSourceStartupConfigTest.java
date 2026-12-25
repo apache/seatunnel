@@ -20,30 +20,242 @@ package org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.configuration.util.OptionValidationException;
+import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.connectors.cdc.base.config.JdbcSourceConfig;
 import org.apache.seatunnel.connectors.cdc.base.config.StartupConfig;
+import org.apache.seatunnel.connectors.cdc.base.dialect.DataSourceDialect;
 import org.apache.seatunnel.connectors.cdc.base.option.SourceOptions;
+import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.IncrementalPhaseState;
+import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.MixedPendingSplitsState;
+import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.PendingSplitsState;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.OffsetFactory;
+import org.apache.seatunnel.connectors.cdc.base.source.reader.external.FetchTask;
+import org.apache.seatunnel.connectors.cdc.base.source.reader.external.IncrementalSourceStreamFetcher;
+import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
+import org.apache.seatunnel.connectors.cdc.base.source.split.SourceSplitBase;
+import org.apache.seatunnel.connectors.cdc.debezium.DebeziumDeserializationSchema;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.config.MySqlIncrementalSourceOptions;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.offset.BinlogOffset;
 
+import org.apache.kafka.connect.data.Schema;
+import org.apache.kafka.connect.data.SchemaBuilder;
+import org.apache.kafka.connect.data.Struct;
+import org.apache.kafka.connect.source.SourceRecord;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mockito;
 
 import io.debezium.config.Configuration;
+import io.debezium.connector.base.ChangeEventQueue;
 import io.debezium.connector.mysql.MySqlConnectorConfig;
 import io.debezium.connector.mysql.MySqlOffsetContext;
+import io.debezium.pipeline.DataChangeEvent;
 import io.debezium.relational.TableId;
 
+import java.io.InputStream;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 
 public class MySqlIncrementalSourceStartupConfigTest {
 
     private static final String GTID_SET = "3E11FA47-71CA-11E1-9E33-C80AA9429562:1-10";
+
+    /**
+     * Restore bytes from the released enumerator and reader, including a table that had advanced
+     * further than the split. A new mixed policy must never be applied to that old state.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void restorePublishedMySqlCheckpointWithoutMixedPolicy() throws Exception {
+        Properties fixture = new Properties();
+        try (InputStream input =
+                getClass().getResourceAsStream("/mysql-cdc-state-3.1.0.properties")) {
+            Assertions.assertNotNull(input);
+            fixture.load(input);
+        }
+        Map<String, Object> options = mixedOptions();
+        options.remove(MySqlIncrementalSourceOptions.STARTUP_SNAPSHOT_TABLE_NAMES.key());
+        options.put(SourceOptions.STARTUP_MODE_KEY, "specific");
+        options.put(SourceOptions.STOP_MODE_KEY, "latest");
+        MySqlIncrementalSource<Object> source = sourceForRestore(options);
+        IncrementalPhaseState state =
+                (IncrementalPhaseState)
+                        source.getEnumeratorStateSerializer()
+                                .deserialize(
+                                        Base64.getDecoder()
+                                                .decode(fixture.getProperty("enumerator")));
+        IncrementalSplit readerSplit =
+                source.getSplitSerializer()
+                        .deserialize(Base64.getDecoder().decode(fixture.getProperty("split")))
+                        .asIncrementalSplit();
+        BinlogOffset start = new BinlogOffset("mysql-bin.000012", 120L, 3L, 2L, 0L, null, null);
+        BinlogOffset stop = new BinlogOffset("mysql-bin.000012", 480L);
+        Assertions.assertEquals(start, state.getStartupOffset());
+        Assertions.assertEquals(stop, state.getStopOffset());
+        Assertions.assertFalse(state.isSplitAssigned());
+        Assertions.assertTrue(state.getRemainingSplits().isEmpty());
+        Assertions.assertTrue(state.getAssignedTables().isEmpty());
+        Assertions.assertFalse(state.isAssignedTablesCheckpointed());
+        Assertions.assertTrue(readerSplit.getTableStartOffsets().isEmpty());
+
+        SourceSplitEnumerator.Context<SourceSplitBase> context =
+                Mockito.mock(SourceSplitEnumerator.Context.class);
+        Mockito.when(context.currentParallelism()).thenReturn(1);
+        Mockito.when(context.registeredReaders()).thenReturn(Collections.singleton(0));
+        try (SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> enumerator =
+                source.restoreEnumerator(context, state)) {
+            enumerator.open();
+            enumerator.addSplitsBack(Collections.singletonList(readerSplit), 0);
+            enumerator.handleSplitRequest(0);
+            enumerator.run();
+            enumerator.handleSplitRequest(0);
+            ArgumentCaptor<SourceSplitBase> captured =
+                    ArgumentCaptor.forClass(SourceSplitBase.class);
+            Mockito.verify(context).assignSplit(Mockito.eq(0), captured.capture());
+            Mockito.verify(context).signalNoMoreSplits(0);
+            IncrementalSplit assigned = captured.getValue().asIncrementalSplit();
+            Assertions.assertEquals(start, assigned.getStartupOffset());
+            Assertions.assertEquals(stop, assigned.getStopOffset());
+            Assertions.assertTrue(assigned.getTableStartOffsets().isEmpty());
+            Assertions.assertEquals(
+                    Collections.singletonMap(
+                            new TableId("test", null, "table2"),
+                            new BinlogOffset("mysql-bin.000012", 200L)),
+                    assigned.getTableStartupOffsets());
+            assertRestoredRows(assigned);
+
+            // A second checkpoint before re-assignment must retain the pending reader split.
+            enumerator.addSplitsBack(Collections.singletonList(assigned), 0);
+            IncrementalPhaseState pending = (IncrementalPhaseState) enumerator.snapshotState(2L);
+            Assertions.assertTrue(pending.isSplitAssigned());
+            Assertions.assertEquals(1, pending.getRemainingSplits().size());
+            IncrementalSplit queued = pending.getRemainingSplits().get(0);
+            Assertions.assertEquals(start, queued.getStartupOffset());
+            Assertions.assertEquals(stop, queued.getStopOffset());
+            Assertions.assertEquals(
+                    assigned.getTableStartupOffsets(), queued.getTableStartupOffsets());
+        }
+
+        MySqlIncrementalSource<Object> mixed = sourceForRestore(mixedOptions());
+        IllegalArgumentException error =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () -> mixed.restoreEnumerator(context, state));
+        Assertions.assertTrue(
+                error.getMessage().contains("not created with the mixed startup mode"));
+        try (SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> fresh =
+                mixed.createEnumerator(context)) {
+            byte[] bytes = mixed.getEnumeratorStateSerializer().serialize(fresh.snapshotState(1L));
+            try (SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> restored =
+                    mixed.restoreEnumerator(
+                            context, mixed.getEnumeratorStateSerializer().deserialize(bytes))) {
+                MixedPendingSplitsState policy =
+                        (MixedPendingSplitsState) restored.snapshotState(2L);
+                Assertions.assertEquals(
+                        Collections.singleton(new TableId("test", null, "table1")),
+                        policy.getSnapshotTables());
+                BinlogOffset bound =
+                        (BinlogOffset)
+                                policy.getTableStartOffsets()
+                                        .get(new TableId("test", null, "table2"));
+                Assertions.assertEquals("mysql-bin.000123", bound.getFilename());
+                Assertions.assertEquals(456789L, bound.getPosition());
+            }
+        }
+    }
+
+    /** Keep the real MySQL startup, offset and restore logic while isolating database I/O. */
+    private MySqlIncrementalSource<Object> sourceForRestore(Map<String, Object> options) {
+        options.put(
+                MySqlIncrementalSourceOptions.TABLE_NAMES.key(),
+                Arrays.asList("test.table1", "test.table2"));
+        return new MySqlIncrementalSource<Object>(
+                ReadonlyConfig.fromMap(options), Collections.emptyList()) {
+            @Override
+            public DataSourceDialect<JdbcSourceConfig> createDataSourceDialect(
+                    ReadonlyConfig config) {
+                MySqlDialect dialect = Mockito.mock(MySqlDialect.class);
+                Mockito.when(dialect.discoverDataCollections(Mockito.any()))
+                        .thenReturn(
+                                Arrays.asList(
+                                        new TableId("test", null, "table1"),
+                                        new TableId("test", null, "table2")));
+                return dialect;
+            }
+
+            @Override
+            @SuppressWarnings("unchecked")
+            public DebeziumDeserializationSchema<Object> createDebeziumDeserializationSchema(
+                    ReadonlyConfig config) {
+                return Mockito.mock(DebeziumDeserializationSchema.class);
+            }
+        };
+    }
+
+    /** Feed ordered binlog positions through the real fetcher filter with a bounded input batch. */
+    @SuppressWarnings("unchecked")
+    private void assertRestoredRows(IncrementalSplit split) throws Exception {
+        FetchTask.Context context = Mockito.mock(FetchTask.Context.class);
+        FetchTask<SourceSplitBase> task = Mockito.mock(FetchTask.class);
+        ChangeEventQueue<DataChangeEvent> queue = Mockito.mock(ChangeEventQueue.class);
+        Mockito.when(context.getQueue()).thenReturn(queue);
+        Mockito.when(context.isExactlyOnce()).thenReturn(true);
+        Mockito.when(context.isDataChangeRecord(Mockito.any())).thenReturn(true);
+        Mockito.when(task.getSplit()).thenReturn(split);
+        Mockito.when(task.isRunning()).thenReturn(true);
+        SourceRecord first = change("table1", 150L);
+        SourceRecord duplicate = change("table2", 199L);
+        SourceRecord next = change("table2", 200L);
+        Mockito.when(context.getStreamOffset(Mockito.any()))
+                .thenAnswer(
+                        call -> {
+                            SourceRecord record = call.getArgument(0);
+                            return new BinlogOffset(
+                                    "mysql-bin.000012", (Long) record.sourceOffset().get("pos"));
+                        });
+        Mockito.when(queue.poll())
+                .thenReturn(
+                        Arrays.asList(
+                                new DataChangeEvent(first),
+                                new DataChangeEvent(duplicate),
+                                new DataChangeEvent(next)));
+        IncrementalSourceStreamFetcher fetcher =
+                new IncrementalSourceStreamFetcher(context, 0, null);
+        try {
+            fetcher.submitTask(task);
+            Assertions.assertEquals(
+                    Arrays.asList(first, next),
+                    fetcher.pollSplitRecords().next().getSourceRecordList());
+        } finally {
+            fetcher.close();
+        }
+    }
+
+    private SourceRecord change(String table, long position) {
+        Schema source =
+                SchemaBuilder.struct()
+                        .field("db", Schema.STRING_SCHEMA)
+                        .field("table", Schema.STRING_SCHEMA)
+                        .build();
+        Schema value = SchemaBuilder.struct().field("source", source).build();
+        Struct payload =
+                new Struct(value)
+                        .put("source", new Struct(source).put("db", "test").put("table", table));
+        return new SourceRecord(
+                Collections.emptyMap(),
+                Collections.singletonMap("pos", position),
+                table,
+                value,
+                payload);
+    }
 
     @Test
     public void testOptionRuleAcceptsGtidSpecificStartup() {

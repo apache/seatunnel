@@ -26,11 +26,13 @@ import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.api.source.SupportCoordinate;
+import org.apache.seatunnel.api.source.SupportSchemaChangeBehavior;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.MetadataColumn;
 import org.apache.seatunnel.api.table.catalog.MetadataSchema;
+import org.apache.seatunnel.api.table.schema.SchemaChangeBehavior;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.CommonOptions;
 import org.apache.seatunnel.connectors.cdc.base.config.SourceConfig;
@@ -80,6 +82,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -100,7 +103,9 @@ import java.util.stream.Collectors;
 @NoArgsConstructor
 @Slf4j
 public abstract class IncrementalSource<T, C extends SourceConfig>
-        implements SeaTunnelSource<T, SourceSplitBase, PendingSplitsState>, SupportCoordinate {
+        implements SeaTunnelSource<T, SourceSplitBase, PendingSplitsState>,
+                SupportCoordinate,
+                SupportSchemaChangeBehavior {
 
     static {
         // Load DriverManager first to avoid deadlock between DriverManager's
@@ -127,6 +132,7 @@ public abstract class IncrementalSource<T, C extends SourceConfig>
 
     protected StopMode stopMode;
     protected DebeziumDeserializationSchema<T> deserializationSchema;
+    protected SchemaChangeBehavior schemaChangeBehavior;
 
     protected IncrementalSource(ReadonlyConfig options, List<CatalogTable> catalogTables) {
         this.readonlyConfig = options;
@@ -134,6 +140,7 @@ public abstract class IncrementalSource<T, C extends SourceConfig>
         this.startupConfig = getStartupConfig(readonlyConfig);
         this.stopConfig = getStopConfig(readonlyConfig);
         this.stopMode = stopConfig.getStopMode();
+        this.schemaChangeBehavior = readonlyConfig.get(SourceOptions.SCHEMA_CHANGES_BEHAVIOR);
         this.incrementalParallelism = readonlyConfig.get(SourceOptions.INCREMENTAL_PARALLELISM);
         this.configFactory = createSourceConfigFactory(readonlyConfig);
         this.dataSourceDialect = createDataSourceDialect(readonlyConfig);
@@ -279,6 +286,11 @@ public abstract class IncrementalSource<T, C extends SourceConfig>
                         && startupConfig.getStartupMode() != StartupMode.SNAPSHOT_ONLY
                 ? Boundedness.UNBOUNDED
                 : Boundedness.BOUNDED;
+    }
+
+    @Override
+    public SchemaChangeBehavior getSchemaChangeBehavior() {
+        return schemaChangeBehavior;
     }
 
     @SuppressWarnings("MagicNumber")
@@ -714,6 +726,22 @@ public abstract class IncrementalSource<T, C extends SourceConfig>
                     checkpointSnapshotState.getSplitCompletedOffsets().remove(splitId);
                 });
 
+        IncrementalPhaseState incrementalPhaseState = checkpointState.getIncrementalPhaseState();
+        if (incrementalPhaseState != null
+                && incrementalPhaseState.isSplitAssigned()
+                && !incrementalPhaseState.isAssignedTablesCheckpointed()) {
+            Set<TableId> legacyAssignedTables =
+                    new LinkedHashSet<>(
+                            Sets.intersection(checkpointCapturedTables, capturedTables));
+            incrementalPhaseState =
+                    new IncrementalPhaseState(
+                            incrementalPhaseState.getStartupOffset(),
+                            incrementalPhaseState.getStopOffset(),
+                            true,
+                            incrementalPhaseState.getRemainingSplits(),
+                            legacyAssignedTables);
+        }
+
         if ((!checkpointSnapshotState.getRemainingTables().isEmpty()
                         || !checkpointSnapshotState.getRemainingSplits().isEmpty())
                 && checkpointSnapshotState.isAssignerCompleted()) {
@@ -729,7 +757,10 @@ public abstract class IncrementalSource<T, C extends SourceConfig>
                             checkpointSnapshotState.getRemainingTables(),
                             checkpointSnapshotState.isTableIdCaseSensitive(),
                             checkpointSnapshotState.isRemainingTablesCheckpointed()),
-                    checkpointState.getIncrementalPhaseState());
+                    incrementalPhaseState);
+        }
+        if (incrementalPhaseState != checkpointState.getIncrementalPhaseState()) {
+            return new HybridPendingSplitsState(checkpointSnapshotState, incrementalPhaseState);
         }
         return checkpointState;
     }
