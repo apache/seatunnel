@@ -20,6 +20,7 @@ package org.apache.seatunnel.connectors.seatunnel.kafka.source;
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.api.source.scheduler.AsyncFailurePolicy;
 import org.apache.seatunnel.api.source.scheduler.AsyncTaskKey;
 import org.apache.seatunnel.api.source.scheduler.AsyncTaskOptions;
 import org.apache.seatunnel.api.source.scheduler.Cancellable;
@@ -37,6 +38,7 @@ import org.apache.kafka.clients.admin.ListConsumerGroupOffsetsOptions;
 import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.RetriableException;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -60,6 +62,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -588,12 +591,29 @@ public class KafkaSourceSplitEnumerator
         Set<TopicPartition> knownPartitions = new HashSet<>(assignedSplit.keySet());
         knownPartitions.addAll(pendingSplit.keySet());
         boolean dynamicDiscovery = initialized;
+        boolean periodic = dynamicDiscovery && discoveryIntervalMillis > 0;
         coordinatorScheduler.callAsync(
                 MANAGED_DISCOVERY_TASK_KEY,
                 () -> discoverManagedSplits(knownPartitions, dynamicDiscovery),
                 (result, failure) -> {
                     managedDiscoveryInProgress = false;
                     if (failure != null) {
+                        // KafkaFuture.get wraps broker failures. Preserve the current assignment
+                        // and retry only transient errors after the first successful discovery.
+                        Throwable cause =
+                                failure instanceof ExecutionException
+                                        ? failure.getCause()
+                                        : failure;
+                        if (periodic
+                                && (cause instanceof RetriableException
+                                        || cause instanceof TimeoutException)) {
+                            log.warn(
+                                    "Kafka partition discovery failed with {}, retrying in {} ms",
+                                    cause.getClass().getSimpleName(),
+                                    discoveryIntervalMillis);
+                            scheduleNextManagedDiscovery();
+                            return;
+                        }
                         throw new KafkaConnectorException(
                                 KafkaConnectorErrorCode.DISCOVER_PARTITION_FAILED, failure);
                     }
@@ -610,7 +630,13 @@ public class KafkaSourceSplitEnumerator
                     initialized = true;
                     scheduleNextManagedDiscovery();
                 },
-                AsyncTaskOptions.builder().timeout(Duration.ofMinutes(1)).build());
+                AsyncTaskOptions.builder()
+                        .timeout(Duration.ofMinutes(1))
+                        .failurePolicy(
+                                periodic
+                                        ? AsyncFailurePolicy.HANDLE_IN_COORDINATOR
+                                        : AsyncFailurePolicy.FAIL_SOURCE)
+                        .build());
     }
 
     private void scheduleNextManagedDiscovery() {

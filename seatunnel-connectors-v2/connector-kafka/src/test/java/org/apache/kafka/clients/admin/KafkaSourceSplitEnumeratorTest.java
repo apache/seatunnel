@@ -18,8 +18,13 @@
 package org.apache.kafka.clients.admin;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.api.source.scheduler.AsyncFailurePolicy;
+import org.apache.seatunnel.api.source.scheduler.AsyncTaskOptions;
+import org.apache.seatunnel.api.source.scheduler.CoordinatorScheduler;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.connectors.seatunnel.kafka.config.StartMode;
+import org.apache.seatunnel.connectors.seatunnel.kafka.exception.KafkaConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.kafka.source.ConsumerMetadata;
 import org.apache.seatunnel.connectors.seatunnel.kafka.source.KafkaSourceConfig;
 import org.apache.seatunnel.connectors.seatunnel.kafka.source.KafkaSourceSplit;
@@ -29,6 +34,7 @@ import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.TopicPartitionInfo;
+import org.apache.kafka.common.errors.NetworkException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -37,6 +43,7 @@ import org.mockito.Mockito;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -45,6 +52,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 
 class KafkaSourceSplitEnumeratorTest {
 
@@ -341,6 +351,74 @@ class KafkaSourceSplitEnumeratorTest {
         Field field = KafkaSourceSplitEnumerator.class.getDeclaredField("topicMappingTablePathMap");
         field.setAccessible(true);
         return (Map<String, TablePath>) field.get(enumerator);
+    }
+
+    @Test
+    void managedDiscoveryRetriesOnlyTransientPeriodicFailures() throws Exception {
+        KafkaSourceSplitEnumerator enumerator =
+                new KafkaSourceSplitEnumerator(
+                        adminClient, kafkaSourceConfig, new HashMap<>(), new HashMap<>());
+        CoordinatorScheduler scheduler = Mockito.mock(CoordinatorScheduler.class);
+        SourceSplitEnumerator.Context<KafkaSourceSplit> context =
+                Mockito.mock(SourceSplitEnumerator.Context.class);
+        Mockito.when(context.isManagedCoordinatorRuntime()).thenReturn(true);
+        Mockito.when(context.isAssignmentCapacityAvailable()).thenReturn(true);
+        Mockito.when(context.getCoordinatorScheduler()).thenReturn(scheduler);
+        Field contextField = KafkaSourceSplitEnumerator.class.getDeclaredField("context");
+        contextField.setAccessible(true);
+        contextField.set(enumerator, context);
+        Field interval =
+                KafkaSourceSplitEnumerator.class.getDeclaredField("discoveryIntervalMillis");
+        interval.setAccessible(true);
+        interval.setLong(enumerator, 5000L);
+        AtomicReference<BiConsumer<Object, Throwable>> handler = new AtomicReference<>();
+        AtomicReference<AsyncTaskOptions> options = new AtomicReference<>();
+        AtomicReference<Runnable> tick = new AtomicReference<>();
+        Mockito.doAnswer(
+                        call -> {
+                            handler.set(call.getArgument(2));
+                            options.set(call.getArgument(3));
+                            return null;
+                        })
+                .when(scheduler)
+                .callAsync(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
+        Mockito.doAnswer(
+                        call -> {
+                            tick.set(call.getArgument(2));
+                            return null;
+                        })
+                .when(scheduler)
+                .scheduleInCoordinatorThread(
+                        Mockito.any(), Mockito.eq(Duration.ofSeconds(5)), Mockito.any());
+
+        enumerator.open();
+        enumerator.run();
+        ExecutionException temporary = new ExecutionException(new NetworkException("broker down"));
+        Assertions.assertEquals(AsyncFailurePolicy.FAIL_SOURCE, options.get().getFailurePolicy());
+        Assertions.assertThrows(
+                KafkaConnectorException.class, () -> handler.get().accept(null, temporary));
+        Assertions.assertNull(tick.get());
+
+        setInitialized(enumerator, true);
+        enumerator.run();
+        Assertions.assertEquals(
+                AsyncFailurePolicy.HANDLE_IN_COORDINATOR, options.get().getFailurePolicy());
+        handler.get().accept(null, temporary);
+        tick.getAndSet(null).run();
+        handler.get().accept(null, new TimeoutException());
+        tick.getAndSet(null).run();
+        Assertions.assertThrows(
+                KafkaConnectorException.class,
+                () ->
+                        handler.get()
+                                .accept(
+                                        null,
+                                        new IllegalArgumentException("invalid configuration")));
+        Assertions.assertNull(tick.get());
+        Mockito.verify(scheduler, Mockito.times(4))
+                .callAsync(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
+        Mockito.verify(scheduler, Mockito.times(2))
+                .scheduleInCoordinatorThread(Mockito.any(), Mockito.any(), Mockito.any());
     }
 
     private void setInitialized(KafkaSourceSplitEnumerator enumerator, boolean initialized)

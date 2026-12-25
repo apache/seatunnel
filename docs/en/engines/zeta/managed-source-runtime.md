@@ -54,6 +54,9 @@ The managed lane provides these guarantees:
   records per second or poll frequency.
 - Blocking coordinator discovery runs in bounded engine-owned I/O or CPU worker pools. Results are
   applied on the coordinator event loop and stale-epoch results are discarded.
+- A timed-out discovery keeps its worker slot until the connector call exits. After the first
+  successful scan, Kafka retries timeouts and retriable broker errors at the configured discovery
+  interval. Initial discovery and permanent errors still fail the Source.
 - Mailboxes, outbound commands, scheduler callbacks, async queues, and assignment history all have
   hard count or byte limits. Reserved capacity is kept for barriers and terminal control.
 

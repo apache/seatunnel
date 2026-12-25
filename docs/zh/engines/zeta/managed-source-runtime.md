@@ -49,6 +49,8 @@ Source 才会在新部署时进入受管通道：
 - 每个受管 Reader 只复用一个 watchdog，watchdog 数量不随 records/sec 或 poll 次数增长。
 - Coordinator 的阻塞 discovery 在引擎有界 I/O 或 CPU worker pool 中运行，结果回到 coordinator
   event loop 应用，旧 epoch 结果会被丢弃。
+- 发现任务超时后，连接器调用退出才会释放工作槽。Kafka 首次扫描成功后，定期扫描遇到超时或
+  可重试的代理错误时会按配置的发现间隔重试。首次扫描失败或发生永久错误时，Source 仍会失败。
 - Mailbox、outbound command、scheduler callback、async queue 和 assignment history 都有 count
   或 byte 硬上限，并为 barrier 与 terminal control 保留容量。
 

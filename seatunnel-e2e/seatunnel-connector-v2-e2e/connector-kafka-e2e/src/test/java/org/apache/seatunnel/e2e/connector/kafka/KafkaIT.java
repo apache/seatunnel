@@ -727,8 +727,25 @@ public class KafkaIT extends AbstractKafkaIT {
                     }
                 });
 
-        // Wait for job to be RUNNING before changing partitions.
+        // With latest offsets, RUNNING can precede initial discovery. Prove partition zero
+        // is already flowing so the new partition can only be picked up by a later scan.
         awaitJobRunning(container, jobId);
+        Awaitility.await()
+                .pollInterval(2, SECONDS)
+                .atMost(2, MINUTES)
+                .untilAsserted(
+                        () -> {
+                            String probe =
+                                    String.format(
+                                            "{\"id\":99,\"message\":\"initial_scan_ready\",\"timestamp\":%d}",
+                                            System.currentTimeMillis());
+                            producer.send(
+                                    new ProducerRecord<>(sourceTopic, 0, null, probe.getBytes()));
+                            producer.flush();
+                            Assertions.assertTrue(
+                                    countKafkaMessagesContaining(outputTopic, "initial_scan_ready")
+                                            > 0);
+                        });
 
         try (AdminClient adminClient = createKafkaAdmin()) {
             Map<String, NewPartitions> newPartitions = new HashMap<>();
