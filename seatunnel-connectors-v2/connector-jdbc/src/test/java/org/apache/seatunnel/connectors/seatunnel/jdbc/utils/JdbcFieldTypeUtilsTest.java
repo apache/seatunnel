@@ -18,6 +18,8 @@
 package org.apache.seatunnel.connectors.seatunnel.jdbc.utils;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.postgresql.util.PSQLException;
 import org.postgresql.util.PSQLState;
 
@@ -33,6 +35,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.TimeZone;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -55,11 +58,38 @@ public class JdbcFieldTypeUtilsTest {
     }
 
     @Test
+    @ResourceLock(Resources.TIME_ZONE)
     public void testGetLocalDateTimeFallsBackForJdbc3Driver() throws SQLException {
         LocalDateTime expected = LocalDateTime.of(2026, 1, 2, 3, 4, 5, 123456789);
         ResultSet rs = mock(ResultSet.class);
         when(rs.getObject(1, LocalDateTime.class)).thenThrow(new AbstractMethodError());
-        when(rs.getTimestamp(eq(1), any(Calendar.class))).thenReturn(Timestamp.valueOf(expected));
+        when(rs.getTimestamp(eq(1), any(Calendar.class)))
+                .thenAnswer(
+                        invocation -> {
+                            Calendar calendar = invocation.getArgument(1);
+                            return Timestamp.from(
+                                    expected.atZone(calendar.getTimeZone().toZoneId()).toInstant());
+                        });
+
+        TimeZone original = TimeZone.getDefault();
+        try {
+            for (String zone : new String[] {"UTC", "Asia/Shanghai", "America/New_York"}) {
+                TimeZone.setDefault(TimeZone.getTimeZone(zone));
+                assertEquals(expected, JdbcFieldTypeUtils.getLocalDateTime(rs, 1), zone);
+            }
+        } finally {
+            TimeZone.setDefault(original);
+        }
+    }
+
+    @Test
+    public void testGetLocalDateTimeWithoutCalendarSupport() throws SQLException {
+        LocalDateTime expected = LocalDateTime.of(2026, 1, 2, 3, 4, 5, 123456789);
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.getObject(1, LocalDateTime.class)).thenThrow(new SQLFeatureNotSupportedException());
+        when(rs.getTimestamp(eq(1), any(Calendar.class)))
+                .thenThrow(new SQLFeatureNotSupportedException());
+        when(rs.getTimestamp(1)).thenReturn(Timestamp.valueOf(expected));
 
         assertEquals(expected, JdbcFieldTypeUtils.getLocalDateTime(rs, 1));
     }

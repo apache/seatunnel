@@ -632,6 +632,12 @@ sink {
 
 ## Troubleshooting
 
+### A TIMESTAMP shifts when the JVM time zone changes
+
+For a `TIMESTAMP` without a time zone, a stored value of `03:04:05` should remain `03:04:05` in every JVM time zone. If the driver cannot return a `LocalDateTime` directly, SeaTunnel reads and converts the timestamp using UTC. If the driver also rejects the `Calendar` argument, SeaTunnel falls back to plain `getTimestamp`, which may depend on the driver and JVM time zone.
+
+If the value still shifts, check whether your JDBC driver supports `getTimestamp(int, Calendar)`.
+
 ### JDBC driver class cannot be found
 
 Confirm that the driver JAR is in the engine-specific directory on every execution node, that the configured `driver` class exists in that JAR, and that the affected process was restarted after the JAR was added.

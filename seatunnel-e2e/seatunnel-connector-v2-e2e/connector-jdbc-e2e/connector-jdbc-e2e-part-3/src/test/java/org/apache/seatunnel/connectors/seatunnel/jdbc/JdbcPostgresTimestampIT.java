@@ -169,7 +169,7 @@ public class JdbcPostgresTimestampIT extends TestSuiteBase implements TestResour
             // tstz_col: value with explicit UTC offset stored in UTC internally (LTZ)
             stmt.execute(
                     "INSERT INTO ts_source (id, ts_col, tstz_col) VALUES"
-                            + " (1, '2026-01-01 00:00:00', '2026-01-01 00:00:00+00')");
+                            + " (1, '2026-01-02 03:04:05.123', '2026-01-01 00:00:00+00')");
         }
     }
 }
