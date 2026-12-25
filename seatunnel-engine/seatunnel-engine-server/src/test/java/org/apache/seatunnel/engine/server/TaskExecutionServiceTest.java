@@ -19,6 +19,9 @@ package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
+import org.apache.seatunnel.api.common.metrics.ThreadSafeCounter;
+import org.apache.seatunnel.api.source.SourceSplit;
+import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -40,7 +43,10 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TestTask;
+import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
+import org.apache.seatunnel.engine.server.task.flow.IntermediateQueueFlowLifeCycle;
+import org.apache.seatunnel.engine.server.task.group.queue.IntermediateBlockingQueue;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -65,6 +71,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -292,6 +300,97 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         await().atMost(10, TimeUnit.SECONDS)
                 .untilAsserted(
                         () -> assertEquals(CANCELED, completableFuture.get().getExecutionState()));
+    }
+
+    /**
+     * A reader can handle the worker interrupt before emitting the next record in the same poll.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testCancelBeforeBlockingEnqueue(boolean observability) throws Exception {
+        TaskExecutionService service = server.getTaskExecutionService();
+        TaskGroupLocation location = newTaskGroupLocation();
+        CountDownLatch full = new CountDownLatch(1);
+        CountDownLatch unblockReader = new CountDownLatch(1);
+        CountDownLatch closed = new CountDownLatch(1);
+        AtomicBoolean rejected = new AtomicBoolean();
+        ArrayBlockingQueue<Record<?>> records = new ArrayBlockingQueue<>(1);
+        ThreadSafeCounter size = new ThreadSafeCounter("size");
+        IntermediateBlockingQueue queue =
+                new IntermediateBlockingQueue(
+                        records,
+                        size,
+                        new ThreadSafeCounter("queueSize"),
+                        new ThreadSafeCounter("blocked"),
+                        new ThreadSafeCounter("success"),
+                        new ThreadSafeCounter("failure"));
+        SourceSeaTunnelTask<?, ?> reader =
+                new SourceSeaTunnelTask<Object, SourceSplit>(
+                        location.getJobId(),
+                        new TaskLocation(location, 1, 0),
+                        0,
+                        null,
+                        Collections.emptyMap()) {
+                    private IntermediateQueueFlowLifeCycle<?> output;
+
+                    @Override
+                    public void init() {
+                        output =
+                                new IntermediateQueueFlowLifeCycle<>(
+                                        this, new CompletableFuture<>(), queue);
+                    }
+
+                    @Override
+                    public void cancel() {
+                        // Model a resource hook that has not yet run on the async executor.
+                    }
+
+                    @Override
+                    public boolean isObservabilityEnabled() {
+                        return observability;
+                    }
+
+                    @Override
+                    public ProgressState call() throws Exception {
+                        output.received(new Record<>("first"));
+                        full.countDown();
+                        try {
+                            unblockReader.await(30, TimeUnit.SECONDS);
+                            throw new AssertionError("Worker was never interrupted");
+                        } catch (InterruptedException consumed) {
+                            // The reader resumes the same poll with the interrupt flag cleared.
+                        }
+                        try {
+                            output.received(new Record<>("late"));
+                        } catch (CancellationException expected) {
+                            rejected.set(true);
+                            throw expected;
+                        }
+                        return ProgressState.DONE;
+                    }
+
+                    @Override
+                    public void close() {
+                        closed.countDown();
+                    }
+                };
+        TaskGroup group =
+                new TaskGroupDefaultImpl(
+                        location, "late-emission", Collections.singletonList(reader));
+        PassiveCompletableFuture<TaskExecutionState> result = deployLocalTask(service, group);
+        try {
+            assertTrue(full.await(10, TimeUnit.SECONDS));
+            service.cancelTaskGroup(location);
+            assertEquals(CANCELED, result.get(5, TimeUnit.SECONDS).getExecutionState());
+            assertTrue(closed.await(5, TimeUnit.SECONDS));
+            assertTrue(rejected.get(), "The late write must abort the poll");
+            assertEquals("first", records.element().getData());
+            assertEquals(1L, size.getCount());
+        } finally {
+            unblockReader.countDown();
+            records.clear();
+            service.cancelTaskGroup(location);
+        }
     }
 
     @Test
