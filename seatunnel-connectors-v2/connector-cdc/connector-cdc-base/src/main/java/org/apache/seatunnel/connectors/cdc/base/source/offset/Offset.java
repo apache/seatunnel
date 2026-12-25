@@ -22,6 +22,7 @@ import org.apache.kafka.connect.errors.ConnectException;
 import lombok.Getter;
 
 import java.io.Serializable;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 
@@ -37,7 +38,29 @@ public abstract class Offset implements Comparable<Offset>, Serializable {
 
     private static final long serialVersionUID = 1L;
 
+    /**
+     * Prefix of the per-table event counts Debezium stores when transaction metadata is enabled.
+     */
+    private static final String TRANSACTION_TABLE_COUNT_PREFIX =
+            "transaction_data_collection_order_";
+
     @Getter protected Map<String, String> offset;
+
+    /**
+     * Returns the offset in the form Debezium's offset loaders expect. All values are saved as
+     * strings, but Debezium casts the per-table event counts of a transaction to {@link Long}.
+     *
+     * @return a copy of the offset with the per-table event counts as {@link Long}
+     */
+    public Map<String, Object> toDebeziumOffset() {
+        Map<String, Object> debeziumOffset = new HashMap<>(offset);
+        debeziumOffset.replaceAll(
+                (key, value) ->
+                        value != null && key.startsWith(TRANSACTION_TABLE_COUNT_PREFIX)
+                                ? (Object) longOffsetValue(offset, key)
+                                : value);
+        return debeziumOffset;
+    }
 
     protected long longOffsetValue(Map<String, ?> values, String key) {
         Object obj = values.get(key);
