@@ -1171,13 +1171,15 @@ curl --location 'http://127.0.0.1:8080/submit-job/upload?restoreMode=CHECKPOINT&
 
 #### 参数(在请求体中params字段中添加)
 
-> |         参数名称         |   是否必传   |  参数类型  |               参数描述                |
-> |----------------------|----------|--------|-----------------------------------|
-> | jobId                | optional | string | job id                            |
-> | jobName              | optional | string | job name                          |
-> | isStartWithSavePoint | optional | string | if job is started with save point |
-> | restoreMode          | 可选       | string | `NONE`、`SAVEPOINT` 或 `CHECKPOINT` |
-> | restoreSourceJobId   | 条件必填     | string | 数字型来源作业 ID；`CHECKPOINT` 时必填，`SAVEPOINT` 可使用 `jobId` |
+> |         参数名称         |   是否必传   |       参数类型        |               参数描述                |
+> |----------------------|----------|-------------------|-----------------------------------|
+> | jobId                | optional | string \| number  | job id                            |
+> | jobName              | optional | string            | job name                          |
+> | isStartWithSavePoint | optional | string \| boolean | if job is started with save point |
+> | restoreMode          | optional | string            | 作业恢复的数据来源：`NONE`、`CHECKPOINT` 或 `SAVEPOINT`。详见 [作业恢复与重启](rest-api-job-lifecycle.md#6-作业恢复与重启)。 |
+> | restoreSourceJobId   | optional | string \| number  | 要恢复的作业 ID。`CHECKPOINT` 模式必填；`SAVEPOINT` 模式（包括旧标志）在该值缺失或空白时使用 `jobId`。 |
+
+请求必须是作业对象组成的 JSON 数组，非法条目会拒绝整个请求。`params` 可以省略。其中的值必须是字符串、`long` 范围内的整数或布尔值，值为 `null` 的项会被跳过并使用默认值；嵌套的对象或数组，以及小数、指数形式或超出范围的数字（如 `1.5`、`1e3`），会以 HTTP 400 拒绝；这些值按 JSON 中给出的原样使用，不会进行 URL 解码，因此无需对 `&`、`=`、`%` 或 `+` 进行编码。提交第一个作业之前会先检查所有条目的 `params`，包括 `jobId` 和 `restoreSourceJobId` 必须是整数，因此任一 `params` 不合法都会拒绝整个请求。
 
 服务端会在提交任何作业前，预检整个批次的作业 ID、恢复参数及来源状态、dry-run 与旧版 savepoint 要求，并解密配置。这一预检失败时不会提交作业。但提交阶段不是事务：后续作业的配置或运行时故障可能导致前面的作业已运行。来源作业状态查询失败时返回带重试提示的 `500`；来源作业仍在运行时返回 `400`。
 
