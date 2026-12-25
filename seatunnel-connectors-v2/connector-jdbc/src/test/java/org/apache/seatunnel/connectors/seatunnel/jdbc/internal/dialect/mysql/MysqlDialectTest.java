@@ -17,7 +17,13 @@
 
 package org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.mysql;
 
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
+import org.apache.seatunnel.api.table.schema.event.AlterTableChangeColumnEvent;
+import org.apache.seatunnel.api.table.schema.event.AlterTableModifyColumnEvent;
+import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.exception.JdbcConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.converter.JdbcRowConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.DatabaseIdentifier;
@@ -29,6 +35,7 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.source.StringRangeSplitDec
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -49,6 +56,27 @@ import java.util.zip.CRC32;
 
 @Slf4j
 public class MysqlDialectTest {
+
+    /** A FIRST position must survive physical DDL as well as schema replay in the writer. */
+    @Test
+    void testFirstPositionInColumnDdl() throws Exception {
+        MysqlDialect dialect = new MysqlDialect();
+        TablePath path = TablePath.of("shop", "orders");
+        TableIdentifier id = TableIdentifier.of("catalog", path);
+        PhysicalColumn city =
+                PhysicalColumn.of("city", BasicType.STRING_TYPE, 32L, true, null, null);
+        Connection connection = Mockito.mock(Connection.class);
+        Statement statement = Mockito.mock(Statement.class);
+        Mockito.when(connection.createStatement()).thenReturn(statement);
+
+        dialect.applySchemaChange(connection, path, AlterTableAddColumnEvent.addFirst(id, city));
+        dialect.applySchemaChange(
+                connection, path, AlterTableModifyColumnEvent.modifyFirst(id, city));
+        dialect.applySchemaChange(
+                connection, path, AlterTableChangeColumnEvent.changeFirst(id, "town", city));
+
+        Mockito.verify(statement, Mockito.times(3)).execute(Mockito.endsWith(" FIRST"));
+    }
 
     @Test
     public void testValidateTableOptionsForMysql() {

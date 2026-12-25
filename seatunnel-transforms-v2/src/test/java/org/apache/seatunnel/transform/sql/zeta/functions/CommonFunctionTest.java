@@ -23,6 +23,7 @@ import org.apache.seatunnel.api.table.type.MapType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
+import org.apache.seatunnel.common.utils.SerializationUtils;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -41,6 +42,18 @@ import java.util.Collections;
 import java.util.List;
 
 public class CommonFunctionTest {
+
+    @Test
+    public void testNumericPromotionAfterSchemaDeserialization() {
+        // Deserialize both operands so a shared constant cannot mask an incorrect numeric rank.
+        BasicType<Integer> score =
+                SerializationUtils.deserialize(SerializationUtils.serialize(BasicType.INT_TYPE));
+        BasicType<Double> decimal =
+                SerializationUtils.deserialize(SerializationUtils.serialize(BasicType.DOUBLE_TYPE));
+
+        Assertions.assertEquals(
+                BasicType.DOUBLE_TYPE, CommonFunction.unifyCollectionType(score, decimal));
+    }
 
     @Test
     public void testResolveExpressionTypeForLiteralsAndColumns() {

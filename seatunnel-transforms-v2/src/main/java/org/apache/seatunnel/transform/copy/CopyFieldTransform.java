@@ -20,6 +20,9 @@ package org.apache.seatunnel.transform.copy;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.schema.event.AlterTableEvent;
+import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.MapType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
@@ -29,6 +32,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.exception.CommonError;
 import org.apache.seatunnel.transform.common.MultipleFieldOutputTransform;
 import org.apache.seatunnel.transform.exception.TransformCommonError;
+import org.apache.seatunnel.transform.sql.SQLSchemaChangeTranslator;
 
 import java.lang.reflect.Array;
 import java.nio.Buffer;
@@ -41,12 +45,19 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 public class CopyFieldTransform extends MultipleFieldOutputTransform {
+    private static final long serialVersionUID = -3137981458276217938L;
+
     public static final String PLUGIN_NAME = "Copy";
 
     private final CopyTransformConfig config;
     private List<String> fieldNames;
     private List<Integer> fieldOriginalIndexes;
     private List<SeaTunnelDataType<?>> fieldTypes;
+
+    // The engine can hand off the new input before dispatching its event. Keep the original
+    // schemas until then so we can replay the translated event against the sink's current schema.
+    private transient CatalogTable inputBeforeHandoff;
+    private transient TableSchema outputBeforeHandoff;
 
     public CopyFieldTransform(CopyTransformConfig copyTransformConfig, CatalogTable catalogTable) {
         super(catalogTable);
@@ -100,15 +111,8 @@ public class CopyFieldTransform extends MultipleFieldOutputTransform {
         List<Column> columns = new ArrayList<>();
         for (Map.Entry<String, String> copyField : config.getFields().entrySet()) {
             Column srcColumn = catalogTableColumns.get(copyField.getValue());
-            PhysicalColumn destColumn =
-                    PhysicalColumn.of(
-                            copyField.getKey(),
-                            srcColumn.getDataType(),
-                            srcColumn.getColumnLength(),
-                            srcColumn.isNullable(),
-                            srcColumn.getDefaultValue(),
-                            srcColumn.getComment());
-            columns.add(destColumn);
+            // JDBC needs the native type and scale to preserve fractional seconds during ALTER.
+            columns.add(srcColumn.rename(copyField.getKey()));
         }
         return columns.toArray(new Column[0]);
     }
@@ -124,6 +128,93 @@ public class CopyFieldTransform extends MultipleFieldOutputTransform {
                             inputRow.getField(fieldOriginalIndexes.get(i)));
         }
         return fieldValues;
+    }
+
+    /**
+     * Rebinds the configured source fields against the current input schema before building the
+     * output schema. This runs whenever the input table changes (construction, schema change events
+     * and {@link #setInputCatalogTable}), so the cached source indexes and types always follow the
+     * configured field names instead of the positions seen at construction time.
+     *
+     * <p>The source fields are resolved first so that a missing source field fails with an error
+     * naming that field rather than an NPE in {@link #getOutputColumns()}.
+     */
+    @Override
+    protected TableSchema transformTableSchema() {
+        TableSchema input = inputCatalogTable.getTableSchema();
+        LinkedHashMap<String, String> fields = this.config.getFields();
+        initOutputFields(input.toPhysicalRowDataType(), fields);
+        TableSchema output = super.transformTableSchema();
+        if (fields.keySet().stream().noneMatch(input::contains)) {
+            return output;
+        }
+
+        // The parent keeps an existing destination's position but only updates its logical type.
+        // Resolve every source against the original input so overlapping mappings stay independent.
+        List<Column> columns = new ArrayList<>(output.getColumns());
+        for (Map.Entry<String, String> field : fields.entrySet()) {
+            int index = input.indexOf(field.getKey());
+            if (index >= 0) {
+                columns.set(index, input.getColumn(field.getValue()).rename(field.getKey()));
+            }
+        }
+        return new TableSchema(columns, output.getPrimaryKey(), output.getConstraintKeys());
+    }
+
+    @Override
+    public void setInputCatalogTable(CatalogTable table) {
+        if (inputBeforeHandoff == null
+                && !inputCatalogTable.getTableSchema().equals(table.getTableSchema())) {
+            inputBeforeHandoff = inputCatalogTable;
+            outputBeforeHandoff = getProducedCatalogTable().getTableSchema();
+        }
+        try {
+            super.setInputCatalogTable(table);
+        } catch (RuntimeException failure) {
+            // A missing source can fail during the handoff, before the event reaches Copy.
+            if (inputBeforeHandoff != null) {
+                super.setInputCatalogTable(inputBeforeHandoff);
+                inputBeforeHandoff = null;
+                outputBeforeHandoff = null;
+            }
+            throw failure;
+        }
+    }
+
+    /**
+     * Adopts the upstream layout and translates the event into Copy's output column order. Applying
+     * the original DDL again could undo an upstream transform's column ordering.
+     */
+    @Override
+    public SchemaChangeEvent mapSchemaChangeEvent(SchemaChangeEvent event) {
+        if (!(event instanceof AlterTableEvent)) {
+            return event;
+        }
+        boolean handedOff = inputBeforeHandoff != null;
+        CatalogTable inputBefore = handedOff ? inputBeforeHandoff : inputCatalogTable;
+        TableSchema outputBefore =
+                handedOff ? outputBeforeHandoff : getProducedCatalogTable().getTableSchema();
+        inputBeforeHandoff = null;
+        outputBeforeHandoff = null;
+        try {
+            CatalogTable changeAfter = event.getChangeAfter();
+            if (changeAfter != null) {
+                super.setInputCatalogTable(
+                        CatalogTable.of(inputCatalogTable.getTableId(), changeAfter));
+            } else if (!handedOff) {
+                super.mapSchemaChangeEvent(event);
+            }
+            return SQLSchemaChangeTranslator.translateCopy(
+                    (AlterTableEvent) event,
+                    inputBefore.getTableSchema(),
+                    outputBefore,
+                    getProducedCatalogTable(),
+                    config.getFields());
+        } catch (RuntimeException failure) {
+            // Downstream still has the old schema. Restore the matching field bindings for a retry.
+            super.setInputCatalogTable(inputBefore);
+            throw failure;
+        }
     }
 
     private Object clone(String field, SeaTunnelDataType<?> dataType, Object value) {

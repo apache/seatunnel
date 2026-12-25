@@ -12,6 +12,16 @@
 
 Copy 转换通过复制已有字段的值来增加新字段。输出中仍保留原字段。当下游需要使用另一个字段名，同时又需要保留原字段时，可以使用该转换。在多表作业中，可以设置外层规则，并为指定表配置优先使用的单独规则。
 
+### 表结构变更
+
+Copy 按输出列顺序转换列变更事件。例如，配置 `name_copy = name`，输入列为 `[name, city, id]` 时，在源表末尾新增 `country` 后，输出列为 `[name, city, id, country, name_copy]`。下游收到的事件会将 `country` 加在 `id` 之后。
+
+修改 `name` 的类型时，Copy 会同步更新追加列 `name_copy` 的类型。例如，将 MySQL 源列从 `DATETIME(3)` 扩展为 `DATETIME(6)` 后，复制列会保留已有数据的毫秒值，新写入的数据可保留到微秒。如果删除或重命名导致配置的源字段缺失，作业会失败。
+
+如果同一组变更删除了配置的源列，又新增了同名列，Copy 会拒绝这组变更。如果源表新增了名为 `name_copy` 的列，Copy 会使用该列的位置，继续写入 `name` 的值。
+
+从保存点恢复时，Copy 会恢复输出列的布局，随后基于这个布局转换新的变更事件。恢复过程不会重复执行物理 DDL。
+
 ### 支持的数据类型
 
 Copy 支持以下列类型：`boolean`、`tinyint`、`smallint`、`int`、`bigint`、`float`、`double`、`decimal`、`string`、`null`、`bytes`、`date`、`time`、`timestamp`、`timestamp_tz`、`array`、`map`、`row` 以及向量类型（`binary_vector`、`float_vector`、`float16_vector`、`bfloat16_vector`、`sparse_float_vector`）。

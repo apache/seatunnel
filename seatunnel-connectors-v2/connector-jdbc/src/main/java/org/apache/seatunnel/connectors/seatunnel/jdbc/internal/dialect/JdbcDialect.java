@@ -696,7 +696,9 @@ public interface JdbcDialect extends Serializable {
                     .append(event.getColumn().getComment())
                     .append("'");
         }
-        if (event.getAfterColumn() != null) {
+        if (event.isFirst() && DatabaseIdentifier.MYSQL.equals(dialectName())) {
+            sqlBuilder.append(" FIRST");
+        } else if (event.getAfterColumn() != null) {
             sqlBuilder.append(" ").append("AFTER ").append(quoteIdentifier(event.getAfterColumn()));
         }
 
@@ -778,7 +780,9 @@ public interface JdbcDialect extends Serializable {
                     .append(event.getColumn().getComment())
                     .append("'");
         }
-        if (event.getAfterColumn() != null) {
+        if (event.isFirst() && DatabaseIdentifier.MYSQL.equals(dialectName())) {
+            sqlBuilder.append(" FIRST");
+        } else if (event.getAfterColumn() != null) {
             sqlBuilder.append(" ").append("AFTER ").append(quoteIdentifier(event.getAfterColumn()));
         }
 
@@ -841,7 +845,9 @@ public interface JdbcDialect extends Serializable {
                     .append(event.getColumn().getComment())
                     .append("'");
         }
-        if (event.getAfterColumn() != null) {
+        if (event.isFirst() && DatabaseIdentifier.MYSQL.equals(dialectName())) {
+            sqlBuilder.append(" FIRST");
+        } else if (event.getAfterColumn() != null) {
             sqlBuilder.append(" ").append("AFTER ").append(quoteIdentifier(event.getAfterColumn()));
         }
 
