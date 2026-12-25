@@ -85,7 +85,9 @@ export interface Job {
   jobStatus: JobStatus
   errorMsg: string
   createTime: string
+  createTimeMillis?: number
   finishTime: string
+  finishTimeMillis?: number
   envOptions?: EnvOptions
   jobDag: {
     jobId: string
