@@ -99,6 +99,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService.SKIP_CHECK_JAR;
 import static org.awaitility.Awaitility.await;
@@ -520,6 +521,143 @@ public class CoordinatorServiceTest {
                     .untilAsserted(() -> Mockito.verify(jobMaster, Mockito.times(1)).run());
         } finally {
             coordinatorService.shutdown();
+        }
+    }
+
+    /**
+     * An Error thrown while the coordinator initializes must not escape {@code
+     * checkNewActiveMaster()}.
+     *
+     * <p>Regression test: the method runs as a fixed-rate task of {@code masterActiveListener}, and
+     * a scheduled executor cancels a periodic task after ANY uncaught {@link Throwable}, including
+     * an {@link Error}. Before the fix, an Error during activation - for example the {@link
+     * NoClassDefFoundError} of the event-report handler's optional okhttp dependency when {@code
+     * event-report-http} is configured on a classpath without okhttp - escaped the {@code catch
+     * (Exception)} clause, silently killed the schedule, and the node never activated its
+     * coordinator again: no SEVERE log, no retry, only callers stuck in "This is master node,
+     * waiting the coordinator service init finished". The poll must instead report the Error and
+     * stay retryable, so the next tick can activate the coordinator once the fault is gone.
+     */
+    @Test
+    void testCheckNewActiveMasterReportsAnActivationErrorAndStaysRetryable() throws Exception {
+        // Start as non-master so the constructor-scheduled masterActiveListener tick cannot race
+        // this test's reflective calls; the flag flips only after the schedulers are stopped.
+        AtomicBoolean masterFlag = new AtomicBoolean(false);
+        AtomicBoolean activationFault = new AtomicBoolean(true);
+        SeaTunnelServer server = Mockito.mock(SeaTunnelServer.class);
+        Mockito.when(server.isMasterNode()).thenAnswer(invocation -> masterFlag.get());
+
+        NodeEngineImpl nodeEngine = Mockito.mock(NodeEngineImpl.class);
+        ILogger logger = Mockito.mock(ILogger.class);
+        HazelcastInstanceImpl hazelcastInstance = Mockito.mock(HazelcastInstanceImpl.class);
+        IMap<Object, Object> map = Mockito.mock(IMap.class);
+        Mockito.when(map.entrySet()).thenReturn(Collections.emptySet());
+        Mockito.when(nodeEngine.getLogger(Mockito.any(Class.class))).thenReturn(logger);
+        Mockito.when(nodeEngine.getHazelcastInstance())
+                .thenAnswer(
+                        invocation -> {
+                            if (activationFault.get()) {
+                                // A linkage error inside the coordinator's own initialization,
+                                // the same shape as a missing optional event handler dependency.
+                                throw new NoClassDefFoundError(
+                                        "org/apache/seatunnel/engine/server/event/MissingHandler");
+                            }
+                            return hazelcastInstance;
+                        });
+        Mockito.when(hazelcastInstance.getMap(Mockito.anyString())).thenReturn(map);
+        SeaTunnelEngineContext engineContext = Mockito.mock(SeaTunnelEngineContext.class);
+        Mockito.when(server.getEngineContext()).thenReturn(engineContext);
+
+        CoordinatorService coordinatorService =
+                new CoordinatorService(nodeEngine, server, engineContext, new EngineConfig());
+        stopCoordinatorSchedulers(coordinatorService);
+        try {
+            // The faulty tick must return normally: the Error is reported, not rethrown. With
+            // the pre-fix catch (Exception) this call fails with an InvocationTargetException
+            // whose cause is the NoClassDefFoundError.
+            masterFlag.set(true);
+            invokeCheckNewActiveMaster(coordinatorService);
+
+            Assertions.assertFalse(
+                    coordinatorService.isCoordinatorActive(),
+                    "The coordinator must stay inactive while the activation keeps failing");
+            Mockito.verify(logger, Mockito.atLeastOnce())
+                    .severe(
+                            Mockito.eq("check new active master error, will retry later."),
+                            Mockito.any(Throwable.class));
+
+            // The next tick, after the fault is gone, must activate the coordinator: the poll
+            // stayed alive instead of dying with the first Error.
+            activationFault.set(false);
+            invokeCheckNewActiveMaster(coordinatorService);
+            await().atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> Assertions.assertTrue(coordinatorService.isCoordinatorActive()));
+        } finally {
+            shutdownCoordinatorIfRunning(coordinatorService);
+        }
+    }
+
+    /**
+     * The poll reports the first occurrence of a given activation error at SEVERE with its full
+     * stack trace, and collapses identical repeats - one tick every 100 ms against a persistent
+     * fault that does not heal - to a bounded summary cadence, so a mis-configured node stays
+     * visible without flooding the log. A different error is a new occurrence and is reported with
+     * its full stack trace again.
+     */
+    @Test
+    void testCheckNewActiveMasterDownscalesLogVolumeOfAnIdenticalRecurringError() throws Exception {
+        // Start as non-master so the constructor-scheduled masterActiveListener tick cannot race
+        // this test's reflective calls; the flag flips only after the schedulers are stopped.
+        AtomicBoolean masterFlag = new AtomicBoolean(false);
+        AtomicReference<String> missingClassName = new AtomicReference<>("MissingHandlerA");
+        SeaTunnelServer server = Mockito.mock(SeaTunnelServer.class);
+        Mockito.when(server.isMasterNode()).thenAnswer(invocation -> masterFlag.get());
+
+        NodeEngineImpl nodeEngine = Mockito.mock(NodeEngineImpl.class);
+        ILogger logger = Mockito.mock(ILogger.class);
+        HazelcastInstanceImpl hazelcastInstance = Mockito.mock(HazelcastInstanceImpl.class);
+        IMap<Object, Object> map = Mockito.mock(IMap.class);
+        Mockito.when(map.entrySet()).thenReturn(Collections.emptySet());
+        Mockito.when(nodeEngine.getLogger(Mockito.any(Class.class))).thenReturn(logger);
+        Mockito.when(nodeEngine.getHazelcastInstance())
+                .thenAnswer(
+                        invocation -> {
+                            // A persistent linkage error inside the coordinator's own
+                            // initialization, the same shape as a missing optional event
+                            // handler dependency.
+                            throw new NoClassDefFoundError(missingClassName.get());
+                        });
+        Mockito.when(hazelcastInstance.getMap(Mockito.anyString())).thenReturn(map);
+        SeaTunnelEngineContext engineContext = Mockito.mock(SeaTunnelEngineContext.class);
+        Mockito.when(server.getEngineContext()).thenReturn(engineContext);
+
+        CoordinatorService coordinatorService =
+                new CoordinatorService(nodeEngine, server, engineContext, new EngineConfig());
+        stopCoordinatorSchedulers(coordinatorService);
+        try {
+            masterFlag.set(true);
+            // The first occurrence of the error is reported with its full stack trace. The
+            // identical repeats inside the repeat interval stay silent: without the cadence a
+            // persistent fault would log the full trace on every 100 ms poll cycle.
+            invokeCheckNewActiveMaster(coordinatorService);
+            invokeCheckNewActiveMaster(coordinatorService);
+            invokeCheckNewActiveMaster(coordinatorService);
+            Mockito.verify(logger, Mockito.times(1))
+                    .severe(
+                            Mockito.eq("check new active master error, will retry later."),
+                            Mockito.any(Throwable.class));
+            Mockito.verify(logger, Mockito.never()).severe(Mockito.contains("keeps recurring"));
+
+            // A different error is a new occurrence and is reported with its full stack trace.
+            missingClassName.set("MissingHandlerB");
+            invokeCheckNewActiveMaster(coordinatorService);
+            Mockito.verify(logger, Mockito.times(2))
+                    .severe(
+                            Mockito.eq("check new active master error, will retry later."),
+                            Mockito.any(Throwable.class));
+        } finally {
+            shutdownCoordinatorIfRunning(coordinatorService);
         }
     }
 
