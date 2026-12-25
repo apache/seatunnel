@@ -22,10 +22,12 @@ import org.apache.seatunnel.api.common.PluginIdentifier;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
+import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 import org.apache.seatunnel.api.env.ParsingMode;
 import org.apache.seatunnel.api.metadata.MetadataConfig;
 import org.apache.seatunnel.api.options.ConnectorCommonOptions;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
+import org.apache.seatunnel.api.options.SinkConnectorCommonOptions;
 import org.apache.seatunnel.api.options.SourceConnectorCommonOptions;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.multitablesink.MultiTableSinkFactory;
@@ -276,11 +278,33 @@ public final class FactoryUtil {
                     new MultiTableSinkFactory();
             MultiTableFactoryContext context =
                     new MultiTableFactoryContext(options, classLoader, sinks);
-            ConfigValidator.of(context.getOptions()).validate(factory.optionRule());
+            validateMultiTableSinkOptions(context.getOptions(), factory.optionRule());
             return factory.createSink(context).createSink();
         } catch (Throwable t) {
             throw new FactoryException(
                     "Unable to create a sink for identifier 'MultiTableSink'.", t);
+        }
+    }
+
+    /**
+     * Validates the multi-table sink options and, on failure, adds the configured replica count to
+     * the message. The generic validator reports the key and the violated bound but not the
+     * configured value; the replica count is a plain number, so it is safe to show.
+     */
+    private static void validateMultiTableSinkOptions(ReadonlyConfig options, OptionRule rule) {
+        try {
+            ConfigValidator.of(options).validate(rule);
+        } catch (OptionValidationException e) {
+            throw new OptionValidationException(
+                    String.format(
+                            "%s%n  configured value: '%s' = %s",
+                            e.getRawMessage(),
+                            SinkConnectorCommonOptions.MULTI_TABLE_SINK_REPLICA.key(),
+                            options.getSourceMap()
+                                    .get(
+                                            SinkConnectorCommonOptions.MULTI_TABLE_SINK_REPLICA
+                                                    .key())),
+                    e);
         }
     }
 
