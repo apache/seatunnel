@@ -132,8 +132,10 @@ public class Neo4jSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void> {
         }
     }
 
+    /** Writes the buffered rows, so that a checkpoint only covers rows that are in Neo4j. */
     @Override
     public Optional<Void> prepareCommit() throws IOException {
+        flushWriteBuffer();
         return Optional.empty();
     }
 
