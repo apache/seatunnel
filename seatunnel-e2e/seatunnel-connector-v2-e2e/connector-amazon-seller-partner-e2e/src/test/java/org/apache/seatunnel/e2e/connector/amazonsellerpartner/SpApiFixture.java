@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.e2e.connector.amazonsellerpartner;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.DeserializationFeature;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
@@ -62,7 +63,8 @@ public final class SpApiFixture {
     static final String KEYSTORE_PASSWORD = "sp-fixture-pass";
     static final String PRIVATE_ERROR = "sensitive-sp-provider-body";
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON =
+            new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
     private final Object monitor = new Object();
     private ObjectNode program = JSON.createObjectNode();
     private final ArrayNode trace = JSON.createArrayNode();
@@ -114,6 +116,9 @@ public final class SpApiFixture {
                     snapshot = trace.deepCopy();
                 }
                 json(exchange, 200, snapshot);
+            } else if ("/clock".equals(route)) {
+                // Compare the stop request and the disconnect on the same monotonic clock.
+                json(exchange, 200, JSON.createObjectNode().put("nanos", System.nanoTime()));
             } else if ("/setup".equals(route)) {
                 ObjectNode received =
                         (ObjectNode) JSON.readTree(exchange.getRequestBody().readNBytes(4000001));
@@ -276,15 +281,18 @@ public final class SpApiFixture {
             if (!trickle) {
                 Thread.sleep(2100L);
             }
-            for (int i = 0; i < 2400; i++) {
+            // Outlast the longest configured request deadline, including slow savepoints.
+            while (System.nanoTime() - start < TimeUnit.SECONDS.toNanos(330)) {
                 out.write(' ');
                 out.flush();
                 Thread.sleep(50L);
             }
         } catch (IOException e) {
+            long disconnected = System.nanoTime();
             synchronized (monitor) {
+                observation.put("disconnect_ns", disconnected);
                 observation.put(
-                        "disconnect_ms", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
+                        "disconnect_ms", TimeUnit.NANOSECONDS.toMillis(disconnected - start));
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

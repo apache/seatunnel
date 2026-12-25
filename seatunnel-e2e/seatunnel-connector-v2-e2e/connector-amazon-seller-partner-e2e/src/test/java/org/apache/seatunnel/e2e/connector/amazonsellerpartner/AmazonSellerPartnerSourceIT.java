@@ -1102,15 +1102,18 @@ class AmazonSellerPartnerSourceIT extends TestSuiteBase implements TestResource 
         Assertions.assertEquals(0, forPath("/unexpected-entity").size());
 
         String json = "GET_SALES_AND_TRAFFIC_REPORT_BY_DATE";
-        setup(reportProgram(json, "{\"unexpected\":[]}", false, false));
+        String reportType = "GET_SALES_AND_TRAFFIC_REPORT";
+        setup(reportProgram(reportType, "{\"unexpected\":[]}", false, false));
         rejected(engine, options(json), "JSON report array is missing");
+        Assertions.assertEquals(1, forPath("/download/one").size());
         setup(
                 reportProgram(
-                        json,
+                        reportType,
                         "{\"salesAndTrafficByDate\":[{\"date\":\"a\",\"date\":\"b\"}]}",
                         false,
                         false));
         rejected(engine, options(json), "expected a complete JSON response");
+        Assertions.assertEquals(1, forPath("/download/one").size());
     }
 
     @TestTemplate
@@ -1177,7 +1180,7 @@ class AmazonSellerPartnerSourceIT extends TestSuiteBase implements TestResource 
                     engine,
                     options("Orders").put("request_timeout_ms", 1600),
                     "request deadline exceeded");
-            disconnect(ORDER_ROUTE, 4500L);
+            disconnect(ORDER_ROUTE, 4500L, null);
             Assertions.assertEquals(1, requests().size());
         }
 
@@ -1189,11 +1192,12 @@ class AmazonSellerPartnerSourceIT extends TestSuiteBase implements TestResource 
                         get(REPORTS + "/report1", done(resource)),
                         target("held", false, false),
                         held("GET", "/download/held", "none")));
-        Path conf = config(options(resource).put("request_timeout_ms", 120000), true, false);
+        Path conf = config(options(resource).put("request_timeout_ms", 300000), true, false);
         try (EngineJob job = new EngineJob(engine, conf, null)) {
             waitForHold("/download/held");
+            long stop = control("/clock", null).get("nanos").asLong();
             job.cancel();
-            disconnect("/download/held", 12000L);
+            disconnect("/download/held", 12000L, stop);
             Assertions.assertEquals(5, requests().size());
         } finally {
             Files.deleteIfExists(conf);
@@ -1238,12 +1242,13 @@ class AmazonSellerPartnerSourceIT extends TestSuiteBase implements TestResource 
                             "amount\tdescription\n" + WIDE + "\t" + transition + "\n",
                             true));
             setup(program(phases.toArray(new ObjectNode[0])));
-            Path conf = config(options(resource).put("request_timeout_ms", 120000), true, false);
+            Path conf = config(options(resource).put("request_timeout_ms", 300000), true, false);
             try (EngineJob initial = new EngineJob(engine, conf, null)) {
                 waitForHold(pending);
                 newerCheckpoint(engine, initial.id);
+                long stop = control("/clock", null).get("nanos").asLong();
                 initial.savepoint();
-                disconnect(pending, 15000L);
+                disconnect(pending, 15000L, stop);
                 String baseline = engine.getServerLogs();
                 Container.ExecResult restored =
                         engine.restoreJobWithCheckpoint(resource(conf), initial.id, jobId());
@@ -1287,7 +1292,7 @@ class AmazonSellerPartnerSourceIT extends TestSuiteBase implements TestResource 
                 options("Orders")
                         .put("end_time", end().plusSeconds(86400).toString())
                         .put("period_in_days", 1)
-                        .put("request_timeout_ms", 120000);
+                        .put("request_timeout_ms", 300000);
         Path conf = config(opts, true, false);
         Path mismatched = config(opts.deepCopy().put("region", "DE"), true, false);
         String prior = engine.getServerLogs();
@@ -1297,8 +1302,9 @@ class AmazonSellerPartnerSourceIT extends TestSuiteBase implements TestResource 
                     .atMost(20, TimeUnit.SECONDS)
                     .until(() -> rows(fresh(engine, prior), "Orders").size() == 1);
             newerCheckpoint(engine, initial.id);
+            long stop = control("/clock", null).get("nanos").asLong();
             initial.savepoint();
-            disconnect(ORDER_ROUTE, 15000L);
+            disconnect(ORDER_ROUTE, 15000L, stop);
 
             String mismatchLog = engine.getServerLogs();
             Container.ExecResult bad =
@@ -1350,11 +1356,13 @@ class AmazonSellerPartnerSourceIT extends TestSuiteBase implements TestResource 
             newerCheckpoint(engine, initial.id);
             initial.savepoint();
             Assertions.assertEquals(5, requests().size());
+            JsonNode beforeRestore = trace();
             String prior = engine.getServerLogs();
             try (EngineJob resumed = new EngineJob(engine, conf, initial.id)) {
                 status(engine, resumed.id, "RUNNING");
                 newerCheckpoint(engine, resumed.id);
                 Assertions.assertEquals(5, requests().size());
+                Assertions.assertEquals(beforeRestore, trace());
                 Assertions.assertTrue(rows(fresh(engine, prior), report).isEmpty());
                 resumed.cancel();
             }
@@ -1565,7 +1573,7 @@ class AmazonSellerPartnerSourceIT extends TestSuiteBase implements TestResource 
                 .until(() -> forPath(path).stream().anyMatch(r -> r.path("held").asBoolean()));
     }
 
-    private void disconnect(String path, long maximum) throws IOException {
+    private void disconnect(String path, long maximum, Long stop) throws IOException {
         Awaitility.await()
                 .atMost(12, TimeUnit.SECONDS)
                 .until(() -> forPath(path).stream().anyMatch(r -> r.has("disconnect_ms")));
@@ -1574,7 +1582,14 @@ class AmazonSellerPartnerSourceIT extends TestSuiteBase implements TestResource 
                         .filter(r -> r.has("disconnect_ms"))
                         .findFirst()
                         .orElseThrow();
-        Assertions.assertTrue(event.path("disconnect_ms").asLong() < maximum);
+        if (stop == null) {
+            Assertions.assertTrue(event.get("disconnect_ms").asLong() < maximum);
+        } else {
+            long elapsed = event.get("disconnect_ns").asLong() - stop;
+            Assertions.assertTrue(
+                    elapsed >= 0 && elapsed < TimeUnit.MILLISECONDS.toNanos(maximum),
+                    () -> "Disconnect after stop (ns) " + elapsed);
+        }
     }
 
     private JsonNode control(String route, ObjectNode body) throws IOException {
@@ -1704,10 +1719,14 @@ class AmazonSellerPartnerSourceIT extends TestSuiteBase implements TestResource 
     private static Path config(ObjectNode options, boolean streaming, boolean keepJobOpen)
             throws IOException {
         String mode = streaming ? "STREAMING\n checkpoint.interval=500" : "BATCH";
+        // Keep both sources in a single pipeline. The Console union requires identical row types.
         String tail =
                 keepJobOpen
-                        ? "\n FakeSource {\n plugin_output=unrelated\n schema={fields {marker=string}}\n"
-                                + " row.num=1\n split.read-interval=100\n rows=[{kind=INSERT,fields=[\"unrelated\"]}]\n }"
+                        ? "\n FakeSource {\n plugin_output=unrelated\n schema.columns=["
+                                + "{name=resource,type=string},{name=record_id,type=string},"
+                                + "{name=parent_id,type=string},{name=marketplace_id,type=string},"
+                                + "{name=payload,type=string}]\n row.num=1\n split.read-interval=100\n"
+                                + " rows=[{kind=INSERT,fields=[\"unrelated\",\"id\",\"parent\",\"market\",\"{}\"]}]\n }"
                         : "";
         String names = keepJobOpen ? "[sp,unrelated]" : "[sp]";
         Path directory = ContainerUtil.getCurrentModulePath().resolve("src/test/resources");

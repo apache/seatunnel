@@ -218,6 +218,10 @@ final class SpReports {
         return reports;
     }
 
+    /**
+     * Verifies an external candidate before reuse, including recovery of an uncertain creation. An
+     * already checkpointed report ID resumes directly in its saved phase.
+     */
     private boolean matches(JsonNode report, SpPosition state) {
         if (!settings.resource.reportType.equals(report.path("reportType").asText())
                 || !marketplace(report)
@@ -293,6 +297,10 @@ final class SpReports {
         return true;
     }
 
+    /**
+     * Saves the confirmed ID and polling deadline. Only a successful creation by this source
+     * establishes ownership for the optional cancelled-report-as-empty policy.
+     */
     private void startPoll(SpPosition position, String id, boolean submitted) {
         position.report = id;
         position.submitted = submitted;
@@ -451,6 +459,10 @@ final class SpReports {
         return id.isTextual() && !id.textValue().isBlank() ? id.textValue() : fallback;
     }
 
+    /**
+     * Advances the detached position to the next generated report or window. The reader commits the
+     * transition together with the final batch, including an empty batch.
+     */
     private void completed(SpPosition position) {
         position.resetReport();
         if (settings.resource.window == SpResource.Window.GENERATED) {

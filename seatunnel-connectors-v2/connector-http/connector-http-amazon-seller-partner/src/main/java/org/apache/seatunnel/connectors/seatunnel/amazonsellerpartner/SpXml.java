@@ -63,7 +63,8 @@ final class SpXml {
         }
         XMLStreamReader reader = null;
         try {
-            XMLInputFactory factory = XMLInputFactory.newFactory();
+            // Use the JDK parser so a classpath StAX provider cannot reject ACCESS_EXTERNAL_DTD.
+            XMLInputFactory factory = XMLInputFactory.newDefaultFactory();
             factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
             factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
             factory.setProperty(XMLConstants.ACCESS_EXTERNAL_DTD, "");

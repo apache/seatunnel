@@ -82,6 +82,10 @@ final class SpPosition implements SourceSplit {
         this.phase = phase;
     }
 
+    /**
+     * Shares immutable collections with the worker, which replaces them on each update. The reader
+     * publishes this copy under the checkpoint lock only after collecting the corresponding rows.
+     */
     SpPosition copy() {
         SpPosition value = new SpPosition(fingerprint, cutoff, from, until, phase);
         value.requests = requests;
@@ -105,6 +109,10 @@ final class SpPosition implements SourceSplit {
         return value;
     }
 
+    /**
+     * Tracks parent and child tokens independently. Only the child history expires when the last
+     * page of one parent is consumed. The outer history spans the whole window.
+     */
     void setCursor(String token, boolean child) throws SpFailure {
         Set<String> previous = child ? childHashes : cursorHashes;
         Set<String> saved = previous;
@@ -138,6 +146,10 @@ final class SpPosition implements SourceSplit {
         childHashes = Set.of();
     }
 
+    /**
+     * Clears ownership and document progress for the completed report. Generated reports retain the
+     * enclosing list position until every report on the page has been consumed.
+     */
     void resetReport() {
         report = null;
         document = null;
