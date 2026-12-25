@@ -5,6 +5,18 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta managed Source runtime: checkpoints are bound to the selected lane
+
+- **Affected jobs**: jobs restored, failed over, or resubmitted from a savepoint after
+  `seatunnel.engine.managed-source-runtime.enabled` (or a connector's managed capability) changed.
+- **Behavior change**: the Source lane is selected again from the current configuration whenever the
+  physical plan is rebuilt. A checkpoint written by the managed lane cannot be restored into the
+  legacy lane and vice versa; the restore fails instead of switching lanes automatically.
+- **Migration**: keep the managed runtime configuration unchanged on every node while a job may
+  restore from its checkpoints. To change lanes, stop the job and start it from a fresh source
+  position, or restore an earlier checkpoint written by the target lane. See
+  [Managed Source Runtime](../../engines/zeta/managed-source-runtime.md).
+
 ### IoTDB and IoTDBv2: `zone_id` applies to timestamp conversion
 
 - **Behavior change**: An explicit sink `zone_id` now controls conversion of SeaTunnel `TIMESTAMP` (`LocalDateTime`) values to epoch milliseconds as well as the IoTDB client session. Previously, conversion always used UTC even when a different client time zone was configured. This affects the timestamp key in both connectors and the table-model TIME and TIMESTAMP FIELD columns in IoTDBv2. Both sources now accept the optional `zone_id` to convert epoch milliseconds to `TIMESTAMP` using the same zone and configure the client session.

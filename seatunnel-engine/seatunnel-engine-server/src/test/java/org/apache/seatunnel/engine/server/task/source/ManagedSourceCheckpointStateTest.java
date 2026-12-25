@@ -1,0 +1,430 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.server.task.source;
+
+import org.apache.seatunnel.api.serialization.Serializer;
+import org.apache.seatunnel.api.source.SourceSplit;
+import org.apache.seatunnel.api.source.managed.ManagedSourceReader;
+import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.ManagedSourceRuntimeConfig;
+import org.apache.seatunnel.engine.common.runtime.source.ManagedSourceRuntimeMode;
+import org.apache.seatunnel.engine.common.runtime.source.ManagedSourceRuntimeSelection;
+import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.task.SeaTunnelSourceCollector;
+import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
+import org.apache.seatunnel.engine.server.task.operation.source.ManagedCoordinatorCommandOperation;
+
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+
+import com.hazelcast.cluster.Address;
+import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
+
+import java.io.IOException;
+import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.TreeSet;
+import java.util.function.BiConsumer;
+
+class ManagedSourceCheckpointStateTest {
+
+    @Test
+    void shouldLatchGracefulCloseUntilSchemaCheckpointEnds() {
+        ManagedSourceLifecycle lifecycle = runningLifecycle();
+        long requestEpoch = lifecycle.beginSchemaChange("SCHEMA", 1L);
+        lifecycle.schemaTriggerRequested(requestEpoch);
+
+        lifecycle.gracefulClose();
+        Assertions.assertEquals(ManagedSourceLifecycleState.RUNNING, lifecycle.getMainState());
+        Assertions.assertTrue(lifecycle.bindSchemaCheckpoint("SCHEMA", 7L, requestEpoch));
+        Assertions.assertTrue(lifecycle.checkpointEnded(7L));
+
+        Assertions.assertEquals(ManagedSourceLifecycleState.DRAINING, lifecycle.getMainState());
+        Assertions.assertEquals(SchemaChangeSubState.IDLE, lifecycle.getSchemaState());
+    }
+
+    @Test
+    void shouldFailSchemaChangeOnAbortAndFenceItOnRestore() {
+        ManagedSourceLifecycle lifecycle = runningLifecycle();
+        long requestEpoch = lifecycle.beginSchemaChange("SCHEMA", 1L);
+        lifecycle.schemaTriggerRequested(requestEpoch);
+        Assertions.assertTrue(lifecycle.bindSchemaCheckpoint("SCHEMA", 8L, requestEpoch));
+        ManagedSourceLifecycle.Snapshot snapshot = lifecycle.snapshot();
+
+        Assertions.assertTrue(lifecycle.checkpointAborted(8L));
+        Assertions.assertTrue(lifecycle.isFailed());
+
+        ManagedSourceLifecycle restored = new ManagedSourceLifecycle();
+        restored.restoreSnapshot(snapshot);
+        Assertions.assertEquals(ManagedSourceLifecycleState.RESTORING, restored.getMainState());
+        Assertions.assertEquals(SchemaChangeSubState.IDLE, restored.getSchemaState());
+    }
+
+    @Test
+    void shouldBlockPollingUntilCheckpointBarrierFinishes() {
+        ManagedSourceLifecycle lifecycle = runningLifecycle();
+
+        Assertions.assertTrue(lifecycle.canPoll());
+        lifecycle.beginCheckpointBarrier(9L);
+        Assertions.assertTrue(lifecycle.isCheckpointBarrierPending());
+        Assertions.assertFalse(lifecycle.canPoll());
+
+        ManagedSourceLifecycle.Snapshot snapshot = lifecycle.snapshot();
+        lifecycle.finishCheckpointBarrier();
+        Assertions.assertFalse(lifecycle.isCheckpointBarrierPending());
+        Assertions.assertTrue(lifecycle.canPoll());
+
+        ManagedSourceLifecycle restored = new ManagedSourceLifecycle();
+        restored.restoreSnapshot(snapshot);
+        restored.finishRestore();
+        Assertions.assertFalse(restored.isCheckpointBarrierPending());
+        Assertions.assertTrue(restored.canPoll());
+    }
+
+    @Test
+    void shouldResumeRunningAfterRestoringSavepointStop() {
+        ManagedSourceLifecycle stopped = runningLifecycle();
+        stopped.gracefulCloseForBarrier();
+        Assertions.assertTrue(stopped.isDraining());
+
+        ManagedSourceLifecycle restored = new ManagedSourceLifecycle();
+        restored.restoreSnapshot(stopped.checkpointSnapshot());
+        restored.finishRestore();
+        Assertions.assertEquals(ManagedSourceLifecycleState.RUNNING, restored.getMainState());
+        Assertions.assertTrue(restored.canPoll());
+
+        // Draining after genuine end of input must still survive the same barrier.
+        ManagedSourceLifecycle finished = runningLifecycle();
+        finished.gracefulClose();
+        finished.gracefulCloseForBarrier();
+        ManagedSourceLifecycle restoredFinished = new ManagedSourceLifecycle();
+        restoredFinished.restoreSnapshot(finished.checkpointSnapshot());
+        restoredFinished.finishRestore();
+        Assertions.assertEquals(
+                ManagedSourceLifecycleState.DRAINING, restoredFinished.getMainState());
+        Assertions.assertFalse(restoredFinished.canPoll());
+    }
+
+    @Test
+    void shouldRoundTripAndChecksumReaderCheckpointState() throws Exception {
+        ManagedReaderCheckpointState state =
+                new ManagedReaderCheckpointState(
+                        ManagedSourceRuntimeMode.MANAGED_READER_AND_COORDINATOR,
+                        1,
+                        2,
+                        "digest",
+                        "reader-attempt",
+                        "coordinator-epoch",
+                        5L,
+                        new TreeSet<>(),
+                        3L,
+                        runningLifecycle().snapshot(),
+                        Collections.singletonList("split-1"),
+                        Collections.singletonList(new byte[] {1, 2, 3}));
+
+        byte[] serialized = ManagedReaderCheckpointStateSerializer.serialize(state);
+        ManagedReaderCheckpointState restored =
+                ManagedReaderCheckpointStateSerializer.deserialize(serialized);
+
+        Assertions.assertEquals(state.getRuntimeMode(), restored.getRuntimeMode());
+        Assertions.assertEquals(5L, restored.getAppliedCommandWatermark());
+        Assertions.assertEquals(
+                Collections.singletonList("split-1"), restored.getCheckpointOwnedSplitIds());
+        Assertions.assertArrayEquals(
+                new byte[] {1, 2, 3}, restored.getConnectorSplitStates().get(0));
+
+        serialized[serialized.length - 1] ^= 1;
+        Assertions.assertThrows(
+                IOException.class,
+                () -> ManagedReaderCheckpointStateSerializer.deserialize(serialized));
+    }
+
+    @Test
+    void shouldRoundTripAndChecksumCoordinatorCheckpointState() throws Exception {
+        HashMap<Integer, Long> sequences = new HashMap<>();
+        sequences.put(0, 2L);
+        ManagedCoordinatorCheckpointState state = coordinatorState(sequences, true);
+
+        byte[] serialized = ManagedCoordinatorCheckpointStateSerializer.serialize(state);
+        ManagedCoordinatorCheckpointState restored =
+                ManagedCoordinatorCheckpointStateSerializer.deserialize(serialized);
+
+        Assertions.assertEquals(2L, restored.getNextReaderCommandSequences().get(0));
+        Assertions.assertEquals(2, restored.getSourceParallelism());
+        Assertions.assertEquals(
+                new HashSet<>(Arrays.asList(0, 1)), restored.getNoMoreSplitsSubtasks());
+        Assertions.assertTrue(restored.isAllReadersNoMoreSplits());
+
+        serialized[serialized.length - 1] ^= 1;
+        Assertions.assertThrows(
+                IOException.class,
+                () -> ManagedCoordinatorCheckpointStateSerializer.deserialize(serialized));
+    }
+
+    @Test
+    void shouldDiscardPartialNoMoreSplitsStateAcrossRescale() {
+        HashMap<Integer, Long> sequences = new HashMap<>();
+        sequences.put(0, 2L);
+        ManagedCoordinatorCheckpointState partial = coordinatorState(sequences, false);
+        ManagedCoordinatorCheckpointState complete = coordinatorState(sequences, true);
+
+        Assertions.assertEquals(
+                new HashSet<>(Arrays.asList(0, 1)),
+                ManagedSourceCoordinatorRuntime.reconcileNoMoreSplitsSubtasks(partial, 2));
+        Assertions.assertTrue(
+                ManagedSourceCoordinatorRuntime.reconcileNoMoreSplitsSubtasks(partial, 3)
+                        .isEmpty());
+        Assertions.assertEquals(
+                new HashSet<>(Arrays.asList(0, 1, 2)),
+                ManagedSourceCoordinatorRuntime.reconcileNoMoreSplitsSubtasks(complete, 3));
+    }
+
+    @Test
+    void shouldRejectInconsistentLifecycleSnapshot() {
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        new ManagedSourceLifecycle.Snapshot(
+                                ManagedSourceLifecycleState.RUNNING,
+                                SchemaChangeSubState.WAITING_END,
+                                "",
+                                -1L,
+                                1L,
+                                false));
+    }
+
+    @Test
+    void shouldAggregateChunkedRestoreOwnershipProof() {
+        SplitIdChunkAccumulator accumulator =
+                new SplitIdChunkAccumulator(
+                        "restore-group", 3, 1024L, new ManagedSourceMemoryBudget(1024L));
+
+        accumulator.add("restore-group", 3, 0, Arrays.asList("split-1", "split-2"));
+        accumulator.add("restore-group", 3, 2, Collections.singletonList("split-4"));
+        Assertions.assertFalse(accumulator.complete());
+        accumulator.add("restore-group", 3, 1, Collections.singletonList("split-3"));
+
+        Assertions.assertTrue(accumulator.complete());
+        Assertions.assertEquals(
+                new HashSet<>(Arrays.asList("split-1", "split-2", "split-3", "split-4")),
+                accumulator.splitIds());
+    }
+
+    @Test
+    void shouldRejectConflictingOrOversizedRestoreProof() {
+        SplitIdChunkAccumulator accumulator =
+                new SplitIdChunkAccumulator(
+                        "restore-group", 1, 128L, new ManagedSourceMemoryBudget(128L));
+        accumulator.add("restore-group", 1, 0, Collections.singletonList("split-1"));
+
+        Assertions.assertThrows(
+                IllegalStateException.class,
+                () -> accumulator.add("restore-group", 1, 0, Collections.singletonList("split-2")));
+        Assertions.assertThrows(
+                IllegalStateException.class,
+                () ->
+                        new SplitIdChunkAccumulator(
+                                        "restore-group", 1, 4L, new ManagedSourceMemoryBudget(32L))
+                                .add("restore-group", 1, 0, Collections.singletonList("split-1")));
+    }
+
+    @Test
+    void shouldReleaseRestoreProofMemory() {
+        ManagedSourceMemoryBudget budget = new ManagedSourceMemoryBudget(1024L);
+        SplitIdChunkAccumulator accumulator =
+                new SplitIdChunkAccumulator("restore-group", 1, 1024L, budget);
+        accumulator.add("restore-group", 1, 0, Collections.singletonList("split-1"));
+        Assertions.assertTrue(budget.getUsedBytes() > 0);
+
+        accumulator.close();
+
+        Assertions.assertEquals(0L, budget.getUsedBytes());
+    }
+
+    /** Each state fits the command limit, but the full checkpoint exceeds the reader window. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void restoreWaitsForAdmissionBeforeSendingMoreStateAndAcknowledgingTheEpoch() throws Exception {
+        ManagedSourceRuntimeConfig config = new ManagedSourceRuntimeConfig();
+        ManagedSourceMemoryBudget budget =
+                new ManagedSourceMemoryBudget(config.getWorkerMailboxMaxBytes());
+        SeaTunnelTask task = Mockito.mock(SeaTunnelTask.class);
+        TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
+        TaskExecutionService service = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(task.getExecutionContext()).thenReturn(context);
+        Mockito.when(task.getMetricsContext()).thenReturn(new SeaTunnelMetricsContext());
+        Mockito.when(context.getTaskExecutionService()).thenReturn(service);
+        Mockito.when(service.getManagedSourceMemoryBudget()).thenReturn(budget);
+        Mockito.when(service.getSeaTunnelConfig()).thenReturn(new SeaTunnelConfig());
+        List<SourceCommandEnvelope> sent = new ArrayList<>();
+        List<BiConsumer<Object, Throwable>> replies = new ArrayList<>();
+        Field field = ManagedCoordinatorCommandOperation.class.getDeclaredField("command");
+        field.setAccessible(true);
+        Mockito.doAnswer(
+                        call -> {
+                            sent.add((SourceCommandEnvelope) field.get(call.getArgument(0)));
+                            InvocationFuture<Object> future = Mockito.mock(InvocationFuture.class);
+                            Mockito.doAnswer(
+                                            completion -> {
+                                                replies.add(completion.getArgument(0));
+                                                return future;
+                                            })
+                                    .when(future)
+                                    .whenComplete(Mockito.any());
+                            return future;
+                        })
+                .when(context)
+                .sendToMember(
+                        Mockito.any(ManagedCoordinatorCommandOperation.class),
+                        Mockito.any(Address.class));
+
+        TaskLocation location = new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 2L, 0);
+        ManagedSourceRuntimeMode mode = ManagedSourceRuntimeMode.MANAGED_READER_AND_COORDINATOR;
+        ManagedSourceReaderRuntime<Object, SourceSplit> runtime =
+                new ManagedSourceReaderRuntime<>(
+                        task,
+                        Mockito.mock(SourceAction.class),
+                        location,
+                        location,
+                        new Address("localhost", 5801),
+                        Mockito.mock(ManagedSourceReader.class),
+                        Mockito.mock(Serializer.class),
+                        Mockito.mock(SeaTunnelSourceCollector.class),
+                        config,
+                        new ManagedSourceRuntimeSelection(mode, 1, 1, "digest"));
+        List<byte[]> states = new ArrayList<>();
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < 9; i++) {
+            byte[] state = new byte[480 * 1024];
+            state[0] = (byte) i;
+            states.add(state);
+            ids.add("split-" + i);
+        }
+        try {
+            runtime.restoreMetadata(
+                    new ManagedReaderCheckpointState(
+                            mode,
+                            1,
+                            1,
+                            "digest",
+                            "old-reader",
+                            "old-epoch",
+                            0L,
+                            new TreeSet<>(),
+                            0L,
+                            runningLifecycle().checkpointSnapshot(),
+                            ids,
+                            states));
+            SourceCommandEnvelope epoch =
+                    SourceCommandEnvelope.create(
+                            1L,
+                            location.getTaskID(),
+                            "epoch",
+                            "coordinator",
+                            runtime.getReaderAttemptId(),
+                            1L,
+                            SourceCommandKind.READER_EPOCH_START,
+                            SourceCommandDurability.RECONSTRUCTABLE,
+                            SourceCommandCodec.PAYLOAD_VERSION,
+                            SourceCommandCodec.EMPTY_CODEC,
+                            "",
+                            0,
+                            1,
+                            new byte[0]);
+            Assertions.assertEquals(
+                    SourceCommandAdmissionStatus.ACCEPTED, runtime.admitCommand(epoch).getStatus());
+            Assertions.assertTrue(runtime.runOneTurn());
+            for (int i = 0; i <= states.size(); i++) {
+                Assertions.assertFalse(runtime.isReady());
+                Assertions.assertFalse(runtime.runOneTurn());
+                Assertions.assertEquals(i + 1, sent.size());
+                SourceCommandEnvelope chunk = sent.get(i);
+                Assertions.assertEquals(SourceCommandKind.RESTORED_SPLITS, chunk.getKind());
+                Assertions.assertEquals(i, chunk.getChunkIndex());
+                Assertions.assertEquals(10, chunk.getChunkCount());
+                Assertions.assertEquals(
+                        sent.get(0).getAssignmentGroupId(), chunk.getAssignmentGroupId());
+                Assertions.assertEquals(chunk.estimatedSizeBytes(), budget.getUsedBytes());
+                SourceCommandCodec.RestoredSplits decoded =
+                        SourceCommandCodec.decodeRestoredSplits(chunk.getPayload());
+                if (i < states.size()) {
+                    Assertions.assertArrayEquals(
+                            states.get(i), decoded.getConnectorSplitStates().get(0));
+                } else {
+                    Assertions.assertEquals(ids, decoded.getCheckpointOwnedSplitIds());
+                }
+                replies.get(i)
+                        .accept(
+                                SourceCommandAdmissionAck.of(
+                                        i == 0
+                                                ? SourceCommandAdmissionStatus.DUPLICATE
+                                                : SourceCommandAdmissionStatus.ACCEPTED,
+                                        chunk,
+                                        i + 2L,
+                                        0L,
+                                        ""),
+                                null);
+                Assertions.assertTrue(runtime.runOneTurn());
+            }
+            Assertions.assertTrue(runtime.isReady());
+            Assertions.assertEquals(11, sent.size());
+            Assertions.assertEquals(SourceCommandKind.COMMAND_APPLIED, sent.get(10).getKind());
+            Assertions.assertEquals(
+                    epoch.getCommandId(),
+                    SourceCommandCodec.decodeCommandApplied(sent.get(10).getPayload())
+                            .getCommandId());
+        } finally {
+            runtime.close();
+        }
+        Assertions.assertEquals(0L, budget.getUsedBytes());
+    }
+
+    private static ManagedSourceLifecycle runningLifecycle() {
+        ManagedSourceLifecycle lifecycle = new ManagedSourceLifecycle();
+        lifecycle.startRestore();
+        lifecycle.finishRestore();
+        return lifecycle;
+    }
+
+    private static ManagedCoordinatorCheckpointState coordinatorState(
+            HashMap<Integer, Long> sequences, boolean allReadersNoMoreSplits) {
+        return new ManagedCoordinatorCheckpointState(
+                ManagedSourceRuntimeMode.MANAGED_READER_AND_COORDINATOR,
+                1,
+                2,
+                "digest",
+                2,
+                new byte[] {1},
+                new byte[] {2},
+                sequences,
+                new HashSet<>(Arrays.asList(0, 1)),
+                allReadersNoMoreSplits,
+                4L);
+    }
+}

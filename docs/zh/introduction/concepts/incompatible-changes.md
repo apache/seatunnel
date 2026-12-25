@@ -4,6 +4,16 @@
 
 ## dev
 
+### Zeta 受管 Source 运行时：checkpoint 绑定所选通道
+
+- **影响范围**：修改 `seatunnel.engine.managed-source-runtime.enabled`（或连接器的受管 capability）后
+  发生恢复、failover 或从 savepoint 重新提交的作业。
+- **行为变化**：每次重建 physical plan 时都会按当前配置重新选择 Source 通道。受管通道写入的
+  checkpoint 不能恢复到 Legacy 通道，反之亦然；恢复会直接失败，不会自动切换通道。
+- **迁移方式**：只要作业还可能从其 checkpoint 恢复，所有节点的受管运行时配置就必须保持不变。
+  需要切换通道时，停止作业并从新的 source 位置启动，或恢复由目标通道写入的更早 checkpoint。详见
+  [受管 Source 运行时](../../engines/zeta/managed-source-runtime.md)。
+
 ### IoTDB 与 IoTDBv2：`zone_id` 应用于时间戳转换
 
 - **行为变更**：显式配置的 Sink `zone_id` 现在既设置 IoTDB 客户端会话时区，也决定如何将 SeaTunnel `TIMESTAMP`（`LocalDateTime`）转换为纪元毫秒值。此前，即使客户端配置了其他时区，转换也始终使用 UTC。影响范围包括两个连接器的时间戳键，以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。两个 Source 现在都支持可选的 `zone_id`，按该时区将纪元毫秒值转换为 `TIMESTAMP`，并设置客户端会话时区。
