@@ -77,6 +77,8 @@ libfb303-xxx.jar
 | LIST              | ARRAY               |
 | MAP               | MAP                 |
 
+For `BINARY` columns, the source copies the bytes from the buffer's current position up to, but excluding, its limit. This also works with sliced, read-only and direct buffers.
+
 Lists (`LIST`) are only read when the element type is one of `BOOLEAN`, `INT`, `BIGINT`, `FLOAT`, `DOUBLE` or `STRING`; lists with other element types (such as nested structs or decimals) fail the job.
 
 `TIMESTAMP_NS`, `TIMESTAMPTZ_NS` and `UNKNOWN` only exist in format version 3 tables. Nanosecond timestamps keep their nanoseconds and are reported with column scale 9. `VARIANT`, `GEOMETRY` and `GEOGRAPHY` columns are not supported yet and fail the job; leave them out with the `query` option, for example `select id, ts from table`. Rows removed by deletion vectors are not returned. Row lineage fields (`_row_id`, `_last_updated_sequence_number`) are not read.
