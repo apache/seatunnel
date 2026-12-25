@@ -5,6 +5,14 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Native JSON columns and downstream formats
+
+The Doris source (`JSON` and `JSONB`), Snowflake JDBC source (`VARIANT`) and StarRocks catalog (`JSON`) retain `STRING` by default. Set `handle_json_as_string = false` on the relevant source or StarRocks catalog to opt into the `JSON` logical type. The StarRocks source uses an explicit `schema`, so choose `string` or `json` there. Direct callers of the Doris and Snowflake catalogs see the new `JSON` type. The source setting controls the schema emitted by the job.
+
+- The JSON format emits a native value for `JSON` and an escaped string for `STRING`. It omits the key for SQL NULL and emits an explicit null for the JSON text `null`.
+- Generic MySQL and PostgreSQL JDBC sinks do not map `JSON` when automatically creating tables. Existing destination columns do not imply auto-create support.
+- If a downstream component needs text, keep the default or use a Calcite Transform such as `SELECT CAST(payload AS VARCHAR) AS payload FROM source_table`. Retain the logical type to use native JSON conversions in supported sinks.
+
 ### IoTDB and IoTDBv2: `zone_id` applies to timestamp conversion
 
 - **Behavior change**: An explicit sink `zone_id` now controls conversion of SeaTunnel `TIMESTAMP` (`LocalDateTime`) values to epoch milliseconds as well as the IoTDB client session. Previously, conversion always used UTC even when a different client time zone was configured. This affects the timestamp key in both connectors and the table-model TIME and TIMESTAMP FIELD columns in IoTDBv2. Both sources now accept the optional `zone_id` to convert epoch milliseconds to `TIMESTAMP` using the same zone and configure the client session.

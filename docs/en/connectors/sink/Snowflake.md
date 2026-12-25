@@ -45,14 +45,19 @@ Write data to Snowflake through JDBC. The sink supports batch and streaming jobs
 | DECIMAL<br/>NUMERIC<br/>NUMBER<br/>                                         | DECIMAL(p, s)       |
 | DECIMAL(p, s) (with `p > 38`)                                               | DECIMAL(38, s - (p - 38)) (minimum scale 0) |
 | REAL<br/>FLOAT4                                                             | FLOAT               |
-| DOUBLE<br/>DOUBLE PRECISION<br/>FLOAT8<br/>FLOAT                            | DOUBLE              |
-| CHAR<br/>CHARACTER<br/>VARCHAR<br/>STRING<br/>TEXT<br/>VARIANT<br/>OBJECT   | STRING              |
+| DOUBLE<br/>DOUBLE PRECISION<br/>FLOAT8<br/>FLOAT<br/>                       | DOUBLE              |
+| CHAR<br/>CHARACTER<br/>VARCHAR<br/>STRING<br/>TEXT<br/>OBJECT              | STRING              |
+| VARIANT                                                                    | JSON                |
 | DATE                                                                        | DATE                |
 | TIME                                                                        | TIME                |
 | DATETIME<br/>TIMESTAMP<br/>TIMESTAMP_NTZ                                    | TIMESTAMP           |
 | TIMESTAMP_LTZ<br/>TIMESTAMP_TZ                                              | TIMESTAMP_TZ        |
 | BINARY<br/>VARBINARY                                                        | BYTES               |
 | GEOGRAPHY<br/>GEOMETRY                                                      | STRING              |
+
+SeaTunnel wraps JSON parameters in `PARSE_JSON` for generated INSERT and UPDATE statements. An INSERT with JSON fields uses `INSERT INTO ... SELECT` because Snowflake disallows this expression in VALUES.
+
+A custom `query` controls the destination of each JSON text parameter. Use a plain `?` for a `VARCHAR` column. For each `VARIANT` column that should store structured JSON, use `PARSE_JSON(?)`. For example, `INSERT INTO t (raw, doc) SELECT ?, PARSE_JSON(?)` stores the first field as text and parses the second. SeaTunnel does not infer destination types or validate conversions in custom SQL.
 
 When the sink creates a table, a SeaTunnel `DECIMAL(p, s)` column with `p > 38` is reduced to precision 38, with the scale reduced by the same overflow. SeaTunnel `BYTES` columns are created as Snowflake `GEOMETRY`.
 

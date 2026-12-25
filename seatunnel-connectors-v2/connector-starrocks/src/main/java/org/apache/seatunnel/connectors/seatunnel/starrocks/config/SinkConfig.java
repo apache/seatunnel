@@ -28,6 +28,7 @@ import lombok.ToString;
 import java.io.Serializable;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 @Setter
@@ -95,7 +96,18 @@ public class SinkConfig implements Serializable {
                 .ifPresent(options -> sinkConfig.getStreamLoadProps().putAll(options));
         config.getOptional(StarRocksSinkOptions.COLUMN_SEPARATOR)
                 .ifPresent(sinkConfig::setColumnSeparator);
-        sinkConfig.setLoadFormat(config.get(StarRocksSinkOptions.LOAD_FORMAT));
+        // Resolve the nested map first so the serializer and the HTTP format header agree.
+        Object nestedFormat = sinkConfig.getStreamLoadProps().get("format");
+        try {
+            sinkConfig.setLoadFormat(
+                    nestedFormat == null
+                            ? config.get(StarRocksSinkOptions.LOAD_FORMAT)
+                            : StreamLoadFormat.valueOf(
+                                    nestedFormat.toString().trim().toUpperCase(Locale.ROOT)));
+        } catch (IllegalArgumentException invalidFormat) {
+            throw new IllegalArgumentException(
+                    "Invalid starrocks.config.format. Expected JSON or CSV.", invalidFormat);
+        }
         sinkConfig.setSchemaSaveMode(config.get(StarRocksSinkOptions.SCHEMA_SAVE_MODE));
         sinkConfig.setDataSaveMode(config.get(StarRocksSinkOptions.DATA_SAVE_MODE));
         sinkConfig.setCustomSql(config.get(StarRocksSinkOptions.CUSTOM_SQL));

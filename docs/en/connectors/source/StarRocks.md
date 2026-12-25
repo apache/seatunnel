@@ -19,6 +19,10 @@ delivers the query plan as a parameter to BE nodes, and then obtains data result
 - [x] [parallelism](../../introduction/concepts/connector-v2-features.md)
 - [x] [support user-defined split](../../introduction/concepts/connector-v2-features.md)
 
+## Data Type Mapping
+
+The StarRocks source uses the declared `schema`. Declare a column as `string` to keep text or `json` to carry a String-backed JSON document. Separate StarRocks catalog discovery retains the previous `STRING` mapping by default. Set `handle_json_as_string = false` in the catalog to discover native JSON columns as `JSON`. This option does not override a declared source schema.
+
 ## Options
 
 | name                    | type   | required | default value     | description                                                                                             |

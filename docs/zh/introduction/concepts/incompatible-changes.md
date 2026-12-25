@@ -4,6 +4,14 @@
 
 ## dev
 
+### 原生 JSON 列与下游格式
+
+Doris Source 的 `JSON` 和 `JSONB` 列、Snowflake JDBC Source 的 `VARIANT` 列及 StarRocks Catalog 的 `JSON` 列默认保留 `STRING` 类型。要使用 `JSON` 逻辑类型，请在相应 Source 或 StarRocks Catalog 中设置 `handle_json_as_string = false`。StarRocks Source 使用显式声明的 `schema`，请根据需要选择 `string` 或 `json`。直接调用 Doris 或 Snowflake Catalog 的程序会看到新的 `JSON` 类型，Source 的配置仅控制任务输出的 Schema。
+
+- JSON 格式将 `JSON` 列写为原生值，`STRING` 列仍写为转义字符串。SQL NULL 会省略字段，JSON 文本 `null` 会写为显式空值。
+- MySQL 和 PostgreSQL 通用 JDBC Sink 自动建表时尚不支持 `JSON` 逻辑类型。已有目标列不代表支持自动建表。
+- 下游需要文本时，请保留默认映射，或先使用 Calcite Transform，例如 `SELECT CAST(payload AS VARCHAR) AS payload FROM source_table`。写入支持 JSON 的原生列时，保留逻辑类型才能使用对应的转换。
+
 ### IoTDB 与 IoTDBv2：`zone_id` 应用于时间戳转换
 
 - **行为变更**：显式配置的 Sink `zone_id` 现在既设置 IoTDB 客户端会话时区，也决定如何将 SeaTunnel `TIMESTAMP`（`LocalDateTime`）转换为纪元毫秒值。此前，即使客户端配置了其他时区，转换也始终使用 UTC。影响范围包括两个连接器的时间戳键，以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。两个 Source 现在都支持可选的 `zone_id`，按该时区将纪元毫秒值转换为 `TIMESTAMP`，并设置客户端会话时区。

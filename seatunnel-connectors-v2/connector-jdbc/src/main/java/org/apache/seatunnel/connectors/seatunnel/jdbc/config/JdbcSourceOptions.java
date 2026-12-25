@@ -200,6 +200,13 @@ public class JdbcSourceOptions extends JdbcCommonOptions {
                                     + "When set to false, the source reads the table as a single split "
                                     + "without any split analysis, which is useful for tables without indexes.");
 
+    public static final Option<Boolean> HANDLE_JSON_AS_STRING =
+            Options.key("handle_json_as_string")
+                    .booleanType()
+                    .defaultValue(true)
+                    .withDescription(
+                            "Expose Snowflake VARIANT columns as STRING by default. Set false to opt into the JSON logical type.");
+
     public static final Option<Boolean> NUMERIC_SPECIAL_VALUE_AS_NULL =
             Options.key("numeric_special_value_as_null")
                     .booleanType()

@@ -50,6 +50,13 @@ public class JdbcSourceConfig implements Serializable {
     private boolean splitSampleShardingAllow;
     private boolean decimalTypeNarrowing;
     private boolean handleBlobAsString;
+
+    /**
+     * Store the opt-in as a positive flag. Older serialized configurations without this field
+     * deserialize it as false and retain STRING inference.
+     */
+    private boolean nativeJsonEnabled;
+
     private MultiTableFailurePolicy multiTableFailurePolicy;
 
     /**
@@ -101,6 +108,7 @@ public class JdbcSourceConfig implements Serializable {
 
         builder.decimalTypeNarrowing(config.get(JdbcSourceOptions.DECIMAL_TYPE_NARROWING));
         builder.handleBlobAsString(config.get(JdbcSourceOptions.HANDLE_BLOB_AS_STRING));
+        builder.nativeJsonEnabled(!config.get(JdbcSourceOptions.HANDLE_JSON_AS_STRING));
         builder.multiTableFailurePolicy(
                 config.get(MultiTableCommonOptions.MULTI_TABLE_FAILURE_POLICY));
         builder.enableConcurrentRead(config.get(JdbcSourceOptions.ENABLE_CONCURRENT_READ));
