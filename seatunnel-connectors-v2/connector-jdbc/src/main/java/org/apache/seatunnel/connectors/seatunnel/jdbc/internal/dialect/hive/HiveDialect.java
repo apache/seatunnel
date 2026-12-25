@@ -147,11 +147,22 @@ public class HiveDialect implements JdbcDialect {
                 continue;
             }
             if (sql.startsWith("/*", index)) {
-                int end = sql.indexOf("*/", index + 2);
-                if (end < 0) {
+                int commentDepth = 1;
+                index += 2;
+                while (index < sql.length() && commentDepth > 0) {
+                    if (sql.startsWith("/*", index)) {
+                        commentDepth++;
+                        index += 2;
+                    } else if (sql.startsWith("*/", index)) {
+                        commentDepth--;
+                        index += 2;
+                    } else {
+                        index++;
+                    }
+                }
+                if (commentDepth != 0) {
                     return sql;
                 }
-                index = end + 2;
                 continue;
             }
             if (current == ';') {
@@ -165,7 +176,7 @@ public class HiveDialect implements JdbcDialect {
             if (!terminators.isEmpty()) {
                 return sql;
             }
-            if (Character.isJavaIdentifierStart(current)) {
+            if (Character.isJavaIdentifierStart(current) || Character.isDigit(current)) {
                 int start = index++;
                 while (index < sql.length() && Character.isJavaIdentifierPart(sql.charAt(index))) {
                     index++;

@@ -148,6 +148,21 @@ class HiveDialectTest {
                 Arguments.of("SELECT id FROM users LIMIT 5;", "SELECT id FROM users LIMIT 5;"),
                 Arguments.of("SELECT id FROM users LIMIT 2, 5", "SELECT id FROM users LIMIT 2, 5"),
                 Arguments.of(
+                        "SELECT 1 AS id /* outer /* inner */ -- note */ LIMIT 2",
+                        "SELECT 1 AS id /* outer /* inner */ -- note */ LIMIT 2"),
+                Arguments.of(
+                        "SELECT 1 AS id /* outer /* inner */ -- note */ FROM users",
+                        "SELECT 1 AS id /* outer /* inner */ -- note */ FROM users\nLIMIT 1\n"),
+                Arguments.of(
+                        "SELECT 1 AS id /* outer /* inner */",
+                        "SELECT 1 AS id /* outer /* inner */"),
+                Arguments.of(
+                        "SELECT id AS 1limit FROM users",
+                        "SELECT id AS 1limit FROM users\nLIMIT 1\n"),
+                Arguments.of(
+                        "SELECT id AS 1limit FROM users LIMIT 2",
+                        "SELECT id AS 1limit FROM users LIMIT 2"),
+                Arguments.of(
                         "SELECT id -- note\rFROM users",
                         "SELECT id -- note\rFROM users\nLIMIT 1\n"),
                 Arguments.of(
