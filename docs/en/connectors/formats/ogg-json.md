@@ -52,7 +52,7 @@ Ogg provides a unified format for changelog, here is a simple example for an upd
     "weight": 5.15
   },
   "op_type": "U",
-  "op_ts": "2020-05-13 15:40:06.000000",
+  "op_ts": "2020-05-13 15:40:06.123456",
   "current_ts": "2020-05-13 15:40:07.000000",
   "primary_keys": [
     "id"
@@ -61,6 +61,8 @@ Ogg provides a unified format for changelog, here is a simple example for an upd
   "table": "PRODUCTS"
 }
 ```
+
+SeaTunnel interprets `op_ts` as UTC and stores `EventTime` in milliseconds since the Unix epoch. In this example, both rows of the update have an `EventTime` of `1589384406123`. SeaTunnel discards the remaining 456 microseconds.
 
 Note: please refer to [Debezium documentation](https://github.com/debezium/debezium/blob/v1.9.8.Final/documentation/modules/ROOT/pages/connectors/oracle.adoc#data-change-events) about the meaning of each fields.
 
