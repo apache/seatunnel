@@ -33,6 +33,7 @@ import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.operation.TraceCaptureOperation;
 import org.apache.seatunnel.engine.server.operation.TraceCaptureOperation.Command;
 
 import org.awaitility.Awaitility;
@@ -210,8 +211,24 @@ public class StainTraceFileIT {
             worker = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerConfig);
             engineClient = new SeaTunnelClient(newClientConfig(config));
             Common.setDeployMode(DeployMode.CLIENT);
-            traceJob = submit(engineClient, config, TRACE_JOB_CONF, "capture-enabled");
-            long traceJobId = traceJob.getJobId();
+            JobConfig captureJob = new JobConfig();
+            captureJob.setName("capture-enabled");
+            ClientJobExecutionEnvironment environment =
+                    engineClient.createExecutionContext(
+                            TestUtils.getResource(TRACE_JOB_CONF), captureJob, config);
+            long traceJobId = Long.parseLong(captureJob.getJobContext().getJobId());
+            SeaTunnelServer workerServer =
+                    worker.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            // Different HTTP members must agree on order even when their timestamps tie or skew.
+            long earlyStart = TraceCaptureOperation.nextControlVersion(master);
+            long emptyStop = TraceCaptureOperation.nextControlVersion(worker);
+            Assertions.assertTrue(emptyStop > earlyStart);
+            long issuedAt = worker.getCluster().getClusterTime();
+            Assertions.assertNull(
+                    workerServer
+                            .getTaskExecutionService()
+                            .traceCapture(traceJobId, Command.STOP, issuedAt, emptyStop));
+            traceJob = submit(environment);
             awaitJobStatus(traceJob, JobStatus.RUNNING, "capture job");
             awaitSinkWrites(engineClient.createJobClient(), traceJobId, "capture job");
             SeaTunnelServer server =
@@ -232,15 +249,24 @@ public class StainTraceFileIT {
             } finally {
                 anonymous.disconnect();
             }
-            // Deliver a start after the worker has acknowledged a later stop while still idle.
-            SeaTunnelServer workerServer =
-                    worker.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            // The worker had no tasks at STOP. A delayed START with a newer clock reading,
+            // or a duplicate at the same version, must not attach to the newly deployed tasks.
+            workerServer
+                    .getTaskExecutionService()
+                    .traceCapture(traceJobId, Command.START, issuedAt + 1, earlyStart);
+            workerServer
+                    .getTaskExecutionService()
+                    .traceCapture(traceJobId, Command.START, issuedAt, emptyStop);
+            Assertions.assertEquals(
+                    "IDLE", requestCapture(url, http, null).getString("status", ""));
+
             long delayedStart = master.getCluster().getClusterTime() - 1;
+            long delayedVersion = TraceCaptureOperation.nextControlVersion(worker);
             Assertions.assertEquals(
                     "IDLE", requestCapture(url, http, "stop").getString("status", ""));
             workerServer
                     .getTaskExecutionService()
-                    .traceCapture(traceJobId, Command.START, delayedStart);
+                    .traceCapture(traceJobId, Command.START, delayedStart, delayedVersion);
             Assertions.assertEquals(
                     "IDLE", requestCapture(url, http, null).getString("status", ""));
 
@@ -277,6 +303,7 @@ public class StainTraceFileIT {
                                 Assertions.assertTrue(sources.size() <= 5);
                                 Assertions.assertFalse(Collections.disjoint(sources, sinks));
                             });
+            long beforeStop = TraceCaptureOperation.nextControlVersion(master);
             Assertions.assertEquals(
                     "STOPPED", requestCapture(url, http, "stop").getString("status", ""));
             Assertions.assertEquals(
@@ -284,7 +311,8 @@ public class StainTraceFileIT {
 
             workerServer
                     .getTaskExecutionService()
-                    .traceCapture(traceJobId, Command.START, started.getLong("startTime", 0));
+                    .traceCapture(
+                            traceJobId, Command.START, started.getLong("startTime", 0), beforeStop);
             Assertions.assertEquals(
                     "STOPPED", requestCapture(url, http, null).getString("status", ""));
             JsonObject restarted = requestCapture(url, http, "start");
@@ -828,6 +856,11 @@ public class StainTraceFileIT {
         ClientJobExecutionEnvironment environment =
                 engineClient.createExecutionContext(
                         TestUtils.getResource(confFile), jobConfig, config);
+        return submit(environment);
+    }
+
+    private static ClientJobProxy submit(ClientJobExecutionEnvironment environment)
+            throws Exception {
         // execute() joins the master, so the submission itself gets a fixture-owned deadline.
         ExecutorService executor = controlExecutor();
         try {

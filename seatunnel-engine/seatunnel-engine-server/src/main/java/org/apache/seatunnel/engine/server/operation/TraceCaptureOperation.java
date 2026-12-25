@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.serializable.ClientToServerOperationDataSerializerHook;
 
+import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
@@ -38,22 +39,34 @@ public class TraceCaptureOperation extends Operation implements IdentifiedDataSe
 
     private long jobId;
     private Command command;
+    // Cluster time measures request age. Only the shared version orders commands across members.
     private long start;
+    private long version;
     private String response;
 
     public TraceCaptureOperation() {}
 
-    public TraceCaptureOperation(long jobId, Command command, long start) {
+    public TraceCaptureOperation(long jobId, Command command, long start, long version) {
         this.jobId = jobId;
         this.command = command;
         this.start = start;
+        this.version = version;
+    }
+
+    /**
+     * Allocate one sequence number before fan-out, regardless of which Jetty member received the
+     * request. A single Hazelcast key serializes updates without retaining a counter per job.
+     */
+    public static long nextControlVersion(HazelcastInstance instance) {
+        return instance.<String, Long>getMap("stainTraceControl")
+                .compute("version", (key, previous) -> previous == null ? 1L : previous + 1L);
     }
 
     @Override
     public void run() {
         SeaTunnelServer server = getService();
         TaskExecutionService tasks = server.getTaskExecutionService();
-        response = tasks == null ? null : tasks.traceCapture(jobId, command, start);
+        response = tasks == null ? null : tasks.traceCapture(jobId, command, start, version);
     }
 
     @Override
@@ -77,6 +90,7 @@ public class TraceCaptureOperation extends Operation implements IdentifiedDataSe
         out.writeLong(jobId);
         out.writeString(command.name());
         out.writeLong(start);
+        out.writeLong(version);
     }
 
     @Override
@@ -85,5 +99,6 @@ public class TraceCaptureOperation extends Operation implements IdentifiedDataSe
         jobId = in.readLong();
         command = Command.valueOf(in.readString());
         start = in.readLong();
+        version = in.readLong();
     }
 }

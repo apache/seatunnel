@@ -247,7 +247,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     private final Object traceCaptureLock = new Object();
 
     /** A stop must also fence operations on workers that have not yet received the start. */
-    private final Map<Long, Long> traceControlTimes = new HashMap<>();
+    private final Map<Long, TraceControl> traceControls = new HashMap<>();
 
     /** Client for managing connector packages on the server. */
     private final ScheduledThreadPoolExecutor timerFlushWorker;
@@ -911,43 +911,63 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     }
 
     /**
-     * Called under traceCaptureLock. The command's cluster timestamp is shared by every recipient.
-     * Stop wins ties. Retain the watermark only for the longest permitted capture window, after
-     * which no earlier start can legitimately collect rows. Reads never advance the watermark.
+     * A worker keeps the last control for the longest legal capture window. Version order is
+     * independent of clock differences between the members receiving the HTTP requests.
      */
-    private boolean acceptTraceControl(long jobId, Command command, long issuedAt) {
-        long cutoff =
-                nodeEngine.getClusterService().getClusterTime() - TimeUnit.MINUTES.toMillis(5);
-        traceControlTimes.values().removeIf(time -> time <= cutoff);
-        Long previous = traceControlTimes.get(jobId);
-        if ((command == Command.START && issuedAt <= cutoff)
+    private static final class TraceControl {
+        private final long version;
+        private final long receivedAt;
+
+        private TraceControl(long version, long receivedAt) {
+            this.version = version;
+            this.receivedAt = receivedAt;
+        }
+    }
+
+    // Called under traceCaptureLock. STOP wins ties and fences earlier starts even if this
+    // worker is between deployments. Reads never change the worker's accepted version.
+    private boolean acceptTraceControl(
+            long jobId, Command command, long version, long start, long now) {
+        long cutoff = now - TimeUnit.MINUTES.toMillis(5);
+        traceControls.values().removeIf(control -> control.receivedAt <= cutoff);
+        TraceControl previous = traceControls.get(jobId);
+        if ((command == Command.START && start <= cutoff)
                 || (previous != null
-                        && (issuedAt < previous
-                                || (issuedAt == previous && command == Command.START)))) {
+                        && (version < previous.version
+                                || (version == previous.version && command == Command.START)))) {
             return false;
         }
-        traceControlTimes.put(jobId, issuedAt);
+        traceControls.put(jobId, new TraceControl(version, now));
         return true;
     }
 
-    /** Attach one bounded capture to all live tasks of this job on this worker. */
-    public String traceCapture(long jobId, Command command, long start) {
-        List<SeaTunnelTask> tasks = new ArrayList<>();
-        executionContexts.forEach(
-                (location, context) -> {
-                    if (location.getJobId() == jobId) {
-                        for (Task task : context.getTaskGroup().getTasks()) {
-                            if (task instanceof SeaTunnelTask) {
-                                tasks.add((SeaTunnelTask) task);
-                            }
-                        }
-                    }
-                });
-        if (tasks.isEmpty()) {
-            return null;
-        }
+    /**
+     * Apply the ordered command and attach a bounded capture to all live tasks on this worker.
+     * Convert elapsed transport time once so row timestamps, deadlines and expiry use local time.
+     */
+    public String traceCapture(long jobId, Command command, long issuedAt, long version) {
         StainTraceCapture capture;
         synchronized (traceCaptureLock) {
+            long now = System.currentTimeMillis();
+            long start =
+                    now - Math.max(0L, nodeEngine.getClusterService().getClusterTime() - issuedAt);
+            boolean accepted =
+                    command == Command.READ
+                            || acceptTraceControl(jobId, command, version, start, now);
+            List<SeaTunnelTask> tasks = new ArrayList<>();
+            executionContexts.forEach(
+                    (location, context) -> {
+                        if (location.getJobId() == jobId) {
+                            for (Task task : context.getTaskGroup().getTasks()) {
+                                if (task instanceof SeaTunnelTask) {
+                                    tasks.add((SeaTunnelTask) task);
+                                }
+                            }
+                        }
+                    });
+            if (tasks.isEmpty()) {
+                return null;
+            }
             capture = null;
             for (SeaTunnelTask task : tasks) {
                 capture = task.getTraceCapture();
@@ -955,8 +975,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     break;
                 }
             }
-            long now = System.currentTimeMillis();
-            if (command != Command.READ && !acceptTraceControl(jobId, command, start)) {
+            if (!accepted) {
                 return capture == null
                         ? new JsonObject().add("status", "IDLE").toString()
                         : capture.snapshot(now, false).toString();

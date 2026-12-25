@@ -80,6 +80,12 @@ public class TraceCaptureServlet extends BaseServlet {
 
         JsonArray workers = new JsonArray();
         long start = nodeEngine.getClusterService().getClusterTime();
+        // Reads never affect the ordering of a concurrent START or STOP.
+        long version =
+                command == Command.READ
+                        ? 0L
+                        : TraceCaptureOperation.nextControlVersion(
+                                nodeEngine.getHazelcastInstance());
         int remaining = 8 * 1024 * 1024;
         boolean partial = false;
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
@@ -102,7 +108,7 @@ public class TraceCaptureServlet extends BaseServlet {
                             address,
                             NodeEngineUtil.<String>sendOperationToMemberNode(
                                     nodeEngine,
-                                    new TraceCaptureOperation(jobId, command, start),
+                                    new TraceCaptureOperation(jobId, command, start, version),
                                     member.getAddress()));
                 } catch (RuntimeException dispatchFailed) {
                     partial = true;
