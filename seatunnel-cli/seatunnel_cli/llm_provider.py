@@ -531,7 +531,7 @@ class AnthropicProvider(LLMProvider):
             raise ValueError("ANTHROPIC_API_KEY environment variable is required for AI_PROVIDER=anthropic")
 
         self._client = anthropic.Anthropic(api_key=api_key)
-        self._model_id = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-20250514")
+        self._model_id = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-6")
         self._fast_model_id = os.environ.get("ANTHROPIC_SMALL_FAST_MODEL", "claude-haiku-4-5-20251001")
 
     @property
