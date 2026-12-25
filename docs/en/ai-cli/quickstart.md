@@ -74,7 +74,7 @@ export ORCAROUTER_API_KEY=orc_...
 # Option E: MartLLM gateway
 export AI_PROVIDER=martllm
 export MARTLLM_API_KEY=ull_...
-# Model IDs use a vendor/model namespace (e.g. anthropic/claude-sonnet-4.6).
+# Model IDs use a vendor/model namespace (e.g. z-ai/glm-5.3).
 # export MARTLLM_MODEL=deepseek/deepseek-v4-pro
 # export MARTLLM_SMALL_FAST_MODEL=deepseek/deepseek-v4.1-flash
 # export MARTLLM_ECHO_REASONING_CONTENT=true   # optional: replay reasoning_content for reasoning models
@@ -110,7 +110,7 @@ compatible reasoning models.
 ### MartLLM gateway
 
 [MartLLM](https://martllm.com) (formerly UberLLM) is an OpenAI-compatible gateway with one
-prepaid key for many chat models — Claude, Gemini, DeepSeek, Qwen, GLM
+prepaid key for many chat models — DeepSeek, GLM, Kimi, Qwen, Gemini
 and more — behind a single endpoint (`https://api.martllm.com/v1`). Model IDs
 use a `vendor/model` namespace; `GET https://api.martllm.com/v1/models` lists
 them without a key, and per-model prices are at https://martllm.com/models.
@@ -122,7 +122,7 @@ pip install -e ".[openai]"
 
 export AI_PROVIDER=martllm
 export MARTLLM_API_KEY=ull_...
-# export MARTLLM_MODEL=anthropic/claude-sonnet-4.6               # optional override
+# export MARTLLM_MODEL=z-ai/glm-5.3                              # optional override
 # export MARTLLM_SMALL_FAST_MODEL=deepseek/deepseek-v4.1-flash   # optional override
 # export MARTLLM_ECHO_REASONING_CONTENT=true                      # optional: replay reasoning_content
 

@@ -96,9 +96,9 @@ def test_orcarouter_accepted_by_argparse_and_routes_own_model():
 
 def test_martllm_accepted_by_argparse_and_routes_own_model():
     captured = _run_main_until_provider(
-        ["--provider", "martllm", "--model", "anthropic/claude-sonnet-4.6", "hi"])
+        ["--provider", "martllm", "--model", "z-ai/glm-5.3", "hi"])
     assert captured["AI_PROVIDER"] == "martllm"
-    assert captured["MARTLLM_MODEL"] == "anthropic/claude-sonnet-4.6"
+    assert captured["MARTLLM_MODEL"] == "z-ai/glm-5.3"
     assert captured["ORCAROUTER_MODEL"] is None
     assert captured["OPENAI_MODEL"] is None
     assert captured["ANTHROPIC_MODEL"] is None

@@ -73,7 +73,7 @@ export ORCAROUTER_API_KEY=orc_...
 # 方式 E：MartLLM 网关
 export AI_PROVIDER=martllm
 export MARTLLM_API_KEY=ull_...
-# 模型 ID 使用 vendor/model 命名空间（如 anthropic/claude-sonnet-4.6）。
+# 模型 ID 使用 vendor/model 命名空间（如 z-ai/glm-5.3）。
 # export MARTLLM_MODEL=deepseek/deepseek-v4-pro
 # export MARTLLM_SMALL_FAST_MODEL=deepseek/deepseek-v4.1-flash
 # export MARTLLM_ECHO_REASONING_CONTENT=true   # 可选：保留并回传推理模型的 reasoning_content
@@ -106,8 +106,8 @@ reasoning_content 回放。
 ### MartLLM 网关
 
 [MartLLM](https://martllm.com) 是一个 OpenAI 兼容的网关，用一个预付费密钥在单个端点
-（`https://api.martllm.com/v1`）之后访问众多对话模型——Claude、Gemini、
-DeepSeek、Qwen、GLM 等。模型 ID 使用 `vendor/model` 命名空间；
+（`https://api.martllm.com/v1`）之后访问众多对话模型——DeepSeek、GLM、
+Kimi、Qwen、Gemini 等。模型 ID 使用 `vendor/model` 命名空间；
 `GET https://api.martllm.com/v1/models` 无需密钥即可列出模型，各模型价格见
 https://martllm.com/models 。作为一等提供商配置：
 
@@ -117,7 +117,7 @@ pip install -e ".[openai]"
 
 export AI_PROVIDER=martllm
 export MARTLLM_API_KEY=ull_...
-# export MARTLLM_MODEL=anthropic/claude-sonnet-4.6               # 可选覆盖
+# export MARTLLM_MODEL=z-ai/glm-5.3                              # 可选覆盖
 # export MARTLLM_SMALL_FAST_MODEL=deepseek/deepseek-v4.1-flash   # 可选覆盖
 # export MARTLLM_ECHO_REASONING_CONTENT=true                      # 可选：回传 reasoning_content
 

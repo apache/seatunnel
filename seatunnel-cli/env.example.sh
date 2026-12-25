@@ -63,7 +63,7 @@
 
 # ─── Option E: MartLLM gateway (AI_PROVIDER=martllm) ───
 # OpenAI-compatible gateway: one prepaid key for many chat models, model IDs use a
-# vendor/model namespace (e.g. anthropic/claude-sonnet-4.6, deepseek/deepseek-v4-pro).
+# vendor/model namespace (e.g. z-ai/glm-5.3, deepseek/deepseek-v4-pro).
 # Requires: pip install -e ".[openai]"
 # export MARTLLM_API_KEY=ull_...
 # export MARTLLM_MODEL=deepseek/deepseek-v4-pro                # optional override

@@ -166,7 +166,7 @@ export AI_PROVIDER=martllm
 export MARTLLM_API_KEY=ull_...
 
 # 模型覆盖（可选）——MartLLM 模型 ID 使用 vendor/model 命名空间，
-# 例如 anthropic/claude-sonnet-4.6、openai/gpt-5.4-mini、deepseek/deepseek-v4-pro。
+# 例如 z-ai/glm-5.3、deepseek/deepseek-v4.1-flash、deepseek/deepseek-v4-pro。
 # export MARTLLM_MODEL=deepseek/deepseek-v4-pro
 # export MARTLLM_SMALL_FAST_MODEL=deepseek/deepseek-v4.1-flash
 # export MARTLLM_ECHO_REASONING_CONTENT=true   # 可选：保留并回传推理模型的 reasoning_content
@@ -175,8 +175,8 @@ export MARTLLM_API_KEY=ull_...
 需要：`pip install -e ".[openai]"`（`openai` 包）。
 
 [MartLLM](https://martllm.com) 是一个 OpenAI 兼容的网关，用一个预付费密钥在单个端点
-（`https://api.martllm.com/v1`）之后访问众多对话模型——Claude、Gemini、
-DeepSeek、Qwen 等。`GET /v1/models` 无需密钥即可列出模型 ID，各模型价格见
+（`https://api.martllm.com/v1`）之后访问众多对话模型——DeepSeek、GLM、
+Kimi、Qwen、Gemini 等。`GET /v1/models` 无需密钥即可列出模型 ID，各模型价格见
 https://martllm.com/models 。MartLLM 提供商使用 OpenAI Chat Completions 协议，
 因此与 `openai` 提供商一样支持 reasoning_content 回放、流式输出和工具调用。
 

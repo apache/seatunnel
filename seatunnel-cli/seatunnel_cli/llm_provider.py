@@ -1319,7 +1319,7 @@ class MartLLMProvider(OpenAIProvider):
 
     MartLLM is an OpenAI-compatible gateway with one prepaid key for many
     chat models from several labs. Model IDs use a ``vendor/model``
-    namespace, e.g. ``anthropic/claude-sonnet-4.6`` or
+    namespace, e.g. ``z-ai/glm-5.3`` or
     ``deepseek/deepseek-v4.1-flash``; ``GET /v1/models`` lists them.
 
     Since MartLLM speaks the OpenAI Chat Completions protocol, this

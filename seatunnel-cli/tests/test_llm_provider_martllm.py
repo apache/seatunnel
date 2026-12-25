@@ -166,7 +166,7 @@ class MartLLMProviderTest(unittest.TestCase):
 
     def test_chat_round_trip(self):
         provider = MartLLMProvider.__new__(MartLLMProvider)
-        provider._model_id = "anthropic/claude-sonnet-4.6"
+        provider._model_id = "z-ai/glm-5.3"
         response = SimpleNamespace(
             choices=[
                 SimpleNamespace(

@@ -199,7 +199,7 @@ export AI_PROVIDER=martllm
 export MARTLLM_API_KEY=ull_...
 
 # Model overrides (optional) — MartLLM model IDs use a vendor/model namespace,
-# e.g. anthropic/claude-sonnet-4.6, openai/gpt-5.4-mini, deepseek/deepseek-v4-pro.
+# e.g. z-ai/glm-5.3, deepseek/deepseek-v4.1-flash, deepseek/deepseek-v4-pro.
 # export MARTLLM_MODEL=deepseek/deepseek-v4-pro
 # export MARTLLM_SMALL_FAST_MODEL=deepseek/deepseek-v4.1-flash
 # export MARTLLM_ECHO_REASONING_CONTENT=true   # optional: replay reasoning_content for reasoning models
@@ -208,7 +208,7 @@ export MARTLLM_API_KEY=ull_...
 Requires: `pip install -e ".[openai]"` (the `openai` package).
 
 [MartLLM](https://martllm.com) is an OpenAI-compatible gateway with one prepaid
-key for many chat models — including Claude, Gemini, DeepSeek and Qwen —
+key for many chat models — including DeepSeek, GLM, Kimi, Qwen and Gemini —
 behind a single endpoint (`https://api.martllm.com/v1`). `GET /v1/models` lists
 the model IDs without a key; per-model prices are at https://martllm.com/models.
 The MartLLM provider speaks the OpenAI Chat Completions protocol, so it inherits
