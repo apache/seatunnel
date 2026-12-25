@@ -4,6 +4,10 @@
 
 ## dev
 
+### MongoDB 和 MongoDB-CDC 的小数溢出处理
+
+以前，两个数据源在舍入后的数值超出声明精度时会输出 `NULL`。现在，连接器会报告转换错误。升级前请检查舍入后的最大绝对值，按需提高源表和目标表的字段精度。例如，要将 `999.995` 保留两位小数，字段类型至少需要 `DECIMAL(6,2)`。
+
 ### IoTDB 与 IoTDBv2：`zone_id` 应用于时间戳转换
 
 - **行为变更**：显式配置的 Sink `zone_id` 现在既设置 IoTDB 客户端会话时区，也决定如何将 SeaTunnel `TIMESTAMP`（`LocalDateTime`）转换为纪元毫秒值。此前，即使客户端配置了其他时区，转换也始终使用 UTC。影响范围包括两个连接器的时间戳键，以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。两个 Source 现在都支持可选的 `zone_id`，按该时区将纪元毫秒值转换为 `TIMESTAMP`，并设置客户端会话时区。

@@ -110,6 +110,8 @@ For specific types in MongoDB, we use Extended JSON format to map them to Seatun
 
 > 1.When using the DECIMAL type in SeaTunnel, be aware that the maximum range cannot exceed 34 digits, which means you should use decimal(34, 18).<br/>
 
+For `DECIMAL(p,s)`, the reader rounds to `s` decimal places using `HALF_UP`. If the result needs more than `p` digits, the reader raises a conversion error. For example, `999.995` rounds to `1000.00`, which exceeds `DECIMAL(5,2)`. Use `DECIMAL(6,2)` to read this amount. BSON nulls still map to `NULL`.
+
 ## Source Options
 
 > **Note:** MongoDB-CDC shares the CDC base option rule, so a few JDBC-oriented snapshot options

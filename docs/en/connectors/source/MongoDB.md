@@ -84,6 +84,8 @@ SeaTunnel `STRING` type.
 > 1. When using the `DECIMAL` type in SeaTunnel, the maximum range cannot exceed 34 digits. Use
 >    `decimal(34, 18)` to stay within the supported precision and scale.
 
+For `DECIMAL(p,s)`, the reader rounds to `s` decimal places using `HALF_UP`. If the result needs more than `p` digits, the reader raises a conversion error. For example, `999.995` rounds to `1000.00`, which exceeds `DECIMAL(5,2)`. Use `DECIMAL(6,2)` to read this amount. BSON nulls still map to `NULL`.
+
 ## Connectivity dry-run
 
 With the Zeta engine, `--dry-run connect` checks the configured MongoDB source without

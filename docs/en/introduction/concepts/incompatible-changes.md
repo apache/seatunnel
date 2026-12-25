@@ -5,6 +5,10 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### MongoDB and MongoDB-CDC decimal overflow
+
+Both sources previously emitted `NULL` when a rounded amount exceeded the declared decimal precision. They now report a conversion error. Before upgrading, check the largest absolute values after rounding and widen the source and target columns if needed. For example, `999.995` requires `DECIMAL(6,2)` at scale 2.
+
 ### IoTDB and IoTDBv2: `zone_id` applies to timestamp conversion
 
 - **Behavior change**: An explicit sink `zone_id` now controls conversion of SeaTunnel `TIMESTAMP` (`LocalDateTime`) values to epoch milliseconds as well as the IoTDB client session. Previously, conversion always used UTC even when a different client time zone was configured. This affects the timestamp key in both connectors and the table-model TIME and TIMESTAMP FIELD columns in IoTDBv2. Both sources now accept the optional `zone_id` to convert epoch milliseconds to `TIMESTAMP` using the same zone and configure the client session.

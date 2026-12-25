@@ -28,6 +28,7 @@ import org.bson.BsonDocument;
 import org.bson.BsonDouble;
 import org.bson.BsonInt32;
 import org.bson.BsonInt64;
+import org.bson.BsonNull;
 import org.bson.BsonObjectId;
 import org.bson.BsonString;
 import org.bson.BsonTimestamp;
@@ -96,6 +97,26 @@ public class BsonToRowDataConvertersTest {
         Assertions.assertEquals(
                 new BigDecimal("3.14"),
                 converter.convert(new BsonDecimal128(Decimal128.parse("3.1415926"))));
+    }
+
+    @Test
+    public void testDecimalPrecisionAfterRounding() {
+        BsonToRowDataConverters.BsonToRowDataConverter converter =
+                converterFactory.createConverter(new DecimalType(5, 2));
+        Assertions.assertEquals(
+                new BigDecimal("1.23"),
+                converter.convert(new BsonDecimal128(Decimal128.parse("1.225"))));
+        Assertions.assertEquals(
+                new BigDecimal("999.99"),
+                converter.convert(new BsonDecimal128(Decimal128.parse("999.994"))));
+        Assertions.assertNull(converter.convert(BsonNull.VALUE));
+        for (String amount : new String[] {"999.995", "1000.00", "-999.995"}) {
+            BsonDecimal128 value = new BsonDecimal128(Decimal128.parse(amount));
+            MongodbConnectorException error =
+                    Assertions.assertThrows(
+                            MongodbConnectorException.class, () -> converter.convert(value));
+            Assertions.assertTrue(error.getMessage().contains("DECIMAL(5,2)"));
+        }
     }
 
     @Test

@@ -43,6 +43,7 @@ import org.bson.BsonDocument;
 import org.bson.BsonDouble;
 import org.bson.BsonInt32;
 import org.bson.BsonInt64;
+import org.bson.BsonNull;
 import org.bson.BsonObjectId;
 import org.bson.BsonString;
 import org.bson.types.Decimal128;
@@ -188,6 +189,7 @@ public class MongoDBConnectorDeserializationSchemaTest {
         SeaTunnelRow row = rows.get(0);
         Assertions.assertEquals(RowKind.INSERT, row.getRowKind());
         Assertions.assertEquals("database.table", row.getTableId());
+        Assertions.assertNull(row.getField(3));
         Assertions.assertEquals("snapshot-value", row.getField(4));
     }
 
@@ -215,6 +217,27 @@ public class MongoDBConnectorDeserializationSchemaTest {
                         () -> schema.deserialize(record, new ListCollector(new ArrayList<>())));
 
         Assertions.assertTrue(exception.getMessage().contains(OPERATION_TYPE));
+    }
+
+    @Test
+    public void testDecimalPrecisionAfterRounding() {
+        MongoDBConnectorDeserializationSchema schema =
+                new MongoDBConnectorDeserializationSchema(Collections.singletonList(catalogTable));
+        DecimalType type = new DecimalType(5, 2);
+        Assertions.assertEquals(
+                new BigDecimal("1.23"),
+                schema.convertToObject(type, new BsonDecimal128(Decimal128.parse("1.225"))));
+        Assertions.assertEquals(
+                new BigDecimal("999.99"),
+                schema.convertToObject(type, new BsonDecimal128(Decimal128.parse("999.994"))));
+        for (String amount : new String[] {"999.995", "1000.00", "-999.995"}) {
+            BsonDecimal128 value = new BsonDecimal128(Decimal128.parse(amount));
+            MongodbConnectorException error =
+                    Assertions.assertThrows(
+                            MongodbConnectorException.class,
+                            () -> schema.convertToObject(type, value));
+            Assertions.assertTrue(error.getMessage().contains("DECIMAL(5,2)"));
+        }
     }
 
     @Test
@@ -357,6 +380,7 @@ public class MongoDBConnectorDeserializationSchemaTest {
         Struct ns = new Struct(nsSchema).put(DB_FIELD, "database").put(COLL_FIELD, "table");
         BsonDocument documentKey = new BsonDocument(ID_FIELD, new BsonString("12"));
         BsonDocument fullDocument = new BsonDocument("string", new BsonString("snapshot-value"));
+        fullDocument.append("decimal", BsonNull.VALUE);
         Struct value =
                 new Struct(valueSchema)
                         .put(ID_FIELD, documentKey.toJson())
