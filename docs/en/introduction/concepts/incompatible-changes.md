@@ -362,6 +362,12 @@ The same strictness applies wherever the shared JSON-to-row conversion is used w
   - **Impact**: With the defaults, timestamps are written as `yyyy-MM-dd HH:mm:ss` (a space instead of `T`, fractional seconds dropped) and times as `HH:mm:ss`. Readers that expect the previous ISO layout must be adjusted.
   - **Migration Guide**: To keep an ISO layout, set `datetime_format` on the sink, for example `YYYY_MM_DD_HH_MM_SS_ISO8601` (`yyyy-MM-dd'T'HH:mm:ss`) or `YYYY_MM_DD_HH_MM_SS_SSS_ISO8601` (`yyyy-MM-dd'T'HH:mm:ss.SSS`) to keep milliseconds, and read the files with the matching source `datetime_format`.
 
+### CSV file sinks quote ARRAY, MAP and ROW columns
+
+- **Affected component**: file sinks with `file_format_type = "csv"`.
+- **Description**: An ARRAY, MAP or ROW value that contains the field delimiter, a quote or a line break is now quoted, and quotes inside it are doubled. Previously it was written as is, so the columns after it shifted when the file was read. Other values and `csv_string_quote_mode = "NONE"` are unchanged.
+- **Migration**: No configuration change is needed. Tools that split lines on the delimiter without parsing quotes need a CSV parser for these columns. Files written before the upgrade are read as before; write the affected rows again to correct them.
+
 ### Conditional option rules use AND-before-OR precedence
 
 SeaTunnel uses `Condition` to validate conditional option rules and to describe them in the Zeta REST API and metadata export CLI. The deprecated public `Expression` class, constructor, factories, getters and validator method from 3.1.0 remain available to existing plugin jars.
