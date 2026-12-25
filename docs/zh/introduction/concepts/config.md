@@ -402,7 +402,7 @@ sink {
 - 如果值是map类型，可以使用json传参，参数值支持任意深度的数组和json嵌套。参数值使用单引号包裹标准json，如下：
 
   `-i mysql_properties='{"connectTimeout":"5000","connectionTimeZone":"UTC","serverTimezone":"UTC","useSSL":"false","allowPublicKeyRetrieval":"true"}'`
-- json参数值兼容hocon语法，可以用等号(`=`)代替冒号(`:`), 如 `a='{"k1"="v1","k2"="v2"}'` 与`a='{"k1":"v1","k2":"v2"}'` 等效，但仍然建议用冒号。
+- JSON参数值兼容HOCON语法，可以用等号(`=`)代替冒号(`:`), 如 `a='{"k1"="v1","k2"="v2"}'` 与`a='{"k1":"v1","k2":"v2"}'` 等效，但仍然建议用冒号。请注意，未来版本将严格校验，仅允许标准JSON格式。
 
 - 如果值是array中包含map类型，json参数需要用单引号(`\'`)包裹：
 
