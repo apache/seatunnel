@@ -23,6 +23,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.exception.CommonError;
 import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSinkWriter;
 import org.apache.seatunnel.connectors.seatunnel.email.config.EmailSinkConfig;
+import org.apache.seatunnel.connectors.seatunnel.email.config.EmailSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.email.exception.EmailConnectorErrorCode;
 import org.apache.seatunnel.connectors.seatunnel.email.exception.EmailConnectorException;
 
@@ -50,7 +51,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.util.Properties;
 
@@ -68,14 +68,14 @@ public class EmailSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
     private final SeaTunnelRowType seaTunnelRowType;
     private final EmailSinkConfig config;
     private final StringBuilder stringBuffer;
-    private boolean attachmentFileCreated;
+    private Path tempAttachmentFile;
     private boolean hasData;
+    private boolean writeFailed = false;
 
     public EmailSinkWriter(SeaTunnelRowType seaTunnelRowType, EmailSinkConfig pluginConfig) {
         this.seaTunnelRowType = seaTunnelRowType;
         this.config = pluginConfig;
         this.stringBuffer = new StringBuilder();
-        this.attachmentFileCreated = false;
         this.hasData = false;
     }
 
@@ -104,14 +104,17 @@ public class EmailSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
 
     @Override
     public void close() {
-        // Only send email if there was data written successfully
-        if (!hasData) {
-            log.info("No data to send, skipping email");
-            return;
-        }
-
-        String attachmentName = config.getEmailAttachmentName();
         try {
+            if (writeFailed) {
+                log.warn("Attachment write failed, skipping email");
+                return;
+            }
+            // Only send email if there was data written successfully
+            if (!hasData) {
+                log.info("No data to send, skipping email");
+                return;
+            }
+
             createFile();
             try {
                 Properties properties = new Properties();
@@ -156,10 +159,10 @@ public class EmailSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
                 multipart.addBodyPart(messageBodyPart);
                 // accessory
                 messageBodyPart = new MimeBodyPart();
-                String filename = config.getEmailAttachmentName();
-                DataSource source = new FileDataSource(filename);
+                DataSource source = new FileDataSource(tempAttachmentFile.toFile());
                 messageBodyPart.setDataHandler(new DataHandler(source));
-                messageBodyPart.setFileName(filename);
+                messageBodyPart.setFileName(
+                        resolveAttachmentDisplayName(config.getEmailAttachmentName()));
                 multipart.addBodyPart(messageBodyPart);
                 message.setContent(multipart);
 
@@ -171,7 +174,7 @@ public class EmailSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
                         EmailConnectorErrorCode.SEND_EMAIL_FAILED, "Send email failed", e);
             }
         } finally {
-            cleanupAttachmentFile(attachmentName);
+            cleanupTempAttachmentFile();
         }
     }
 
@@ -215,51 +218,61 @@ public class EmailSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
         if (nothingToFlush && !createEmptyFile) {
             return;
         }
-        String fileName = config.getEmailAttachmentName();
-        Path path = Paths.get(fileName);
-        boolean append = attachmentFileCreated;
-        if (nothingToFlush && append) {
+        if (nothingToFlush && tempAttachmentFile != null) {
             return;
         }
-        try (BufferedWriter bufferedWriter = openAttachmentWriter(path, append)) {
+        try {
+            if (tempAttachmentFile == null) {
+                tempAttachmentFile = Files.createTempFile("seatunnel-email-", ".tmp");
+            }
+            try (BufferedWriter writer =
+                    Files.newBufferedWriter(
+                            tempAttachmentFile,
+                            StandardCharsets.UTF_8,
+                            StandardOpenOption.APPEND)) {
+                if (!nothingToFlush) {
+                    writer.write(stringBuffer.toString());
+                }
+            }
             if (!nothingToFlush) {
-                bufferedWriter.write(stringBuffer.toString());
                 stringBuffer.setLength(0);
             }
-            attachmentFileCreated = true;
         } catch (IOException e) {
-            throw CommonError.fileOperationFailed("Email", operation, fileName, e);
+            writeFailed = true;
+            String target =
+                    tempAttachmentFile != null
+                            ? tempAttachmentFile.toString()
+                            : "seatunnel-email temporary file";
+            cleanupTempAttachmentFile(e);
+            throw CommonError.fileOperationFailed("Email", operation, target, e);
         }
     }
 
-    private BufferedWriter openAttachmentWriter(Path path, boolean append) throws IOException {
-        if (append) {
-            return Files.newBufferedWriter(
-                    path,
-                    StandardCharsets.UTF_8,
-                    StandardOpenOption.CREATE,
-                    StandardOpenOption.APPEND,
-                    StandardOpenOption.WRITE);
-        }
-        return Files.newBufferedWriter(
-                path,
-                StandardCharsets.UTF_8,
-                StandardOpenOption.CREATE,
-                StandardOpenOption.TRUNCATE_EXISTING,
-                StandardOpenOption.WRITE);
+    private void cleanupTempAttachmentFile() {
+        cleanupTempAttachmentFile(null);
     }
 
-    private void cleanupAttachmentFile(String fileName) {
-        if (!attachmentFileCreated) {
+    private void cleanupTempAttachmentFile(IOException failure) {
+        Path path = tempAttachmentFile;
+        if (path == null) {
             return;
         }
-        Path path = Paths.get(fileName);
         try {
-            if (Files.isRegularFile(path)) {
-                Files.deleteIfExists(path);
-            }
+            Files.deleteIfExists(path);
         } catch (IOException e) {
-            log.warn("Failed to delete email attachment temporary file {}", fileName, e);
+            if (failure != null) {
+                failure.addSuppressed(e);
+            }
+            log.warn("Failed to delete email temporary attachment file {}", path, e);
+        } finally {
+            tempAttachmentFile = null;
         }
+    }
+
+    private String resolveAttachmentDisplayName(String attachmentName) {
+        if (attachmentName == null || attachmentName.trim().isEmpty()) {
+            return EmailSinkOptions.EMAIL_ATTACHMENT_NAME.defaultValue();
+        }
+        return attachmentName;
     }
 }

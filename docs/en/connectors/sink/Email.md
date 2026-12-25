@@ -94,9 +94,11 @@ The body of the entire message.
 
 ### email_attachment_name [string]
 
-The name of the email attachment file. Default is `emailsink.csv`. The connector writes the rows to
-this local file before sending the email, then deletes this temporary file after the email is sent
-or the send fails.
+The display name of the email attachment. Default is `emailsink.csv`. Each writer buffers the rows
+into its own unique temporary file in the JVM temporary directory (`java.io.tmpdir`) and deletes that
+file after the email is sent or the send fails. This option is only used as the MIME attachment
+name: it never creates, overwrites, or deletes a file with the same name in the working directory, so
+parallel tasks or jobs can safely reuse the same attachment name.
 
 ### email_field_delimiter [string]
 
@@ -282,7 +284,7 @@ sink {
 
 ### How does Email sink format outgoing attachments?
 
-The connector buffers rows per table into a delimited CSV attachment file (`email_attachment_name`, default `emailsink.csv`) and attaches it to an email dispatched upon writer close. The temporary attachment file is deleted after the send attempt, whether it succeeds or fails.
+The connector buffers rows per table into a delimited CSV attachment in a per-writer temporary file under the JVM temporary directory and attaches it to an email dispatched upon writer close. `email_attachment_name` (default `emailsink.csv`) is only the display name shown for the attachment; the temporary file is deleted after the send attempt, whether it succeeds or fails, and any existing file with the same name in the working directory is never overwritten or deleted.
 
 ### Does Email sink send an email if no rows were received?
 

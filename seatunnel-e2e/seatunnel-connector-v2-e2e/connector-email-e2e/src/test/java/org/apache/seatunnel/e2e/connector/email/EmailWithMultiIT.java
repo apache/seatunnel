@@ -58,13 +58,7 @@ public class EmailWithMultiIT extends TestSuiteBase implements TestResource {
 
     @TestContainerExtension
     private final ContainerExtendedFactory extendedFactory =
-            container -> {
-                this.baseContainer = container;
-                container.execInContainer(
-                        "sh",
-                        "-c",
-                        "mkdir -p /tmp/seatunnel_mnt && chmod -R 777 /tmp/seatunnel_mnt");
-            };
+            container -> this.baseContainer = container;
 
     @BeforeAll
     @Override
@@ -92,7 +86,7 @@ public class EmailWithMultiIT extends TestSuiteBase implements TestResource {
         Container.ExecResult textWriteResult = container.executeJob("/fake_to_email.conf");
         testEMailSuccess(1, "receiver-1@example.com", "receiver-2@example.com");
         Assertions.assertEquals(0, textWriteResult.getExitCode());
-        assertAttachmentCleanedUp("/tmp/seatunnel_mnt/email-e2e.csv");
+        assertTempAttachmentsCleanedUp();
     }
 
     @TestTemplate
@@ -100,17 +94,19 @@ public class EmailWithMultiIT extends TestSuiteBase implements TestResource {
         Container.ExecResult textWriteResult = container.executeJob("/fake_to_multiemailsink.conf");
         testEMailSuccess(2, "receiver-3@example.com", "receiver-4@example.com");
         Assertions.assertEquals(0, textWriteResult.getExitCode());
-        assertAttachmentCleanedUp("/tmp/seatunnel_mnt/email-multi-e2e.csv");
+        assertTempAttachmentsCleanedUp();
     }
 
-    private void assertAttachmentCleanedUp(String attachmentPath)
-            throws IOException, InterruptedException {
+    private void assertTempAttachmentsCleanedUp() throws IOException, InterruptedException {
         Container.ExecResult checkResult =
-                baseContainer.execInContainer("sh", "-c", "test ! -e '" + attachmentPath + "'");
+                baseContainer.execInContainer(
+                        "sh",
+                        "-c",
+                        "for f in /tmp/seatunnel-email-*.tmp; do if [ -e \"$f\" ]; then exit 1; fi; done; exit 0");
         Assertions.assertEquals(
                 0,
                 checkResult.getExitCode(),
-                "Attachment should be deleted after sending: " + attachmentPath);
+                "Temporary email attachment files should be deleted after sending");
     }
 
     private Session setupImap() {
