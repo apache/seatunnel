@@ -190,9 +190,7 @@ public class TypeConvertUtil {
                     fields[i] = instant == null ? null : Timestamp.from(instant).toLocalDateTime();
                     break;
                 case ProtocolConstants.DataType.BLOB:
-                    fields[i] =
-                            ArrayUtils.toObject(
-                                    Objects.requireNonNull(row.getByteBuffer(i)).array());
+                    fields[i] = readBlob(Objects.requireNonNull(row.getByteBuffer(i)));
                     break;
                 case ProtocolConstants.DataType.MAP:
                     subType = metaData.get(i).getType();
@@ -292,6 +290,16 @@ public class TypeConvertUtil {
             }
         }
         return new SeaTunnelRow(fields);
+    }
+
+    /** Read only the column's bytes without advancing the driver's buffer. */
+    private static Byte[] readBlob(ByteBuffer buffer) {
+        int start = buffer.position();
+        Byte[] bytes = new Byte[buffer.remaining()];
+        for (int i = 0; i < bytes.length; i++) {
+            bytes[i] = buffer.get(start + i);
+        }
+        return bytes;
     }
 
     public static BoundStatement reconvertAndInject(
