@@ -17,21 +17,29 @@
 
 package org.apache.seatunnel.connectors.seatunnel.gong;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import org.apache.seatunnel.api.serialization.DeserializationSchema;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated;
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.connectors.seatunnel.common.source.SingleSplitReaderContext;
+import org.apache.seatunnel.connectors.seatunnel.http.client.HttpClientProvider;
 import org.apache.seatunnel.connectors.seatunnel.http.client.HttpResponse;
 import org.apache.seatunnel.connectors.seatunnel.http.config.HttpParameter;
 import org.apache.seatunnel.connectors.seatunnel.http.config.JsonField;
 import org.apache.seatunnel.connectors.seatunnel.http.config.PageInfo;
 import org.apache.seatunnel.connectors.seatunnel.http.exception.HttpConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.http.source.HttpSourceReader;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * Reader that paces every Gong request attempt (pages and retries) to at most 3 requests per
+ * Reader that paces every Gong wire attempt (pages, status retries and automatic transport
+ * retries inside the HTTP client) to at most 3 requests per
  * second, and retries HTTP 429 and 5xx with exponential backoff.
  */
 @Slf4j
@@ -60,13 +68,19 @@ public class GongSourceReader extends HttpSourceReader {
     }
 
     @Override
+    protected HttpClientProvider createHttpClientProvider() {
+        // The pacer runs as an HTTP request interceptor, so automatic transport retries
+        // inside the client are spaced exactly like pages and status retries.
+        return new HttpClientProvider(httpParameter, GongSourceReader::paceRequest);
+    }
+
+    @Override
     protected HttpResponse executeRequest() throws Exception {
         int maxRetries = httpParameter.getRetry();
         long waitMillis = httpParameter.getRetryBackoffMultiplierMillis();
         long maxWaitMillis = httpParameter.getRetryBackoffMaxMillis();
         int attempt = 1;
         while (true) {
-            paceRequest();
             HttpResponse response = super.executeRequest();
             int code = response.getCode();
             boolean retryable = code == 429 || (code >= 500 && code < 600);
@@ -77,8 +91,8 @@ public class GongSourceReader extends HttpSourceReader {
                 throw new HttpConnectorException(
                         CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT,
                         String.format(
-                                "Gong request failed with HTTP %d after %d attempt(s) (retry=%d)",
-                                code, attempt, maxRetries));
+                                "Gong request failed with HTTP %d after %d attempt(s) (retry=%d)%s",
+                                code, attempt, maxRetries, errorDetails(response)));
             }
             log.warn(
                     "Gong returned HTTP {}; retry {}/{} in {} ms",
@@ -104,7 +118,8 @@ public class GongSourceReader extends HttpSourceReader {
 
     /**
      * Waits until the next request may start without exceeding Gong's limit of 3 requests per
-     * second per company. Called before every attempt, so cursor pages and retries are paced as
+     * second per company. Runs as an HTTP request interceptor before every wire attempt, so
+     * cursor pages, status retries and automatic transport retries are paced as
      * well; retry backoff alone does not bound the page request rate.
      */
     private static synchronized void paceRequest() {
