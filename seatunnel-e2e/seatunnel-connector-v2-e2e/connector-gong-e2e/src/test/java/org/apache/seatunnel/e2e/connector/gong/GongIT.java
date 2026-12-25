@@ -97,6 +97,8 @@ public class GongIT extends TestSuiteBase {
 
     @TestTemplate
     public void testGongSourceToAssert(TestContainer container) throws Exception {
+        REQUESTS.clear();
+        AUTHORIZATIONS.clear();
         Container.ExecResult execResult = container.executeJob("/gong_source_to_assert.conf");
         Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
         Assertions.assertEquals(2, REQUESTS.size(), REQUESTS.toString());
