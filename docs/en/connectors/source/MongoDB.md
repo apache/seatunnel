@@ -69,6 +69,8 @@ The following table lists the field data type mapping from MongoDB BSON type to 
 | Object            | ROW                 |
 | Array             | ARRAY               |
 
+For BSON `Timestamp` fields, the connector reads the unsigned Unix time in seconds and ignores the increment within each second. BSON `DateTime` fields retain millisecond precision. Both use the JVM default time zone.
+
 For specific types in MongoDB, the connector uses Extended JSON format and maps them to the
 SeaTunnel `STRING` type.
 

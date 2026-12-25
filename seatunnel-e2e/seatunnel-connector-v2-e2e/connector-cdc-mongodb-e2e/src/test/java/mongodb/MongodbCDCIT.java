@@ -39,6 +39,7 @@ import org.apache.seatunnel.engine.server.checkpoint.ActionState;
 import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
 import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
 
+import org.bson.BsonTimestamp;
 import org.bson.Document;
 import org.bson.types.ObjectId;
 import org.junit.jupiter.api.AfterAll;
@@ -74,6 +75,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -208,6 +210,7 @@ public class MongodbCDCIT extends TestSuiteBase implements TestResource {
                     new Document("_id", new ObjectId(String.format("%024x", i + 1)))
                             .append("name", "snapshot-" + i)
                             .append("description", "snapshot regression")
+                            .append("event_time", new BsonTimestamp(1_700_000_000, i))
                             .append("weight", "1"));
         }
         products.insertMany(snapshotDocuments);
@@ -287,6 +290,7 @@ public class MongodbCDCIT extends TestSuiteBase implements TestResource {
                     new Document("_id", new ObjectId("200000000000000000000001"))
                             .append("name", "after-snapshot")
                             .append("description", "incremental regression")
+                            .append("event_time", new Date(1_700_000_000_000L))
                             .append("weight", "1"));
             products.updateOne(
                     Filters.eq("_id", snapshotDocuments.get(0).getObjectId("_id")),
@@ -300,6 +304,13 @@ public class MongodbCDCIT extends TestSuiteBase implements TestResource {
                                         Collections.singletonList(
                                                 Collections.singletonList((long) snapshotSize)),
                                         querySql("select count(*) from products"));
+                                // All increments must map to the same instant as the BSON DateTime.
+                                Assertions.assertEquals(
+                                        Collections.singletonList(
+                                                Collections.singletonList((long) snapshotSize)),
+                                        querySql(
+                                                "select count(*) from products where event_time = "
+                                                        + "(select event_time from products where name = 'after-snapshot')"));
                                 Assertions.assertEquals(
                                         Arrays.asList(
                                                 Arrays.asList("after-snapshot", "1"),

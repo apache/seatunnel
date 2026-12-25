@@ -97,6 +97,8 @@ db.grantRolesToUser("<USER_NAME>", ["<ROLE_NAME>"])
 | Object            | ROW                 |
 | Array             | ARRAY               |
 
+读取 BSON `Timestamp` 字段时，连接器按无符号 Unix 秒数转换时间，忽略同一秒内的递增序号。BSON `DateTime` 字段保留毫秒精度。两者都使用 JVM 默认时区。
+
 对于MongoDB中的特定类型，我们使用扩展JSON格式将其映射到Seatunnel STRING类型。
 
 | MongoDB BSON type |                                       SeaTunnel STRING                                       |
