@@ -50,7 +50,32 @@ public class GongSourceFactoryTest {
         configMap.put("access_key_secret", "test-secret");
         configMap.put("from_date_time", "2026-12-01T00:00:00Z");
         configMap.put("to_date_time", "2026-12-08T00:00:00Z");
+        configMap.put("base_url", "https://example.api.gong.io");
         return configMap;
+    }
+
+    @Test
+    public void testMissingBaseUrlRejected() {
+        Map<String, Object> configMap = baseConfig();
+        configMap.remove("base_url");
+        GongSourceParameter parameter = new GongSourceParameter();
+        IllegalArgumentException exception =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () -> parameter.buildWithConfig(ReadonlyConfig.fromMap(configMap)));
+        Assertions.assertTrue(exception.getMessage().contains("base_url"));
+    }
+
+    @Test
+    public void testNonHttpsBaseUrlRejected() {
+        Map<String, Object> configMap = baseConfig();
+        configMap.put("base_url", "http://example.api.gong.io");
+        GongSourceParameter parameter = new GongSourceParameter();
+        IllegalArgumentException exception =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () -> parameter.buildWithConfig(ReadonlyConfig.fromMap(configMap)));
+        Assertions.assertTrue(exception.getMessage().contains("HTTPS"));
     }
 
     @Test
