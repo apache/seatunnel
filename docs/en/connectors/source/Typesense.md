@@ -28,6 +28,11 @@ The source is bounded. Each job reads every document that matches the configured
 The split enumerator creates exactly one split for the configured collection. A job can set
 `parallelism` greater than `1`, but only one reader receives the split and the other readers stay idle.
 
+If split assignment fails, the source keeps the split pending and reports the error to the engine.
+The engine's retry policy determines whether the job retries or fails. If the same reader receives the
+collection split twice, it reports an error to avoid reading the collection again. A replacement
+reader can resume the split even if it uses the same subtask ID.
+
 ## Options
 
 |    Name    |  Type  | Required | Default |
