@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupOwnershipOperation;
@@ -36,7 +37,6 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -246,8 +246,10 @@ class CheckTaskGroupOwnershipOperationTest {
                             int n = stormCalls.incrementAndGet();
                             if (n < 5000) {
                                 ref.get().check(Set.of(g));
-                                return CompletableFuture.failedFuture(
+                                CompletableFuture<boolean[]> failed = new CompletableFuture<>();
+                                failed.completeExceptionally(
                                         new IllegalStateException("fail-" + n));
+                                return failed;
                             }
                             return CompletableFuture.completedFuture(new boolean[] {true});
                         },

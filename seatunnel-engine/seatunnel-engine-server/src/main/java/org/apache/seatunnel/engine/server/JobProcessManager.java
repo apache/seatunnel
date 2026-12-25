@@ -117,9 +117,12 @@ final class JobProcessManager implements AutoCloseable {
         this.ownershipBatcher =
                 new JobProcessOwnershipBatcher(
                         groups ->
-                                NodeEngineUtil.<boolean[]>sendOperationToMasterNode(
-                                                node, new CheckTaskGroupOwnershipOperation(groups))
-                                        .toCompletableFuture(),
+                                new CompletableFuture<>(
+                                        NodeEngineUtil.<boolean[]>sendOperationToMasterNode(
+                                                        node,
+                                                        new CheckTaskGroupOwnershipOperation(
+                                                                groups))
+                                                .toCompletableFuture()),
                         Math.max(1000L, leaseTimeoutMs));
     }
 
@@ -632,8 +635,7 @@ final class JobProcessManager implements AutoCloseable {
             if (requested.isEmpty()) {
                 return Set.of();
             }
-            java.util.concurrent.CompletableFuture<Set<TaskGroupLocation>> future =
-                    ownershipBatcher.check(requested);
+            CompletableFuture<Set<TaskGroupLocation>> future = ownershipBatcher.check(requested);
             try {
                 return future.get(leaseMillis, TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) {

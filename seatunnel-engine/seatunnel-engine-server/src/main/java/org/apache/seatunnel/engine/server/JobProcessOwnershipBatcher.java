@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 
 import java.util.ArrayList;
@@ -26,7 +27,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
@@ -117,7 +117,7 @@ final class JobProcessOwnershipBatcher {
             try {
                 rpc = sender.apply(union);
                 if (batchTimeoutMs > 0 && !rpc.isDone()) {
-                    rpc = rpc.orTimeout(batchTimeoutMs, TimeUnit.MILLISECONDS);
+                    rpc.orTimeout(batchTimeoutMs, TimeUnit.MILLISECONDS);
                 }
             } catch (Throwable error) {
                 batch = finish(batch, indexByGroup, null, error);

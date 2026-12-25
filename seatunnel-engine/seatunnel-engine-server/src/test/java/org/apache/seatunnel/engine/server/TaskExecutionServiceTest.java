@@ -419,7 +419,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             var replies = JobProcessReplies.listen(process);
             byte[] bootstrap = settings.toByteArray();
             var accepted =
-                    java.util.concurrent.CompletableFuture.supplyAsync(
+                    CompletableFuture.supplyAsync(
                             () -> {
                                 try {
                                     return replies.get();
