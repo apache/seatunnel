@@ -41,7 +41,6 @@ import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import com.hazelcast.cluster.Address;
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
@@ -57,12 +56,14 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.ExecutionException;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.engine.common.utils.ExceptionUtil.sneaky;
+import static org.apache.seatunnel.engine.server.execution.TaskExecutionContext.operations;
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.CANCELED;
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.CLOSED;
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.PREPARE_CLOSE;
@@ -164,7 +165,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
             sendToActiveReader(barrier);
         }
         if (barrier.snapshot()) {
-            this.getExecutionContext()
+            operations(this.getExecutionContext())
                     .sendToMaster(
                             new TaskAcknowledgeOperation(
                                     this.taskLocation,
@@ -174,6 +175,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
                                                     ActionStateKey.of(source),
                                                     -1,
                                                     Collections.singletonList(serialize)))))
+                    .toCompletableFuture()
                     .join();
         }
 
@@ -308,8 +310,9 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
                     "Send close idle reader {} operation of unbounded job. {}",
                     taskLocation.getTaskIndex(),
                     taskLocation);
-            this.getExecutionContext()
+            operations(this.getExecutionContext())
                     .sendToMaster(new CloseIdleReaderOperation(jobID, taskLocation))
+                    .toCompletableFuture()
                     .join();
         }
     }
@@ -343,7 +346,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
             case RUNNING:
                 // The reader closes automatically after reading
                 if (prepareCloseStatus) {
-                    this.getExecutionContext()
+                    operations(this.getExecutionContext())
                             .sendToMaster(new LastCheckpointNotifyOperation(jobID, taskLocation));
                     currState = PREPARE_CLOSE;
                 } else if (prepareCloseTriggered) {
@@ -379,7 +382,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
     }
 
     private void sendToActiveReader(Barrier barrier) {
-        List<InvocationFuture<?>> futures = new ArrayList<>();
+        List<CompletionStage<?>> futures = new ArrayList<>();
         taskMemberMapping.forEach(
                 (location, address) -> {
                     if (barrier.closedTasks().contains(location)) {
@@ -391,11 +394,11 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
                             location,
                             address.toString());
                     futures.add(
-                            this.getExecutionContext()
+                            operations(this.getExecutionContext())
                                     .sendToMember(
                                             new BarrierFlowOperation(barrier, location), address));
                 });
-        futures.forEach(InvocationFuture::join);
+        futures.forEach(future -> future.toCompletableFuture().join());
     }
 
     @Override

@@ -584,6 +584,40 @@ public class ServerConfigOptions {
         // The options for slot end
         /////////////////////////////////////////////////
 
+        public static final Option<Integer> JOB_PROCESS_LIMIT =
+                Options.key("job-process-limit")
+                        .intType()
+                        .defaultValue(0)
+                        .withDescription(
+                                "Maximum concurrent child JVMs per worker. Zero runs tasks in worker threads.");
+
+        public static final Option<Integer> JOB_PROCESS_HEAP_MB =
+                Options.key("job-process-heap-mb")
+                        .intType()
+                        .defaultValue(512)
+                        .withDescription("Maximum Java heap in MiB for each job process.");
+
+        public static final Option<String> JOB_PROCESS_CGROUP_ROOT =
+                Options.key("job-process-cgroup-root")
+                        .stringType()
+                        .defaultValue("")
+                        .withDescription(
+                                "Absolute path to a delegated Linux cgroup v2 subtree. Empty disables hard limits.");
+
+        public static final Option<Integer> JOB_PROCESS_CPU_MILLIS =
+                Options.key("job-process-cpu-millis")
+                        .intType()
+                        .defaultValue(0)
+                        .withDescription(
+                                "CPU quota per job process in millicores (1000 = one CPU). Requires a cgroup root.");
+
+        public static final Option<Integer> JOB_PROCESS_MEMORY_MB =
+                Options.key("job-process-memory-mb")
+                        .intType()
+                        .defaultValue(0)
+                        .withDescription(
+                                "Total memory limit in MiB per job process, including native memory. Requires a cgroup root.");
+
         public static final Option<Integer> TIMER_FLUSH_POOL_SIZE =
                 Options.key("timer-flush-pool-size")
                         .intType()

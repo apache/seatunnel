@@ -85,6 +85,7 @@ import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.engine.common.utils.ExceptionUtil.sneaky;
 import static org.apache.seatunnel.engine.common.utils.ExceptionUtil.sneakyThrow;
+import static org.apache.seatunnel.engine.server.execution.TaskExecutionContext.operations;
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.CANCELED;
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.CLOSED;
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.PREPARE_CLOSE;
@@ -208,6 +209,9 @@ public abstract class SeaTunnelTask extends AbstractTask {
     }
 
     public Map<String, Object> getJobEnvOptions() {
+        if (executionContext != null && operations(executionContext) != executionContext) {
+            return envOptions == null ? Collections.emptyMap() : envOptions;
+        }
         try {
             if (executionContext == null
                     || executionContext.getTaskExecutionService() == null
@@ -232,6 +236,22 @@ public abstract class SeaTunnelTask extends AbstractTask {
         } catch (Throwable t) {
             log.debug("Resolve job env options failed, jobId={}", jobID, t);
             return Collections.emptyMap();
+        }
+    }
+
+    /** The child cannot construct a Hazelcast InvocationFuture without joining the cluster. */
+    public void requestSchemaCheckpoint(boolean before) throws Exception {
+        if (operations(getExecutionContext()) == getExecutionContext()) {
+            (before ? triggerSchemaChangeBeforeCheckpoint() : triggerSchemaChangeAfterCheckpoint())
+                    .get();
+        } else {
+            operations(getExecutionContext())
+                    .sendToMaster(
+                            before
+                                    ? new TriggerSchemaChangeBeforeCheckpointOperation(taskLocation)
+                                    : new TriggerSchemaChangeAfterCheckpointOperation(taskLocation))
+                    .toCompletableFuture()
+                    .get();
         }
     }
 
@@ -527,12 +547,13 @@ public abstract class SeaTunnelTask extends AbstractTask {
                 this.prepareCloseBarrierId.set(barrier.getId());
             }
             if (barrier.snapshot()) {
-                this.getExecutionContext()
+                operations(this.getExecutionContext())
                         .sendToMaster(
                                 new TaskAcknowledgeOperation(
                                         this.taskLocation,
                                         (CheckpointBarrier) barrier,
                                         checkpointStates.remove(barrier.getId())))
+                        .toCompletableFuture()
                         .join();
             }
         }

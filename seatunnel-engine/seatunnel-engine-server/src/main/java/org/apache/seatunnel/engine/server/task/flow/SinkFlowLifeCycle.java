@@ -101,6 +101,7 @@ import static org.apache.seatunnel.api.common.metrics.MetricNames.SINK_PREPARE_C
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SINK_RECORDS_IN;
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SINK_WRITE_NANOS;
 import static org.apache.seatunnel.engine.common.utils.ExceptionUtil.sneaky;
+import static org.apache.seatunnel.engine.server.execution.TaskExecutionContext.operations;
 import static org.apache.seatunnel.engine.server.task.AbstractTask.serializeStates;
 
 /** Drives the sink writer lifecycle, checkpointing, and final stain trace event emission. */
@@ -259,9 +260,9 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
 
     private Address getCommitterTaskAddress() throws ExecutionException, InterruptedException {
         return (Address)
-                runningTask
-                        .getExecutionContext()
+                operations(runningTask.getExecutionContext())
                         .sendToMaster(new GetTaskGroupAddressOperation(committerTaskLocation))
+                        .toCompletableFuture()
                         .get();
     }
 
@@ -284,11 +285,11 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
 
     private void registerCommitter() {
         if (containAggCommitter) {
-            runningTask
-                    .getExecutionContext()
+            operations(runningTask.getExecutionContext())
                     .sendToMember(
                             new SinkRegisterOperation(taskLocation, committerTaskLocation),
                             committerTaskAddress)
+                    .toCompletableFuture()
                     .join();
         }
     }
@@ -523,10 +524,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                 stageConfig,
                 errorSinkWriter,
                 new StateStoreErrorHandlerCounter(
-                        seaTunnelTask
-                                .getExecutionContext()
-                                .getStateStores()
-                                .errorHandlerCounterStore(),
+                        seaTunnelTask.getExecutionContext().errorCounters(),
                         location.getJobId(),
                         location.getPipelineId(),
                         actionId,
@@ -836,8 +834,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                     if (lastCommitInfo.isPresent()) {
                         commitInfoT = lastCommitInfo.get();
                     }
-                    runningTask
-                            .getExecutionContext()
+                    operations(runningTask.getExecutionContext())
                             .sendToMember(
                                     new SinkPrepareCommitOperation<CommitInfoT>(
                                             barrier,
@@ -848,6 +845,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                                                             .serialize(commitInfoT)
                                                     : null),
                                     committerTaskAddress)
+                            .toCompletableFuture()
                             .join();
                 }
             } catch (Exception e) {
@@ -856,11 +854,11 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
             }
         } else {
             if (containAggCommitter) {
-                runningTask
-                        .getExecutionContext()
+                operations(runningTask.getExecutionContext())
                         .sendToMember(
                                 new BarrierFlowOperation(barrier, committerTaskLocation),
                                 committerTaskAddress)
+                        .toCompletableFuture()
                         .join();
             }
         }

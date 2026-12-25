@@ -593,6 +593,89 @@ The logs will be written to `$SEATUNNEL_HOME/logs/seatunnel-engine-worker.log`.
 > `hazelcast.max.join.seconds` (default 300s) and log `This lite member cannot assume the master
 > role ...` while waiting.
 
+### Optional job processes on a worker (experimental)
+
+Workers run tasks in threads by default. To evaluate crash isolation on a test cluster, set the
+following options under `seatunnel.engine` in each worker's `seatunnel.yaml` and restart the workers.
+
+```yaml
+seatunnel:
+  engine:
+    job-process-limit: 2
+    job-process-heap-mb: 512
+```
+
+| Option | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `job-process-limit` | Integer | `0` | Maximum live job JVMs per worker. Zero keeps thread execution. Negative values are invalid. |
+| `job-process-heap-mb` | Integer | `512` | Positive maximum Java heap in MiB per child JVM (`-Xmx`). |
+| `job-process-cgroup-root` | String | `""` | Absolute path to a delegated Linux cgroup v2 subtree. Empty disables hard limits. |
+| `job-process-cpu-millis` | Integer | `0` | CPU quota per child in millicores. Use at least 10 when enabled. |
+| `job-process-memory-mb` | Integer | `0` | Memory ceiling per child in MiB. Must exceed the configured heap when enabled. |
+
+Only the worker joins Hazelcast. All task groups for a job on that worker share a child JVM.
+A job placed on two workers uses two children. Parallelism controls the number of parallel tasks.
+For example, a pipeline with a split enumerator and three parallel source groups can use one JVM
+when all four groups run on one worker.
+
+A positive limit applies to every job placed on that worker. The worker rejects a deployment
+above the limit, even when slots are free. Allow for the parent heap, native memory, thread stacks
+and plugin buffers in addition to the sum of the child heaps. These options do not cap resident
+memory or CPU. Use trusted plugins only. Children inherit the worker's OS identity and environment.
+
+An unexpected child exit fails its active groups. Zeta applies the configured job retry and
+checkpoint policy. Keep checkpoint storage accessible to every worker. Non-transactional sinks
+such as Console can replay output after the last completed checkpoint. The last group exiting
+releases its JVM. Loss of the parent closes the inherited pipe and stops the child.
+
+Use this mode only for testing. Each direction of the local control channel has a 64 MiB budget
+for pending payloads and a 60-second request timeout. Exceeding the byte budget or timing out
+closes the channel and stops that job process. Validate your plugins, state sizes and restore behavior before rollout.
+To revert, drain workers, remove the three cgroup settings, set `job-process-limit` to `0` and restart.
+
+For MySQL CDC into JDBC, check the sink's transaction mode before testing recovery.
+If a failure interrupts the initial snapshot, a non-XA sink may already have committed
+rows. A new snapshot omits keys deleted in the meantime, so primary-key upserts alone
+can leave stale rows. Reconcile the target before resuming. For transactional recovery,
+test the [JDBC XA settings](../../connectors/sink/Jdbc.md) with your database and driver,
+including a failure before the first completed checkpoint.
+
+#### Optional Linux cgroup v2 limits
+
+Use a dedicated, writable subtree for each worker. An administrator must enable `cpu` and
+`memory` in its `cgroup.subtree_control` and keep the parent JVM in a separate leaf.
+The worker needs permission to create and remove child cgroups, set the limits below, use
+`cgroup.kill` and move processes between leaves, including write access to `cgroup.procs`
+at their common ancestor. The engine does not mount filesystems or enable controllers.
+A read-only container mount is insufficient. The launcher requires `/bin/sh` and access to `/proc/self/fd/3` for the response pipe. Native JVM output goes to the worker’s standard error so thread dumps cannot corrupt job messages.
+
+```yaml
+seatunnel:
+  engine:
+    job-process-limit: 2
+    job-process-heap-mb: 512
+    job-process-cgroup-root: /sys/fs/cgroup/seatunnel/jobs
+    job-process-cpu-millis: 500
+    job-process-memory-mb: 1024
+```
+
+The example permits two children per worker. Each can use 50 ms of CPU per 100 ms period
+(`cpu.max` = `50000 100000`) and 1 GiB of charged memory (`memory.max` = `1073741824`),
+including native allocations and page cache. Swap is disabled (`memory.swap.max` = `0`).
+Budget for both children plus the worker and OS. Ancestor limits still apply.
+These limits offer no protection from a malicious plugin running with worker permissions.
+
+Configure all three settings together with a positive process limit. Invalid settings fail
+worker initialization. Missing kernel controls or denied placement fail deployment.
+The launcher moves into a new `seatunnel-<jobId>-<uuid>` leaf before starting Java.
+Check the PID in `cgroup.procs`, throttling in `cpu.stat` and OOM kills in `memory.events`.
+An OOM kills the group (`memory.oom.group` = `1`). The worker logs OOM events, removes the
+leaf on exit and gives retries fresh limits. The worker retries removal for up to 10 seconds
+while the group drains. If cleanup fails, the worker retains the
+reservation and blocks local redeployment. Drain the worker, check the logged leaf and
+its remaining processes, and restart it after cleanup. If the worker itself is killed, its service
+manager must reap the delegated subtree after all processes exit.
+
 ## 8. Submit And Manage Jobs
 
 ### 8.1 Submit Jobs With The SeaTunnel Engine Client
