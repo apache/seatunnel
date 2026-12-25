@@ -116,10 +116,14 @@ public class FileMapStore implements EntryStore<Object, Object>, MapLoaderLifecy
         mapStorage.deleteAll(keys);
     }
 
+    /** Reloads an evicted entry with its original expiration time on a single-key read. */
     @SneakyThrows
     @Override
     public MetadataAwareValue<Object> load(Object key) {
-        return null;
+        ExpirableValue value = mapStorage.loadWithExpirationTime(key);
+        return value == null
+                ? null
+                : new MetadataAwareValue<>(value.getValue(), value.getExpirationTime());
     }
 
     /**
@@ -194,6 +198,11 @@ public class FileMapStore implements EntryStore<Object, Object>, MapLoaderLifecy
         @Override
         public Map<Object, Object> loadAll() {
             return Collections.emptyMap();
+        }
+
+        @Override
+        public ExpirableValue loadWithExpirationTime(Object key) {
+            return null;
         }
 
         @Override

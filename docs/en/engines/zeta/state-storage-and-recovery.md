@@ -179,6 +179,10 @@ nodes stop, the data is lost unless the MapStore persistence is enabled. When en
 MapStore writes IMap entries to an external file system (HDFS, S3, or local files through the HDFS
 API) so they survive full cluster restarts. This is **separate** from checkpoint storage.
 
+If Hazelcast evicts a persisted entry from memory, both `IMap.get` and `IMap.getAll` can reload it
+with its original expiration time. Deleted or expired entries stay absent. A single-key lookup
+in the file store scans the map's write-ahead log and deserializes only the matching live key and value.
+
 The persistence is configured in `hazelcast.yaml` (see
 [Separated Zeta Cluster Deployment](separated-cluster-deployment.md) for details):
 

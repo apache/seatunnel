@@ -44,6 +44,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -256,14 +257,26 @@ public class IMapFileStorage implements IMapStorage {
         }
     }
 
+    /**
+     * The WAL still needs a full scan. Filtering by serialized key lets the reader skip
+     * deserialization of unrelated keys and values and retain at most one mutation.
+     */
+    @Override
+    public ExpirableValue loadWithExpirationTime(Object key) {
+        return loadEntriesWithExpirationTime(Collections.singleton(key)).get(key);
+    }
+
     @Override
     public Map<Object, ExpirableValue> loadAllWithExpirationTime() {
+        return loadEntriesWithExpirationTime(Collections.emptySet());
+    }
+
+    private Map<Object, ExpirableValue> loadEntriesWithExpirationTime(Set<Object> searchKeys) {
         try {
             WALReader reader = new WALReader(fs, fileConfiguration, serializer);
-            return reader.loadAllDataWithExpirationTime(
-                    new Path(businessRootPath), new HashSet<>());
+            return reader.loadAllDataWithExpirationTime(new Path(businessRootPath), searchKeys);
         } catch (IOException e) {
-            throw new IMapStorageException("load all data error", e);
+            throw new IMapStorageException(e, "Failed to load entries for map %s", businessName);
         }
     }
 
