@@ -120,6 +120,94 @@ public class GongSourceReader extends HttpSourceReader {
     }
 
     /**
+     * Extracts only {@code requestId} and {@code errors} from the final error response,
+     * sanitized and length-capped, so users can report the failure to Gong without leaking
+     * credentials or arbitrary response content into logs.
+     */
+    private String errorDetails(HttpResponse response) {
+        try {
+            String body = response.getBody();
+            if (body == null || body.trim().isEmpty()) {
+                return "";
+            }
+            ObjectNode root = JsonUtils.parseObject(body);
+            if (root == null) {
+                return "";
+            }
+            StringBuilder details = new StringBuilder();
+            JsonNode requestId = root.get("requestId");
+            if (requestId != null && requestId.isTextual()) {
+                String sanitized = sanitize(requestId.asText());
+                if (!sanitized.isEmpty()) {
+                    details.append(", requestId=").append(sanitized);
+                }
+            }
+            JsonNode errors = root.get("errors");
+            if (errors != null && errors.isArray()) {
+                List<String> sanitizedErrors = new ArrayList<>();
+                for (JsonNode error : errors) {
+                    if (sanitizedErrors.size() >= 5) {
+                        break;
+                    }
+                    if (error.isTextual()) {
+                        String sanitized = sanitize(error.asText());
+                        if (!sanitized.isEmpty()) {
+                            sanitizedErrors.add(sanitized);
+                        }
+                    }
+                }
+                if (!sanitizedErrors.isEmpty()) {
+                    details.append(", errors=[")
+                            .append(String.join("; ", sanitizedErrors))
+                            .append("]");
+                }
+            }
+            return details.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private String sanitize(String value) {
+        StringBuilder sanitized = new StringBuilder();
+        for (int i = 0; i < value.length() && sanitized.length() < 200; i++) {
+            char c = value.charAt(i);
+            if (Character.isLetterOrDigit(c) || " .,_-:/()[]".indexOf(c) >= 0) {
+                sanitized.append(c);
+            } else {
+                sanitized.append('?');
+            }
+        }
+        String result = sanitized.toString().trim();
+        if (httpParameter.getHeaders() != null) {
+            for (String headerValue : httpParameter.getHeaders().values()) {
+                if (headerValue != null && headerValue.length() >= 4) {
+                    result = result.replace(headerValue, "***");
+                    int space = headerValue.indexOf(' ');
+                    if (space >= 0 && headerValue.length() - space > 4) {
+                        String token = headerValue.substring(space + 1);
+                        result = result.replace(token, "***");
+                        try {
+                            String decoded =
+                                    new String(
+                                            Base64.getDecoder().decode(token),
+                                            StandardCharsets.UTF_8);
+                            for (String part : decoded.split(":", -1)) {
+                                if (part.length() >= 4) {
+                                    result = result.replace(part, "***");
+                                }
+                            }
+                        } catch (IllegalArgumentException ignored) {
+                            // Not a Base64 credential; the raw token is already scrubbed.
+                        }
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    /**
      * Waits until the next request may start without exceeding Gong's limit of 3 requests per
      * second per company. Runs as an HTTP request interceptor before every wire attempt, so cursor
      * pages, status retries and automatic transport retries are paced as well; retry backoff alone
