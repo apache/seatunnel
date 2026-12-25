@@ -36,7 +36,7 @@ class NebulaGraphStatementBuilderTest {
     void buildsParameterizedBatchInsert() {
         NebulaGraphStatementBuilder builder =
                 new NebulaGraphStatementBuilder(
-                        "person", Arrays.asList("name", "age"), NebulaGraphWriteMode.INSERT);
+                        "person", Arrays.asList("name", "age"), NebulaGraphWriteMode.INSERT, false);
 
         NebulaGraphWriteRequest request =
                 builder.build(Arrays.asList(vertex("p1", "Alice", 31L), vertex("p2", "Bob", 29L)));
@@ -54,7 +54,7 @@ class NebulaGraphStatementBuilderTest {
     void buildsParameterizedBatchUpdate() {
         NebulaGraphStatementBuilder builder =
                 new NebulaGraphStatementBuilder(
-                        "person", Arrays.asList("name", "age"), NebulaGraphWriteMode.UPDATE);
+                        "person", Arrays.asList("name", "age"), NebulaGraphWriteMode.UPDATE, false);
 
         NebulaGraphWriteRequest request =
                 builder.build(Arrays.asList(vertex("p1", "Alice", 31L), vertex("p2", "Bob", 29L)));
@@ -70,7 +70,7 @@ class NebulaGraphStatementBuilderTest {
     void escapesStringVertexIdsAndFormatsIntegerVertexIds() {
         NebulaGraphStatementBuilder builder =
                 new NebulaGraphStatementBuilder(
-                        "person", Arrays.asList("name", "age"), NebulaGraphWriteMode.INSERT);
+                        "person", Arrays.asList("name", "age"), NebulaGraphWriteMode.INSERT, false);
 
         NebulaGraphWriteRequest request =
                 builder.build(
@@ -87,11 +87,36 @@ class NebulaGraphStatementBuilderTest {
     void rejectsUnsupportedControlCharactersInVertexIds() {
         NebulaGraphStatementBuilder builder =
                 new NebulaGraphStatementBuilder(
-                        "person", Arrays.asList("name", "age"), NebulaGraphWriteMode.INSERT);
+                        "person", Arrays.asList("name", "age"), NebulaGraphWriteMode.INSERT, false);
 
         assertThrows(
                 IllegalArgumentException.class,
                 () -> builder.build(Arrays.asList(vertex("person\u0000", "Alice", 31L))));
+    }
+
+    @Test
+    void preservesExtremeIntegerEndpointsAndRank() {
+        NebulaGraphStatementBuilder builder =
+                new NebulaGraphStatementBuilder(
+                        "follows", Arrays.asList("strength"), NebulaGraphWriteMode.INSERT, true);
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("strength", 12L);
+
+        NebulaGraphWriteRequest request =
+                builder.build(
+                        Arrays.asList(
+                                new NebulaGraphWriteRow(
+                                        Long.MIN_VALUE,
+                                        Long.MAX_VALUE,
+                                        Long.MIN_VALUE + 1,
+                                        properties)));
+
+        assertEquals(
+                "INSERT EDGE `follows` (`strength`) VALUES "
+                        + "toInteger(\"-9223372036854775808\")->9223372036854775807"
+                        + "@-9223372036854775807:($value_0_0)",
+                request.getStatement());
+        assertEquals(12L, request.getParameters().get("value_0_0"));
     }
 
     @Test
@@ -102,20 +127,21 @@ class NebulaGraphStatementBuilderTest {
                         new NebulaGraphStatementBuilder(
                                 "person",
                                 Arrays.asList("name`, admin=true; --"),
-                                NebulaGraphWriteMode.INSERT));
+                                NebulaGraphWriteMode.INSERT,
+                                false));
     }
 
-    private static NebulaGraphVertex vertex(String vid, String name, long age) {
+    private static NebulaGraphWriteRow vertex(String vid, String name, long age) {
         Map<String, Object> properties = new LinkedHashMap<>();
         properties.put("name", name);
         properties.put("age", age);
-        return new NebulaGraphVertex(vid, properties);
+        return new NebulaGraphWriteRow(vid, null, 0, properties);
     }
 
-    private static NebulaGraphVertex vertex(long vid) {
+    private static NebulaGraphWriteRow vertex(long vid) {
         Map<String, Object> properties = new LinkedHashMap<>();
         properties.put("name", "Alice");
         properties.put("age", 31L);
-        return new NebulaGraphVertex(vid, properties);
+        return new NebulaGraphWriteRow(vid, null, 0, properties);
     }
 }

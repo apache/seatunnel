@@ -56,13 +56,13 @@ import ChangeLog from '../changelog/connector-iotdb-v2.md';
 | key_measurement_fields      | Array   | 否    | 见描述    | IoTDB 树模型：在 SeaTunnelRow 中指定 IoTDB 测量列表的字段名（如未指定，则包括排除`key_device`&`key_timestamp`后的其余字段）；<br/> IoTDB 表模型：在 SeaTunnelRow 中指定 IoTDB 测点列（FIELD）的字段名（如未指定，则包括排除`key_device`&`key_timestamp`&`key_tag_fields`&`key_attribute_fields`后的其余字段） |
 | key_tag_fields              | Array   | 否    | -      | IoTDB 树模型：不生效；<br/> IoTDB 表模型：在 SeaTunnelRow 中指定 IoTDB 标签列（TAG）的字段名                                                                                                                                                                     |
 | key_attribute_fields        | Array   | 否    | -      | IoTDB 树模型：不生效；<br/> IoTDB 表模型：在 SeaTunnelRow 中指定 IoTDB 属性列（ATTRIBUTE）的字段名                                                                                                                                                               |
-| batch_size                  | Integer | 否    | 1024（见说明） | 缓存的记录数达到 `batch_size` 时，连接器会把数据刷新到 IoTDB；在 checkpoint 提交前和写入器关闭时也会刷新。注意：未配置该选项时，内置默认值目前不会生效——此时数据只会在 checkpoint/关闭时刷新。如需按条数刷新，请显式配置 `batch_size`。 |
+| batch_size                  | Integer | 否    | 1024   | 每个写入器缓存的记录数达到 `batch_size` 时，会将数据写入 IoTDB。在 checkpoint 提交前和写入器关闭时也会写入缓存的数据。设置 `batch_size = 0` 可禁用按条数触发的写入，此时仅在 checkpoint 提交前和写入器关闭时写入缓存的数据。 |
 | max_retries                 | Integer | 否    | -      | 刷新失败时的最大重试次数。                                                                                                                                                                                                                           |
 | retry_backoff_multiplier_ms | Integer | 否    | -      | 计算重试等待时间的退避倍数，单位为毫秒。                                                                                                                                                                                                                   |
 | max_retry_backoff_ms        | Integer | 否    | -      | 最大重试等待时间，单位为毫秒。                                                                                                                                                                                                                         |
 | default_thrift_buffer_size  | Integer | 否    | -      | IoTDB 客户端使用的默认 Thrift 缓冲区大小。                                                                                                                                                                                                             |
 | max_thrift_frame_size       | Integer | 否    | -      | IoTDB 客户端使用的最大 Thrift 帧大小。                                                                                                                                                                                                               |
-| zone_id                     | String  | 否    | -      | IoTDB 客户端使用的 `java.time.ZoneId`。                                                                                                                                                                                                        |
+| zone_id                     | String  | 否    | -      | 用于时间戳转换和 IoTDB 客户端的 `java.time.ZoneId`，例如 `Asia/Shanghai`。                                                                                                                                                                          |
 | enable_rpc_compression      | Boolean | 否    | -      | 在 IoTDB 客户端中启用 rpc 压缩，只在树模型中生效                                                                                                                                                                                                          |
 | connection_timeout_in_ms    | Integer | 否    | -      | 连接到 IoTDB 时等待的最长时间（毫秒）                                                                                                                                                                                                                  |
 | common-options              |         | 否    | -      | Sink 插件常用参数，详见 [Sink 常用选项](../common-options/sink-common-options.md)                                                                                                                                                                              |
@@ -71,6 +71,13 @@ import ChangeLog from '../changelog/connector-iotdb-v2.md';
 
 表模型下，`storage_group` 表示数据库，`key_device` 表示目标表名字段，`key_tag_fields` 表示 TAG 列，`key_attribute_fields` 表示 ATTRIBUTE 列，`key_measurement_fields` 表示 FIELD 列。未配置 `key_measurement_fields` 时，除表名、时间、TAG 和 ATTRIBUTE 字段之外的所有字段都会写成 FIELD 列。
 
+`zone_id` 决定如何将 SeaTunnel `TIMESTAMP`（`LocalDateTime`）值转换为纪元毫秒值，适用于树模型的时间戳键、表模型的 TIME 列及 TIMESTAMP FIELD 列。例如，配置 `zone_id = "Asia/Shanghai"` 时，`1970-01-01T08:00:00` 写为纪元毫秒值 `0`。此选项也会设置两种 SQL 方言下 IoTDB 客户端会话的时区。未配置时，时间戳转换仍使用 UTC，客户端保留原有默认时区。`BIGINT` 和数字 `STRING` 类型的时间戳键已经表示纪元毫秒值，写入时保持不变。
+
+本地时间存在多个有效偏移量（夏令时回拨导致的重叠）或没有有效偏移量（夏令时跳时导致的空缺）时，Sink 会拒绝该时间戳，不会自动选择偏移量或调整不存在的时间。此规则适用于树模型时间戳键、表模型 TIME 列及 TIMESTAMP FIELD 列。例如，在 `America/New_York` 时区，`2024-11-03T01:30:00` 存在歧义，`2024-03-10T02:30:00` 则不存在。
+
+对于使用 `TIMESTAMP` 的 IoTDBv2 Source 到 Sink 作业，请在两端配置相同的 `zone_id`，使无歧义本地时间的转换规则保持一致。需要在夏令时切换期间保留每一个时间点时，请在整个作业中将树模型时间键或表模型 TIME 键保持为 `BIGINT` 纪元毫秒值，或在两端都配置 `zone_id = "UTC"`。如需保留表模型 TIMESTAMP FIELD 列的时间点和目标类型，请在两端使用 UTC；数字时间戳键的支持不适用于 TIMESTAMP FIELD 列。已有作业如果为 Sink 显式配置了非 UTC 的 `zone_id`，请查看[迁移指南](../../introduction/concepts/incompatible-changes.md)，因为此选项现在也会影响时间戳转换。
+
+表模型下，`batch_size` 统计单个写入器中所有目标表的缓存总行数。某张表的 `Tablet` 写满后，写入器会在同一批次内为该表创建新的 `Tablet`，继续缓存后续数据。
 
 ## 示例
 

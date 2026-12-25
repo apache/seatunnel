@@ -80,7 +80,7 @@ By default, we use 2PC commit to ensure `exactly-once`
 | csv_string_quote_mode                 | enum    | no       | MINIMAL                                    | Only used when file_format is csv.                                                                                                                                              |
 | xml_root_tag                          | string  | no       | RECORDS                                    | Only used when file_format is xml.                                                                                                                                              |
 | xml_row_tag                           | string  | no       | RECORD                                     | Only used when file_format is xml.                                                                                                                                              |
-| xml_use_attr_format                   | boolean | no       | -                                          | Only used when file_format is xml.                                                                                                                                              |
+| xml_use_attr_format | boolean | conditional | - | Only used when file_format is xml. Required when writing `xml` files. |
 | single_file_mode                      | boolean | no       | false                                      | Each parallelism will only output one file. When this parameter is turned on, batch_size will not take effect. The output file name does not have a file block suffix.          |
 | create_empty_file_when_no_data        | boolean | no       | false                                      | When there is no data synchronization upstream, the corresponding data files are still generated.                                                                               |
 | parquet_avro_write_timestamp_as_int96 | boolean | no       | false                                      | Only used when file_format is parquet.                                                                                                                                          |
@@ -194,8 +194,10 @@ The compress codec of files and the details that supported as the following show
 - txt: `lzo` `none`
 - json: `lzo` `none`
 - csv: `lzo` `none`
-- orc: `lzo` `snappy` `lz4` `zlib` `none`
+- orc: `lzo` `snappy` `lz4` `zlib` `zstd` `none`
 - parquet: `lzo` `snappy` `lz4` `gzip` `brotli` `zstd` `none`
+
+ORC supports `compress_codec = "zstd"`. The shared file connector ORC dependency is upgraded from 1.5.6 to 1.8.7. ZSTD output is genuinely compressed, and downstream readers must support ORC ZSTD; keeping ORC file version 0.12 does not make older readers compatible. Verify or upgrade downstream readers before enabling ZSTD, or retain a mutually supported codec such as `snappy` or `zlib`. The default remains `none`.
 
 Tips: excel type does not support any compression format
 
@@ -233,7 +235,7 @@ Specifies the tag name of the data rows within the XML file.
 
 ### xml_use_attr_format [boolean]
 
-Specifies Whether to process data using the tag attribute format.
+Specifies Whether to process data using the tag attribute format. Required when writing `xml` files.
 
 ### parquet_avro_write_timestamp_as_int96 [boolean]
 

@@ -135,7 +135,7 @@ import ChangeLog from '../changelog/connector-file-s3.md';
 | csv_string_quote_mode                 | enum    | 否    | MINIMAL                                               | 仅当 file_format 为 csv 时使用                                                                                                            |
 | xml_root_tag                          | string  | 否    | RECORDS                                               | 仅当 file_format 为 xml 时使用，指定 XML 文件中根元素的标签名称。                                                                                        |
 | xml_row_tag                           | string  | 否    | RECORD                                                | 仅当 file_format 为 xml 时使用，指定 XML 文件中数据行的标签名称。                                                                                        |
-| xml_use_attr_format                   | boolean | 否    | -                                                     | 仅当 file_format 为 xml 时使用，指定是否使用标签属性格式处理数据。                                                                                          |
+| xml_use_attr_format                   | boolean | 条件必填 | -                                                      | 写入 `xml` 文件时必填。指定是否使用标签属性格式处理数据。                                                                                                  |
 | single_file_mode                      | boolean | 否    | false                                                 | 每个并行度只会输出一个文件。当此参数开启时，batch_size 将不会生效。输出文件名不会有文件块后缀。                                                                               |
 | create_empty_file_when_no_data        | boolean | 否    | false                                                 | 当上游没有数据同步时，仍然会生成相应的数据文件。                                                                                                            |
 | parquet_avro_write_timestamp_as_int96 | boolean | 否    | false                                                 | 仅当 file_format 为 parquet 时使用                                                                                                        |
@@ -260,7 +260,7 @@ hadoop_s3_properties {
 - txt: `lzo` `none`
 - json: `lzo` `none`
 - csv: `lzo` `none`
-- orc: `lzo` `snappy` `lz4` `zlib` `none`
+- orc: `lzo` `snappy` `lz4` `zlib` `zstd` `none`
 - parquet: `lzo` `snappy` `lz4` `gzip` `brotli` `zstd` `none`
 
 提示：excel 类型不支持任何压缩格式
@@ -299,7 +299,7 @@ Sink 插件通用参数，请参考 [Sink 通用选项](../common-options/sink-c
 
 ### xml_use_attr_format [boolean]
 
-指定是否使用标签属性格式处理数据。
+写入 `xml` 文件时必填。指定是否使用标签属性格式处理数据。
 
 ### parquet_avro_write_timestamp_as_int96 [boolean]
 
