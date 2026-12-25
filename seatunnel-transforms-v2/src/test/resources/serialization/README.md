@@ -60,3 +60,44 @@ bytes match the committed fixture.
 
 Normal tests only read the committed fixture. They do not run this generator
 or require Git history, JDK 17, or a compiler.
+
+## Legacy `SplitTransform` Serialization Fixture
+
+`legacy-split.base64` contains Java serialization bytes of a
+`SplitMultiCatalogTransform` built with the pre-#13906 `SplitTransform`,
+where `splitFieldIndex` was `final` and the transform did not override
+`transformTableSchema`. The archived class has the implicit UID
+`1639310774856398916`.
+
+`SplitTransformFactoryTest` reads this fixture to verify that the current
+transform deserializes the old instance, splits a row, then rebinds the split
+field after an `AlterTableAddColumnEvent` inserts a column before
+`split_field`.
+
+### Regenerating the fixture
+
+Compile the transform module first. Then, from the repository root, use JDK 17
+to compile the old `SplitTransform` source from the baseline commit with
+`GenerateLegacySplitFixture.java` and generate the Base64 stream:
+
+```sh
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+./mvnw -q -f seatunnel-transforms-v2/pom.xml dependency:build-classpath \
+  -Dmdep.outputFile="$scratch/classpath.txt"
+classpath="seatunnel-transforms-v2/target/classes:seatunnel-api/target/classes:seatunnel-common/target/classes:$(cat "$scratch/classpath.txt")"
+git show 236864e2:seatunnel-transforms-v2/src/main/java/org/apache/seatunnel/transform/split/SplitTransform.java > "$scratch/SplitTransform.java"
+mkdir "$scratch/classes"
+"$JAVA_HOME/bin/javac" -source 8 -target 8 -cp "$classpath" \
+  -d "$scratch/classes" "$scratch/SplitTransform.java" \
+  seatunnel-transforms-v2/src/test/resources/serialization/GenerateLegacySplitFixture.java
+"$JAVA_HOME/bin/java" -cp "$scratch/classes:$classpath" \
+  org.apache.seatunnel.transform.split.GenerateLegacySplitFixture \
+  "$scratch/legacy-split.base64"
+cmp "$scratch/legacy-split.base64" \
+  seatunnel-transforms-v2/src/test/resources/serialization/legacy-split.base64
+```
+
+The generator fails if the loaded class declares `serialVersionUID` or a
+non-final `splitFieldIndex`, guarding against accidentally generating the
+fixture with the current class.
