@@ -202,14 +202,17 @@ public class RowToJsonConverters implements Serializable {
                             }
                             return jsonNode;
                         } catch (IOException e) {
+                            // Jackson exceptions can include the source document or offending
+                            // token.
                             throw CommonError.jsonOperationError(
                                     "Common",
                                     "Invalid JSON field "
                                             + fieldName
                                             + " (characters: "
                                             + ((String) value).length()
-                                            + ")",
-                                    e);
+                                            + ", "
+                                            + e.getClass().getSimpleName()
+                                            + ")");
                         }
                     }
                 };

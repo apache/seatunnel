@@ -323,6 +323,11 @@ public class JsonRowDataSerDeSchemaTest {
                             () -> serializer.serialize(row),
                             "Expected invalid JSON to be rejected: " + invalidJson);
             assertTrue(failure.getMessage().contains("Invalid JSON field payload"));
+            SeaTunnelRuntimeException conversion =
+                    assertThrows(SeaTunnelRuntimeException.class, () -> serializer.convert(row));
+            assertEquals(failure.getMessage(), conversion.getMessage());
+            assertNull(failure.getCause());
+            assertNull(conversion.getCause());
         }
     }
 
@@ -592,6 +597,12 @@ public class JsonRowDataSerDeSchemaTest {
                         () -> new JsonSerializationSchema(schema).serialize(row));
         Assertions.assertTrue(exception.getCause() instanceof SeaTunnelJsonFormatException);
         Assertions.assertTrue(exception.getCause().getMessage().contains("[B"));
+        SeaTunnelRuntimeException conversion =
+                assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () -> new JsonSerializationSchema(schema).convert(row));
+        Assertions.assertTrue(conversion.getCause() instanceof SeaTunnelJsonFormatException);
+        Assertions.assertTrue(conversion.getCause().getMessage().contains("[B"));
     }
 
     @Test

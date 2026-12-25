@@ -27,6 +27,7 @@ import org.apache.seatunnel.api.serialization.SerializationSchema;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.exception.CommonError;
+import org.apache.seatunnel.common.exception.CommonErrorCode;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 
 import lombok.Getter;
@@ -113,11 +114,8 @@ public class JsonSerializationSchema implements SerializationSchema {
                 return mapper.writeValueAsBytes(node);
             }
             return mapper.writeValueAsString(node).getBytes(charset);
-        } catch (SeaTunnelRuntimeException failure) {
-            // Preserve the field diagnostic without embedding the entire input row.
-            throw failure;
         } catch (Throwable t) {
-            throw CommonError.jsonOperationError(FORMAT, row.toString(), t);
+            throw serializationFailure(row, t);
         }
     }
 
@@ -128,11 +126,22 @@ public class JsonSerializationSchema implements SerializationSchema {
 
         try {
             return runtimeConverter.convert(mapper, node, row);
-        } catch (SeaTunnelRuntimeException failure) {
-            // Preserve the field diagnostic without embedding the entire input row.
-            throw failure;
         } catch (Exception e) {
-            throw CommonError.jsonOperationError(FORMAT, row.toString(), e);
+            throw serializationFailure(row, e);
         }
+    }
+
+    /**
+     * Retain sanitized logical JSON diagnostics. Other conversion errors, including invalid numeric
+     * fields, must remain the cause of the existing row-level format error.
+     */
+    private static SeaTunnelRuntimeException serializationFailure(
+            SeaTunnelRow row, Throwable failure) {
+        if (failure instanceof SeaTunnelRuntimeException
+                && ((SeaTunnelRuntimeException) failure).getSeaTunnelErrorCode()
+                        == CommonErrorCode.JSON_OPERATION_FAILED) {
+            return (SeaTunnelRuntimeException) failure;
+        }
+        return CommonError.jsonOperationError(FORMAT, row.toString(), failure);
     }
 }
