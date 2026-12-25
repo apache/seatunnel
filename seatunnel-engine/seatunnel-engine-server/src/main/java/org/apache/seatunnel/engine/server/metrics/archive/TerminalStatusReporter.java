@@ -28,6 +28,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
@@ -36,15 +37,15 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * Bounded, interrupt-isolated shared dispatcher for worker terminal notifications.
  *
- * <p>Enforces atomic CAS byte-budget reservation for sample payloads and caps active concurrent
- * retry slots at {@code maxPendingItems}. When active retry slots are saturated (for example during
- * extended master disconnection), excess state-delivery obligations are held in a lightweight
- * deduplicated overflow buffer (with sample payload released to periodic backup) and drained
- * automatically as active slots complete.
+ * <p>At most {@code maxPendingItems} notifications are actively retried. Claimed executions can
+ * defer one state on their existing claim. Executions without a claim reserve a separate permit
+ * before launch because a completed task cannot be rejected or made to wait on its worker thread.
+ * Each permit pool bounds outstanding states, including those in the shared state-only overflow.
  */
 @Slf4j
 public class TerminalStatusReporter {
@@ -75,8 +76,10 @@ public class TerminalStatusReporter {
     private final long maxPendingBytes;
     private final int maxPendingItems;
 
-    /** Only terminal states being delivered reserve capacity. Running tasks consume no permit. */
+    // Claimed deployments acquire a permit only when reporting their terminal state.
     private final Semaphore executionPermits;
+    // Unclaimed deployments must hold capacity from admission through state acknowledgement.
+    private final Semaphore unclaimedPermits;
 
     private final long initialBackoffMs;
     private final long maxBackoffMs;
@@ -108,6 +111,7 @@ public class TerminalStatusReporter {
         this.sender = sender;
         this.maxPendingItems = Math.max(1, maxPendingItems);
         this.executionPermits = new Semaphore(this.maxPendingItems);
+        this.unclaimedPermits = new Semaphore(this.maxPendingItems);
         this.maxPendingBytes = Math.max(1024L, maxPendingBytes);
         this.initialBackoffMs = Math.max(1L, initialBackoffMs);
         this.maxBackoffMs = Math.max(this.initialBackoffMs, maxBackoffMs);
@@ -117,12 +121,27 @@ public class TerminalStatusReporter {
     }
 
     /**
-     * Enqueues a terminal state (and optional metrics summary) for non-blocking delivery.
+     * Reserves one terminal state before an unclaimed task is initialized. Rejecting at this point
+     * leaves the deployment caller responsible for retry and avoids blocking the task executor.
      *
-     * <p>Atomically reserves sample bytes via CAS and caps active scheduled retry entries at {@code
-     * maxPendingItems}. When saturated, samples are dropped locally (relying on periodic backup)
-     * while state-only obligations remain tracked in the lightweight overflow buffer until active
-     * slots drain.
+     * @return a one-shot delivery callback for either successful or failed initialization
+     * @throws RejectedExecutionException when the unclaimed budget is exhausted
+     */
+    public Consumer<TaskExecutionState> reserveUnclaimedExecution(TaskGroupLocation location) {
+        acquireUnclaimedPermit(location);
+        AtomicBoolean submitted = new AtomicBoolean();
+        return state -> {
+            if (submitted.compareAndSet(false, true)) {
+                enqueue(location, state, null, unclaimedPermits::release);
+            }
+        };
+    }
+
+    /**
+     * Submits a state without a deployment reservation. The caller retains ownership on rejection.
+     *
+     * @throws RejectedExecutionException when the caller must retry after capacity becomes
+     *     available
      */
     public void submit(
             TaskGroupLocation location, TaskExecutionState state, Runnable onSampleSettled) {
@@ -135,7 +154,7 @@ public class TerminalStatusReporter {
      */
     public void submitClaimed(TaskExecutionState state, WorkerDeploymentClaimRegistry claims) {
         if (tryReserveExecution()) {
-            submit(state.getTaskGroupLocation(), state, null, () -> settled(claims));
+            enqueue(state.getTaskGroupLocation(), state, null, () -> settled(claims));
         } else {
             claims.deferState(state);
             drainClaims(claims);
@@ -155,7 +174,7 @@ public class TerminalStatusReporter {
                     releaseExecution();
                     return;
                 }
-                submit(next.getTaskGroupLocation(), next, null, () -> settled(claims));
+                enqueue(next.getTaskGroupLocation(), next, null, () -> settled(claims));
             }
         }
     }
@@ -170,8 +189,41 @@ public class TerminalStatusReporter {
         executionPermits.release();
     }
 
-    /** The settlement callback releases the state permit even if sample delivery retries. */
+    /**
+     * Admits direct submissions against the same budget as unclaimed deployments. Only an accepted
+     * state owns a permit and a settlement callback.
+     *
+     * @throws RejectedExecutionException if the caller must retry the submission
+     */
     public void submit(
+            TaskGroupLocation location,
+            TaskExecutionState state,
+            Runnable onSampleSettled,
+            Runnable onDeliverySettled) {
+        if (!running.get() || location == null || state == null) {
+            settle(onDeliverySettled);
+            return;
+        }
+        acquireUnclaimedPermit(location);
+        enqueue(
+                location,
+                state,
+                onSampleSettled,
+                () -> {
+                    unclaimedPermits.release();
+                    settle(onDeliverySettled);
+                });
+    }
+
+    private void acquireUnclaimedPermit(TaskGroupLocation location) {
+        if (!running.get() || !unclaimedPermits.tryAcquire()) {
+            throw new RejectedExecutionException(
+                    "No terminal delivery capacity for unclaimed task group " + location);
+        }
+    }
+
+    // Both admission paths own a state permit before entering the active or overflow queue.
+    private void enqueue(
             TaskGroupLocation location,
             TaskExecutionState state,
             Runnable onSampleSettled,

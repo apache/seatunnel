@@ -57,10 +57,13 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+
+import static org.awaitility.Awaitility.await;
 
 /**
  * Tests for dual-channel acknowledgement routing, active-master failover execution identity
@@ -650,6 +653,8 @@ public class DualAckNotificationRoutingTest
         AtomicLong peakSampleBytes = new AtomicLong(0L);
         AtomicInteger peakPendingCount = new AtomicInteger(0);
         CountDownLatch allDelivered = new CountDownLatch(totalSubmissions);
+        List<TaskExecutionState> rejected = new CopyOnWriteArrayList<>();
+        WorkerDeploymentClaimRegistry claims = new WorkerDeploymentClaimRegistry("member-cap");
 
         TerminalStatusReporter reporter =
                 new TerminalStatusReporter(
@@ -703,7 +708,22 @@ public class DualAckNotificationRoutingTest
                                                     10_000L + idx,
                                                     "member-cap",
                                                     summary);
-                                    reporter.submit(loc, st, null);
+                                    if (idx < maxPendingItems) {
+                                        claims.tryClaim(
+                                                "run-cap",
+                                                loc,
+                                                1,
+                                                st.getExecutionId(),
+                                                "member-cap");
+                                        claims.markExited("run-cap", loc, 1, st.getExecutionId());
+                                        reporter.submitClaimed(st, claims);
+                                    } else {
+                                        try {
+                                            reporter.submit(loc, st, null);
+                                        } catch (RejectedExecutionException full) {
+                                            rejected.add(st);
+                                        }
+                                    }
                                     peakSampleBytes.accumulateAndGet(
                                             reporter.getPendingSampleBytes(), Math::max);
                                     peakPendingCount.accumulateAndGet(
@@ -726,11 +746,24 @@ public class DualAckNotificationRoutingTest
             Assertions.assertTrue(
                     peakSampleBytes.get() <= maxBytes,
                     "Byte budget exceeded cap: " + peakSampleBytes.get());
-            Assertions.assertTrue(
-                    reporter.getOverflowCount() >= totalSubmissions - maxPendingItems);
+            // All active and overflow states have an owner. Further direct callers retain
+            // their own states until admission succeeds, even if the outage is prolonged.
+            Assertions.assertEquals(maxPendingItems, reporter.getPendingCount());
+            Assertions.assertEquals(maxPendingItems, reporter.getOverflowCount());
+            Assertions.assertEquals(totalSubmissions - 2 * maxPendingItems, rejected.size());
+            Assertions.assertThrows(
+                    RejectedExecutionException.class,
+                    () ->
+                            reporter.reserveUnclaimedExecution(
+                                    rejected.get(0).getTaskGroupLocation()));
 
-            // Reconnect master: overflow drains and all 40 states deliver cleanly.
             masterConnected.set(true);
+            for (TaskExecutionState state : rejected) {
+                await().atMost(5, TimeUnit.SECONDS)
+                        .ignoreException(RejectedExecutionException.class)
+                        .untilAsserted(
+                                () -> reporter.submit(state.getTaskGroupLocation(), state, null));
+            }
             Assertions.assertTrue(
                     allDelivered.await(15, TimeUnit.SECONDS),
                     "All queued + overflow states must drain after reconnect, delivered="

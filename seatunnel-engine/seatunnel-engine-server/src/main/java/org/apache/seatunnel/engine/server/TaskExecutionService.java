@@ -809,6 +809,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * @param onFailureBeforeContextPublished optional callback invoked when deployment fails before
      *     context publication
      * @return future completed with this task group's terminal execution state
+     * @throws RejectedExecutionException before initialization if terminal delivery has no capacity
      */
     public PassiveCompletableFuture<TaskExecutionState> deployLocalTask(
             long executionId,
@@ -844,6 +845,23 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             boolean claimedDeployment,
             Runnable onContextPublished,
             Consumer<Throwable> onFailureBeforeContextPublished) {
+        // A deployment without a claim has nowhere to defer its state once it exits. Reject it
+        // before initialization or context publication if we cannot guarantee a delivery slot.
+        Consumer<TaskExecutionState> delivery;
+        try {
+            delivery =
+                    claimedDeployment && jobRunId != null && attemptSeq > 0
+                            ? state ->
+                                    terminalStatusReporter.submitClaimed(
+                                            state, deploymentClaimRegistry)
+                            : terminalStatusReporter.reserveUnclaimedExecution(
+                                    taskGroup.getTaskGroupLocation());
+        } catch (RejectedExecutionException rejected) {
+            if (onFailureBeforeContextPublished != null) {
+                onFailureBeforeContextPublished.accept(rejected);
+            }
+            throw rejected;
+        }
         CompletableFuture<TaskExecutionState> resultFuture = new CompletableFuture<>();
         resultFuture.whenCompleteAsync(
                 withTryCatch(
@@ -885,11 +903,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                     taskGroup.getTaskGroupLocation(),
                                     attemptSeq,
                                     executionId);
-                            if (claimedDeployment && jobRunId != null && isRunning) {
-                                terminalStatusReporter.submitClaimed(r, deploymentClaimRegistry);
-                            } else {
-                                notifyTaskStatusToMaster(taskGroup.getTaskGroupLocation(), r);
-                            }
+                            notifyTaskStatusToMaster(delivery, r);
                         }),
                 MDCTracer.tracing(executorService));
         boolean contextPublished = false;
@@ -987,15 +1001,14 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * Enqueues a terminal task execution state notification for interrupt-isolated dual-ACK
      * delivery to the active master.
      *
-     * @param taskGroupLocation the location of the task group
+     * @param delivery the claim or reservation selected before deployment
      * @param taskExecutionState the execution state to report
      */
     void notifyTaskStatusToMaster(
-            TaskGroupLocation taskGroupLocation, TaskExecutionState taskExecutionState) {
-        if (!isRunning) {
-            return;
+            Consumer<TaskExecutionState> delivery, TaskExecutionState taskExecutionState) {
+        if (isRunning) {
+            delivery.accept(taskExecutionState);
         }
-        terminalStatusReporter.submit(taskGroupLocation, taskExecutionState, null);
     }
 
     /** Null means this worker has no observation that can be attributed to the requested run. */

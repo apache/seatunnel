@@ -463,9 +463,6 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     @Test
     public void testDeployTaskHandlesFailureBeforeContextPublication() throws IOException {
         TaskExecutionService taskExecutionService = Mockito.spy(server.getTaskExecutionService());
-        Mockito.doNothing()
-                .when(taskExecutionService)
-                .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
         DefaultClassLoaderService classLoaderService =
                 (DefaultClassLoaderService) server.getClassLoaderService();
 
@@ -488,6 +485,34 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                         Collections.singletonList(testJars),
                         Collections.singletonList(emptySet()));
 
+        // With no claim, a saturated worker must reject before task initialization and release
+        // the classloader. The same request can then be retried against the available reporter.
+        TerminalStatusReporter full =
+                new TerminalStatusReporter(
+                        "full", (loc, state, stateDone, sampleDone) -> null, 1, 1024, 1, 1);
+        try {
+            full.reserveUnclaimedExecution(new TaskGroupLocation(testJobId, 1, 2));
+            ReflectionUtils.setField(
+                    taskExecutionService,
+                    TaskExecutionService.class,
+                    "terminalStatusReporter",
+                    full);
+            TaskDeployState rejected =
+                    taskExecutionService.deployTask(taskGroupImmutableInformation);
+            Assertions.assertFalse(rejected.isSuccess());
+            Assertions.assertTrue(
+                    rejected.getThrowableMsg().contains("No terminal delivery capacity"));
+            Assertions.assertEquals(
+                    0, classLoaderService.queryClassLoaderReferenceCount(testJobId, testJars));
+        } finally {
+            ReflectionUtils.setField(
+                    taskExecutionService,
+                    TaskExecutionService.class,
+                    "terminalStatusReporter",
+                    server.getTaskExecutionService().getTerminalStatusReporter());
+            full.shutdown();
+        }
+
         TaskDeployState taskDeployState =
                 taskExecutionService.deployTask(taskGroupImmutableInformation);
 
@@ -501,8 +526,11 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                 0, classLoaderService.queryClassLoaderReferenceCount(testJobId, testJars));
         Mockito.verify(taskExecutionService, Mockito.timeout(5000))
                 .notifyTaskStatusToMaster(
-                        Mockito.eq(location),
-                        Mockito.argThat(state -> state.getExecutionState() == FAILED));
+                        Mockito.any(),
+                        Mockito.argThat(
+                                state ->
+                                        location.equals(state.getTaskGroupLocation())
+                                                && state.getExecutionState() == FAILED));
         testJar.delete();
     }
 
