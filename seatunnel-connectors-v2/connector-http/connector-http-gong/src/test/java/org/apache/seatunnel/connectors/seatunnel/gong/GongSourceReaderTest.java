@@ -18,6 +18,11 @@
 package org.apache.seatunnel.connectors.seatunnel.gong;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.source.Boundedness;
+import org.apache.seatunnel.api.source.Collector;
+import org.apache.seatunnel.api.source.SingleSplitReaderContext;
+import org.apache.seatunnel.api.source.SourceReader;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.seatunnel.gong.config.GongSourceParameter;
 
 import org.junit.jupiter.api.Assertions;
@@ -27,7 +32,11 @@ import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
 
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 public class GongSourceReaderTest {
@@ -136,12 +145,120 @@ public class GongSourceReaderTest {
     }
 
     @Test
+    public void testTwoPageCursorPagination() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(
+                    new MockResponse()
+                            .setResponseCode(200)
+                            .setBody(
+                                    "{\"calls\":[{\"id\":\"call-1\"}],\"records\":{\"cursor\":\"cursor-2\"}}"));
+            server.enqueue(
+                    new MockResponse()
+                            .setResponseCode(200)
+                            .setBody("{\"calls\":[{\"id\":\"call-2\"}],\"records\":{}}"));
+            server.start();
+            Assertions.assertEquals(
+                    Arrays.asList("call-1", "call-2"), drainCallIds(server));
+            Assertions.assertEquals(2, server.getRequestCount());
+            server.takeRequest();
+            RecordedRequest second = server.takeRequest();
+            Assertions.assertTrue(
+                    second.getPath().contains("cursor=cursor-2"), second.getPath());
+        }
+    }
+
+    @Test
+    public void testRestartReplaysFullWindowWithDuplicates() throws Exception {
+        String page1 =
+                "{\"calls\":[{\"id\":\"call-1\"}],\"records\":{\"cursor\":\"cursor-2\"}}";
+        String page2 = "{\"calls\":[{\"id\":\"call-2\"}],\"records\":{}}";
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(page1));
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(page2));
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(page1));
+            server.enqueue(new MockResponse().setResponseCode(200).setBody(page2));
+            server.start();
+            List<String> firstScan = drainCallIds(server);
+            // No checkpoint resume in v1: a restarted reader replays the same bounded
+            // window from the first page, so rows are emitted again and the sink must
+            // deduplicate by call id.
+            List<String> replayScan = drainCallIds(server);
+            Assertions.assertEquals(Arrays.asList("call-1", "call-2"), firstScan);
+            Assertions.assertEquals(firstScan, replayScan);
+            Assertions.assertEquals(4, server.getRequestCount());
+        }
+    }
+
+    @Test
+    public void testRequestsPacedToThreePerSecond() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+            server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+            server.start();
+            GongSourceReader reader = newReader(server, 0);
+            reader.open();
+            try {
+                long startNanos = System.nanoTime();
+                reader.executeRequest();
+                reader.executeRequest();
+                long elapsedMillis = (System.nanoTime() - startNanos) / 1_000_000L;
+                Assertions.assertTrue(
+                        elapsedMillis >= 300L,
+                        "two request starts must be paced, elapsed=" + elapsedMillis);
+            } finally {
+                reader.close();
+            }
+        }
+    }
+
+    private List<String> drainCallIds(MockWebServer server) throws Exception {
+        Map<String, Object> configMap = new HashMap<>();
+        configMap.put("base_url", server.url("/").toString());
+        configMap.put("access_key", "test-key");
+        configMap.put("access_key_secret", "test-secret");
+        configMap.put("from_date_time", "2026-12-01T00:00:00Z");
+        configMap.put("to_date_time", "2026-12-08T00:00:00Z");
+        GongSource source = new GongSource(ReadonlyConfig.fromMap(configMap));
+        SingleSplitReaderContext context =
+                (SingleSplitReaderContext)
+                        Proxy.newProxyInstance(
+                                getClass().getClassLoader(),
+                                new Class<?>[] {SingleSplitReaderContext.class},
+                                (proxy, method, args) ->
+                                        "getBoundedness".equals(method.getName())
+                                                ? Boundedness.BOUNDED
+                                                : null);
+        SourceReader<SeaTunnelRow, ?> reader = source.createReader(context);
+        List<String> ids = new ArrayList<>();
+        Collector<SeaTunnelRow> collector =
+                new Collector<SeaTunnelRow>() {
+                    @Override
+                    public void collect(SeaTunnelRow row) {
+                        ids.add(String.valueOf(row.getField(0)));
+                    }
+
+                    @Override
+                    public Object getCheckpointLock() {
+                        return this;
+                    }
+                };
+        reader.open();
+        try {
+            reader.pollNext(collector);
+        } finally {
+            reader.close();
+        }
+        return ids;
+    }
+
+    @Test
     public void testCustomBackoffHonoredWithoutExplicitRetry() {
         HashMap<String, Object> configMap = new HashMap<>();
         configMap.put("access_key", "test-key");
         configMap.put("access_key_secret", "test-secret");
         configMap.put("from_date_time", "2026-12-01T00:00:00Z");
         configMap.put("to_date_time", "2026-12-08T00:00:00Z");
+        configMap.put("base_url", "https://example.api.gong.io");
         configMap.put("retry_backoff_multiplier_ms", 2000);
         configMap.put("retry_backoff_max_ms", 3000);
         GongSourceParameter parameter = new GongSourceParameter();
@@ -159,6 +276,7 @@ public class GongSourceReaderTest {
         configMap.put("access_key_secret", "test-secret");
         configMap.put("from_date_time", "2026-12-01T00:00:00Z");
         configMap.put("to_date_time", "2026-12-08T00:00:00Z");
+        configMap.put("base_url", "https://example.api.gong.io");
         GongSourceParameter parameter = new GongSourceParameter();
         parameter.buildWithConfig(ReadonlyConfig.fromMap(configMap));
 
