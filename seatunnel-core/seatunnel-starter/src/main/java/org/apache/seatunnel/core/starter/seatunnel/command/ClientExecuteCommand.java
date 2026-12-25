@@ -306,11 +306,10 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
                                 jobMetricsSummary.getSourceReadCount(),
                                 "Total Write Count",
                                 jobMetricsSummary.getSinkWriteCount(),
+                                // Rows a transform filters out are not failures, so only the
+                                // rows that sink row-error handling routed or dropped count.
                                 "Total Failed Count",
-                                Math.max(
-                                        0,
-                                        jobMetricsSummary.getSourceReadCount()
-                                                - jobMetricsSummary.getSinkWriteCount())));
+                                jobMetricsSummary.getSinkErrorRecordsCount()));
             }
             closeClient();
         }

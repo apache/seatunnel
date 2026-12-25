@@ -51,6 +51,12 @@ checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求�
 - **兼容性影响**：新生成的 ZSTD 文件要求下游读取器支持 ORC ZSTD。保留 ORC 文件版本 0.12 并不能让旧读取器支持该压缩格式。已有文件不会被重写，默认压缩仍为 NONE。
 - **迁移指南**：启用 ORC ZSTD 前先验证或升级下游读取器。分阶段升级期间，可显式保留双方均支持的 SNAPPY 或 ZLIB 等压缩格式。 (#13084)
 
+### 作业统计：`Total Failed Count` 只统计 Sink 错误行
+
+SeaTunnel Engine（Zeta）客户端在作业结束时打印的统计表，原先用 `Total Read Count` 减去 `Total Write Count` 计算 `Total Failed Count`。因此被 Transform 过滤掉的行会被报告为失败；有多个 Sink 时，即使有行失败，该值也可能为 0。
+
+现在 `Total Failed Count` 统计 Sink 行级错误处理路由到错误 Sink 或丢弃的行数，按所有 Sink 累加。该行名称和表格格式不变。未开启 Sink 错误处理的作业现在报告 0。如果脚本用这一行与读写数比较，请改为用 `Total Read Count` 和 `Total Write Count` 自行计算差值。参见[错误处理](../configuration/error-handling.md#作业统计中的失败数)。
+
 ### HBase sink：DELETE 行删除映射的数据
 
 `DELETE` 行现在会删除本 sink 映射列簇中不晚于该变更时间戳的所有单元格版本。此前这些行会将旧值作为 Put 写入，未映射列簇仍不受影响。仅投影 rowkey 和版本列时，没有映射列簇，sink 会拒绝 DELETE 行。请在投影中包含目标列簇的至少一个数据列。

@@ -54,6 +54,12 @@ After upgrading, the `IoTDB` and `IoTDBv2` sources use the corrected time bounds
 - **Impact**: Newly generated ZSTD files require readers supporting ORC ZSTD. Retaining ORC file version 0.12 does not provide codec support to older readers. Existing files are not rewritten, and the default compression remains NONE.
 - **Migration Guide**: Verify or upgrade downstream readers before enabling ORC ZSTD. During a staged upgrade, explicitly retain a mutually supported codec such as SNAPPY or ZLIB. (#13084)
 
+### Job summary: `Total Failed Count` counts Sink error rows only
+
+The statistic table that the SeaTunnel Engine (Zeta) client prints when a job finishes used to compute `Total Failed Count` as `Total Read Count` minus `Total Write Count`. Rows a Transform filtered out were therefore reported as failed, and with several sinks the count could be 0 while rows failed.
+
+`Total Failed Count` now counts the rows that Sink row-level error handling routed to the error sink or dropped, summed over all sinks. The line name and the table layout are unchanged. A job without Sink error handling now reports 0. If a script compares this line with the read and write counts, compute that difference from `Total Read Count` and `Total Write Count` instead. See [Error Handling](../configuration/error-handling.md#failed-count-in-the-job-summary).
+
 ### HBase sink: DELETE rows remove mapped data
 
 `DELETE` rows now remove all cell versions up to the mutation timestamp in the column families
