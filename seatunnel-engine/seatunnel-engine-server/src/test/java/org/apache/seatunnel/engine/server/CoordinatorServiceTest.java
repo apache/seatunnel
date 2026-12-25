@@ -479,10 +479,53 @@ public class CoordinatorServiceTest {
             await().atMost(30, TimeUnit.SECONDS)
                     .untilAsserted(() -> Assertions.assertEquals(0L, runLatch.getCount()));
             Mockito.verify(pendingJob, Mockito.times(1)).run();
+            Mockito.verify(server, Mockito.timeout(10000)).refreshRunningJobMetricsStats();
             Mockito.verify(pendingJob, Mockito.never()).interrupt();
             Assertions.assertFalse(coordinatorService.getPendingJobQueue().contains(80001L));
         } finally {
             activationPool.shutdownNow();
+            shutdownCoordinatorIfRunning(coordinatorService);
+        }
+    }
+
+    /**
+     * A failing running-job-metrics refresh must not prevent master activation.
+     *
+     * <p>Regression test for the control-plane dependency in which {@code checkNewActiveMaster()}
+     * refreshed the observability counters before {@code isActive = true}, so a metrics-map scan
+     * failure fell into the shared activation catch, set {@code isActive = false} and left the node
+     * unable to schedule pending jobs or restore running jobs. The refresh is now submitted to the
+     * metrics executor after activation and fails open, so the coordinator still becomes active and
+     * runs the pending job. This covers a <em>failing</em> refresh; a <em>slow</em> refresh is kept
+     * off the coordinator monitor by the same asynchronous submission.
+     */
+    @Test
+    void testActivationSucceedsWhenMetricsStatsRefreshFails() throws Exception {
+        AtomicBoolean masterFlag = new AtomicBoolean(false);
+        SeaTunnelServer server = Mockito.mock(SeaTunnelServer.class);
+        Mockito.when(server.isMasterNode()).thenAnswer(invocation -> masterFlag.get());
+        Mockito.doThrow(new RuntimeException("metrics map scan failed"))
+                .when(server)
+                .refreshRunningJobMetricsStats();
+        CoordinatorService coordinatorService = newMockCoordinatorService(server);
+        try {
+            CountDownLatch runLatch = new CountDownLatch(1);
+            JobMaster pendingJob = enqueueMockPendingJob(coordinatorService, 90001L, runLatch);
+
+            masterFlag.set(true);
+            invokeCheckNewActiveMaster(coordinatorService);
+
+            await().atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> Assertions.assertTrue(coordinatorService.isCoordinatorActive()));
+            await().atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(() -> Assertions.assertEquals(0L, runLatch.getCount()));
+            Mockito.verify(pendingJob, Mockito.times(1)).run();
+            Mockito.verify(server, Mockito.timeout(10000)).refreshRunningJobMetricsStats();
+            // The refresh has now run and thrown on the metrics executor; activation must survive.
+            Assertions.assertTrue(coordinatorService.isCoordinatorActive());
+            Assertions.assertFalse(coordinatorService.getPendingJobQueue().contains(90001L));
+        } finally {
             shutdownCoordinatorIfRunning(coordinatorService);
         }
     }
@@ -1265,7 +1308,8 @@ public class CoordinatorServiceTest {
     }
 
     @Test
-    void testMetricsImapSizeWithPartitionConfig() {
+    @SuppressWarnings("deprecation")
+    void testMetricsImapSizeWithPartitionConfig() throws Exception {
         setConfigFile("seatunnel_multiple_metrics_key.yaml");
 
         String clusterName = TestUtils.getClusterName("testMetricsImapSizeWithPartitionConfig");
@@ -1275,39 +1319,33 @@ public class CoordinatorServiceTest {
                 instance1.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
 
         try {
+            Assertions.assertEquals(
+                    10,
+                    server1.getSeaTunnelConfig().getEngineConfig().getJobMetricsPartitionCount());
             NodeEngineImpl nodeEngine = instance1.node.getNodeEngine();
             Map<TaskLocation, SeaTunnelMetricsContext> localMap = new HashMap<>();
             for (int i = 0; i < 100; i++) {
-                TaskLocation taskLocation = new TaskLocation();
-                taskLocation.setTaskID(i);
+                TaskLocation taskLocation =
+                        new TaskLocation(new TaskGroupLocation(1L, i % 4, i), 0, 0);
                 localMap.put(taskLocation, new SeaTunnelMetricsContext());
             }
             MetricsSnapshotStateStore metricsSnapshotStateStore =
                     server1.getCoordinatorService().getMetricsSnapshotStateStore();
-            CompletableFuture.runAsync(
-                    () -> {
-                        try {
-                            nodeEngine
-                                    .getOperationService()
-                                    .createInvocationBuilder(
-                                            SeaTunnelServer.SERVICE_NAME,
-                                            new ReportMetricsOperation(localMap),
-                                            nodeEngine.getMasterAddress())
-                                    .invoke()
-                                    .get();
-                        } catch (Exception e) {
-                            throw new CompletionException(e);
-                        }
-                    });
+            nodeEngine
+                    .getOperationService()
+                    .createInvocationBuilder(
+                            SeaTunnelServer.SERVICE_NAME,
+                            new ReportMetricsOperation(localMap),
+                            nodeEngine.getMasterAddress())
+                    .invoke()
+                    .get(10, TimeUnit.SECONDS);
             await().atMost(10000, TimeUnit.MILLISECONDS)
                     .untilAsserted(
-                            () ->
-                                    Assertions.assertEquals(
-                                            10,
-                                            metricsSnapshotStateStore.activePartitionKeyCount()));
-            await().atMost(10000, TimeUnit.MILLISECONDS)
-                    .untilAsserted(
-                            () -> Assertions.assertEquals(100, metricsSnapshotStateStore.size()));
+                            () -> {
+                                Assertions.assertEquals(
+                                        4, metricsSnapshotStateStore.activePartitionKeyCount());
+                                Assertions.assertEquals(100, metricsSnapshotStateStore.size());
+                            });
         } finally {
             instance1.shutdown();
             setDefaultConfigFile();
@@ -2099,8 +2137,8 @@ public class CoordinatorServiceTest {
             NodeEngineImpl nodeEngine = instance2.node.getNodeEngine();
             Map<TaskLocation, SeaTunnelMetricsContext> localMap = new HashMap<>();
             for (int i = 0; i < 20000; i++) {
-                TaskLocation taskLocation = new TaskLocation();
-                taskLocation.setTaskID(i);
+                TaskLocation taskLocation =
+                        new TaskLocation(new TaskGroupLocation(1L, i % 10, i), 0, 0);
                 localMap.put(taskLocation, new SeaTunnelMetricsContext());
             }
 

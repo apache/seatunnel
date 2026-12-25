@@ -142,7 +142,7 @@ sum by (cluster, store, backend) (engine_state_store_local_owned_entries)
 | MetricName                                               | Type    | Labels                                      | 描述 |
 |----------------------------------------------------------|---------|---------------------------------------------|------|
 | engine_state_store_running_job_metrics_task_contexts     | Gauge   | **backend**，状态存储后端。                  | `engine_runningJobMetrics` 中当前保存的 task metric context 总数。 |
-| engine_state_store_running_job_metrics_active_partition_keys | Gauge | **backend**，状态存储后端。                | `engine_runningJobMetrics` 中当前非空的顶层分桶 key 数。 |
+| engine_state_store_running_job_metrics_active_partition_keys | Gauge | **backend**，状态存储后端。                | `engine_runningJobMetrics` 中非空的顶层 `PipelineLocation` 键数量。 |
 | engine_state_store_checkpoint_monitor_jobs               | Gauge   | **backend**，状态存储后端。                  | `engine_checkpoint_monitor` 中当前跟踪的 job 数。 |
 | engine_state_store_checkpoint_monitor_in_progress_checkpoints | Gauge | **backend**，状态存储后端。              | `engine_checkpoint_monitor` 中当前 in-progress checkpoint 数。 |
 | engine_state_store_checkpoint_monitor_retained_history_entries | Gauge | **backend**，状态存储后端。            | `engine_checkpoint_monitor` 中当前保留的 checkpoint history 条目数。 |
@@ -215,11 +215,12 @@ engine_state_store_connector_jar_total_references{backend="hazelcast"}
 
 ### ReportMetricsOperation 指标
 
-指标快照写入和删除对同一个分桶最多尝试 10 次竞争更新。持续发生竞争时，操作会抛出
-`Failed to update metrics partition ... after 10 concurrent modifications`。Worker 上报失败会记录日志，
-并计入 `report_metrics_operation_total{result="failure"}`；任务上下文仍保留时，后续定时上报可以再次尝试。
-待处理 Pipeline 清理在指标删除失败时会保留清理记录。这个上限限制的是竞争重试次数，单次 Hazelcast
-调用的等待时间仍由其超时设置决定。指标格式和 checkpoint/savepoint 状态保持不变。
+指标快照的写入和删除会按 pipeline 在以 pipeline location 为键的 `engine_runningJobMetrics` 上各执行一次
+服务端 entry processor；不再存在按分桶的竞争重试循环，因此 `Failed to update metrics partition ... after 10
+concurrent modifications` 错误已不存在。Worker 上报失败会记录日志，并计入
+`report_metrics_operation_total{result="failure"}`；任务上下文仍保留时，后续定时上报可以再次尝试。
+待处理 Pipeline 清理在指标删除失败时会保留清理记录。单次 Hazelcast 调用的等待时间仍由其超时设置决定。
+指标格式和 checkpoint/savepoint 状态保持不变。
 
 | MetricName                                        | Type    | Labels                                                                                     | 描述                                                                                   |
 |---------------------------------------------------|---------|--------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------|

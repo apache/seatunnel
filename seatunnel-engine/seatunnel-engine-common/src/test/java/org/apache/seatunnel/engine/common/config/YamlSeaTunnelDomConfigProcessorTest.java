@@ -18,10 +18,13 @@
 package org.apache.seatunnel.engine.common.config;
 
 import org.apache.seatunnel.api.metadata.MetadataConfig;
+import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
 
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.FileInputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Paths;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -52,5 +55,43 @@ public class YamlSeaTunnelDomConfigProcessorTest {
         assertEquals("http://127.0.0.1:8090", metadataConfig.getProperties().get("test_config1"));
         assertEquals("test_metalake", metadataConfig.getProperties().get("test_config2"));
         assertEquals("test", metadataConfig.getProperties().get("test_config3"));
+    }
+
+    /**
+     * The deprecated {@code job-metrics-partition-count} option is documented as ignored, so no
+     * value of it may abort the configuration load: a non-numeric value fails inside the parse, and
+     * a non-positive one fails inside the deprecated setter.
+     */
+    @Test
+    public void testDeprecatedJobMetricsPartitionCountNeverFailsTheConfigLoad() {
+        int defaultValue =
+                ServerConfigOptions.MasterServerConfigOptions.JOB_METRICS_PARTITION_COUNT
+                        .defaultValue();
+
+        assertEquals(
+                defaultValue,
+                buildEngineConfig("job-metrics-partition-count: abc")
+                        .getEngineConfig()
+                        .getJobMetricsPartitionCount(),
+                "A non-numeric value of an ignored option must not fail the configuration load");
+        assertEquals(
+                defaultValue,
+                buildEngineConfig("job-metrics-partition-count: 0")
+                        .getEngineConfig()
+                        .getJobMetricsPartitionCount(),
+                "A non-positive value of an ignored option must not fail the configuration load");
+        assertEquals(
+                10,
+                buildEngineConfig("job-metrics-partition-count: 10")
+                        .getEngineConfig()
+                        .getJobMetricsPartitionCount(),
+                "A valid value must still be readable through the deprecated getter");
+    }
+
+    private static SeaTunnelConfig buildEngineConfig(String engineOption) {
+        String yaml = "seatunnel:\n  engine:\n    " + engineOption + "\n";
+        return new YamlSeaTunnelConfigBuilder(
+                        new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)))
+                .build();
     }
 }
