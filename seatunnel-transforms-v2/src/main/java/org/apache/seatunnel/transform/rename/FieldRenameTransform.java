@@ -46,7 +46,6 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Matcher;
@@ -180,29 +179,9 @@ public class FieldRenameTransform extends AbstractCatalogSupportMapTransform {
             }
         }
 
-        if (config.getConvertCase() != null) {
-            switch (config.getConvertCase()) {
-                case UPPER:
-                    name = name.toUpperCase(Locale.ROOT);
-                    break;
-                case LOWER:
-                    name = name.toLowerCase(Locale.ROOT);
-                    break;
-                default:
-                    throw new UnsupportedOperationException(
-                            "Unsupported convert case: " + config.getConvertCase());
-            }
-        }
-        int offset = 0;
-        for (Map.Entry<Integer, Integer> index : replaceIndex.entrySet()) {
-            int indexStart = index.getKey();
-            int indexEnd = index.getValue();
-            name =
-                    name.substring(0, indexStart + offset)
-                            + replaceTo.trim()
-                            + name.substring(indexEnd + offset);
-            offset += replaceTo.trim().length() - (indexEnd - indexStart);
-        }
+        name =
+                RenameUtils.applyReplacements(
+                        name, config.getConvertCase(), replaceIndex, replaceTo);
         if (StringUtils.isNotBlank(config.getPrefix())) {
             name = config.getPrefix().trim() + name;
         }
