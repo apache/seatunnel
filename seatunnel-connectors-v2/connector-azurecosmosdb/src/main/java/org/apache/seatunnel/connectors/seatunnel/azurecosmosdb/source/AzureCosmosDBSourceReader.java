@@ -54,6 +54,7 @@ public class AzureCosmosDBSourceReader
     private CosmosClient client;
     private CosmosContainer container;
     private AzureCosmosDBSourceSplit currentSplit;
+    private AzureCosmosDBSourceSplit completedSplit;
 
     private volatile boolean noMoreSplit;
     private volatile boolean finished;
@@ -97,6 +98,7 @@ public class AzureCosmosDBSourceReader
     public void pollNext(Collector<SeaTunnelRow> output) {
         AzureCosmosDBSourceSplit activeSplit;
         String continuationToken;
+        boolean requestCompletion = false;
 
         synchronized (output.getCheckpointLock()) {
             if (finished) {
@@ -105,11 +107,12 @@ public class AzureCosmosDBSourceReader
 
             if (currentSplit == null) {
                 currentSplit = pendingSplits.poll();
+                // A directly restored split can bypass the enumerator, even after rescaling.
+                requestCompletion =
+                        currentSplit != null && (!noMoreSplit || context.getIndexOfSubtask() != 0);
             }
             if (currentSplit == null) {
-                if (noMoreSplit) {
-                    finishReader();
-                }
+                finishReaderIfNoMoreWork();
                 return;
             }
 
@@ -117,7 +120,11 @@ public class AzureCosmosDBSourceReader
             continuationToken = activeSplit.getContinuationToken();
         }
 
-        FeedResponse<Object> page = fetchPage(continuationToken);
+        // Zeta may synchronously call the enumerator. Never hold the checkpoint lock here.
+        if (requestCompletion) {
+            context.sendSplitRequest();
+        }
+        FeedResponse<Object> page = activeSplit.isCompleted() ? null : fetchPage(continuationToken);
         List<SeaTunnelRow> rows = deserializePage(page);
 
         synchronized (output.getCheckpointLock()) {
@@ -132,12 +139,20 @@ public class AzureCosmosDBSourceReader
         pendingSplits.forEach(split -> state.add(split.copy()));
         if (currentSplit != null) {
             state.add(currentSplit.copy());
+        } else if (state.isEmpty() && completedSplit != null) {
+            // Distinguish a finished scan from a reader whose checkpoint has yet to arrive.
+            state.add(completedSplit.copy());
         }
         return state;
     }
 
     @Override
-    public void addSplits(List<AzureCosmosDBSourceSplit> splits) {
+    public synchronized void addSplits(List<AzureCosmosDBSourceSplit> splits) {
+        if (finished && !splits.isEmpty()) {
+            throw new IllegalStateException(
+                    "Cannot assign splits to finished Azure Cosmos DB reader "
+                            + context.getIndexOfSubtask());
+        }
         pendingSplits.addAll(splits);
     }
 
@@ -220,19 +235,20 @@ public class AzureCosmosDBSourceReader
         return continuationToken == null || continuationToken.isEmpty();
     }
 
-    private void finishReader() {
-        context.signalNoMoreElement();
-        finished = true;
-    }
-
     private void finishReaderIfNoMoreWork() {
-        if (currentSplit == null && pendingSplits.isEmpty() && noMoreSplit) {
-            finishReader();
+        synchronized (this) {
+            if (!noMoreSplit || currentSplit != null || !pendingSplits.isEmpty()) {
+                return;
+            }
+            finished = true;
         }
+        context.signalNoMoreElement();
     }
 
     private void finishCurrentSplit() {
         LOG.info("AzureCosmosDB reader [{}] finished source scan", context.getIndexOfSubtask());
+        currentSplit.markCompleted();
+        completedSplit = currentSplit;
         currentSplit = null;
     }
 
