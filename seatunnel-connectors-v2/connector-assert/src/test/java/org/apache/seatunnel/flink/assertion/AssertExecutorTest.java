@@ -161,6 +161,60 @@ public class AssertExecutorTest {
         assertNull(failRule);
     }
 
+    @Test
+    public void testFieldRulesWithoutFieldValueFromConfig() {
+        String rulesConfig = "rules = [{field_name = age, field_type = int}]";
+        List<? extends Config> ruleConfigList =
+                ConfigFactory.parseString(rulesConfig).getConfigList("rules");
+
+        List<AssertFieldRule> rules = new AssertRuleParser().parseRules(ruleConfigList);
+        assertEquals(Collections.emptyList(), rules.get(0).getFieldRules());
+        assertNull(assertExecutor.fail(row, rowType, rules).orElse(null));
+    }
+
+    @Test
+    public void testNullFieldValueRulesAreTreatedAsEmpty() {
+        AssertFieldRule rule = new AssertFieldRule();
+        rule.setFieldName("age");
+        rule.setFieldType(BasicType.INT_TYPE);
+
+        assertNull(assertExecutor.fail(row, rowType, Collections.singletonList(rule)).orElse(null));
+    }
+
+    @Test
+    public void testFieldRulesWithExplicitEmptyFieldValueFromConfig() {
+        String rulesConfig = "rules = [{field_name = age, field_type = int, field_value = []}]";
+        List<? extends Config> ruleConfigList =
+                ConfigFactory.parseString(rulesConfig).getConfigList("rules");
+
+        List<AssertFieldRule> rules = new AssertRuleParser().parseRules(ruleConfigList);
+        assertNull(assertExecutor.fail(row, rowType, rules).orElse(null));
+    }
+
+    @Test
+    public void testFieldRulesWithoutFieldValueStillChecksConfiguredType() {
+        String rulesConfig = "rules = [{field_name = age, field_type = string}]";
+        List<? extends Config> ruleConfigList =
+                ConfigFactory.parseString(rulesConfig).getConfigList("rules");
+
+        List<AssertFieldRule> rules = new AssertRuleParser().parseRules(ruleConfigList);
+        AssertFieldRule failRule = assertExecutor.fail(row, rowType, rules).orElse(null);
+        assertNotNull(failRule);
+    }
+
+    @Test
+    public void testConfiguredValueRuleStillAppliesWhenFieldValueIsPresent() {
+        String rulesConfig =
+                "rules = [{field_name = age, field_type = int, "
+                        + "field_value = [{rule_type = MIN, rule_value = 18}]}]";
+        List<? extends Config> ruleConfigList =
+                ConfigFactory.parseString(rulesConfig).getConfigList("rules");
+
+        List<AssertFieldRule> rules = new AssertRuleParser().parseRules(ruleConfigList);
+        AssertFieldRule failRule = assertExecutor.fail(row, rowType, rules).orElse(null);
+        assertNotNull(failRule);
+    }
+
     private AssertFieldRule newFieldRule(
             String fieldName, AssertFieldRule.AssertRuleType ruleType) {
         AssertFieldRule rule = new AssertFieldRule();

@@ -26,6 +26,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -91,6 +92,7 @@ public class AssertRuleParser {
                                 }
                             }
 
+                            fieldRule.setFieldRules(Collections.emptyList());
                             if (config.hasPath(FIELD_VALUE)) {
                                 List<AssertFieldRule.AssertRule> fieldValueRules =
                                         assembleFieldValueRules(config.getConfigList(FIELD_VALUE));
