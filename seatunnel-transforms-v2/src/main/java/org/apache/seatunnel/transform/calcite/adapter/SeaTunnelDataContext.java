@@ -23,6 +23,7 @@ import org.apache.seatunnel.shade.org.apache.calcite.linq4j.QueryProvider;
 import org.apache.seatunnel.shade.org.apache.calcite.rel.type.RelDataTypeFactory;
 import org.apache.seatunnel.shade.org.apache.calcite.schema.SchemaPlus;
 
+import java.time.Clock;
 import java.util.Locale;
 import java.util.TimeZone;
 
@@ -34,6 +35,8 @@ public final class SeaTunnelDataContext implements DataContext {
     private final TimeZone timeZone;
     private final Locale locale;
     private final String user;
+    /** Source of the current time, replaceable so that tests can use a fixed instant. */
+    private final Clock clock;
 
     private long currentEpochMillis;
 
@@ -52,12 +55,23 @@ public final class SeaTunnelDataContext implements DataContext {
             TimeZone timeZone,
             Locale locale,
             String user) {
+        this(rootSchema, typeFactory, timeZone, locale, user, Clock.systemUTC());
+    }
+
+    public SeaTunnelDataContext(
+            SchemaPlus rootSchema,
+            RelDataTypeFactory typeFactory,
+            TimeZone timeZone,
+            Locale locale,
+            String user,
+            Clock clock) {
         this.rootSchema = rootSchema;
         this.typeFactory = typeFactory;
         this.timeZone = timeZone;
         this.locale = locale;
         this.user = user;
-        this.currentEpochMillis = System.currentTimeMillis();
+        this.clock = clock;
+        this.currentEpochMillis = clock.millis();
     }
 
     /**
@@ -66,7 +80,7 @@ public final class SeaTunnelDataContext implements DataContext {
      * stable for the duration of a single statement evaluation.
      */
     public void refreshNow() {
-        this.currentEpochMillis = System.currentTimeMillis();
+        this.currentEpochMillis = clock.millis();
     }
 
     @Override
@@ -90,8 +104,12 @@ public final class SeaTunnelDataContext implements DataContext {
             return null;
         }
         if (DataContext.Variable.CURRENT_TIMESTAMP.camelName.equals(name)
-                || DataContext.Variable.LOCAL_TIMESTAMP.camelName.equals(name)
-                || DataContext.Variable.UTC_TIMESTAMP.camelName.equals(name)) {
+                || DataContext.Variable.LOCAL_TIMESTAMP.camelName.equals(name)) {
+            // Calcite expects the local wall clock time here and derives CURRENT_DATE and
+            // CURRENT_TIME from it.
+            return currentEpochMillis + timeZone.getOffset(currentEpochMillis);
+        }
+        if (DataContext.Variable.UTC_TIMESTAMP.camelName.equals(name)) {
             return currentEpochMillis;
         }
         if (DataContext.Variable.TIME_ZONE.camelName.equals(name)) {
