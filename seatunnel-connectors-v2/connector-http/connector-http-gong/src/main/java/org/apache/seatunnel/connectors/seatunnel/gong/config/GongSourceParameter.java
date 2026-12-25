@@ -60,10 +60,6 @@ public class GongSourceParameter extends HttpParameter {
     }
 
     /**
-     * Builds the Gong request: calls URL, Basic Authorization header, query params and retry
-     * defaults. The secret is only used to build the header and is never logged.
-     */
-    /**
      * Gong assigns a distinct HTTPS API base URL per company, so base_url is required and has
      * no default. Plain HTTP is accepted only for loopback hosts so tests can use a local mock
      * server; credentials must never be sent over HTTP to a remote host.
