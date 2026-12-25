@@ -26,6 +26,18 @@ public class BinlogOffsetTest {
     private static final String GTID_SET_B = "036d85a9-64e5-11e6-9b48-42010af0000c:1-200";
 
     @Test
+    public void testCompareToWithTaggedGtidProgress() {
+        // The new tagged interval overlaps the untagged sequence numbers under the same UUID.
+        BinlogOffset before = new BinlogOffset("mysql-bin.000001", 4L, 0L, 0L, 0L, GTID_SET_A, 1);
+        BinlogOffset after =
+                new BinlogOffset(
+                        "mysql-bin.000001", 4L, 0L, 0L, 0L, GTID_SET_A + ":mysqlsh:1-9", 1);
+
+        Assertions.assertTrue(before.compareTo(after) < 0);
+        Assertions.assertTrue(after.compareTo(before) > 0);
+    }
+
+    @Test
     public void testCompareToWithEqualGtidSetConsidersRestartSkipRows() {
         BinlogOffset lower = new BinlogOffset("mysql-bin.000001", 4L, 1L, 5L, 0L, GTID_SET_A, 1);
         BinlogOffset higher = new BinlogOffset("mysql-bin.000001", 4L, 1L, 9L, 0L, GTID_SET_A, 1);
