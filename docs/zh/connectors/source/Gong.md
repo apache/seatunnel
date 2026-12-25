@@ -23,10 +23,10 @@ import ChangeLog from '../changelog/connector-http-gong.md';
 | --- | --- | --- | --- | --- |
 | access_key | String | 是 | - | Gong access key。 |
 | access_key_secret | String | 是 | - | Gong access key secret。 |
-| from_date_time | String | 是 | - | 通话时间窗口开始，ISO 8601，例如 `2026-12-01T00:00:00Z`。 |
-| to_date_time | String | 是 | - | 通话时间窗口结束，ISO 8601，必须晚于 `from_date_time`。 |
+| from_date_time | String | 是 | - | 通话时间窗口 [from_date_time, to_date_time) 的包含性开始，ISO 8601，例如 `2026-12-01T00:00:00Z`。 |
+| to_date_time | String | 是 | - | 通话时间窗口 [from_date_time, to_date_time) 的排他性结束，ISO 8601，必须晚于 `from_date_time`。 |
 | workspace_id | String | 否 | - | 可选的 Gong workspace id 过滤。 |
-| base_url | String | 否 | `https://api.gong.io` | Gong API 基础 URL。 |
+| base_url | String | 是 | - | 必填的公司专属 HTTPS Gong API 基础 URL，例如 `https://<company>.api.gong.io`。无默认值。 |
 | retry | Int | 否 | `3` | HTTP 429 和 5xx 错误的最大重试次数。 |
 | retry_backoff_multiplier_ms | Int | 否 | `100` | 退避乘数（毫秒）。 |
 | retry_backoff_max_ms | Int | 否 | `10000` | 最大退避时间（毫秒）。 |
@@ -35,12 +35,19 @@ import ChangeLog from '../changelog/connector-http-gong.md';
 Gong access key 和 secret，通过 HTTP Basic 认证发送。本连接器不会记录 secret。
 
 ### from_date_time / to_date_time
-显式有界时间窗口。Gong 返回在该范围内开始的通话。
+显式有界时间窗口 `[from_date_time, to_date_time)`：`from_date_time` 包含在内，
+`to_date_time` 不包含在内，因此相邻窗口不会重叠。Gong 返回在该范围内开始的通话。
+
+### base_url
+
+必填。Gong 为每家公司分配不同的 HTTPS API 基础 URL（例如
+`https://<company>.api.gong.io`），因此本连接器没有默认基础 URL，并会拒绝非
+HTTPS URL。请使用为贵公司分配的基础 URL。
 
 ### retry
 HTTP 429 和 5xx（以及基础客户端中的 IOExceptions）的最大重试次数。退避时间从
 `retry_backoff_multiplier_ms` 开始翻倍，最高可达 `retry_backoff_max_ms`。不遵循
-`Retry-After`。
+`Retry-After`。每次请求尝试（包括游标分页和重试）都会限速为每秒最多 3 次请求。
 
 ## 输出列
 
@@ -62,6 +69,7 @@ source {
   Gong {
     access_key = "your-access-key"
     access_key_secret = "your-access-key-secret"
+    base_url = "https://<company>.api.gong.io"
     from_date_time = "2026-12-01T00:00:00Z"
     to_date_time = "2026-12-08T00:00:00Z"
     plugin_output = "gong_calls"
