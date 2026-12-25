@@ -479,6 +479,12 @@ public class LocalFileIT extends TestSuiteBase {
     }
 
     @TestTemplate
+    public void testLocalFileXmlProjection(TestContainer container)
+            throws IOException, InterruptedException {
+        new TestHelper(container).execute("/xml/local_file_xml_projection_to_assert.conf");
+    }
+
+    @TestTemplate
     public void testLocalFileParquetProjection(TestContainer container)
             throws IOException, InterruptedException {
         TestHelper helper = new TestHelper(container);
