@@ -26,7 +26,7 @@ import ChangeLog from '../changelog/connector-http-gong.md';
 | from_date_time | String | 是 | - | 通话时间窗口 [from_date_time, to_date_time) 的包含性开始，ISO 8601，例如 `2026-12-01T00:00:00Z`。 |
 | to_date_time | String | 是 | - | 通话时间窗口 [from_date_time, to_date_time) 的排他性结束，ISO 8601，必须晚于 `from_date_time`。 |
 | workspace_id | String | 否 | - | 可选的 Gong workspace id 过滤。 |
-| base_url | String | 是 | - | 必填的公司专属 HTTPS Gong API 基础 URL，例如 `https://<company>.api.gong.io`。无默认值。 |
+| base_url | String | 是 | - | 必填的公司专属 HTTPS Gong API 基础 URL，例如 `https://na-12345.api.gong.io` or `https://eu-12345.api.gong.io`。无默认值。 |
 | retry | Int | 否 | `3` | HTTP 429 和 5xx 错误的最大重试次数。 |
 | retry_backoff_multiplier_ms | Int | 否 | `100` | 退避乘数（毫秒）。 |
 | retry_backoff_max_ms | Int | 否 | `10000` | 最大退避时间（毫秒）。 |
@@ -41,7 +41,7 @@ Gong access key 和 secret，通过 HTTP Basic 认证发送。本连接器不会
 ### base_url
 
 必填。Gong 为每家公司分配不同的 HTTPS API 基础 URL（例如
-`https://<company>.api.gong.io`），因此本连接器没有默认基础 URL，并会拒绝非
+`https://na-12345.api.gong.io` or `https://eu-12345.api.gong.io`），因此本连接器没有默认基础 URL，并会拒绝非
 HTTPS URL。请使用为贵公司分配的基础 URL。
 
 ### retry
@@ -69,7 +69,7 @@ source {
   Gong {
     access_key = "your-access-key"
     access_key_secret = "your-access-key-secret"
-    base_url = "https://<company>.api.gong.io"
+    base_url = "https://na-12345.api.gong.io"
     from_date_time = "2026-12-01T00:00:00Z"
     to_date_time = "2026-12-08T00:00:00Z"
     plugin_output = "gong_calls"
