@@ -719,6 +719,69 @@ public class IncrementalSourceStreamFetcherTest {
         }
     }
 
+    @Test
+    public void testShouldEmitAppliesTheSplitRangeFilterOfEveryFinishedSplit() {
+        // Two finished snapshot splits of one table: [null, 10) with high watermark 100 and
+        // [10, null) with high watermark 200. The table only enters the pure binlog phase at 200,
+        // so every record before that has to reach the bounded range filter of the finished
+        // splits. A test that only observes the offset comparison cannot tell whether the range
+        // filter was consulted at all.
+        TableId table = new TableId("testdb", "public", "table1");
+        IncrementalSplit split =
+                new IncrementalSplit(
+                        "incremental-split-0",
+                        Collections.singletonList(table),
+                        new TestOffset(0),
+                        null,
+                        Arrays.asList(
+                                completedSnapshotSplitInfo(
+                                        table, "table1:0", null, new Object[] {10L}, 100),
+                                completedSnapshotSplitInfo(
+                                        table, "table1:1", new Object[] {10L}, null, 200)));
+
+        IncrementalSourceStreamFetcher fetcher = submitTask(splitRangeTaskContext(), split);
+        try {
+            // Before the first high watermark: the range filter matches split 0, but the record is
+            // not after its high watermark yet, so it stays filtered.
+            Assertions.assertFalse(
+                    fetcher.shouldEmit(createDataEventWithKey(table, 50, 9L)),
+                    "a record before the high watermark of its own split must stay filtered");
+
+            // Between the two high watermarks: the key selects the split, and only the split whose
+            // range contains the key and whose high watermark is already passed emits it.
+            Assertions.assertTrue(
+                    fetcher.shouldEmit(createDataEventWithKey(table, 150, 9L)),
+                    "key 9 belongs to [null, 10) whose high watermark 100 is already passed");
+            Assertions.assertFalse(
+                    fetcher.shouldEmit(createDataEventWithKey(table, 150, 10L)),
+                    "key 10 belongs to [10, null) whose high watermark 200 is not passed yet");
+
+            // At the max high watermark the table enters the pure binlog phase and keeps every
+            // change record regardless of the split range.
+            Assertions.assertTrue(fetcher.shouldEmit(createDataEventWithKey(table, 200, 10L)));
+        } finally {
+            fetcher.close();
+        }
+    }
+
+    private static FetchTask.Context splitRangeTaskContext() {
+        FetchTask.Context taskContext = exactlyOnceTaskContext();
+        // The real bounded-range check of the connector, so the test observes the production
+        // split key resolution and range comparison instead of a stubbed verdict.
+        when(taskContext.isRecordBetween(any(), any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            SourceRecord record = invocation.getArgument(0);
+                            Object[] splitStart = invocation.getArgument(1);
+                            Object[] splitEnd = invocation.getArgument(2);
+                            return SourceRecordUtils.splitKeyRangeContains(
+                                    SourceRecordUtils.getSplitKey(record, "id"),
+                                    splitStart,
+                                    splitEnd);
+                        });
+        return taskContext;
+    }
+
     private static IncrementalSourceStreamFetcher submitExactlyOnceTask(IncrementalSplit split) {
         return submitTask(exactlyOnceTaskContext(), split);
     }
@@ -759,6 +822,35 @@ public class IncrementalSourceStreamFetcherTest {
                 null,
                 new SnapshotSplitWatermark(
                         splitId, new TestOffset(lowWatermark), new TestOffset(highWatermark)));
+    }
+
+    private static CompletedSnapshotSplitInfo completedSnapshotSplitInfo(
+            TableId tableId,
+            String splitId,
+            Object[] splitStart,
+            Object[] splitEnd,
+            long highWatermark) {
+        return new CompletedSnapshotSplitInfo(
+                splitId,
+                tableId,
+                null,
+                splitStart,
+                splitEnd,
+                new SnapshotSplitWatermark(
+                        splitId, new TestOffset(0), new TestOffset(highWatermark)));
+    }
+
+    static SourceRecord createDataEventWithKey(TableId tableId, long position, long key) {
+        SourceRecord record = createDataEventWithSource(tableId, position);
+        Schema keySchema = SchemaBuilder.struct().field("id", Schema.INT64_SCHEMA).build();
+        return new SourceRecord(
+                record.sourcePartition(),
+                record.sourceOffset(),
+                record.topic(),
+                keySchema,
+                new Struct(keySchema).put("id", key),
+                record.valueSchema(),
+                record.value());
     }
 
     static SourceRecord createDataEventWithSource(TableId tableId, long position) {

@@ -41,9 +41,9 @@ Read data from Snowflake through JDBC. SeaTunnel uses the official Snowflake JDB
 |                             Snowflake Data Type                             | SeaTunnel Data Type |
 |-----------------------------------------------------------------------------|---------------------|
 | BOOLEAN                                                                     | BOOLEAN             |
-| TINYINT<br/>SMALLINT<br/>BYTEINT                                            | SHORT               |
+| TINYINT<br/>SMALLINT<br/>BYTEINT                                            | SMALLINT            |
 | INT<br/>INTEGER                                                             | INT                 |
-| BIGINT                                                                      | LONG                |
+| BIGINT                                                                      | BIGINT              |
 | DECIMAL<br/>NUMERIC<br/>NUMBER<br/>                                         | DECIMAL(p, s)       |
 | REAL<br/>FLOAT4                                                             | FLOAT               |
 | DOUBLE<br/>DOUBLE PRECISION<br/>FLOAT8<br/>FLOAT<br/>                       | DOUBLE              |
@@ -65,6 +65,8 @@ Read data from Snowflake through JDBC. SeaTunnel uses the official Snowflake JDB
 | username                     | String     | No       | -       | Username for the Snowflake account.                                                                                                                                                                                                                          |
 | password                     | String     | No       | -       | Password for the Snowflake account.                                                                                                                                                                                                                          |
 | query                        | String     | No       | -       | SELECT statement used to read data. Required when neither `table_path` nor `table_list` is configured. The column list of the SELECT defines the output schema; select only the columns you need.                                                                                                                                |
+| table_path                   | String     | No       | -       | Full table path to read, for example `DATABASE.SCHEMA.TABLE`. Required when neither `query` nor `table_list` is configured.                                                                                                                                                                                                 |
+| table_list                   | Array      | No       | -       | List of tables to read; mutually exclusive with top-level `table_path` and `query`. Each entry can define `table_path`, an optional `query`, and split settings.                                                                                                                                                            |
 | connection_check_timeout_sec | Int        | No       | 30      | Seconds to wait for the connection check before failing.                                                                                                                                                                                                     |
 | partition_column             | String     | No       | -       | Column used to split data for parallel reading. Supports numeric columns and string columns (with `split.string_split_mode`); only one column can be configured.                                                                                              |
 | partition_lower_bound        | String     | No       | -       | Lower bound of `partition_column` for range splitting. If not set, SeaTunnel queries the minimum value.                                                                                                                                                      |
@@ -74,6 +76,7 @@ Read data from Snowflake through JDBC. SeaTunnel uses the official Snowflake JDB
 | properties                   | Map        | No       | -       | Extra JDBC connection properties. When the same key appears in both `properties` and `url`, the precedence is driver-specific.                                                                                                                               |
 | handle_json_as_string        | Boolean    | No       | false   | If true, `VARIANT` columns are exposed as `STRING` instead of the `JSON` logical type (the schema produced before the `JSON` logical type was introduced).                                                                                                 |
 | common-options               |            | No       | -       | Source plugin common parameters, please refer to [Source Common Options](../common-options/source-common-options.md) for details.                                                                                                                            |
+| other JDBC source options    |            | No       | -       | Shared JDBC source options such as `where_condition`, `use_regex` and the `split.*` sharding tuning options are also supported. See [JDBC Source](Jdbc.md) for details.                                                                                                                            |
 
 ### Tips
 
