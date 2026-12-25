@@ -181,6 +181,14 @@ for connector requirements and the restrictions on shared physical destinations.
 - **Migration**: no configuration change is required. Jobs that relied on an INSERT leaving an
   existing row unchanged need to filter those events before the sink.
 
+### OpenLineage: authenticated receiver overrides are restricted
+
+When an environment or cluster bearer token is configured, job-level `openlineage_url` and
+`openlineage_transport` must match the trusted receiver configuration. Conflicting job values now
+fail configuration resolution instead of redirecting trusted credentials. Move the receiver URL and
+transport into process environment or cluster configuration alongside the token, and remove conflicting
+job overrides. Unauthenticated receiver overrides and disabled-by-default reporting are unchanged.
+
 ### JDBC source: a nullable key column is no longer chosen as the split key
 
 - **Behavior change: the automatic split key selection skips nullable columns**
