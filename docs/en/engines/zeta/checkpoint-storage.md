@@ -389,6 +389,39 @@ seatunnel:
 
 ```
 
+### Restore when a checkpoint is damaged
+
+When a job is restored with `CHECKPOINT` or `SAVEPOINT` mode, SeaTunnel Engine inspects the
+candidates of every pipeline individually instead of trusting the newest file. A candidate whose
+payload cannot be deserialized (a truncated or partially published write, a damaged disk block) is
+skipped with a `WARN` log that names the job, the pipeline and the checkpoint id, and the newest
+remaining healthy candidate of that pipeline is used instead.
+
+Falling back to an older checkpoint means the source replays the data produced after it. A sink
+that is not idempotent can therefore observe duplicated records for the replayed interval, so use
+primary-key upsert, deduplication or an equivalent idempotent write when this recovery path is
+acceptable for your job.
+
+If every candidate of a pipeline that storage returned is unreadable, the restore fails with an
+explicit error that names the pipeline and the latest corrupted checkpoint id. The pipeline is never
+started from scratch in that case, because that would silently discard the recovery point that the
+restore asked for. Repair or remove the damaged checkpoint data, or restore without a checkpoint if
+starting over is really intended.
+
+That guarantee is scoped to the candidates the checkpoint storage plugin returns. Selection only
+sees that list, so it cannot report a candidate the plugin dropped before returning it: the bundled
+local-file and HDFS plugins catch a per-file read or envelope-decode `IOException`, log it and omit
+the file from the returned list. A pipeline whose only candidate was omitted that way therefore
+looks to the selector exactly like a pipeline that never wrote a checkpoint, and the fail-closed
+error above does not cover it. A failure the plugin propagates to the selector instead, for example
+a failure to list the checkpoint directory, still fails the restore.
+
+Rejecting an individual backend read failure would require the storage call to return or propagate
+that failure together with its pipeline identity. Until then, treat a checkpoint read error in the
+plugin log as a restore risk even when the restore itself appears to succeed. This is not a general
+corruption detector, it neither repairs nor deletes damaged files, and a payload that decodes but is
+semantically wrong is not detected here either.
+
 ### Enable cache
 
 When storage:type is hdfs, cache is disabled by default. If you want to enable it, set `disable.cache: false`
