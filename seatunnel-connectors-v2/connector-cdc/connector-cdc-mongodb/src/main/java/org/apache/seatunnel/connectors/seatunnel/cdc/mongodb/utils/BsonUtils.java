@@ -34,7 +34,6 @@ import org.bson.types.Decimal128;
 
 import javax.annotation.Nonnull;
 
-import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Objects;
@@ -111,13 +110,13 @@ public class BsonUtils {
     }
 
     private static int compareBsonNumbers(BsonNumber n1, BsonNumber n2) {
-        Decimal128 decimal1 = getDecimal128FromCache(n1);
-        Decimal128 decimal2 = getDecimal128FromCache(n2);
+        Decimal128 decimal1 = n1.decimal128Value();
+        Decimal128 decimal2 = n2.decimal128Value();
         return decimal1.compareTo(decimal2);
     }
 
     private static int compareStrings(String s1, String s2) {
-        return getStringFromCache(s1).compareTo(getStringFromCache(s2));
+        return s1.compareTo(s2);
     }
 
     private static int compareBooleans(boolean b1, boolean b2) {
@@ -130,17 +129,6 @@ public class BsonUtils {
 
     private static int compareTimestamps(long ts1, long ts2) {
         return Long.compare(ts1, ts2);
-    }
-
-    private static final Map<BsonValue, Decimal128> decimalCache = new HashMap<>();
-    private static final Map<String, String> stringCache = new HashMap<>();
-
-    private static Decimal128 getDecimal128FromCache(BsonValue value) {
-        return decimalCache.computeIfAbsent(value, BsonUtils::toDecimal128);
-    }
-
-    private static String getStringFromCache(String value) {
-        return stringCache.computeIfAbsent(value, k -> k);
     }
 
     public static int compareBsonDocument(@Nonnull BsonDocument d1, @Nonnull BsonDocument d2) {
