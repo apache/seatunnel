@@ -17,7 +17,9 @@
 
 package org.apache.seatunnel.connectors.seatunnel.gong;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 
 import org.apache.seatunnel.api.serialization.DeserializationSchema;
