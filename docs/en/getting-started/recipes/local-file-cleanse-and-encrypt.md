@@ -271,5 +271,5 @@ Expect two error records with `source_table_path = "orders"`, the full input row
 - [DataValidator transform](../../transforms/data-validator.md)
 - [TableFilter transform](../../transforms/table-filter.md)
 - [SQL transform](../../transforms/sql.md)
-- [Encrypt transform](../../transforms/encrypt.md)
+- [FieldEncrypt transform](../../transforms/encrypt.md)
 - [LocalFile sink](../../connectors/sink/LocalFile.md)
