@@ -49,6 +49,7 @@ import org.apache.seatunnel.connectors.doris.util.UnsupportedTypeConverterUtils;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.ZoneId;
@@ -301,6 +302,7 @@ public class DorisSinkWriter
      */
     @Override
     public List<DorisSinkState> snapshotState(long checkpointId) {
+        checkLoadException();
         checkState(dorisStreamLoad != null);
         startLoad(labelGenerator.generateLabel(checkpointId + 1));
         this.lastCheckpointId = checkpointId;
@@ -333,17 +335,17 @@ public class DorisSinkWriter
      */
     @Override
     public void close() throws IOException {
-        if (!dorisSinkConfig.getEnable2PC()) {
-            flush();
-        }
-        if (scheduledExecutorService != null) {
-            scheduledExecutorService.shutdownNow();
-        }
-        if (dorisStreamLoad != null) {
-            dorisStreamLoad.close();
-        }
-        if (controlStreamLoad != null && controlStreamLoad != dorisStreamLoad) {
-            controlStreamLoad.close();
+        DorisStreamLoad dataLoad = dorisStreamLoad;
+        DorisStreamLoad controlLoad = controlStreamLoad != dataLoad ? controlStreamLoad : null;
+        try (Closeable closeControl = controlLoad == null ? null : controlLoad::close;
+                Closeable closeData = dataLoad == null ? null : dataLoad::close;
+                Closeable stopScheduler =
+                        scheduledExecutorService == null
+                                ? null
+                                : scheduledExecutorService::shutdownNow) {
+            if (!dorisSinkConfig.getEnable2PC()) {
+                flush();
+            }
         }
     }
 
@@ -464,15 +466,25 @@ public class DorisSinkWriter
     }
 
     private RespContent flush() throws IOException {
+        checkLoadException();
         // disable exception checker before stop load.
         checkState(dorisStreamLoad != null);
-        RespContent respContent = dorisStreamLoad.stopLoad();
+        RespContent respContent;
+        try {
+            respContent = dorisStreamLoad.stopLoad();
+        } catch (IOException | RuntimeException e) {
+            recordLoadException(e);
+            throw e;
+        }
         if (respContent != null && !DORIS_SUCCESS_STATUS.contains(respContent.getStatus())) {
             String errMsg =
                     String.format(
                             "stream load error: %s, see more in %s",
                             respContent.getMessage(), respContent.getErrorURL());
-            throw new DorisConnectorException(DorisConnectorErrorCode.STREAM_LOAD_FAILED, errMsg);
+            DorisConnectorException exception =
+                    new DorisConnectorException(DorisConnectorErrorCode.STREAM_LOAD_FAILED, errMsg);
+            recordLoadException(exception);
+            throw exception;
         }
         return respContent;
     }
@@ -498,18 +510,29 @@ public class DorisSinkWriter
         log.debug("start timer checker, interval {} ms", intervalTime);
         if ((errorMsg = dorisStreamLoad.getLoadFailedMsg()) != null) {
             log.error("stream load finished unexpectedly: {}", errorMsg);
-            loadException =
-                    new DorisConnectorException(
-                            DorisConnectorErrorCode.STREAM_LOAD_FAILED, errorMsg);
             // Stop the scheduler to prevent repeated error logging when downstream is unavailable.
-            // Once loadException is set, write() will throw on the next call via
+            // Once loadException is set, subsequent write/flush/snapshotState calls will throw via
             // checkLoadException().
+            recordLoadException(
+                    new DorisConnectorException(
+                            DorisConnectorErrorCode.STREAM_LOAD_FAILED, errorMsg));
+        }
+    }
+
+    private void recordLoadException(Exception exception) {
+        if (this.loadException == null) {
+            this.loadException = exception;
+        }
+        if (scheduledExecutorService != null) {
             scheduledExecutorService.shutdownNow();
         }
     }
 
     private void checkLoadException() {
         if (loadException != null) {
+            if (loadException instanceof RuntimeException) {
+                throw (RuntimeException) loadException;
+            }
             throw new RuntimeException("error while loading data.", loadException);
         }
     }
