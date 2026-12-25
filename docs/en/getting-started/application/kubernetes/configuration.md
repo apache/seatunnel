@@ -327,6 +327,7 @@ kubernetes {
           checkpoint:
             interval: 10000
             timeout: 60000
+            monitor-history-size: 64
       """
     data.hazelcast-master.yaml = """
       hazelcast:
@@ -383,6 +384,13 @@ kubernetes {
   worker.hazelcast-config = hazelcast-worker.yaml
 }
 ```
+
+:::note
+The application master honors `seatunnel.engine.checkpoint.monitor-history-size` for each
+pipeline's in-memory checkpoint history (default `32`).
+`seatunnel.engine.checkpoint.storage.max-retained` separately controls how many persisted
+checkpoints are kept for recovery.
+:::
 
 :::note
 Referenced ConfigMaps are never modified or deleted; their mounted keys are validated before
