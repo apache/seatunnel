@@ -1594,6 +1594,51 @@ public class KafkaIT extends AbstractKafkaIT {
         testKafkaGroupOffsetsToConsoleWithCommitOffset(container);
     }
 
+    /** Each run must start where the previous one ended, without lost or repeated records. */
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK, EngineType.FLINK},
+            disabledReason = "flink and spark won't commit offset when batch job finished")
+    @TestTemplate
+    public void testConsecutiveBatchJobsWithSameConsumerGroup(TestContainer container)
+            throws Exception {
+        String resourcePrefix = startModeTopic(container, "consecutive-batch");
+        String sourceTopic = resourcePrefix + "_source";
+        String sinkTopic = resourcePrefix + "_sink";
+        String consumerGroup = resourcePrefix + "_group";
+        createKafkaTopic(sourceTopic);
+        createKafkaTopic(sinkTopic);
+        waitForKafkaTopicsReady(Arrays.asList(sourceTopic, sinkTopic));
+        commitOffset(sourceTopic, consumerGroup, 0L);
+
+        List<String> expected = new ArrayList<>();
+        for (int recordCount : new int[] {100, 50}) {
+            for (int i = 0; i < recordCount; i++) {
+                String value = "record-" + expected.size();
+                producer.send(new ProducerRecord<>(sourceTopic, value.getBytes()));
+                expected.add(value);
+            }
+            producer.flush();
+
+            assertCommandSucceeded(
+                    "Batch job",
+                    container.executeJob(
+                            "/kafka/kafkasource_group_offsets_batch_to_kafka.conf",
+                            buildKafkaRestoreVariables(sourceTopic, sinkTopic, consumerGroup)));
+
+            // The job is reported as finished before its last offsets are committed.
+            long endOffset = expected.size();
+            Awaitility.await()
+                    .atMost(1, MINUTES)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            endOffset,
+                                            committedOffsetOnP0(sourceTopic, consumerGroup)));
+            Assertions.assertEquals(expected, getKafkaConsumerListData(sinkTopic, 0L));
+        }
+    }
+
     @TestTemplate
     @DisabledOnContainer(value = {TestContainerId.SPARK_2_4})
     public void testFakeSourceToKafkaAvroFormat(TestContainer container)
@@ -2624,30 +2669,26 @@ public class KafkaIT extends AbstractKafkaIT {
                         "/kafka/kafkasource_group_offset_to_console_with_commit_offset.conf");
         Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
 
-        String consumerGroup = "SeaTunnel-Consumer-Group";
-        TopicPartition topicPartition =
-                new TopicPartition("test_topic_group_with_commit_offset", 0);
+        Assertions.assertEquals(
+                100L,
+                committedOffsetOnP0(
+                        "test_topic_group_with_commit_offset", "SeaTunnel-Consumer-Group"));
+    }
+
+    private Long committedOffsetOnP0(String topic, String consumerGroup)
+            throws InterruptedException, ExecutionException {
+        TopicPartition topicPartition = new TopicPartition(topic, 0);
+        ListConsumerGroupOffsetsOptions options =
+                new ListConsumerGroupOffsetsOptions()
+                        .topicPartitions(Collections.singletonList(topicPartition));
         try (AdminClient adminClient = createKafkaAdmin()) {
-            ListConsumerGroupOffsetsOptions options =
-                    new ListConsumerGroupOffsetsOptions()
-                            .topicPartitions(Arrays.asList(topicPartition));
-            Map<TopicPartition, Long> topicOffset =
+            OffsetAndMetadata committed =
                     adminClient
                             .listConsumerGroupOffsets(consumerGroup, options)
                             .partitionsToOffsetAndMetadata()
-                            .thenApply(
-                                    result -> {
-                                        Map<TopicPartition, Long> offsets = new HashMap<>();
-                                        result.forEach(
-                                                (tp, oam) -> {
-                                                    if (oam != null) {
-                                                        offsets.put(tp, oam.offset());
-                                                    }
-                                                });
-                                        return offsets;
-                                    })
-                            .get();
-            Assertions.assertEquals(100L, topicOffset.get(topicPartition));
+                            .get()
+                            .get(topicPartition);
+            return committed == null ? null : committed.offset();
         }
     }
 

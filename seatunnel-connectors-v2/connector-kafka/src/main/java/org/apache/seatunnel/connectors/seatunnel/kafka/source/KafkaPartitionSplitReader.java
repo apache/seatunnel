@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.connectors.seatunnel.kafka.source;
 
+import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 import org.apache.seatunnel.shade.com.google.common.base.Preconditions;
 
 import org.apache.seatunnel.api.source.SourceReader;
@@ -33,7 +34,10 @@ import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.consumer.OffsetCommitCallback;
+import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.InterruptException;
+import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.errors.WakeupException;
 import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 
@@ -52,8 +56,13 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Queue;
 import java.util.Set;
 import java.util.StringJoiner;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -63,6 +72,10 @@ public class KafkaPartitionSplitReader
     private static final Logger LOG = LoggerFactory.getLogger(KafkaPartitionSplitReader.class);
 
     private static final String CLIENT_ID_PREFIX = "seatunnel";
+
+    /** Longest wait for the broker, the same as the default of {@link KafkaConsumer#close()}. */
+    private static final Duration COMMIT_TIMEOUT = Duration.ofSeconds(30);
+
     private final KafkaSourceConfig kafkaSourceConfig;
 
     private final KafkaConsumer<byte[], byte[]> consumer;
@@ -75,8 +88,28 @@ public class KafkaPartitionSplitReader
 
     private final long pollTimeout;
 
+    /** Offset commits that were requested but not sent yet. */
+    private final Queue<PendingCommit> pendingCommits = new ConcurrentLinkedQueue<>();
+
+    private final Duration commitTimeout;
+
+    private final CompletableFuture<Void> closed = new CompletableFuture<>();
+
+    /** Commits of this reader wait for it, so an older offset cannot arrive after a newer one. */
+    private volatile CompletableFuture<Void> earlierReadersClosed =
+            CompletableFuture.completedFuture(null);
+
     public KafkaPartitionSplitReader(
             KafkaSourceConfig kafkaSourceConfig, SourceReader.Context context) {
+        this(kafkaSourceConfig, context, COMMIT_TIMEOUT);
+    }
+
+    @VisibleForTesting
+    KafkaPartitionSplitReader(
+            KafkaSourceConfig kafkaSourceConfig,
+            SourceReader.Context context,
+            Duration commitTimeout) {
+        this.commitTimeout = commitTimeout;
         this.kafkaSourceConfig = kafkaSourceConfig;
         this.consumer = initConsumer(kafkaSourceConfig, context.getIndexOfSubtask());
         this.stoppingOffsets = new HashMap<>();
@@ -296,13 +329,89 @@ public class KafkaPartitionSplitReader
 
     @Override
     public void close() throws Exception {
-        KafkaClientUtils.runWithConnectorClassLoader(consumer::close);
+        // A closed fetcher drops its queued tasks, so the last commit may still be pending here.
+        try {
+            sendPendingCommits(true);
+        } finally {
+            try {
+                KafkaClientUtils.runWithConnectorClassLoader(consumer::close);
+            } finally {
+                closed.complete(null);
+            }
+        }
     }
 
-    public void notifyCheckpointComplete(
+    /**
+     * Makes the commits of this reader wait until the previous reader and all readers before it are
+     * closed. The previous reader can close first when it had nothing to commit.
+     */
+    public void commitAfter(KafkaPartitionSplitReader previousReader) {
+        earlierReadersClosed =
+                CompletableFuture.allOf(previousReader.earlierReadersClosed, previousReader.closed);
+    }
+
+    /** Registers an offset commit. It is sent by {@link #sendPendingCommits()} or on close. */
+    public void addPendingCommit(
             Map<TopicPartition, OffsetAndMetadata> offsetsToCommit,
             OffsetCommitCallback offsetCommitCallback) {
-        consumer.commitAsync(offsetsToCommit, offsetCommitCallback);
+        pendingCommits.add(new PendingCommit(offsetsToCommit, offsetCommitCallback));
+    }
+
+    /** Sends the registered offset commits in order. Must run in the fetcher thread. */
+    public void sendPendingCommits() {
+        // An asynchronous commit is completed by later polls. Without partitions there are none.
+        sendPendingCommits(consumer.assignment().isEmpty());
+    }
+
+    private void sendPendingCommits(boolean waitForBroker) {
+        if (pendingCommits.isEmpty()) {
+            return;
+        }
+        long deadline = System.nanoTime() + commitTimeout.toNanos();
+        KafkaException orderError = awaitEarlierReadersClosed();
+        PendingCommit commit;
+        while ((commit = pendingCommits.poll()) != null) {
+            if (orderError != null) {
+                commit.callback.onComplete(commit.offsets, orderError);
+            } else if (waitForBroker) {
+                commitAndWait(commit, deadline);
+            } else {
+                consumer.commitAsync(commit.offsets, commit.callback);
+            }
+        }
+    }
+
+    private void commitAndWait(PendingCommit commit, long deadline) {
+        Exception error = null;
+        try {
+            retryOnWakeup(
+                    () -> {
+                        long remaining = Math.max(0L, deadline - System.nanoTime());
+                        consumer.commitSync(commit.offsets, Duration.ofNanos(remaining));
+                        return null;
+                    },
+                    "committing offsets");
+        } catch (KafkaException e) {
+            error = e;
+        }
+        commit.callback.onComplete(commit.offsets, error);
+    }
+
+    /**
+     * Returns the reason why a commit is not safe yet, or null. The offsets of a failed commit are
+     * part of the next checkpoint again.
+     */
+    @Nullable private KafkaException awaitEarlierReadersClosed() {
+        try {
+            earlierReadersClosed.get(commitTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            return null;
+        } catch (InterruptedException e) {
+            // Sets the interrupt flag again.
+            return new InterruptException(e);
+        } catch (java.util.concurrent.TimeoutException | ExecutionException e) {
+            return new TimeoutException(
+                    "An earlier Kafka reader did not close within " + commitTimeout, e);
+        }
     }
 
     /**
@@ -364,6 +473,17 @@ public class KafkaPartitionSplitReader
                     "Caught WakeupException while executing Kafka consumer call for {}. Will retry the consumer call.",
                     description);
             return consumerCall.get();
+        }
+    }
+
+    private static class PendingCommit {
+        private final Map<TopicPartition, OffsetAndMetadata> offsets;
+        private final OffsetCommitCallback callback;
+
+        private PendingCommit(
+                Map<TopicPartition, OffsetAndMetadata> offsets, OffsetCommitCallback callback) {
+            this.offsets = offsets;
+            this.callback = callback;
         }
     }
 
