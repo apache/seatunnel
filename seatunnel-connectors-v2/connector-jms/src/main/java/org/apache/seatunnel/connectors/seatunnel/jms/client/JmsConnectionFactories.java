@@ -64,6 +64,8 @@ public final class JmsConnectionFactories {
                     boolean.class,
                     Boolean.class);
 
+    private static final String QPID_JMS_FACTORY = "org.apache.qpid.jms.JmsConnectionFactory";
+
     private JmsConnectionFactories() {}
 
     /** Creates the connection factory configured by the class or the JNDI options. */
@@ -108,6 +110,12 @@ public final class JmsConnectionFactories {
             throw new JmsConnectorException(
                     CREATE_CONNECTION_FACTORY_FAILED,
                     "Class " + className + " has no public no-argument constructor");
+        }
+        if (QPID_JMS_FACTORY.equals(className)) {
+            // By default receiveNoWait() asks the broker to drain the link when no message is
+            // buffered. ActiveMQ Artemis can leave that request unanswered, which blocks the
+            // reader until the client gives up and fails. Set first, so the user can change it.
+            applyProperty(factory, "receiveNoWaitLocalOnly", "true");
         }
         // A fixed order keeps the result independent of how the config map is ordered.
         for (Map.Entry<String, String> property : new TreeMap<>(properties).entrySet()) {

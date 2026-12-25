@@ -115,7 +115,7 @@ netty-transport-native-unix-common-4.1.72.Final.jar
 netty-tcnative-classes-2.0.46.Final.jar
 ```
 
-The ActiveMQ Classic and Qpid JMS clients are tested with brokers embedded in the connector's unit tests; the ActiveMQ Artemis client is also tested in the end-to-end test against an `apache/activemq-artemis` container.
+The ActiveMQ Classic and Qpid JMS clients are tested with brokers embedded in the connector's unit tests; the ActiveMQ Artemis and Qpid JMS clients are also tested in the end-to-end test against an `apache/activemq-artemis` container.
 
 ## Options
 
@@ -200,6 +200,7 @@ See [Source Common Options](../common-options/source-common-options.md).
 ## Provider Notes
 
 - **ActiveMQ Classic prefetch.** With the default `queuePrefetch` of 1000, a sealed consumer keeps the messages it prefetched until its session is committed, so they wait for the next checkpoint and can be read after later messages. Set a low prefetch, for example `prefetchPolicy.queuePrefetch = 0` in `connection_factory_properties`. ActiveMQ Artemis and Qpid JMS return prefetched messages when the consumer of a sealed session is closed.
+- **Qpid JMS.** By default this client asks the broker each time the reader finds no buffered message. ActiveMQ Artemis can leave that request unanswered, and the reader then fails after 60 seconds. The connector therefore sets `receiveNoWaitLocalOnly = true` when `connection_factory_class` is the Qpid JMS factory. To change it, set `receiveNoWaitLocalOnly` in `connection_factory_properties`. A factory from JNDI is not changed: add `jms.receiveNoWaitLocalOnly=true` to its URI, for example `amqp://amqp-host:5672?jms.receiveNoWaitLocalOnly=true`.
 - **IBM MQ.** Keep `max_in_flight_messages` below the queue manager's `MaxUncommittedMsgs`.
 
 ## Example
