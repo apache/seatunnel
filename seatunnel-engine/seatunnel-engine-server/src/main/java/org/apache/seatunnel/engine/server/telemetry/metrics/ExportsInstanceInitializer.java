@@ -60,5 +60,6 @@ public final class ExportsInstanceInitializer {
         new EngineStateStoreLogicalMetricExports(node).register(collectorRegistry);
         // Cluster metrics
         new ClusterMetricExports(node).register(collectorRegistry);
+        nodeExtension.registerReplicaMigrationMetrics();
     }
 }

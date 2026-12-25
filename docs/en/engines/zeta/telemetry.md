@@ -122,6 +122,26 @@ time() * 1000 - (seatunnel_engine_cluster_last_member_leave_timestamp_ms > 0)
 seatunnel_engine_cluster_partition_migration_in_progress
 ```
 
+### Partition Replica Migration Metrics
+
+| Metric                                                          | Type    | Unit    | Description                                                     |
+|-----------------------------------------------------------------|---------|---------|-----------------------------------------------------------------|
+| seatunnel_engine_replica_migrations_total                        | Counter | -       | Terminal replica migration outcomes observed by this member    |
+| seatunnel_engine_replica_migration_duration_samples_total        | Counter | -       | Observed outcomes with a positive Hazelcast-reported duration   |
+| seatunnel_engine_replica_migration_duration_seconds_total        | Counter | seconds | Cumulative positive duration reported for observed outcomes     |
+
+These metrics have the `cluster` label and an `outcome` label with values `success` and `failure`.
+The Hazelcast master publishes terminal events. Each registered member, including members other
+than the master, exports the events it observes. The same event can appear on multiple scrape
+targets, so summing across targets can count it more than once. Counters reset when a member restarts.
+
+Zero-duration events count toward the outcome total. Hazelcast can use zero for sub-millisecond
+moves or assignments without measured timing. Duration averages use the duration sample count
+as the denominator and describe only positive-duration observations. Missing terminal events,
+including work skipped or interrupted before Hazelcast reports an outcome, add no sample.
+A registered observer starts at zero. The series are absent when telemetry is disabled or
+the observer could not register.
+
 ### Engine State Store Metrics
 
 These metrics expose the basic size and local resource usage of Zeta engine state stores. The current backend is
