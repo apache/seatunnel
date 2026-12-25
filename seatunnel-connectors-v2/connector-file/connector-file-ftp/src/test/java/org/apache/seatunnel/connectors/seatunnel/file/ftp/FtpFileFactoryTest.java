@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.configuration.util.OptionValidationException;
+import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileBaseOptions;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileBaseSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileBaseSourceOptions;
@@ -30,10 +31,28 @@ import org.apache.seatunnel.connectors.seatunnel.file.ftp.source.FtpFileSourceFa
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
 class FtpFileFactoryTest {
+
+    @Test
+    void outerFtpsPolicyIsRejectedBeforeOpeningAnyTable() {
+        Map<String, Object> options = new HashMap<>();
+        options.put(
+                "tables_configs",
+                Collections.singletonList(Collections.singletonMap("path", "/input")));
+        options.put("ftps_mode", "EXPLICIT");
+        TableSourceFactoryContext context =
+                new TableSourceFactoryContext(
+                        ReadonlyConfig.fromMap(options), getClass().getClassLoader());
+        IllegalArgumentException failure =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () -> new FtpFileSourceFactory().createSource(context));
+        Assertions.assertTrue(failure.getMessage().contains("tables_configs"));
+    }
 
     @Test
     void optionRule() {
