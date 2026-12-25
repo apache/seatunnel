@@ -97,7 +97,7 @@ public class GongSourceFactoryTest {
                                         "test-key:test-secret".getBytes(StandardCharsets.UTF_8));
         Assertions.assertEquals(expected, parameter.getHeaders().get("Authorization"));
         Assertions.assertEquals(HttpRequestMethod.GET, parameter.getMethod());
-        Assertions.assertEquals("https://api.gong.io/v2/calls", parameter.getUrl());
+        Assertions.assertEquals("https://example.api.gong.io/v2/calls", parameter.getUrl());
         Assertions.assertEquals("2026-12-01T00:00:00Z", parameter.getParams().get("fromDateTime"));
         Assertions.assertEquals("2026-12-08T00:00:00Z", parameter.getParams().get("toDateTime"));
         Assertions.assertEquals("ws-1", parameter.getParams().get("workspaceId"));
