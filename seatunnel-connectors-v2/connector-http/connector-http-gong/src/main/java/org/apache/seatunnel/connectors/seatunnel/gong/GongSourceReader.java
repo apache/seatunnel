@@ -104,8 +104,8 @@ public class GongSourceReader extends HttpSourceReader {
 
     /**
      * Waits until the next request may start without exceeding Gong's limit of 3 requests per
-     * second per company. Called before every attempt, so cursor pages and retries are paced
-     * as well; retry backoff alone does not bound the page request rate.
+     * second per company. Called before every attempt, so cursor pages and retries are paced as
+     * well; retry backoff alone does not bound the page request rate.
      */
     private static synchronized void paceRequest() throws InterruptedException {
         long now = System.nanoTime();
