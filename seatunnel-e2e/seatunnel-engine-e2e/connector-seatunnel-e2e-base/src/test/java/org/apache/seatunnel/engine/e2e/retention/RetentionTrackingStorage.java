@@ -21,6 +21,8 @@ import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
 import org.apache.seatunnel.engine.checkpoint.storage.localfile.LocalFileStorage;
 
+import java.io.File;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
@@ -222,6 +224,18 @@ public class RetentionTrackingStorage extends LocalFileStorage {
         }
         DELETE_REQUESTS.add(new DeleteRequest(Integer.parseInt(pipelineId), ids));
         super.deleteCheckpoint(jobId, pipelineId, checkpointIdList);
+    }
+
+    @Override
+    public void deleteCheckpointByStorageNames(
+            String jobId, String pipelineId, List<String> storageNames)
+            throws CheckpointStorageException {
+        List<Long> ids = new ArrayList<>();
+        for (String storageName : storageNames) {
+            ids.add(Long.parseLong(getCheckpointIdByFileName(new File(storageName).getName())));
+        }
+        DELETE_REQUESTS.add(new DeleteRequest(Integer.parseInt(pipelineId), ids));
+        super.deleteCheckpointByStorageNames(jobId, pipelineId, storageNames);
     }
 
     @Override

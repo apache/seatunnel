@@ -20,6 +20,12 @@ Paimon source 改用已有生成 ID，而非底层 Paimon split 的字符串表�
 同一作业内不要混用新旧 connector。升级前先完成有界作业；有状态作业应单独验证
 checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求独立枚举的分片计划顺序一致。
 
+### Zeta：Checkpoint 保留账本只记录已落盘的 Checkpoint，清理失败不再导致 Checkpoint 失败
+
+- **影响组件**：`seatunnel-engine-server`（`CheckpointCoordinator#completePendingCheckpoint`）、`checkpoint-storage-api`（`CheckpointStorage`）。
+- **变更说明**：只有在 Checkpoint 状态成功落盘之后，该 Checkpoint 才会进入保留账本；从不写入存储的最终 `COMPLETED_POINT_TYPE` 标记不再计入保留数量。账本按名称索引：记录 `storeCheckPoint` 返回的存储名，并把最旧的名称交给新增的 `CheckpointStorage#deleteCheckpointByStorageNames(String, String, List)`，由实现直接删除对应文件，而不是枚举整个作业命名空间来把 checkpoint id 翻译成文件。过期批次只有在删除成功返回后才会从账本中移除；清理调用失败时会打印 WARN 日志，保留这些条目以便下一个保留周期重试，并且不再让刚刚成功落盘的那个 Checkpoint 失败。所有实现的批量删除契约都被加强：`deleteCheckpoint` 与 `deleteCheckpointByStorageNames` 只有在请求的每个文件之后都不存在时才能正常返回，无法删除其中某个文件的实现必须抛出异常而不是记日志后返回，且已经不存在的请求文件按已删除处理。
+- **兼容性影响**：写入失败的 Checkpoint 不会再被交给删除逻辑，保留逻辑不会再去删除从未写入的文件。对于以 `COMPLETED_POINT_TYPE` 标记结束的作业，保留批次会晚一个已落盘 Checkpoint 触发。清理旧 Checkpoint 时的瞬时存储错误不再取消并恢复 pipeline，且一个保留周期的删除开销与批次大小成线性关系，不再随整个作业命名空间的增长而扩大。自定义 `CheckpointStorage` 实现如果 `storeCheckPoint` 返回的就是 checkpoint id，则无需改动：`deleteCheckpointByStorageNames` 会回退到基于 id 的 `deleteCheckpoint`。返回值不是 checkpoint id 的实现必须覆写 `deleteCheckpointByStorageNames`，否则其基于 id 的删除会收到无法匹配的名称；同时实现必须在无法删除请求文件时让批量删除失败，而不是吞掉错误。
+- **迁移指南**：无需修改配置。此前因保留删除失败而看到 pipeline 恢复的部署，现在会看到 WARN 日志，并在下一个保留周期重试。自定义 checkpoint-storage 提供方应检查其批量删除在无法删除文件时是否抛出异常、对已不存在的文件是否按已删除处理，并在 `storeCheckPoint` 不返回 checkpoint id 时覆写 `deleteCheckpointByStorageNames`。
 
 ### HTTP Source 空响应与多行响应的分页
 
