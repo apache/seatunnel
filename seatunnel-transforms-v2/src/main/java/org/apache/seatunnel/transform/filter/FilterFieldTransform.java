@@ -35,9 +35,11 @@ import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -104,11 +106,12 @@ public class FilterFieldTransform extends AbstractCatalogSupportMapTransform {
 
         // exclude
         if (Objects.nonNull(excludeFields)) {
-            inputValueIndexList = new int[inputColumns.size() - excludeFields.size()];
+            Set<String> excludeFieldSet = new HashSet<>(excludeFields);
+            inputValueIndexList = new int[inputColumns.size() - excludeFieldSet.size()];
             int index = 0;
             for (int i = 0; i < inputColumns.size(); i++) {
                 // if the field is not in the fields, then add it to the outputColumns
-                if (!excludeFields.contains(inputColumns.get(i).getName())) {
+                if (!excludeFieldSet.contains(inputColumns.get(i).getName())) {
                     String fieldName = inputColumns.get(i).getName();
                     int inputFieldIndex = seaTunnelRowType.indexOf(fieldName);
                     inputValueIndexList[index++] = inputFieldIndex;
