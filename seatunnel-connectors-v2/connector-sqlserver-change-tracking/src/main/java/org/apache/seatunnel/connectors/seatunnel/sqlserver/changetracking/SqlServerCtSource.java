@@ -126,6 +126,10 @@ public final class SqlServerCtSource
         }
     }
 
+    /**
+     * Rejects a different catalog scope, malformed per-table baselines or a terminal streaming
+     * split before assignment. The scan checks retention and the upper version in its own snapshot.
+     */
     static void validate(String scope, boolean scanOnce, int tables, Split split) {
         if (split == null
                 || !scope.equals(split.scope)

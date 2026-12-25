@@ -119,6 +119,10 @@ final class SqlServerCtReader implements SourceReader<SeaTunnelRow, Split> {
         }
     }
 
+    /**
+     * Starts a snapshot from the last completed baselines or polls its pending page. The caller
+     * must drain the previous page before asking the worker for more rows or a commit result.
+     */
     private boolean load() throws IOException {
         if (scan == null) {
             if (nextCycle != 0 && nextCycle - System.nanoTime() > 0) {
@@ -178,6 +182,10 @@ final class SqlServerCtReader implements SourceReader<SeaTunnelRow, Split> {
         return !buffered.isEmpty();
     }
 
+    /**
+     * Publishes one chunk under the checkpoint lock. Page offsets remain local to this snapshot, so
+     * restoring before commit can replay the chunk from the preceding completed version.
+     */
     private void publish(Collector<SeaTunnelRow> collector) {
         int end = Math.min(bufferOffset + ROWS_PER_POLL, buffered.size());
         while (bufferOffset < end && !closed.get()) {
@@ -190,9 +198,12 @@ final class SqlServerCtReader implements SourceReader<SeaTunnelRow, Split> {
         }
     }
 
+    /**
+     * Advances all table baselines together only after the last row has been emitted and the worker
+     * has committed the read transaction. A bounded split is now terminal. A streaming reader opens
+     * a fresh snapshot after the polling delay.
+     */
     private void finishCycle(long completeVersion) {
-        // Completion is observed only after a successful database commit and publication of all
-        // rows.
         position =
                 new Split(
                         scope,

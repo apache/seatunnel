@@ -61,6 +61,8 @@ import ChangeLog from '../changelog/connector-sqlserver-change-tracking.md';
 
 Checkpoint 的版本超出有效范围、表结构变化或表跟踪实例变化时，作业失败。数据库从备份恢复且丢失数据后，应从已知版本重新初始化同步。备份恢复可能复用版本范围时，使用 `database_generation` 标记新实例。Change Tracking 无法返回启用前就已存在的行，需要这些数据时应先单独执行数据库快照读取。
 
+以下流式作业会打印作业规划完成后产生的变更。请替换为测试数据库的连接信息和凭据。仅在允许打印行内容的环境中使用 Console。
+
 ```hocon
 env {
   job.mode = "STREAMING"
@@ -68,6 +70,7 @@ env {
 }
 source {
   SqlServerChangeTracking {
+    plugin_output = "ct_rows"
     host = "sqlserver.example.com"
     database = "orders"
     username = "${sql_user}"
@@ -75,6 +78,11 @@ source {
     table_groups = [
       { schema = "dbo", table_pattern = "sales_%", exclude_pattern = "sales_tmp.*", initial_version = -1 }
     ]
+  }
+}
+sink {
+  Console {
+    plugin_input = "ct_rows"
   }
 }
 ```

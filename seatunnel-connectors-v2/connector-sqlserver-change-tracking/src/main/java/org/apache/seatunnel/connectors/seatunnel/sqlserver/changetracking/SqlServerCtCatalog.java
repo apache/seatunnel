@@ -199,6 +199,10 @@ final class SqlServerCtCatalog {
         }
     }
 
+    /**
+     * Checks that the table still belongs to the planned tracking generation before using its
+     * retention floor. A version from an earlier generation cannot establish continuity.
+     */
     static long minimum(SqlServerCtDatabase db, int objectId, long begin, String table)
             throws SQLException {
         try (PreparedStatement statement = db.statement(TABLE_STATE)) {
@@ -237,6 +241,10 @@ final class SqlServerCtCatalog {
         }
     }
 
+    /**
+     * Reconstructs the selected output and primary key signature for comparison at each snapshot.
+     * Tracking-only reads depend on the key and omit other columns from this signature.
+     */
     static Columns columns(
             SqlServerCtDatabase db, int objectId, boolean includeCurrent, String label)
             throws SQLException {

@@ -61,6 +61,8 @@ Configure source parallelism of one. The reader validates the retained minimum v
 
 A source fails when the checkpoint is older than the valid range, newer than the current database version, or belongs to a different discovered schema or tracking generation. Reinitialize synchronization from a known baseline after a data-losing database restore. Enable `database_generation` for a restore that could reuse a version range. Tracking does not report existing rows from before it was enabled. Run a separate database snapshot when those rows are required for initial loading.
 
+This streaming job prints changes made after planning. Replace the connection settings and credentials with those for your test database. Use the Console sink only where printing row contents is appropriate.
+
 ```hocon
 env {
   job.mode = "STREAMING"
@@ -68,6 +70,7 @@ env {
 }
 source {
   SqlServerChangeTracking {
+    plugin_output = "ct_rows"
     host = "sqlserver.example.com"
     database = "orders"
     username = "${sql_user}"
@@ -75,6 +78,11 @@ source {
     table_groups = [
       { schema = "dbo", table_pattern = "sales_%", exclude_pattern = "sales_tmp.*", initial_version = -1 }
     ]
+  }
+}
+sink {
+  Console {
+    plugin_input = "ct_rows"
   }
 }
 ```
