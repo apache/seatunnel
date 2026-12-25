@@ -37,6 +37,7 @@ import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.xssf.streaming.SXSSFWorkbook;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.Array;
@@ -48,7 +49,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
-public class ExcelGenerator {
+public class ExcelGenerator implements Closeable {
     private final List<Integer> sinkColumnsIndexInRow;
     private final SeaTunnelRowType seaTunnelRowType;
     private final DateUtils.Formatter dateFormat;
@@ -68,6 +69,7 @@ public class ExcelGenerator {
 
     private int currentSheetIndex = 0;
     private int currentRowInSheet = 0;
+    private boolean closed = false;
 
     private void createNewSheet() {
         currentSheetIndex++;
@@ -128,9 +130,56 @@ public class ExcelGenerator {
         currentRowInSheet++;
     }
 
+    /**
+     * Writes the workbook to the given stream and releases both workbook and temporary SXSSF sheet
+     * file resources on success and failure paths.
+     *
+     * @param output target output stream
+     * @throws IOException if writing or closing fails
+     */
     public void flushAndCloseExcel(OutputStream output) throws IOException {
-        wb.write(output);
-        wb.close();
+        Throwable failure = null;
+        try {
+            wb.write(output);
+        } catch (IOException | RuntimeException | Error e) {
+            failure = e;
+            throw e;
+        } finally {
+            try {
+                close();
+            } catch (IOException | RuntimeException | Error closeException) {
+                if (failure != null) {
+                    failure.addSuppressed(closeException);
+                } else {
+                    throw closeException;
+                }
+            }
+        }
+    }
+
+    /**
+     * Disposes any spilled SXSSF temporary files and closes the workbook. {@code dispose()} must
+     * run before {@code wb.close()} because in POI 4.1.2 {@code SXSSFSheet.dispose()} flushes
+     * pending rows before deleting the temp file when {@code wb.write()} has not been called;
+     * closing the sheet writer first causes {@code dispose()} to fail with a closed-stream error
+     * and leak the file. Idempotent so callers can safely release un-flushed workbooks on stream
+     * creation failure or strategy close/abort.
+     *
+     * @throws IOException if closing the workbook fails
+     */
+    @Override
+    public void close() throws IOException {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        try {
+            if (wb instanceof SXSSFWorkbook) {
+                ((SXSSFWorkbook) wb).dispose();
+            }
+        } finally {
+            wb.close();
+        }
     }
 
     private void setCellValue(
