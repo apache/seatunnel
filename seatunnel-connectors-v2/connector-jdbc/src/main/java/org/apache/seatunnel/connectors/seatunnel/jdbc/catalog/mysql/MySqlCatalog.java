@@ -68,7 +68,7 @@ public class MySqlCatalog extends AbstractJdbcCatalog {
 
     private static final String SELECT_TABLE_META_SQL =
             "SELECT TABLE_COMMENT, ENGINE, TABLE_COLLATION FROM INFORMATION_SCHEMA.TABLES "
-                    + "WHERE TABLE_SCHEMA = '%s' AND TABLE_NAME = '%s'";
+                    + "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?";
 
     public static final String TABLE_OPTION_ENGINE = "engine";
     public static final String TABLE_OPTION_CHARSET = "charset";
@@ -169,12 +169,15 @@ public class MySqlCatalog extends AbstractJdbcCatalog {
             DatabaseMetaData metaData, String database, String schema, String table)
             throws SQLException {
         String url = getUrlFromDatabaseName(database);
-        String sql = String.format(SELECT_TABLE_META_SQL, database, table);
-        try (PreparedStatement ps = getConnection(url).prepareStatement(sql);
-                ResultSet rs = ps.executeQuery()) {
-            if (rs.next()) {
-                String comment = rs.getString("TABLE_COMMENT");
-                return Optional.ofNullable(comment != null && !comment.isEmpty() ? comment : null);
+        try (PreparedStatement ps = getConnection(url).prepareStatement(SELECT_TABLE_META_SQL)) {
+            ps.setString(1, database);
+            ps.setString(2, table);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    String comment = rs.getString("TABLE_COMMENT");
+                    return Optional.ofNullable(
+                            comment != null && !comment.isEmpty() ? comment : null);
+                }
             }
         }
         return Optional.empty();
@@ -192,19 +195,21 @@ public class MySqlCatalog extends AbstractJdbcCatalog {
     private void readAndFillTableMetaOptions(
             String database, String tableName, Map<String, String> options) {
         String url = getUrlFromDatabaseName(database);
-        String sql = String.format(SELECT_TABLE_META_SQL, database, tableName);
-        try (PreparedStatement ps = getConnection(url).prepareStatement(sql);
-                ResultSet rs = ps.executeQuery()) {
-            if (rs.next()) {
-                String engine = rs.getString("ENGINE");
-                if (StringUtils.isNotBlank(engine)) {
-                    options.put(TABLE_OPTION_ENGINE, engine);
-                }
-                String collation = rs.getString("TABLE_COLLATION");
-                if (StringUtils.isNotBlank(collation)) {
-                    options.put(TABLE_OPTION_COLLATE, collation);
-                    String charset = collation.split("_")[0];
-                    options.put(TABLE_OPTION_CHARSET, charset);
+        try (PreparedStatement ps = getConnection(url).prepareStatement(SELECT_TABLE_META_SQL)) {
+            ps.setString(1, database);
+            ps.setString(2, tableName);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    String engine = rs.getString("ENGINE");
+                    if (StringUtils.isNotBlank(engine)) {
+                        options.put(TABLE_OPTION_ENGINE, engine);
+                    }
+                    String collation = rs.getString("TABLE_COLLATION");
+                    if (StringUtils.isNotBlank(collation)) {
+                        options.put(TABLE_OPTION_COLLATE, collation);
+                        String charset = collation.split("_")[0];
+                        options.put(TABLE_OPTION_CHARSET, charset);
+                    }
                 }
             }
         } catch (SQLException e) {
