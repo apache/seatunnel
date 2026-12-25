@@ -224,7 +224,8 @@ public class GongSourceReader extends HttpSourceReader {
                         try {
                             String decoded =
                                     new String(
-                                            Base64.getDecoder().decode(token), StandardCharsets.UTF_8);
+                                            Base64.getDecoder().decode(token),
+                                            StandardCharsets.UTF_8);
                             for (String part : decoded.split(":", -1)) {
                                 if (part.length() >= 4) {
                                     result = result.replace(part, "***");
