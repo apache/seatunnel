@@ -89,7 +89,7 @@ libfb303-xxx.jar
 | data_save_mode               | Enum | 否    | APPEND_DATA                  | 数据保存模式                                                                                               |
 | paimon.table.primary-keys    | String | 否    | -                            | 主键字段列表，联合主键使用逗号分隔(注意：分区字段需要包含在主键字段中)                                                                 |
 | paimon.table.partition-keys  | String | 否    | -                            | 分区字段列表，多字段使用逗号分隔                                                                                     |
-| paimon.table.write-props     | Map  | 否    | -                            | Paimon表初始化指定的属性, [参考](https://paimon.apache.org/docs/master/maintenance/configurations/#coreoptions) |
+| paimon.table.write-props     | Map  | 否    | -                            | Paimon 表初始化及运行时动态写入属性（不可变属性仅在自动建表时生效，其余动态属性会在写入已存在表时生效），[参考](https://paimon.apache.org/docs/master/maintenance/configurations/#coreoptions) |
 | table_options                | Map  | 否    | -                            | Sink 侧表属性，仅用于 SaveMode 自动建表（不进入运行时 write-props）。详见下文。                                          |
 | paimon.hadoop.conf           | Map  | 否    | -                            | Hadoop配置文件属性信息                                                                                       |
 | paimon.hadoop.conf-path      | String  | 否    | -                            | Hadoop配置文件目录，用于加载'core-site.xml', 'hdfs-site.xml', 'hive-site.xml'文件配置                               |
@@ -102,6 +102,10 @@ libfb303-xxx.jar
 Sink 侧表属性，仅在 SaveMode 自动建表时生效（例如 `schema_save_mode` 为 `CREATE_SCHEMA_WHEN_NOT_EXIST` 或 `RECREATE_SCHEMA`）。**不会**对已存在表执行 ALTER，也**不会**改变由 `paimon.table.write-props` 派生的运行时 writer 设置（例如 `changelog-producer` / `changelog-tmp-path`）。
 
 `table_options` 会合并进自动建表使用的 schema options。**键冲突时以 `paimon.table.write-props` 为准**，保证仅配置 write-props 的存量作业行为不变。`paimon.table.write-props` 仍作为运行时 writer 配置。键名使用 [Paimon CoreOptions](https://paimon.apache.org/docs/master/maintenance/configurations/#coreoptions)；SeaTunnel 不维护白名单，非法键在 Paimon 建表时失败。空白键与 null 值会在作业提交阶段被拒绝。
+
+> **升级提示**
+>
+> 支持在已存在表上动态生效 `paimon.table.write-props` 后，配置在 `paimon.table.write-props` 中的可变 Paimon 写入选项（例如 `write-buffer-size`、`file.format`、compaction 或快照保留参数）在目标表已存在时也会于运行时生效，同时不会修改已持久化的 catalog/metastore 表属性。不可变建表参数（如 `bucket`、`bucket-key`、`merge-engine`）以及 `changelog-producer` / `changelog-tmp-path` 在已存在表上仍会被跳过。升级前请排查写入已有 Paimon 表的存量作业配置，清理此前未生效但不需要在运行时覆盖的 `paimon.table.write-props` 项。
 
 示例：
 

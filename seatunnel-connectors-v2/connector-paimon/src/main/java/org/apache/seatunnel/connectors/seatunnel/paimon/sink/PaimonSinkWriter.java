@@ -294,6 +294,7 @@ public class PaimonSinkWriter
                 log.info("Re-switched to branch {} after reopening table", branchName);
             }
         }
+        this.paimonTable = paimonSinkConfig.applyDynamicWriteProps(this.paimonTable);
         this.sinkPaimonTableSchema = this.paimonTable.schema();
         this.newTableWrite();
     }
