@@ -25,6 +25,7 @@ import org.apache.seatunnel.api.table.connector.TableSource;
 import org.apache.seatunnel.api.table.factory.Factory;
 import org.apache.seatunnel.api.table.factory.TableSourceFactory;
 import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
+import org.apache.seatunnel.connectors.seatunnel.salesforce.config.SalesforceCdcSourceOptions;
 import org.apache.seatunnel.connectors.seatunnel.salesforce.config.SalesforceParameters;
 import org.apache.seatunnel.connectors.seatunnel.salesforce.config.SalesforceSourceOptions;
 
@@ -49,9 +50,21 @@ public class SalesforceSourceFactory implements TableSourceFactory {
                         SalesforceSourceOptions.USERNAME,
                         SalesforceSourceOptions.PASSWORD,
                         SalesforceSourceOptions.INSTANCE_URL)
-                .exclusive(
-                        SalesforceSourceOptions.OBJECT_NAME, ConnectorCommonOptions.TABLE_CONFIGS)
+                .optional(SalesforceSourceOptions.CDC)
+                .conditionalRule(
+                        SalesforceSourceOptions.CDC,
+                        false,
+                        OptionRule.builder()
+                                .exclusive(
+                                        SalesforceSourceOptions.OBJECT_NAME,
+                                        ConnectorCommonOptions.TABLE_CONFIGS)
+                                .build())
+                .conditional(
+                        SalesforceSourceOptions.CDC, true, SalesforceCdcSourceOptions.CDC_CHANNEL)
                 .optional(
+                        SalesforceCdcSourceOptions.CDC_REPLAY_ID,
+                        SalesforceCdcSourceOptions.CDC_MAX_RETRIES,
+                        SalesforceCdcSourceOptions.CDC_RETRY_INTERVAL_MS,
                         SalesforceSourceOptions.SECURITY_TOKEN,
                         SalesforceSourceOptions.API_VERSION,
                         SalesforceSourceOptions.FILTER,
@@ -64,6 +77,12 @@ public class SalesforceSourceFactory implements TableSourceFactory {
     @Override
     public <T, SplitT extends SourceSplit, StateT extends Serializable>
             TableSource<T, SplitT, StateT> createSource(TableSourceFactoryContext context) {
+        // CDC uses a fixed event schema and must never call the batch object discovery API.
+        if (context.getOptions().get(SalesforceSourceOptions.CDC)) {
+            return () ->
+                    (SeaTunnelSource<T, SplitT, StateT>)
+                            new SalesforceCdcSource(context.getOptions());
+        }
         SalesforceParameters params = new SalesforceParameters();
         params.buildWithConfig(context.getOptions());
         return () ->

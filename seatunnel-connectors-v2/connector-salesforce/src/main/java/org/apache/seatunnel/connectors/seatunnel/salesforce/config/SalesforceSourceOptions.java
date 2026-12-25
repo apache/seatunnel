@@ -22,6 +22,17 @@ import org.apache.seatunnel.api.configuration.Options;
 
 public class SalesforceSourceOptions {
 
+    /**
+     * Batch remains the default; CDC emits event envelopes instead of object rows.
+     *
+     * <p>Existing job configurations must not silently switch their schema or boundedness.
+     */
+    public static final Option<Boolean> CDC =
+            Options.key("cdc")
+                    .booleanType()
+                    .defaultValue(false)
+                    .withDescription("Subscribe to a CDC channel instead of querying Bulk API.");
+
     public static final Option<String> CLIENT_ID =
             Options.key("client_id")
                     .stringType()
