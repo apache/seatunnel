@@ -221,7 +221,8 @@ public final class SeaTunnelRowDebeziumDeserializeSchema
         if (!tableExist) {
             log.error(
                     "Not found table {}, skip schema change event {}",
-                    schemaChangeEvent.tablePath());
+                    schemaChangeEvent.tablePath(),
+                    schemaChangeEvent);
         }
         tableRowConverters =
                 createTableRowConverters(
