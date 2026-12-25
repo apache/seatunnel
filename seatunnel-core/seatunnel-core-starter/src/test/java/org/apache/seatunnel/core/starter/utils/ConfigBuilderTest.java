@@ -773,6 +773,149 @@ public class ConfigBuilderTest {
                 "******", ((Map<?, ?>) guardedSource.get("field_mapper")).get("password"));
     }
 
+    @Test
+    public void testConfigDesensitizationScopesExemptionsToRecognizedOwners() {
+        Map<String, Object> schemaLikeFields = new LinkedHashMap<>();
+        schemaLikeFields.put("password", "string");
+        schemaLikeFields.put("token", "bigint");
+        Map<String, Object> schemaLikeMap = Collections.singletonMap("fields", schemaLikeFields);
+
+        Map<String, Object> columnLikeMap = new LinkedHashMap<>();
+        columnLikeMap.put("password", "user_pwd");
+        columnLikeMap.put("token", "auth_token");
+
+        // Unrelated nested payload map reusing schema.fields, direct connector fields map,
+        // non-list tables_configs map, and recognized table_list schema.fields.
+        Map<String, Object> httpSource = new LinkedHashMap<>();
+        httpSource.put("plugin_name", "Http");
+        httpSource.put("payload", Collections.singletonMap("schema", schemaLikeMap));
+        httpSource.put("fields", schemaLikeFields);
+        httpSource.put("tables_configs", Collections.singletonMap("schema", schemaLikeMap));
+        httpSource.put(
+                "table_list",
+                Collections.singletonList(Collections.singletonMap("schema", schemaLikeMap)));
+
+        // Sink with both recognized schema.fields and unrelated nested body.schema.fields.
+        Map<String, Object> sink = new LinkedHashMap<>();
+        sink.put("plugin_name", "TableStore");
+        sink.put("schema", schemaLikeMap);
+        sink.put("body", Collections.singletonMap("schema", schemaLikeMap));
+
+        // Unrelated transform plugin reusing schema.fields and column-mapping option names.
+        Map<String, Object> sqlTransform = new LinkedHashMap<>();
+        sqlTransform.put("plugin_name", "Sql");
+        sqlTransform.put("schema", schemaLikeMap);
+        sqlTransform.put("fields", columnLikeMap);
+        sqlTransform.put("field_mapper", columnLikeMap);
+        sqlTransform.put("metadata_fields", columnLikeMap);
+        sqlTransform.put("vectorization_fields", columnLikeMap);
+
+        // Copy transform with a field_mapper option it does not own.
+        Map<String, Object> copyTransform = new LinkedHashMap<>();
+        copyTransform.put("plugin_name", "Copy");
+        copyTransform.put("field_mapper", columnLikeMap);
+
+        // Transform missing plugin_name must fail closed.
+        Map<String, Object> unnamedTransform = new LinkedHashMap<>();
+        unnamedTransform.put("fields", columnLikeMap);
+
+        Map<String, Object> env = new LinkedHashMap<>();
+        env.put("schema", schemaLikeMap);
+
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("env", env);
+        config.put("schema", schemaLikeMap);
+        config.put("source", Collections.singletonList(httpSource));
+        config.put("transform", Arrays.asList(sqlTransform, copyTransform, unnamedTransform));
+        config.put("sink", Collections.singletonList(sink));
+
+        Map<String, Object> desensitized =
+                ConfigBuilder.configDesensitization(
+                        config, ConfigShadeUtils.getLogDesensitizationOptions(null));
+
+        // Root-level and env schema.fields stay masked.
+        Map<?, ?> rootFields = (Map<?, ?>) ((Map<?, ?>) desensitized.get("schema")).get("fields");
+        Assertions.assertEquals("******", rootFields.get("password"));
+        Assertions.assertEquals("******", rootFields.get("token"));
+        Map<?, ?> envFields =
+                (Map<?, ?>)
+                        ((Map<?, ?>) ((Map<?, ?>) desensitized.get("env")).get("schema"))
+                                .get("fields");
+        Assertions.assertEquals("******", envFields.get("password"));
+        Assertions.assertEquals("******", envFields.get("token"));
+
+        // Source payload.schema.fields, source.fields, and non-list tables_configs stay masked,
+        // while recognized table_list[].schema.fields is preserved.
+        Map<?, ?> desensitizedSource = (Map<?, ?>) ((List<?>) desensitized.get("source")).get(0);
+        Map<?, ?> payloadFields =
+                (Map<?, ?>)
+                        ((Map<?, ?>) ((Map<?, ?>) desensitizedSource.get("payload")).get("schema"))
+                                .get("fields");
+        Assertions.assertEquals("******", payloadFields.get("password"));
+        Assertions.assertEquals("******", payloadFields.get("token"));
+        Map<?, ?> sourceDirectFields = (Map<?, ?>) desensitizedSource.get("fields");
+        Assertions.assertEquals("******", sourceDirectFields.get("password"));
+        Assertions.assertEquals("******", sourceDirectFields.get("token"));
+        Map<?, ?> mapTablesConfigsFields =
+                (Map<?, ?>)
+                        ((Map<?, ?>)
+                                        ((Map<?, ?>) desensitizedSource.get("tables_configs"))
+                                                .get("schema"))
+                                .get("fields");
+        Assertions.assertEquals("******", mapTablesConfigsFields.get("password"));
+        Assertions.assertEquals("******", mapTablesConfigsFields.get("token"));
+        Map<?, ?> tableListFields =
+                (Map<?, ?>)
+                        ((Map<?, ?>)
+                                        ((Map<?, ?>)
+                                                        ((List<?>)
+                                                                        desensitizedSource.get(
+                                                                                "table_list"))
+                                                                .get(0))
+                                                .get("schema"))
+                                .get("fields");
+        Assertions.assertEquals("string", tableListFields.get("password"));
+        Assertions.assertEquals("bigint", tableListFields.get("token"));
+
+        // Sink recognized schema.fields is preserved while nested body.schema.fields stays masked.
+        Map<?, ?> desensitizedSink = (Map<?, ?>) ((List<?>) desensitized.get("sink")).get(0);
+        Map<?, ?> sinkSchemaFields =
+                (Map<?, ?>) ((Map<?, ?>) desensitizedSink.get("schema")).get("fields");
+        Assertions.assertEquals("string", sinkSchemaFields.get("password"));
+        Assertions.assertEquals("bigint", sinkSchemaFields.get("token"));
+        Map<?, ?> sinkBodyFields =
+                (Map<?, ?>)
+                        ((Map<?, ?>) ((Map<?, ?>) desensitizedSink.get("body")).get("schema"))
+                                .get("fields");
+        Assertions.assertEquals("******", sinkBodyFields.get("password"));
+        Assertions.assertEquals("******", sinkBodyFields.get("token"));
+
+        // Unrelated transforms and unnamed transforms stay masked.
+        List<?> transforms = (List<?>) desensitized.get("transform");
+        Map<?, ?> desensitizedSql = (Map<?, ?>) transforms.get(0);
+        Assertions.assertEquals(
+                "******",
+                ((Map<?, ?>) ((Map<?, ?>) desensitizedSql.get("schema")).get("fields"))
+                        .get("password"));
+        Assertions.assertEquals(
+                "******", ((Map<?, ?>) desensitizedSql.get("fields")).get("password"));
+        Assertions.assertEquals(
+                "******", ((Map<?, ?>) desensitizedSql.get("field_mapper")).get("password"));
+        Assertions.assertEquals(
+                "******", ((Map<?, ?>) desensitizedSql.get("metadata_fields")).get("token"));
+        Assertions.assertEquals(
+                "******",
+                ((Map<?, ?>) desensitizedSql.get("vectorization_fields")).get("password"));
+
+        Map<?, ?> desensitizedCopy = (Map<?, ?>) transforms.get(1);
+        Assertions.assertEquals(
+                "******", ((Map<?, ?>) desensitizedCopy.get("field_mapper")).get("password"));
+
+        Map<?, ?> desensitizedUnnamed = (Map<?, ?>) transforms.get(2);
+        Assertions.assertEquals(
+                "******", ((Map<?, ?>) desensitizedUnnamed.get("fields")).get("password"));
+    }
+
     private static Map<?, ?> findPluginByName(List<?> plugins, String pluginName) {
         return plugins.stream()
                 .map(Map.class::cast)

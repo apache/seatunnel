@@ -27,7 +27,10 @@ import org.apache.seatunnel.shade.com.typesafe.config.impl.Parseable;
 
 import org.apache.seatunnel.api.configuration.ConfigAdapter;
 import org.apache.seatunnel.api.configuration.util.ConfigMapPathUtils;
+import org.apache.seatunnel.api.options.ConnectorCommonOptions;
+import org.apache.seatunnel.api.options.table.CatalogOptions;
 import org.apache.seatunnel.api.options.table.FieldOptions;
+import org.apache.seatunnel.api.options.table.TableSchemaOptions;
 import org.apache.seatunnel.api.sink.TablePlaceholder;
 import org.apache.seatunnel.api.table.catalog.SeaTunnelDataTypeConvertorUtil;
 import org.apache.seatunnel.common.Constants;
@@ -68,24 +71,116 @@ public class ConfigBuilder {
     private static final String PLACEHOLDER_REGEX = "\\$\\{([^:{}]+)(?::[^}]*)?\\}";
     private static final String MASKED_VALUE = "******";
     private static final String CONFIG_PATH_SEPARATOR = ".";
-    // Transform map paths whose flat String -> String entries map column names.
-    private static final Set<String> COLUMN_MAPPING_PATHS =
+    private static final String LIST_PATH_SUFFIX = "[]";
+    private static final String TABLE_TRANSFORM_KEY = "table_transform";
+    private static final Set<String> TOP_LEVEL_PLUGIN_SECTIONS =
+            Collections.unmodifiableSet(
+                    new HashSet<>(
+                            Arrays.asList(Constants.SOURCE, Constants.TRANSFORM, Constants.SINK)));
+    // Exact structural paths (with [] denoting list elements) that own SeaTunnel schema.fields
+    // maps.
+    private static final Set<String> SCHEMA_FIELDS_PATHS =
             Collections.unmodifiableSet(
                     new HashSet<>(
                             Arrays.asList(
-                                    Constants.TRANSFORM + ".fields",
-                                    Constants.TRANSFORM + ".table_transform.fields",
-                                    Constants.TRANSFORM + ".field_mapper",
-                                    Constants.TRANSFORM + ".table_transform.field_mapper",
-                                    Constants.TRANSFORM + ".metadata_fields",
-                                    Constants.TRANSFORM + ".table_transform.metadata_fields")));
-    private static final Set<String> VECTORIZATION_FIELDS_PATHS =
-            Collections.unmodifiableSet(
-                    new HashSet<>(
-                            Arrays.asList(
-                                    Constants.TRANSFORM + ".vectorization_fields",
-                                    Constants.TRANSFORM
-                                            + ".table_transform.vectorization_fields")));
+                                    Constants.SOURCE
+                                            + LIST_PATH_SUFFIX
+                                            + CONFIG_PATH_SEPARATOR
+                                            + FieldOptions.FIELDS.key(),
+                                    Constants.SOURCE
+                                            + LIST_PATH_SUFFIX
+                                            + CONFIG_PATH_SEPARATOR
+                                            + TableSchemaOptions.TABLE_CONFIGS.key()
+                                            + LIST_PATH_SUFFIX
+                                            + CONFIG_PATH_SEPARATOR
+                                            + FieldOptions.FIELDS.key(),
+                                    Constants.SOURCE
+                                            + LIST_PATH_SUFFIX
+                                            + CONFIG_PATH_SEPARATOR
+                                            + CatalogOptions.TABLE_LIST.key()
+                                            + LIST_PATH_SUFFIX
+                                            + CONFIG_PATH_SEPARATOR
+                                            + FieldOptions.FIELDS.key(),
+                                    Constants.SINK
+                                            + LIST_PATH_SUFFIX
+                                            + CONFIG_PATH_SEPARATOR
+                                            + FieldOptions.FIELDS.key(),
+                                    Constants.SINK
+                                            + LIST_PATH_SUFFIX
+                                            + CONFIG_PATH_SEPARATOR
+                                            + TableSchemaOptions.TABLE_CONFIGS.key()
+                                            + LIST_PATH_SUFFIX
+                                            + CONFIG_PATH_SEPARATOR
+                                            + FieldOptions.FIELDS.key(),
+                                    Constants.SINK
+                                            + LIST_PATH_SUFFIX
+                                            + CONFIG_PATH_SEPARATOR
+                                            + CatalogOptions.TABLE_LIST.key()
+                                            + LIST_PATH_SUFFIX
+                                            + CONFIG_PATH_SEPARATOR
+                                            + FieldOptions.FIELDS.key())));
+    // Exact transform structural paths mapped to their owning plugin_name (lowercased).
+    private static final Map<String, String> COLUMN_MAPPING_PATH_OWNERS;
+    private static final Map<String, String> VECTORIZATION_FIELDS_PATH_OWNERS;
+
+    static {
+        Map<String, String> columnMappingOwners = new LinkedHashMap<>();
+        columnMappingOwners.put(
+                Constants.TRANSFORM + LIST_PATH_SUFFIX + CONFIG_PATH_SEPARATOR + "fields", "copy");
+        columnMappingOwners.put(
+                Constants.TRANSFORM
+                        + LIST_PATH_SUFFIX
+                        + CONFIG_PATH_SEPARATOR
+                        + TABLE_TRANSFORM_KEY
+                        + LIST_PATH_SUFFIX
+                        + CONFIG_PATH_SEPARATOR
+                        + "fields",
+                "copy");
+        columnMappingOwners.put(
+                Constants.TRANSFORM + LIST_PATH_SUFFIX + CONFIG_PATH_SEPARATOR + "field_mapper",
+                "fieldmapper");
+        columnMappingOwners.put(
+                Constants.TRANSFORM
+                        + LIST_PATH_SUFFIX
+                        + CONFIG_PATH_SEPARATOR
+                        + TABLE_TRANSFORM_KEY
+                        + LIST_PATH_SUFFIX
+                        + CONFIG_PATH_SEPARATOR
+                        + "field_mapper",
+                "fieldmapper");
+        columnMappingOwners.put(
+                Constants.TRANSFORM + LIST_PATH_SUFFIX + CONFIG_PATH_SEPARATOR + "metadata_fields",
+                "metadata");
+        columnMappingOwners.put(
+                Constants.TRANSFORM
+                        + LIST_PATH_SUFFIX
+                        + CONFIG_PATH_SEPARATOR
+                        + TABLE_TRANSFORM_KEY
+                        + LIST_PATH_SUFFIX
+                        + CONFIG_PATH_SEPARATOR
+                        + "metadata_fields",
+                "metadata");
+        COLUMN_MAPPING_PATH_OWNERS = Collections.unmodifiableMap(columnMappingOwners);
+
+        Map<String, String> vectorizationOwners = new LinkedHashMap<>();
+        vectorizationOwners.put(
+                Constants.TRANSFORM
+                        + LIST_PATH_SUFFIX
+                        + CONFIG_PATH_SEPARATOR
+                        + "vectorization_fields",
+                "embedding");
+        vectorizationOwners.put(
+                Constants.TRANSFORM
+                        + LIST_PATH_SUFFIX
+                        + CONFIG_PATH_SEPARATOR
+                        + TABLE_TRANSFORM_KEY
+                        + LIST_PATH_SUFFIX
+                        + CONFIG_PATH_SEPARATOR
+                        + "vectorization_fields",
+                "embedding");
+        VECTORIZATION_FIELDS_PATH_OWNERS = Collections.unmodifiableMap(vectorizationOwners);
+    }
+
     private static final Set<String> VECTORIZATION_SPEC_KEYS =
             Collections.unmodifiableSet(
                     new HashSet<>(Arrays.asList("field", "modality", "format")));
@@ -179,19 +274,22 @@ public class ConfigBuilder {
                         .map(ConfigBuilder::normalizeConfigOption)
                         .collect(Collectors.toSet());
         return configDesensitization(
-                configMap, normalizedSensitiveKeywords, null, ColumnMapContext.NONE);
+                configMap, normalizedSensitiveKeywords, null, null, null, ColumnMapContext.NONE);
     }
 
     /**
      * Recursively builds a masked copy of the config map.
      *
      * <p>The accumulated {@code parentPath} preserves dotted option context after HOCON has
-     * expanded paths into nested maps.
+     * expanded paths into nested maps, while {@code parentStructuralPath} and {@code pluginName}
+     * anchor metadata exemptions to their owning section, container type, and plugin.
      */
     private static Map<String, Object> configDesensitization(
             Map<String, Object> configMap,
             Set<String> normalizedSensitiveKeywords,
             String parentPath,
+            String parentStructuralPath,
+            String pluginName,
             ColumnMapContext columnMapContext) {
         return configMap.entrySet().stream()
                 .collect(
@@ -203,6 +301,10 @@ public class ConfigBuilder {
                                     parentPath == null
                                             ? key
                                             : parentPath + CONFIG_PATH_SEPARATOR + key;
+                            String structuralPath =
+                                    parentStructuralPath == null
+                                            ? key
+                                            : parentStructuralPath + CONFIG_PATH_SEPARATOR + key;
                             SensitivityMatch sensitivityMatch =
                                     matchSensitivity(key, configPath, normalizedSensitiveKeywords);
                             boolean shouldMask =
@@ -227,25 +329,42 @@ public class ConfigBuilder {
                                 if (value instanceof Map<?, ?>) {
                                     ColumnMapContext childContext =
                                             resolveChildColumnMapContext(
-                                                    configPath, columnMapContext);
+                                                    structuralPath, pluginName, columnMapContext);
                                     m.put(
                                             key,
                                             configDesensitization(
                                                     (Map<String, Object>) value,
                                                     normalizedSensitiveKeywords,
                                                     configPath,
+                                                    structuralPath,
+                                                    pluginName,
                                                     childContext));
                                 } else if (value instanceof List<?>) {
                                     List<?> listValue = (List<?>) value;
+                                    String listStructuralPath = structuralPath + LIST_PATH_SUFFIX;
+                                    boolean isTopLevelPluginList =
+                                            parentPath == null
+                                                    && TOP_LEVEL_PLUGIN_SECTIONS.contains(
+                                                            key.toLowerCase(Locale.ROOT));
                                     List<Object> newList =
                                             listValue.stream()
                                                     .map(
                                                             v -> {
                                                                 if (v instanceof Map<?, ?>) {
+                                                                    String childPluginName =
+                                                                            isTopLevelPluginList
+                                                                                    ? extractPluginName(
+                                                                                            (Map<
+                                                                                                            ?,
+                                                                                                            ?>)
+                                                                                                    v)
+                                                                                    : pluginName;
                                                                     return configDesensitization(
                                                                             (Map<String, Object>) v,
                                                                             normalizedSensitiveKeywords,
                                                                             configPath,
+                                                                            listStructuralPath,
+                                                                            childPluginName,
                                                                             ColumnMapContext.NONE);
                                                                 } else {
                                                                     return v;
@@ -261,30 +380,38 @@ public class ConfigBuilder {
                         LinkedHashMap::putAll);
     }
 
+    private static String extractPluginName(Map<?, ?> pluginMap) {
+        Object value = pluginMap.get(ConnectorCommonOptions.PLUGIN_NAME.key());
+        if (value instanceof String) {
+            String trimmed = ((String) value).trim();
+            if (!trimmed.isEmpty()) {
+                return trimmed.toLowerCase(Locale.ROOT);
+            }
+        }
+        return null;
+    }
+
     private static ColumnMapContext resolveChildColumnMapContext(
-            String configPath, ColumnMapContext currentContext) {
+            String structuralPath, String pluginName, ColumnMapContext currentContext) {
         if (currentContext == ColumnMapContext.SCHEMA_FIELDS) {
             return ColumnMapContext.SCHEMA_FIELDS;
         }
         if (currentContext != ColumnMapContext.NONE) {
             return ColumnMapContext.NONE;
         }
-        String lowerPath = configPath.toLowerCase(Locale.ROOT);
-        if (matchesPath(lowerPath, FieldOptions.FIELDS.key())) {
+        String lowerPath = structuralPath.toLowerCase(Locale.ROOT);
+        if (SCHEMA_FIELDS_PATHS.contains(lowerPath)) {
             return ColumnMapContext.SCHEMA_FIELDS;
         }
-        if (COLUMN_MAPPING_PATHS.stream().anyMatch(path -> matchesPath(lowerPath, path))) {
-            return ColumnMapContext.COLUMN_MAPPING;
-        }
-        if (VECTORIZATION_FIELDS_PATHS.stream().anyMatch(path -> matchesPath(lowerPath, path))) {
-            return ColumnMapContext.VECTORIZATION_FIELDS;
+        if (pluginName != null) {
+            if (pluginName.equals(COLUMN_MAPPING_PATH_OWNERS.get(lowerPath))) {
+                return ColumnMapContext.COLUMN_MAPPING;
+            }
+            if (pluginName.equals(VECTORIZATION_FIELDS_PATH_OWNERS.get(lowerPath))) {
+                return ColumnMapContext.VECTORIZATION_FIELDS;
+            }
         }
         return ColumnMapContext.NONE;
-    }
-
-    private static boolean matchesPath(String lowerPath, String suffixPath) {
-        return lowerPath.equals(suffixPath)
-                || lowerPath.endsWith(CONFIG_PATH_SEPARATOR + suffixPath);
     }
 
     private static boolean isExemptMetadataEntry(
