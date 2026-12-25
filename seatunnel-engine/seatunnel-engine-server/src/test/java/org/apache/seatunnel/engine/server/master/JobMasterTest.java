@@ -36,6 +36,7 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointException;
+import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
@@ -285,8 +286,20 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
         JobMaster jobMaster = newJobInstanceWithRunningState(jobId);
         PipelineLocation pipelineLocation = getRunningPipelineLocation(jobMaster);
 
-        upsertMetricsForPipeline(pipelineLocation);
-        Assertions.assertTrue(hasMetricsForPipeline(pipelineLocation));
+        // The streaming job is still reporting its own counters. Seed distinct keys so the
+        // worker's periodic update cannot replace either snapshot during the cleanup check.
+        MetricsSnapshotStateStore snapshots =
+                server.getEngineContext().getStateStores().metricsSnapshotStore();
+        TaskGroupLocation sentinel =
+                new TaskGroupLocation(jobId, pipelineLocation.getPipelineId(), 999L);
+        TaskLocation legacy = new TaskLocation(sentinel, 0, 0);
+        TaskLocation current = new TaskLocation(sentinel, 1, 0);
+        SeaTunnelMetricsContext active = new SeaTunnelMetricsContext();
+        active.setOwnerRunId(jobMaster.getJobRunId());
+        snapshots.put(legacy, new SeaTunnelMetricsContext());
+        snapshots.put(current, active);
+        Assertions.assertTrue(snapshots.containsKey(legacy));
+        Assertions.assertNotNull(jobMaster.getJobRunId());
 
         IMap<PipelineLocation, PipelineCleanupRecord> pendingCleanupIMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_PIPELINE_CLEANUP);
@@ -301,9 +314,12 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
 
             jobMaster.removeMetricsContext(pipelineLocation, PipelineStatus.FAILED);
 
-            await().atMost(30, TimeUnit.SECONDS)
-                    .untilAsserted(
-                            () -> Assertions.assertFalse(hasMetricsForPipeline(pipelineLocation)));
+            // Legacy cleanup is synchronous. Only archive cleanup for the matching run can
+            // retire its snapshot, even when both snapshots use the same pipeline location.
+            Assertions.assertFalse(snapshots.containsKey(legacy));
+            Assertions.assertTrue(snapshots.containsKey(current));
+            Assertions.assertEquals(
+                    jobMaster.getJobRunId(), snapshots.get(current).getOwnerRunId());
         } finally {
             server.getCoordinatorService().cancelJob(jobId).join();
             testIMapRemovedAfterJobComplete(jobId, jobMaster);
@@ -562,24 +578,6 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
 
     private PipelineLocation getRunningPipelineLocation(JobMaster jobMaster) {
         return jobMaster.getPhysicalPlan().getPipelineList().get(0).getPipelineLocation();
-    }
-
-    private void upsertMetricsForPipeline(PipelineLocation pipelineLocation) {
-        TaskGroupLocation taskGroupLocation =
-                new TaskGroupLocation(
-                        pipelineLocation.getJobId(), pipelineLocation.getPipelineId(), 1L);
-        TaskLocation taskLocation = new TaskLocation(taskGroupLocation, 0, 0);
-
-        Map<TaskLocation, SeaTunnelMetricsContext> local = new HashMap<>();
-        local.put(taskLocation, new SeaTunnelMetricsContext());
-        server.updateMetrics(local);
-    }
-
-    private boolean hasMetricsForPipeline(PipelineLocation pipelineLocation) {
-        return server.getEngineContext()
-                .getStateStores()
-                .metricsSnapshotStore()
-                .containsPipeline(pipelineLocation);
     }
 
     private Object waitSavepointCompleted(
