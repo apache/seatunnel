@@ -17,14 +17,37 @@
 
 package org.apache.seatunnel.engine.server.observability;
 
+import org.apache.seatunnel.api.common.metrics.MetricNames;
+import org.apache.seatunnel.api.common.metrics.MetricTags;
+import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
+import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.core.job.JobDAGInfo;
+import org.apache.seatunnel.engine.server.CoordinatorService;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+
+import com.hazelcast.core.HazelcastInstance;
+import com.hazelcast.internal.metrics.MetricDescriptor;
+import com.hazelcast.internal.metrics.impl.MetricsCompressor;
+import com.hazelcast.map.IMap;
+import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.Deque;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+
+import static com.hazelcast.internal.metrics.impl.DefaultMetricDescriptorSupplier.DEFAULT_DESCRIPTOR_SUPPLIER;
 
 public class RealtimeMetricsServiceTest {
 
@@ -32,16 +55,251 @@ public class RealtimeMetricsServiceTest {
     public void testVertexDeltaCalculationUsesBaselineAndNeverNegativeOnReset() throws Exception {
         Object store = newJobStore(5000L, 3);
 
-        long baseMs = 1_000_000_000_000L;
-        invokeUpdate(store, baseMs, newJobAggWithSourceReadNs(1L, 100_000_000L));
+        long baseMs = alignedStart();
+        poll(
+                store,
+                baseMs,
+                vertexSample(
+                        "member-a", "1/1/1", 10L, MetricNames.SOURCE_READ_NANOS, 1L, 100_000_000L));
         Assertions.assertEquals(0L, latestVertexBucketLong(store, 1L, "sourceReadNs"));
 
-        invokeUpdate(store, baseMs + 5000L, newJobAggWithSourceReadNs(1L, 150_000_000L));
+        poll(
+                store,
+                baseMs + 5000L,
+                vertexSample(
+                        "member-a", "1/1/1", 10L, MetricNames.SOURCE_READ_NANOS, 1L, 150_000_000L));
         Assertions.assertEquals(50_000_000L, latestVertexBucketLong(store, 1L, "sourceReadNs"));
 
-        // Simulate counter reset/rollback: current sum is smaller than last sum.
-        invokeUpdate(store, baseMs + 10_000L, newJobAggWithSourceReadNs(1L, 10_000_000L));
+        // Simulate counter reset/rollback: current reading is smaller than last reading.
+        poll(
+                store,
+                baseMs + 10_000L,
+                vertexSample(
+                        "member-a", "1/1/1", 10L, MetricNames.SOURCE_READ_NANOS, 1L, 10_000_000L));
         Assertions.assertEquals(0L, latestVertexBucketLong(store, 1L, "sourceReadNs"));
+
+        poll(
+                store,
+                baseMs + 15_000L,
+                vertexSample(
+                        "member-a", "1/1/1", 10L, MetricNames.SOURCE_READ_NANOS, 1L, 25_000_000L));
+        Assertions.assertEquals(15_000_000L, latestVertexBucketLong(store, 1L, "sourceReadNs"));
+    }
+
+    @Test
+    public void testReturningWorkerDoesNotReplaySinkRecordsAfterMissedPoll() throws Exception {
+        // Case 1: Worker B misses poll 3 and returns idle at 200 (0 new records).
+        long[] idleReturnActual = runTwoWorkerSinkScenario(200L);
+        Assertions.assertArrayEquals(new long[] {0L, 300L, 0L, 0L}, idleReturnActual);
+
+        // Case 2: Worker B misses poll 3 and returns at 205 (5 new records).
+        long[] newRecordsActual = runTwoWorkerSinkScenario(205L);
+        Assertions.assertArrayEquals(new long[] {0L, 300L, 0L, 5L}, newRecordsActual);
+    }
+
+    private static long[] runTwoWorkerSinkScenario(long workerBReturningCount) throws Exception {
+        Object store = newJobStore(5000L, 3);
+        long baseMs = alignedStart();
+        long[] pollTimes = {baseMs, baseMs + 5000L, baseMs + 10_000L, baseMs + 15_000L};
+
+        poll(
+                store,
+                pollTimes[0],
+                vertexSample("member-a", "1/1/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 0L),
+                vertexSample("member-b", "1/1/2", 20L, MetricNames.SINK_RECORDS_IN, 7L, 0L));
+        poll(
+                store,
+                pollTimes[1],
+                vertexSample("member-a", "1/1/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 100L),
+                vertexSample("member-b", "1/1/2", 20L, MetricNames.SINK_RECORDS_IN, 7L, 200L));
+        // Worker B misses poll 3.
+        poll(
+                store,
+                pollTimes[2],
+                vertexSample("member-a", "1/1/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 100L));
+        // Worker B returns on poll 4.
+        poll(
+                store,
+                pollTimes[3],
+                vertexSample("member-a", "1/1/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 100L),
+                vertexSample(
+                        "member-b",
+                        "1/1/2",
+                        20L,
+                        MetricNames.SINK_RECORDS_IN,
+                        7L,
+                        workerBReturningCount));
+
+        List<Map<String, Object>> points = vertexPoints(store, 7L);
+        Assertions.assertEquals(4, points.size());
+        long[] actual = new long[4];
+        for (int i = 0; i < 4; i++) {
+            actual[i] = ((Number) points.get(i).get("sinkRecordsIn")).longValue();
+        }
+        return actual;
+    }
+
+    @Test
+    public void testSameWorkerReplacementAndWorkerMigrationDoNotInheritOldBaseline()
+            throws Exception {
+        Object store = newJobStore(5000L, 3);
+        long baseMs = alignedStart();
+
+        poll(
+                store,
+                baseMs,
+                vertexSample("member-a", "1/1/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 200L));
+        Assertions.assertEquals(0L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
+
+        // Fresh attempt on the same worker under a new taskGroupLocation reusing taskId=10.
+        // Even with a higher counter value (250), it must start its own baseline rather than
+        // inheriting the old attempt's 200 baseline.
+        poll(
+                store,
+                baseMs + 5000L,
+                vertexSample("member-a", "1/2/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 250L));
+        Assertions.assertEquals(0L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
+        poll(
+                store,
+                baseMs + 10_000L,
+                vertexSample("member-a", "1/2/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 265L));
+        Assertions.assertEquals(15L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
+
+        // In-place restore on the same worker, location, and taskId resets counter below 265.
+        poll(
+                store,
+                baseMs + 15_000L,
+                vertexSample("member-a", "1/2/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 30L));
+        Assertions.assertEquals(0L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
+        poll(
+                store,
+                baseMs + 20_000L,
+                vertexSample("member-a", "1/2/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 45L));
+        Assertions.assertEquals(15L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
+
+        // Migration to member-b with reused taskGroupLocation and taskId also starts fresh.
+        poll(
+                store,
+                baseMs + 25_000L,
+                vertexSample("member-b", "1/2/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 240L));
+        Assertions.assertEquals(0L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
+        poll(
+                store,
+                baseMs + 30_000L,
+                vertexSample("member-b", "1/2/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 255L));
+        Assertions.assertEquals(15L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
+    }
+
+    @Test
+    public void testPerSubtaskBaselinesCleanedUpOnExpiryAndJobRemoval() throws Exception {
+        Object store = newJobStore(5000L, 3);
+        long baseMs = System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(10);
+
+        poll(
+                store,
+                baseMs,
+                vertexSample("member-a", "1/1/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 100L),
+                vertexSample("member-b", "1/1/2", 20L, MetricNames.SINK_RECORDS_IN, 7L, 200L));
+        Assertions.assertEquals(2, totalTrackedSubtasks(store));
+
+        // Advance beyond retentionMinutes (3 min) while only member-a keeps reporting;
+        // stale member-b baseline must be evicted.
+        long afterExpiryMs = baseMs + TimeUnit.MINUTES.toMillis(4);
+        poll(
+                store,
+                afterExpiryMs,
+                vertexSample("member-a", "1/1/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 125L));
+        // member-a's prior baseline also expired before this poll, so it starts fresh (delta 0)
+        // and only member-a remains tracked.
+        Assertions.assertEquals(0L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
+        Assertions.assertEquals(1, totalTrackedSubtasks(store));
+
+        // Empty polls beyond retention clear all remaining baselines.
+        poll(store, afterExpiryMs + TimeUnit.MINUTES.toMillis(4));
+        Assertions.assertEquals(0, totalTrackedSubtasks(store));
+
+        // Verify job completion removes the JobStore and all per-subtask baselines.
+        NodeEngineImpl nodeEngine = Mockito.mock(NodeEngineImpl.class);
+        HazelcastInstance hz = Mockito.mock(HazelcastInstance.class);
+        @SuppressWarnings("unchecked")
+        IMap<Object, Object> runningJobs = Mockito.mock(IMap.class);
+        CoordinatorService coordinatorService = Mockito.mock(CoordinatorService.class);
+
+        Mockito.when(nodeEngine.getHazelcastInstance()).thenReturn(hz);
+        Mockito.when(hz.getMap(Constant.IMAP_RUNNING_JOB_INFO)).thenReturn(runningJobs);
+        Mockito.when(runningJobs.keySet())
+                .thenReturn(Collections.singleton(1L))
+                .thenReturn(Collections.emptySet());
+
+        Map<String, Object> env = new HashMap<>();
+        env.put("engine.observability.enabled", true);
+        JobDAGInfo dagInfo =
+                new JobDAGInfo(
+                        1L,
+                        env,
+                        Collections.emptyMap(),
+                        Collections.emptyMap(),
+                        null,
+                        Collections.emptySet());
+        Mockito.when(coordinatorService.getJobInfo(1L)).thenReturn(dagInfo);
+        Mockito.when(
+                        coordinatorService.getRunningJobRawMetrics(
+                                Mockito.any(), Mockito.anyLong(), Mockito.any()))
+                .thenReturn(
+                        Collections.singletonList(
+                                vertexSample(
+                                        "member-a",
+                                        "1/1/1",
+                                        10L,
+                                        MetricNames.SINK_RECORDS_IN,
+                                        7L,
+                                        50L)));
+
+        RealtimeMetricsService service = new RealtimeMetricsService(nodeEngine, coordinatorService);
+        try {
+            Method collectOnce = RealtimeMetricsService.class.getDeclaredMethod("collectOnce");
+            collectOnce.setAccessible(true);
+
+            collectOnce.invoke(service);
+            Map<?, ?> stores = getField(service, "jobStores", Map.class);
+            Assertions.assertTrue(stores.containsKey(1L));
+            Assertions.assertEquals(1, totalTrackedSubtasks(stores.get(1L)));
+
+            collectOnce.invoke(service);
+            Assertions.assertFalse(stores.containsKey(1L));
+            Assertions.assertTrue(service.getJobVertices(1L, 60_000L).isEmpty());
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    @Test
+    public void testAbsentIdentityTagsAreIgnoredForVertexCounters() throws Exception {
+        Object store = newJobStore(5000L, 3);
+        long baseMs = alignedStart();
+
+        RawJobMetrics missingMember =
+                rawMetric(null, "1/1/1", "10", MetricNames.SINK_RECORDS_IN + "#7", 100L);
+        RawJobMetrics missingLocation =
+                rawMetric("member-a", null, "10", MetricNames.SINK_RECORDS_IN + "#7", 100L);
+        RawJobMetrics missingTaskId =
+                rawMetric("member-a", "1/1/1", null, MetricNames.SINK_RECORDS_IN + "#7", 100L);
+        RawJobMetrics valid =
+                vertexSample("member-a", "1/1/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 50L);
+
+        poll(store, baseMs, missingMember, missingLocation, missingTaskId, valid);
+        Assertions.assertEquals(1, totalTrackedSubtasks(store));
+        Assertions.assertEquals(0L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
+
+        poll(
+                store,
+                baseMs + 5000L,
+                missingMember,
+                missingLocation,
+                missingTaskId,
+                vertexSample("member-a", "1/1/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 75L));
+        Assertions.assertEquals(25L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
+        Assertions.assertEquals(1, totalTrackedSubtasks(store));
     }
 
     @Test
@@ -80,18 +338,86 @@ public class RealtimeMetricsServiceTest {
         Assertions.assertEquals(4, buckets.size());
     }
 
+    private static RawJobMetrics vertexSample(
+            String member,
+            String taskGroupLocation,
+            long taskId,
+            String metricBase,
+            long vertexId,
+            long value) {
+        return rawMetric(
+                member,
+                taskGroupLocation,
+                String.valueOf(taskId),
+                metricBase + "#" + vertexId,
+                value);
+    }
+
+    private static RawJobMetrics rawMetric(
+            String member, String taskGroupLocation, String taskId, String metricName, long value) {
+        MetricDescriptor descriptor =
+                DEFAULT_DESCRIPTOR_SUPPLIER
+                        .get()
+                        .withTag(MetricTags.JOB_ID, "1")
+                        .withMetric(metricName);
+        if (member != null) {
+            descriptor = descriptor.withTag(MetricTags.MEMBER, member);
+        }
+        if (taskGroupLocation != null) {
+            descriptor = descriptor.withTag(MetricTags.TASK_GROUP_LOCATION, taskGroupLocation);
+        }
+        if (taskId != null) {
+            descriptor = descriptor.withTag(MetricTags.TASK_ID, taskId);
+        }
+        MetricsCompressor compressor = new MetricsCompressor();
+        compressor.addLong(descriptor, value);
+        return RawJobMetrics.of(compressor.getBlobAndReset());
+    }
+
+    private static void poll(Object store, long timeMs, RawJobMetrics... samples) throws Exception {
+        Method aggregate =
+                RealtimeMetricsService.class.getDeclaredMethod(
+                        "aggregateRawMetrics", List.class, Set.class);
+        aggregate.setAccessible(true);
+        Map<?, ?> jobs =
+                (Map<?, ?>)
+                        aggregate.invoke(null, Arrays.asList(samples), Collections.singleton(1L));
+        invokeUpdate(store, timeMs, jobs.get(1L));
+    }
+
+    private static long alignedStart() {
+        return (System.currentTimeMillis() / 5000L) * 5000L - 40_000L;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> vertexPoints(Object store, long vertexId)
+            throws Exception {
+        Method read = store.getClass().getDeclaredMethod("toVerticesResponse", long.class);
+        read.setAccessible(true);
+        Map<String, Object> response = (Map<String, Object>) read.invoke(store, 120_000L);
+        List<Map<String, Object>> vertices = (List<Map<String, Object>>) response.get("vertices");
+        for (Map<String, Object> v : vertices) {
+            if (((Number) v.get("vertexId")).longValue() == vertexId) {
+                return (List<Map<String, Object>>) v.get("points");
+            }
+        }
+        return new ArrayList<>();
+    }
+
+    private static int totalTrackedSubtasks(Object store) throws Exception {
+        Map<?, ?> baselines = getField(store, "vertexBaselines", Map.class);
+        int count = 0;
+        for (Object inner : baselines.values()) {
+            count += ((Map<?, ?>) inner).size();
+        }
+        return count;
+    }
+
     private static Object newJobStore(long bucketMs, int retentionMinutes) throws Exception {
         Class<?> cls = Class.forName(RealtimeMetricsService.class.getName() + "$JobStore");
         Constructor<?> c = cls.getDeclaredConstructor(long.class, int.class);
         c.setAccessible(true);
         return c.newInstance(bucketMs, retentionMinutes);
-    }
-
-    private static Object newJobAggWithSourceReadNs(long vertexId, long sum) throws Exception {
-        Object jobAgg = newJobAgg();
-        Object aggById = getField(jobAgg, "sourceReadNs", Object.class);
-        invokeAggAdd(aggById, vertexId, sum);
-        return jobAgg;
     }
 
     private static Object newJobAggWithQueuePutBlockedNs(long queueId, long sum) throws Exception {

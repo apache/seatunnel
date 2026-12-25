@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.observability;
 
+import org.apache.seatunnel.api.common.metrics.MetricTags;
 import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
 import org.apache.seatunnel.common.utils.DateTimeUtils;
 import org.apache.seatunnel.engine.common.Constant;
@@ -35,12 +36,15 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -78,8 +82,21 @@ public class RealtimeMetricsService {
 
     private static final long POLL_INTERVAL_MS = 5000L;
     private static final long METRICS_FETCH_TIMEOUT_MS = 3000L;
-    private static final String JOB_ID_TAG =
-            org.apache.seatunnel.api.common.metrics.MetricTags.JOB_ID;
+    private static final String JOB_ID_TAG = MetricTags.JOB_ID;
+    private static final Set<String> VERTEX_COUNTER_METRICS =
+            Collections.unmodifiableSet(
+                    new HashSet<>(
+                            Arrays.asList(
+                                    SOURCE_READ_NANOS,
+                                    SOURCE_IDLE_NANOS,
+                                    TRANSFORM_PROCESS_NANOS,
+                                    TRANSFORM_RECORDS_IN,
+                                    TRANSFORM_RECORDS_OUT,
+                                    SINK_WRITE_NANOS,
+                                    SINK_RECORDS_IN,
+                                    SINK_PREPARE_COMMIT_NANOS,
+                                    SINK_COMMIT_NANOS,
+                                    SINK_ABORT_NANOS)));
     private static final String[] METRIC_PREFIX_FILTER =
             new String[] {
                 INTERMEDIATE_QUEUE_PUT_BLOCKED_NANOS,
@@ -374,16 +391,11 @@ public class RealtimeMetricsService {
 
         private final Deque<Bucket> buckets = new ArrayDeque<>();
         private final Map<Long, Long> lastBlockedNsSumByQueueId = new HashMap<>();
-        private final Map<Long, Long> lastSourceReadNsSumById = new HashMap<>();
-        private final Map<Long, Long> lastSourceIdleNsSumById = new HashMap<>();
-        private final Map<Long, Long> lastTransformProcessNsSumById = new HashMap<>();
-        private final Map<Long, Long> lastTransformRecordsInSumById = new HashMap<>();
-        private final Map<Long, Long> lastTransformRecordsOutSumById = new HashMap<>();
-        private final Map<Long, Long> lastSinkWriteNsSumById = new HashMap<>();
-        private final Map<Long, Long> lastSinkRecordsInSumById = new HashMap<>();
-        private final Map<Long, Long> lastSinkPrepareCommitNsSumById = new HashMap<>();
-        private final Map<Long, Long> lastSinkCommitNsSumById = new HashMap<>();
-        private final Map<Long, Long> lastSinkAbortNsSumById = new HashMap<>();
+        // Per-(metric, vertex) cumulative baselines keyed by (member, taskGroupLocation, taskID).
+        // Keeping baselines per subtask avoids losing a missing worker's baseline on partial
+        // polls.
+        private final Map<VertexMetricKey, Map<SubtaskKey, SubtaskBaseline>> vertexBaselines =
+                new HashMap<>();
 
         private JobStore(long bucketMs, int retentionMinutes) {
             this.bucketMs = bucketMs;
@@ -411,8 +423,9 @@ public class RealtimeMetricsService {
                 return;
             }
 
+            evictExpiredBaselines(nowMs);
             updateEdges(jobAgg, current);
-            updateVertices(jobAgg, current);
+            updateVertices(nowMs, jobAgg, current);
             evictOldBuckets(nowMs);
         }
 
@@ -450,75 +463,47 @@ public class RealtimeMetricsService {
             }
         }
 
-        private void updateVertices(JobAgg jobAgg, Bucket current) {
-            AggById sourceReadAgg = jobAgg == null ? AggById.EMPTY : jobAgg.sourceReadNs;
-            AggById sourceIdleAgg = jobAgg == null ? AggById.EMPTY : jobAgg.sourceIdleNs;
-            AggById transformProcessAgg =
-                    jobAgg == null ? AggById.EMPTY : jobAgg.transformProcessNs;
-            AggById transformRecordsInAgg =
-                    jobAgg == null ? AggById.EMPTY : jobAgg.transformRecordsIn;
-            AggById transformRecordsOutAgg =
-                    jobAgg == null ? AggById.EMPTY : jobAgg.transformRecordsOut;
-            AggById sinkWriteAgg = jobAgg == null ? AggById.EMPTY : jobAgg.sinkWriteNs;
-            AggById sinkRecordsInAgg = jobAgg == null ? AggById.EMPTY : jobAgg.sinkRecordsIn;
-            AggById sinkPrepareCommitAgg =
-                    jobAgg == null ? AggById.EMPTY : jobAgg.sinkPrepareCommitNs;
-            AggById sinkCommitAgg = jobAgg == null ? AggById.EMPTY : jobAgg.sinkCommitNs;
-            AggById sinkAbortAgg = jobAgg == null ? AggById.EMPTY : jobAgg.sinkAbortNs;
+        private void updateVertices(long nowMs, JobAgg jobAgg, Bucket current) {
+            JobAgg effectiveAgg = jobAgg == null ? JobAgg.EMPTY : jobAgg;
 
             Set<Long> vertexIds = new HashSet<>();
-            vertexIds.addAll(sourceReadAgg.sumById.keySet());
-            vertexIds.addAll(sourceIdleAgg.sumById.keySet());
-            vertexIds.addAll(transformProcessAgg.sumById.keySet());
-            vertexIds.addAll(transformRecordsInAgg.sumById.keySet());
-            vertexIds.addAll(transformRecordsOutAgg.sumById.keySet());
-            vertexIds.addAll(sinkWriteAgg.sumById.keySet());
-            vertexIds.addAll(sinkRecordsInAgg.sumById.keySet());
-            vertexIds.addAll(sinkPrepareCommitAgg.sumById.keySet());
-            vertexIds.addAll(sinkCommitAgg.sumById.keySet());
-            vertexIds.addAll(sinkAbortAgg.sumById.keySet());
+            for (String metric : VERTEX_COUNTER_METRICS) {
+                vertexIds.addAll(effectiveAgg.vertexAgg(metric).vertexIds());
+            }
 
             for (Long vertexId : vertexIds) {
                 VertexBucket previous = current.vertices.get(vertexId);
                 VertexBucket merged = previous == null ? new VertexBucket() : previous.copy();
 
-                MetricAgg readAgg = sourceReadAgg.get(vertexId);
-                MetricAgg idleAgg = sourceIdleAgg.get(vertexId);
-                MetricAgg tpAgg = transformProcessAgg.get(vertexId);
-                MetricAgg triAgg = transformRecordsInAgg.get(vertexId);
-                MetricAgg troAgg = transformRecordsOutAgg.get(vertexId);
-                MetricAgg swAgg = sinkWriteAgg.get(vertexId);
-                MetricAgg sriAgg = sinkRecordsInAgg.get(vertexId);
-                MetricAgg spcAgg = sinkPrepareCommitAgg.get(vertexId);
-                MetricAgg scAgg = sinkCommitAgg.get(vertexId);
-                MetricAgg saAgg = sinkAbortAgg.get(vertexId);
-
-                int subtaskCount =
-                        Math.max(
-                                Math.max(readAgg.count, idleAgg.count),
-                                Math.max(
-                                        Math.max(tpAgg.count, Math.max(triAgg.count, troAgg.count)),
-                                        Math.max(
-                                                Math.max(swAgg.count, sriAgg.count),
-                                                Math.max(
-                                                        Math.max(spcAgg.count, scAgg.count),
-                                                        saAgg.count))));
+                int subtaskCount = 0;
+                for (String metric : VERTEX_COUNTER_METRICS) {
+                    subtaskCount =
+                            Math.max(
+                                    subtaskCount,
+                                    effectiveAgg.vertexAgg(metric).subtaskCount(vertexId));
+                }
                 merged.subtaskCount = Math.max(merged.subtaskCount, subtaskCount);
 
-                merged.sourceReadNs += deltaSum(vertexId, readAgg.sum, lastSourceReadNsSumById);
-                merged.sourceIdleNs += deltaSum(vertexId, idleAgg.sum, lastSourceIdleNsSumById);
+                merged.sourceReadNs +=
+                        deltaSumVertex(nowMs, vertexId, SOURCE_READ_NANOS, effectiveAgg);
+                merged.sourceIdleNs +=
+                        deltaSumVertex(nowMs, vertexId, SOURCE_IDLE_NANOS, effectiveAgg);
                 merged.transformProcessNs +=
-                        deltaSum(vertexId, tpAgg.sum, lastTransformProcessNsSumById);
+                        deltaSumVertex(nowMs, vertexId, TRANSFORM_PROCESS_NANOS, effectiveAgg);
                 merged.transformRecordsIn +=
-                        deltaSum(vertexId, triAgg.sum, lastTransformRecordsInSumById);
+                        deltaSumVertex(nowMs, vertexId, TRANSFORM_RECORDS_IN, effectiveAgg);
                 merged.transformRecordsOut +=
-                        deltaSum(vertexId, troAgg.sum, lastTransformRecordsOutSumById);
-                merged.sinkWriteNs += deltaSum(vertexId, swAgg.sum, lastSinkWriteNsSumById);
-                merged.sinkRecordsIn += deltaSum(vertexId, sriAgg.sum, lastSinkRecordsInSumById);
+                        deltaSumVertex(nowMs, vertexId, TRANSFORM_RECORDS_OUT, effectiveAgg);
+                merged.sinkWriteNs +=
+                        deltaSumVertex(nowMs, vertexId, SINK_WRITE_NANOS, effectiveAgg);
+                merged.sinkRecordsIn +=
+                        deltaSumVertex(nowMs, vertexId, SINK_RECORDS_IN, effectiveAgg);
                 merged.sinkPrepareCommitNs +=
-                        deltaSum(vertexId, spcAgg.sum, lastSinkPrepareCommitNsSumById);
-                merged.sinkCommitNs += deltaSum(vertexId, scAgg.sum, lastSinkCommitNsSumById);
-                merged.sinkAbortNs += deltaSum(vertexId, saAgg.sum, lastSinkAbortNsSumById);
+                        deltaSumVertex(nowMs, vertexId, SINK_PREPARE_COMMIT_NANOS, effectiveAgg);
+                merged.sinkCommitNs +=
+                        deltaSumVertex(nowMs, vertexId, SINK_COMMIT_NANOS, effectiveAgg);
+                merged.sinkAbortNs +=
+                        deltaSumVertex(nowMs, vertexId, SINK_ABORT_NANOS, effectiveAgg);
 
                 current.vertices.put(vertexId, merged);
             }
@@ -531,11 +516,47 @@ public class RealtimeMetricsService {
                     totalRecords / ((bucketMs / 1000) > 0 ? (bucketMs / 1000) : 1);
         }
 
-        private static long deltaSum(Long id, long currentSum, Map<Long, Long> lastSumById) {
-            long lastSum = lastSumById.getOrDefault(id, currentSum);
-            long delta = Math.max(0, currentSum - lastSum);
-            lastSumById.put(id, currentSum);
-            return delta;
+        private long deltaSumVertex(long nowMs, long vertexId, String metricName, JobAgg jobAgg) {
+            Map<SubtaskKey, Long> samples = jobAgg.vertexAgg(metricName).subtaskValues(vertexId);
+            if (samples.isEmpty()) {
+                return 0L;
+            }
+            Map<SubtaskKey, SubtaskBaseline> baselines =
+                    vertexBaselines.computeIfAbsent(
+                            new VertexMetricKey(metricName, vertexId), k -> new HashMap<>());
+            long totalDelta = 0L;
+            for (Map.Entry<SubtaskKey, Long> entry : samples.entrySet()) {
+                SubtaskKey subtask = entry.getKey();
+                long currentValue = entry.getValue();
+                SubtaskBaseline previous = baselines.get(subtask);
+                if (previous == null) {
+                    // First sample for this subtask establishes its baseline without emitting a
+                    // delta.
+                    baselines.put(subtask, new SubtaskBaseline(currentValue, nowMs));
+                } else {
+                    if (currentValue >= previous.value) {
+                        totalDelta += currentValue - previous.value;
+                    }
+                    // Counter rollback (currentValue < previous.value) yields 0 delta and resets
+                    // the baseline to the new counter reading.
+                    previous.value = currentValue;
+                    previous.lastSeenMs = nowMs;
+                }
+            }
+            return totalDelta;
+        }
+
+        private void evictExpiredBaselines(long nowMs) {
+            long expireBeforeMs = nowMs - TimeUnit.MINUTES.toMillis(retentionMinutes);
+            Iterator<Map.Entry<VertexMetricKey, Map<SubtaskKey, SubtaskBaseline>>> outer =
+                    vertexBaselines.entrySet().iterator();
+            while (outer.hasNext()) {
+                Map<SubtaskKey, SubtaskBaseline> bySubtask = outer.next().getValue();
+                bySubtask.entrySet().removeIf(e -> e.getValue().lastSeenMs < expireBeforeMs);
+                if (bySubtask.isEmpty()) {
+                    outer.remove();
+                }
+            }
         }
 
         private void evictOldBuckets(long nowMs) {
@@ -843,24 +864,15 @@ public class RealtimeMetricsService {
     }
 
     private static final class JobAgg {
+        private static final JobAgg EMPTY = new JobAgg();
+
         private final AggById queuePutBlockedNs = new AggById();
         private final AggById queueSize = new AggById();
         private final AggById queueCapacity = new AggById();
 
-        private final AggById sourceReadNs = new AggById();
-        private final AggById sourceIdleNs = new AggById();
+        private final Map<String, VertexAggById> vertexMetrics = new HashMap<>();
 
-        private final AggById transformProcessNs = new AggById();
-        private final AggById transformRecordsIn = new AggById();
-        private final AggById transformRecordsOut = new AggById();
-
-        private final AggById sinkWriteNs = new AggById();
-        private final AggById sinkRecordsIn = new AggById();
-        private final AggById sinkPrepareCommitNs = new AggById();
-        private final AggById sinkCommitNs = new AggById();
-        private final AggById sinkAbortNs = new AggById();
-
-        private AggById select(String base) {
+        private AggById selectEdge(String base) {
             switch (base) {
                 case INTERMEDIATE_QUEUE_PUT_BLOCKED_NANOS:
                     return queuePutBlockedNs;
@@ -868,29 +880,120 @@ public class RealtimeMetricsService {
                     return queueSize;
                 case INTERMEDIATE_QUEUE_CAPACITY:
                     return queueCapacity;
-                case SOURCE_READ_NANOS:
-                    return sourceReadNs;
-                case SOURCE_IDLE_NANOS:
-                    return sourceIdleNs;
-                case TRANSFORM_PROCESS_NANOS:
-                    return transformProcessNs;
-                case TRANSFORM_RECORDS_IN:
-                    return transformRecordsIn;
-                case TRANSFORM_RECORDS_OUT:
-                    return transformRecordsOut;
-                case SINK_WRITE_NANOS:
-                    return sinkWriteNs;
-                case SINK_RECORDS_IN:
-                    return sinkRecordsIn;
-                case SINK_PREPARE_COMMIT_NANOS:
-                    return sinkPrepareCommitNs;
-                case SINK_COMMIT_NANOS:
-                    return sinkCommitNs;
-                case SINK_ABORT_NANOS:
-                    return sinkAbortNs;
                 default:
                     return null;
             }
+        }
+
+        private VertexAggById selectVertex(String base) {
+            if (!VERTEX_COUNTER_METRICS.contains(base)) {
+                return null;
+            }
+            return vertexMetrics.computeIfAbsent(base, k -> new VertexAggById());
+        }
+
+        private VertexAggById vertexAgg(String base) {
+            return vertexMetrics.getOrDefault(base, VertexAggById.EMPTY);
+        }
+    }
+
+    private static final class VertexMetricKey {
+        private final String metricBase;
+        private final long vertexId;
+
+        private VertexMetricKey(String metricBase, long vertexId) {
+            this.metricBase = metricBase;
+            this.vertexId = vertexId;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            if (!(o instanceof VertexMetricKey)) {
+                return false;
+            }
+            VertexMetricKey that = (VertexMetricKey) o;
+            return vertexId == that.vertexId && metricBase.equals(that.metricBase);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(metricBase, vertexId);
+        }
+    }
+
+    private static final class SubtaskKey {
+        private final String member;
+        private final String taskGroupLocation;
+        private final String taskId;
+
+        private SubtaskKey(String member, String taskGroupLocation, String taskId) {
+            this.member = member;
+            this.taskGroupLocation = taskGroupLocation;
+            this.taskId = taskId;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            if (!(o instanceof SubtaskKey)) {
+                return false;
+            }
+            SubtaskKey that = (SubtaskKey) o;
+            return member.equals(that.member)
+                    && taskGroupLocation.equals(that.taskGroupLocation)
+                    && taskId.equals(that.taskId);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(member, taskGroupLocation, taskId);
+        }
+    }
+
+    private static final class SubtaskBaseline {
+        private long value;
+        private long lastSeenMs;
+
+        private SubtaskBaseline(long value, long lastSeenMs) {
+            this.value = value;
+            this.lastSeenMs = lastSeenMs;
+        }
+    }
+
+    private static final class VertexAggById {
+        private static final VertexAggById EMPTY = new VertexAggById(true);
+
+        private final Map<Long, Map<SubtaskKey, Long>> valuesByVertexId;
+
+        private VertexAggById() {
+            this(false);
+        }
+
+        private VertexAggById(boolean immutableEmpty) {
+            this.valuesByVertexId = immutableEmpty ? Collections.emptyMap() : new HashMap<>();
+        }
+
+        private void add(long vertexId, SubtaskKey subtask, long value) {
+            valuesByVertexId
+                    .computeIfAbsent(vertexId, k -> new HashMap<>())
+                    .merge(subtask, value, Long::sum);
+        }
+
+        private Set<Long> vertexIds() {
+            return valuesByVertexId.keySet();
+        }
+
+        private Map<SubtaskKey, Long> subtaskValues(long vertexId) {
+            return valuesByVertexId.getOrDefault(vertexId, Collections.emptyMap());
+        }
+
+        private int subtaskCount(long vertexId) {
+            return subtaskValues(vertexId).size();
         }
     }
 
@@ -982,6 +1085,25 @@ public class RealtimeMetricsService {
             return new MetricId(jobId, base, id);
         }
 
+        private static SubtaskKey parseSubtaskKey(MetricDescriptor descriptor) {
+            String member = trimToNull(descriptor.tagValue(MetricTags.MEMBER));
+            String taskGroupLocation =
+                    trimToNull(descriptor.tagValue(MetricTags.TASK_GROUP_LOCATION));
+            String taskId = trimToNull(descriptor.tagValue(MetricTags.TASK_ID));
+            if (member == null || taskGroupLocation == null || taskId == null) {
+                return null;
+            }
+            return new SubtaskKey(member, taskGroupLocation, taskId);
+        }
+
+        private static String trimToNull(String value) {
+            if (value == null) {
+                return null;
+            }
+            String trimmed = value.trim();
+            return trimmed.isEmpty() ? null : trimmed;
+        }
+
         @Override
         public void consumeLong(MetricDescriptor descriptor, long value) {
             MetricId metricId = parseMetricId(descriptor);
@@ -993,11 +1115,24 @@ public class RealtimeMetricsService {
             }
 
             JobAgg jobAgg = byJobId.computeIfAbsent(metricId.jobId, k -> new JobAgg());
-            AggById target = jobAgg.select(metricId.base);
-            if (target == null) {
+            AggById edgeTarget = jobAgg.selectEdge(metricId.base);
+            if (edgeTarget != null) {
+                edgeTarget.add(metricId.id, value);
                 return;
             }
-            target.add(metricId.id, value);
+
+            // Vertex cumulative counters require full subtask identity (member, taskGroupLocation,
+            // taskID). Descriptors missing any identity tag are ignored rather than combined under
+            // a shared key, preventing distinct tasks from sharing or overwriting each other's
+            // baselines.
+            SubtaskKey subtask = parseSubtaskKey(descriptor);
+            if (subtask == null) {
+                return;
+            }
+            VertexAggById vertexTarget = jobAgg.selectVertex(metricId.base);
+            if (vertexTarget != null) {
+                vertexTarget.add(metricId.id, subtask, value);
+            }
         }
 
         @Override
