@@ -722,6 +722,23 @@ public class CoordinatorService {
         if (pipelineLocation == null || record == null) {
             return;
         }
+        JobMaster owner = runningCleanupOwner(pipelineLocation.getJobId());
+        if (owner != null) {
+            owner.tryRunAfterTerminalHistory(
+                    pipelineLocation, () -> cleanPendingPipeline(pipelineLocation, record));
+        } else {
+            cleanPendingPipeline(pipelineLocation, record);
+        }
+    }
+
+    /** Only a running owner can be persisting terminal history for the scanner's record. */
+    @VisibleForTesting
+    JobMaster runningCleanupOwner(long jobId) {
+        return runningJobMasterMap.get(jobId);
+    }
+
+    private void cleanPendingPipeline(
+            PipelineLocation pipelineLocation, PipelineCleanupRecord record) {
         IMap<PipelineLocation, PipelineCleanupRecord> pendingCleanupIMap =
                 pendingPipelineCleanupIMap;
         if (pendingCleanupIMap == null) {
@@ -754,10 +771,6 @@ public class CoordinatorService {
             updated.setLastAttemptTimeMillis(now);
             updated.setAttemptCount(record.getAttemptCount() + 1);
 
-            if (!updated.isMetricsImapCleaned() && cleanupPipelineMetrics(pipelineLocation)) {
-                updated.setMetricsImapCleaned(true);
-            }
-
             Map<TaskGroupLocation, Address> taskGroups = updated.getTaskGroups();
             if (taskGroups != null && !taskGroups.isEmpty()) {
                 for (Map.Entry<TaskGroupLocation, Address> taskGroup : taskGroups.entrySet()) {
@@ -776,8 +789,13 @@ public class CoordinatorService {
                                         nodeEngine,
                                         new CleanTaskGroupContextOperation(taskGroupLocation),
                                         workerAddress)
-                                .get();
+                                .get(
+                                        CleanTaskGroupContextOperation.ACK_TIMEOUT_SECONDS,
+                                        TimeUnit.SECONDS);
                         updated.getCleanedTaskGroups().add(taskGroupLocation);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return;
                     } catch (HazelcastInstanceNotActiveException e) {
                         logger.warning(
                                 String.format(
@@ -791,6 +809,16 @@ public class CoordinatorService {
                                 e);
                     }
                 }
+            }
+
+            // Preserve best-effort cleanup for unreachable workers, but only retire the record
+            // after another clear following all acknowledgements. Older records may already have
+            // the flag set from a clear that raced a report.
+            boolean allTaskGroupsCleaned =
+                    taskGroups != null
+                            && updated.getCleanedTaskGroups().containsAll(taskGroups.keySet());
+            if (allTaskGroupsCleaned || !updated.isMetricsImapCleaned()) {
+                updated.setMetricsImapCleaned(cleanupPipelineMetrics(pipelineLocation));
             }
 
             boolean replaced = pendingCleanupIMap.replace(pipelineLocation, record, updated);
