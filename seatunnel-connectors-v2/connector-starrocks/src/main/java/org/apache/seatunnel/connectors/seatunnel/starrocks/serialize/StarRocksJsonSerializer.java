@@ -38,9 +38,13 @@ public class StarRocksJsonSerializer extends StarRocksBaseSerializer
     /**
      * Parses JSON logical values without converting nested content into quoted strings.
      *
-     * <p>The mapper is stateless after configuration and is shared by all serializer instances.
+     * <p>Read fractional tokens directly into BigDecimal before building the Stream Load body. The
+     * mapper is shared across serializer instances and configured only during initialization.
      */
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER =
+            new ObjectMapper()
+                    .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                    .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     private final SeaTunnelRowType seaTunnelRowType;
     private final boolean enableUpsertDelete;
@@ -64,7 +68,16 @@ public class StarRocksJsonSerializer extends StarRocksBaseSerializer
                                     ? null
                                     : readJsonValue((String) row.getField(i));
                 } catch (Exception e) {
-                    throw CommonError.jsonOperationError("StarRocks", "invalid JSON value", e);
+                    // Parser messages can echo the input. Keep only the field and error category.
+                    throw CommonError.jsonOperationError(
+                            "StarRocks",
+                            "Invalid JSON field "
+                                    + seaTunnelRowType.getFieldName(i)
+                                    + " (column "
+                                    + (i + 1)
+                                    + ", "
+                                    + e.getClass().getSimpleName()
+                                    + ")");
                 }
             } else if (sqlType == SqlType.ARRAY
                     || sqlType == SqlType.MAP
@@ -94,11 +107,7 @@ public class StarRocksJsonSerializer extends StarRocksBaseSerializer
      * @throws Exception when the input is empty, malformed, or contains trailing tokens
      */
     private JsonNode readJsonValue(String value) throws Exception {
-        JsonNode jsonNode =
-                OBJECT_MAPPER
-                        .reader()
-                        .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-                        .readTree(value);
+        JsonNode jsonNode = OBJECT_MAPPER.readTree(value);
         if (jsonNode == null || jsonNode.isMissingNode()) {
             throw new IllegalArgumentException("JSON value is empty");
         }

@@ -108,10 +108,18 @@ public class StarRocksJsonSerializerTest {
                         new String[] {"json"}, new SeaTunnelDataType[] {BasicType.JSON_TYPE});
         StarRocksJsonSerializer serializer = new StarRocksJsonSerializer(rowType, false);
 
-        for (String invalidJson : new String[] {"", "   ", "true false", "{\"missing\":"}) {
-            Assertions.assertThrows(
-                    SeaTunnelRuntimeException.class,
-                    () -> serializer.serialize(new SeaTunnelRow(new Object[] {invalidJson})));
+        for (String invalidJson :
+                new String[] {"", "   ", "true false", "{\"missing\":", "privateToken"}) {
+            SeaTunnelRuntimeException failure =
+                    Assertions.assertThrows(
+                            SeaTunnelRuntimeException.class,
+                            () ->
+                                    serializer.serialize(
+                                            new SeaTunnelRow(new Object[] {invalidJson})));
+            Assertions.assertTrue(
+                    failure.getMessage().contains("Invalid JSON field json (column 1"));
+            Assertions.assertFalse(failure.getMessage().contains("privateToken"));
+            Assertions.assertNull(failure.getCause());
         }
     }
 }

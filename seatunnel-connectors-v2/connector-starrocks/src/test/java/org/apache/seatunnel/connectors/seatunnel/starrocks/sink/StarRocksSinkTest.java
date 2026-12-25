@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.connectors.seatunnel.starrocks.sink;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
@@ -30,6 +31,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Map;
 
 /**
  * Guards the StarRocks sink fail-fast for native JSON columns: CSV Stream Load cannot carry a JSON
@@ -60,6 +62,31 @@ class StarRocksSinkTest {
         sinkConfig.setTable("t");
         sinkConfig.setLoadFormat(loadFormat);
         return sinkConfig;
+    }
+
+    @Test
+    void resolveLoadFormatAndRejectInvalidNestedValues() {
+        Map<String, Object> options = new HashMap<>();
+        options.put("database", "db");
+        options.put("nodeUrls", Collections.singletonList("localhost:8030"));
+        options.put("base-url", "jdbc:mysql://localhost:9030/db");
+        Assertions.assertEquals(
+                SinkConfig.StreamLoadFormat.JSON,
+                SinkConfig.of(ReadonlyConfig.fromMap(options)).getLoadFormat());
+        options.put("starrocks.config.format", "CSV");
+        Assertions.assertEquals(
+                SinkConfig.StreamLoadFormat.CSV,
+                SinkConfig.of(ReadonlyConfig.fromMap(options)).getLoadFormat());
+        options.put("starrocks.config", Collections.singletonMap("format", " json "));
+        Assertions.assertEquals(
+                SinkConfig.StreamLoadFormat.JSON,
+                SinkConfig.of(ReadonlyConfig.fromMap(options)).getLoadFormat());
+        options.put("starrocks.config", Collections.singletonMap("format", "xml"));
+        IllegalArgumentException failure =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () -> SinkConfig.of(ReadonlyConfig.fromMap(options)));
+        Assertions.assertTrue(failure.getMessage().contains("starrocks.config.format"));
     }
 
     @Test

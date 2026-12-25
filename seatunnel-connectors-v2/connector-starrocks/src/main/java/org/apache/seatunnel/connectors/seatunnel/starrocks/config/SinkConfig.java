@@ -96,12 +96,17 @@ public class SinkConfig implements Serializable {
                 .ifPresent(options -> sinkConfig.getStreamLoadProps().putAll(options));
         config.getOptional(StarRocksSinkOptions.COLUMN_SEPARATOR)
                 .ifPresent(sinkConfig::setColumnSeparator);
-        sinkConfig.setLoadFormat(config.get(StarRocksSinkOptions.LOAD_FORMAT));
-        Object legacyFormat = sinkConfig.getStreamLoadProps().get("format");
-        if (legacyFormat != null) {
+        // Resolve the nested map first so the serializer and the HTTP format header agree.
+        Object nestedFormat = sinkConfig.getStreamLoadProps().get("format");
+        try {
             sinkConfig.setLoadFormat(
-                    StreamLoadFormat.valueOf(
-                            legacyFormat.toString().trim().toUpperCase(Locale.ROOT)));
+                    nestedFormat == null
+                            ? config.get(StarRocksSinkOptions.LOAD_FORMAT)
+                            : StreamLoadFormat.valueOf(
+                                    nestedFormat.toString().trim().toUpperCase(Locale.ROOT)));
+        } catch (IllegalArgumentException invalidFormat) {
+            throw new IllegalArgumentException(
+                    "Invalid starrocks.config.format. Expected JSON or CSV.", invalidFormat);
         }
         sinkConfig.setSchemaSaveMode(config.get(StarRocksSinkOptions.SCHEMA_SAVE_MODE));
         sinkConfig.setDataSaveMode(config.get(StarRocksSinkOptions.DATA_SAVE_MODE));
