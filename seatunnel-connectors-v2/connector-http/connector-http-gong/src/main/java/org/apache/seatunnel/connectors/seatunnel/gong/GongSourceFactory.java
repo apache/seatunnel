@@ -51,10 +51,10 @@ public class GongSourceFactory extends HttpSourceFactory {
                         GongSourceOptions.ACCESS_KEY,
                         GongSourceOptions.ACCESS_KEY_SECRET,
                         GongSourceOptions.FROM_DATE_TIME,
-                        GongSourceOptions.TO_DATE_TIME)
+                        GongSourceOptions.TO_DATE_TIME,
+                        GongSourceOptions.BASE_URL)
                 .optional(
                         GongSourceOptions.WORKSPACE_ID,
-                        GongSourceOptions.BASE_URL,
                         GongSourceOptions.RETRY,
                         GongSourceOptions.RETRY_BACKOFF_MULTIPLIER_MS,
                         GongSourceOptions.RETRY_BACKOFF_MAX_MS)
