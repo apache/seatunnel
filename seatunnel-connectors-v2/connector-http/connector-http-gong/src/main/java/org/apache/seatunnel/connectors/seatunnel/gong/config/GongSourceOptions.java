@@ -39,13 +39,13 @@ public class GongSourceOptions extends HttpCommonOptions {
             Options.key("from_date_time")
                     .stringType()
                     .noDefaultValue()
-                    .withDescription("Start of the call time window, ISO-8601");
+                    .withDescription("Inclusive start of window [from_date_time, to_date_time), ISO-8601");
 
     public static final Option<String> TO_DATE_TIME =
             Options.key("to_date_time")
                     .stringType()
                     .noDefaultValue()
-                    .withDescription("End of the call time window, ISO-8601");
+                    .withDescription("Exclusive end of window [from_date_time, to_date_time), ISO-8601");
 
     public static final Option<String> WORKSPACE_ID =
             Options.key("workspace_id")
@@ -56,7 +56,7 @@ public class GongSourceOptions extends HttpCommonOptions {
     public static final Option<String> BASE_URL =
             Options.key("base_url")
                     .stringType()
-                    .defaultValue("https://api.gong.io")
+                    .noDefaultValue()
                     .withDescription(
-                            "Gong API base URL. Override only to point tests at a mock server.");
+                            "Required company-specific HTTPS Gong API base URL; no default");
 }
