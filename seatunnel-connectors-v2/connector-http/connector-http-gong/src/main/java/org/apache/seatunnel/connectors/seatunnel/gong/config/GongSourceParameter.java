@@ -21,6 +21,8 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.connectors.seatunnel.http.config.HttpParameter;
 import org.apache.seatunnel.connectors.seatunnel.http.config.HttpRequestMethod;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -61,6 +63,40 @@ public class GongSourceParameter extends HttpParameter {
      * Builds the Gong request: calls URL, Basic Authorization header, query params and retry
      * defaults. The secret is only used to build the header and is never logged.
      */
+    /**
+     * Gong assigns a distinct HTTPS API base URL per company, so base_url is required and has
+     * no default. Plain HTTP is accepted only for loopback hosts so tests can use a local mock
+     * server; credentials must never be sent over HTTP to a remote host.
+     */
+    private static String validateBaseUrl(String baseUrl) {
+        URI uri;
+        try {
+            uri = new URI(baseUrl.trim());
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException(
+                    "Gong option 'base_url' must be a valid company-specific HTTPS URL.", e);
+        }
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
+        boolean loopback =
+                "localhost".equals(host) || "127.0.0.1".equals(host) || "::1".equals(host);
+        if (host == null
+                || uri.getUserInfo() != null
+                || uri.getQuery() != null
+                || uri.getFragment() != null
+                || !("https".equalsIgnoreCase(scheme)
+                        || (loopback && "http".equalsIgnoreCase(scheme)))) {
+            throw new IllegalArgumentException(
+                    "Gong option 'base_url' must be the company-specific HTTPS Gong API base URL"
+                            + " (for example https://<company>.api.gong.io).");
+        }
+        return baseUrl.trim();
+    }
+
+    /**
+     * Builds the Gong request: calls URL, Basic Authorization header, query params and retry
+     * defaults. The secret is only used to build the header and is never logged.
+     */
     public void buildWithConfig(ReadonlyConfig config) {
         super.buildWithConfig(config);
         String accessKey = requireNonBlank(config.get(GongSourceOptions.ACCESS_KEY), "access_key");
@@ -77,7 +113,9 @@ public class GongSourceParameter extends HttpParameter {
                     "Gong option 'from_date_time' must be before 'to_date_time'.");
         }
 
-        String base = config.get(GongSourceOptions.BASE_URL);
+        String base =
+                validateBaseUrl(
+                        requireNonBlank(config.get(GongSourceOptions.BASE_URL), "base_url"));
         if (base.endsWith("/")) {
             base = base.substring(0, base.length() - 1);
         }
