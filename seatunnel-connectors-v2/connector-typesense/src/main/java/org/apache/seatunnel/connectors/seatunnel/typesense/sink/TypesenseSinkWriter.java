@@ -28,6 +28,7 @@ import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.common.utils.RetryUtils.RetryMaterial;
 import org.apache.seatunnel.connectors.seatunnel.typesense.client.TypesenseClient;
 import org.apache.seatunnel.connectors.seatunnel.typesense.dto.CollectionInfo;
+import org.apache.seatunnel.connectors.seatunnel.typesense.exception.TypesenseBulkImportException;
 import org.apache.seatunnel.connectors.seatunnel.typesense.exception.TypesenseConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.typesense.serialize.sink.SeaTunnelRowSerializer;
 import org.apache.seatunnel.connectors.seatunnel.typesense.serialize.sink.TypesenseRowSerializer;
@@ -77,7 +78,13 @@ public class TypesenseSinkWriter
 
         this.requestEsList = new ArrayList<>(maxBatchSize);
         this.retryMaterial =
-                new RetryMaterial(maxRetryCount, true, exception -> true, DEFAULT_SLEEP_TIME_MS);
+                new RetryMaterial(
+                        maxRetryCount,
+                        true,
+                        exception ->
+                                !(exception instanceof TypesenseBulkImportException)
+                                        || ((TypesenseBulkImportException) exception).isRetryable(),
+                        DEFAULT_SLEEP_TIME_MS);
     }
 
     @Override
@@ -92,7 +99,7 @@ public class TypesenseSinkWriter
                 String indexRequestRow = seaTunnelRowSerializer.serializeRow(element);
                 requestEsList.add(indexRequestRow);
                 if (requestEsList.size() >= maxBatchSize) {
-                    insert(collection, requestEsList);
+                    flush();
                 }
                 break;
             case UPDATE_BEFORE:
@@ -109,15 +116,24 @@ public class TypesenseSinkWriter
 
     @Override
     public Optional<TypesenseCommitInfo> prepareCommit() {
-        insert(this.collection, this.requestEsList);
+        flush();
         return Optional.empty();
     }
 
-    private void insert(String collection, List<String> requestEsList) {
+    private void flush() {
+        if (requestEsList.isEmpty()) {
+            return;
+        }
         try {
             RetryUtils.retryWithException(
                     () -> {
-                        typesenseClient.insert(collection, requestEsList);
+                        try {
+                            typesenseClient.insert(collection, requestEsList);
+                        } catch (TypesenseBulkImportException e) {
+                            // close() can flush again even after the last retry fails.
+                            replaceWithFailedDocuments(e);
+                            throw e;
+                        }
                         return null;
                     },
                     retryMaterial);
@@ -125,8 +141,20 @@ public class TypesenseSinkWriter
         } catch (Exception e) {
             log.error(INSERT_DOC_ERROR.getDescription());
             throw new TypesenseConnectorException(
-                    INSERT_DOC_ERROR, INSERT_DOC_ERROR.getDescription());
+                    INSERT_DOC_ERROR, INSERT_DOC_ERROR.getDescription(), e);
         }
+    }
+
+    private void replaceWithFailedDocuments(TypesenseBulkImportException exception) {
+        if (exception.getFailedDocumentIndexes().isEmpty()) {
+            return;
+        }
+        List<String> failedDocuments = new ArrayList<>(exception.getFailedDocumentIndexes().size());
+        for (Integer index : exception.getFailedDocumentIndexes()) {
+            failedDocuments.add(requestEsList.get(index));
+        }
+        requestEsList.clear();
+        requestEsList.addAll(failedDocuments);
     }
 
     @Override
@@ -134,6 +162,6 @@ public class TypesenseSinkWriter
 
     @Override
     public void close() {
-        insert(collection, requestEsList);
+        flush();
     }
 }

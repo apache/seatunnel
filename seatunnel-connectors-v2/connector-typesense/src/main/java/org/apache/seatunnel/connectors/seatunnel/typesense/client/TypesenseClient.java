@@ -23,6 +23,7 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.table.converter.BasicTypeDefine;
 import org.apache.seatunnel.connectors.seatunnel.typesense.config.TypesenseBaseOptions;
 import org.apache.seatunnel.connectors.seatunnel.typesense.config.TypesenseSourceOptions;
+import org.apache.seatunnel.connectors.seatunnel.typesense.exception.TypesenseBulkImportException;
 import org.apache.seatunnel.connectors.seatunnel.typesense.exception.TypesenseConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.typesense.util.URLParamsConverter;
 
@@ -39,11 +40,13 @@ import org.typesense.model.SearchParameters;
 import org.typesense.model.SearchResult;
 import org.typesense.resources.Node;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -97,19 +100,86 @@ public class TypesenseClient {
     }
 
     public void insert(String collection, List<String> documentList) {
-
+        if (documentList.isEmpty()) {
+            return;
+        }
         ImportDocumentsParameters queryParameters = new ImportDocumentsParameters();
         queryParameters.action("upsert");
-        String text = "";
+        StringBuilder text = new StringBuilder();
         for (String s : documentList) {
-            text = text + s + "\n";
+            text.append(s).append('\n');
         }
         try {
-            tsClient.collections(collection).documents().import_(text, queryParameters);
+            String response =
+                    tsClient.collections(collection)
+                            .documents()
+                            .import_(text.toString(), queryParameters);
+            validateImportResponse(collection, documentList.size(), response);
+        } catch (TypesenseBulkImportException e) {
+            throw e;
         } catch (Exception e) {
             log.error(INSERT_DOC_ERROR.getDescription());
             throw new TypesenseConnectorException(
-                    INSERT_DOC_ERROR, INSERT_DOC_ERROR.getDescription());
+                    INSERT_DOC_ERROR, INSERT_DOC_ERROR.getDescription(), e);
+        }
+    }
+
+    private void validateImportResponse(String collection, int documentCount, String response) {
+        List<String> responseLines =
+                StringUtils.isBlank(response)
+                        ? java.util.Collections.emptyList()
+                        : Arrays.asList(response.split("\\R"));
+        if (responseLines.size() != documentCount) {
+            throw new TypesenseBulkImportException(
+                    String.format(
+                            "Typesense bulk import response for collection %s contained %d results for %d documents",
+                            collection, responseLines.size(), documentCount),
+                    java.util.Collections.emptyList(),
+                    false);
+        }
+
+        List<Integer> failedDocumentIndexes = new ArrayList<>();
+        List<String> failures = new ArrayList<>();
+        for (int index = 0; index < responseLines.size(); index++) {
+            JsonNode result;
+            try {
+                result = mapper.readTree(responseLines.get(index));
+            } catch (Exception e) {
+                throw new TypesenseBulkImportException(
+                        String.format(
+                                "Typesense bulk import response for collection %s had invalid JSON at document index %d",
+                                collection, index),
+                        java.util.Collections.emptyList(),
+                        false);
+            }
+            JsonNode success = result == null ? null : result.get("success");
+            if (result == null || !result.isObject() || success == null || !success.isBoolean()) {
+                throw new TypesenseBulkImportException(
+                        String.format(
+                                "Typesense bulk import response for collection %s had an invalid result at document index %d",
+                                collection, index),
+                        java.util.Collections.emptyList(),
+                        false);
+            }
+            if (!success.booleanValue()) {
+                failedDocumentIndexes.add(index);
+                // Server error text can contain values from the submitted document.
+                String failure = "document index " + index;
+                JsonNode code = result.path("code");
+                if (code.isInt() && code.intValue() >= 400 && code.intValue() <= 599) {
+                    failure += " (code " + code.intValue() + ")";
+                }
+                failures.add(failure);
+            }
+        }
+
+        if (!failedDocumentIndexes.isEmpty()) {
+            throw new TypesenseBulkImportException(
+                    String.format(
+                            "Typesense bulk import failed for collection %s: %s",
+                            collection, String.join(", ", failures)),
+                    failedDocumentIndexes,
+                    true);
         }
     }
 
