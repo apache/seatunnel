@@ -31,8 +31,8 @@ import java.util.stream.Collectors;
 import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkArgument;
 
 public class PipelineGenerator {
-    /** The action & vertex ID needs to be regenerated because of split pipeline. */
-    private final IdGenerator idGenerator = new IdGenerator();
+    /** Recreated vertices and their actions share the same ID. */
+    private long lastVertexId;
 
     /**
      * key: the vertex id. <br>
@@ -64,6 +64,11 @@ public class PipelineGenerator {
 
         // Split into multiple unrelated pipelines
         List<List<ExecutionEdge>> edgesList = splitUnrelatedEdges(executionEdges);
+        if (edgesList.size() > 1) {
+            // Other components may retain their original IDs when only a union is split.
+            lastVertexId =
+                    vertices.stream().mapToLong(ExecutionVertex::getVertexId).max().orElse(0L);
+        }
 
         edgesList =
                 edgesList.stream()
@@ -177,7 +182,7 @@ public class PipelineGenerator {
     }
 
     private ExecutionVertex recreateVertex(ExecutionVertex vertex, int parallelism) {
-        long id = idGenerator.getNextId();
+        long id = ++lastVertexId;
         Action action = vertex.getAction();
         return new ExecutionVertex(
                 id, ExecutionPlanGenerator.recreateAction(action, id, parallelism), parallelism);
@@ -200,8 +205,9 @@ public class PipelineGenerator {
     private List<ExecutionVertex> getSourceVertices() {
         List<ExecutionVertex> sourceVertices = new ArrayList<>();
         for (ExecutionVertex vertex : vertices) {
-            List<ExecutionVertex> inputVertices = inputVerticesMap.get(vertex.getVertexId());
-            if (inputVertices == null || inputVertices.size() == 0) {
+            // Only roots with outgoing edges belong to the component being split.
+            long id = vertex.getVertexId();
+            if (targetVerticesMap.containsKey(id) && !inputVerticesMap.containsKey(id)) {
                 sourceVertices.add(vertex);
             }
         }
