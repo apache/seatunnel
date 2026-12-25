@@ -56,6 +56,7 @@ public class MySqlConnection extends JdbcConnection {
 
     public static final String BINARY_LOG_STATUS_STATEMENT = "SHOW BINARY LOG STATUS";
     public static final String MASTER_STATUS_STATEMENT = "SHOW MASTER STATUS";
+    private static final String BINARY_LOGS_STATEMENT = "SHOW BINARY LOGS";
     private static Logger LOGGER = LoggerFactory.getLogger(MySqlConnection.class);
 
     private static final String SQL_SHOW_SYSTEM_VARIABLES = "SHOW VARIABLES";
@@ -73,6 +74,7 @@ public class MySqlConnection extends JdbcConnection {
     private final MySqlFieldReader mysqlFieldReader;
     private final String binaryLogStatusStatement;
     private final boolean preferBinaryLogListing;
+
     /**
      * Creates a new connection using the supplied configuration.
      *
@@ -121,10 +123,13 @@ public class MySqlConnection extends JdbcConnection {
         this(connectionConfig, new MySqlTextProtocolFieldReader(null), preferBinaryLogListing);
     }
 
-    /** Returns the file-listing command independently of the server's status command. */
+    /**
+     * MySQL uses the status command to select the listing syntax unless the dialect overrides it.
+     */
     public String binaryLogListingStatement() {
-        return preferBinaryLogListing || binaryLogStatusStatement().startsWith("SHOW BINARY")
-                ? "SHOW BINARY LOGS"
+        return preferBinaryLogListing
+                        || BINARY_LOG_STATUS_STATEMENT.equals(binaryLogStatusStatement())
+                ? BINARY_LOGS_STATEMENT
                 : "SHOW MASTER LOGS";
     }
 
@@ -414,7 +419,7 @@ public class MySqlConnection extends JdbcConnection {
         try {
             LOGGER.info("Checking all known binlogs from MySQL");
             query(
-                    "SHOW BINARY LOGS",
+                    BINARY_LOGS_STATEMENT,
                     rs -> {
                         while (rs.next()) {
                             logNames.add(rs.getString(1));
@@ -490,7 +495,7 @@ public class MySqlConnection extends JdbcConnection {
         try {
             LOGGER.info("Get all known binlogs from MySQL");
             query(
-                    "SHOW BINARY LOGS",
+                    BINARY_LOGS_STATEMENT,
                     rs -> {
                         while (rs.next()) {
                             logNames.add(rs.getString(1));

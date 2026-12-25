@@ -87,15 +87,15 @@ public class MySqlConnectionUtils {
 
     /** Fetch earliest binlog offsets in MySql Server. */
     public static BinlogOffset earliestBinlogOffset(JdbcConnection jdbc) {
-        final String showMasterStmt = ((MySqlConnection) jdbc).binaryLogListingStatement();
-        JdbcConnection.ResultSetMapper<BinlogOffset> getCurrentBinlogOffset =
+        final String listingStatement = ((MySqlConnection) jdbc).binaryLogListingStatement();
+        JdbcConnection.ResultSetMapper<BinlogOffset> getEarliestBinlogOffset =
                 rs -> {
                     final String binlogFilename = rs.getString(1);
                     // default binlog position
                     final long binlogPosition = 4L;
                     return new BinlogOffset(binlogFilename, binlogPosition, 0L, 0, 0, null, null);
                 };
-        return getBinlogOffset(jdbc, showMasterStmt, getCurrentBinlogOffset);
+        return getBinlogOffset(jdbc, listingStatement, getEarliestBinlogOffset);
     }
 
     /** Fetch current binlog offsets in MySql Server. */

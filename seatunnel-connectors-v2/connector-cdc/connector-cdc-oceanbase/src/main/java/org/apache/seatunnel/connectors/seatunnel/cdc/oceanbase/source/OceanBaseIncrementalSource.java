@@ -36,6 +36,9 @@ import java.util.List;
  */
 public class OceanBaseIncrementalSource<T> extends MySqlIncrementalSource<T> {
 
+    // Preserve the source's serialization ID from before the dialect override.
+    private static final long serialVersionUID = -1724670797581926260L;
+
     /** Stable plugin identifier used by SeaTunnel config and plugin discovery. */
     static final String IDENTIFIER = "OceanBase-CDC";
 
@@ -49,6 +52,7 @@ public class OceanBaseIncrementalSource<T> extends MySqlIncrementalSource<T> {
         super(options, catalogTables);
     }
 
+    /** OceanBase can require SHOW BINARY LOGS even when it uses SHOW MASTER STATUS. */
     @Override
     public MySqlDialect createDataSourceDialect(ReadonlyConfig config) {
         return new MySqlDialect((MySqlSourceConfigFactory) configFactory, catalogTables, true);

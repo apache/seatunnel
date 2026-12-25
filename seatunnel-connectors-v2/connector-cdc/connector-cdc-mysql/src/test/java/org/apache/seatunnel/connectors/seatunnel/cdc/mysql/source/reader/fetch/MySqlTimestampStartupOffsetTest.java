@@ -30,6 +30,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 
+import com.github.shyiko.mysql.binlog.BinaryLogClient;
+import com.github.shyiko.mysql.binlog.event.Event;
+import com.github.shyiko.mysql.binlog.event.EventHeaderV4;
 import io.debezium.config.Configuration;
 import io.debezium.connector.mysql.MySqlConnection;
 import io.debezium.jdbc.JdbcConnection;
@@ -93,9 +96,21 @@ public class MySqlTimestampStartupOffsetTest {
             Assertions.assertEquals(4L, earliest.getPosition());
             Assertions.assertEquals(listingStatement, jdbc.lastStatement);
 
+            BinaryLogClient client =
+                    new BinaryLogClient("user", "password") {
+                        @Override
+                        public void connect() {
+                            EventHeaderV4 header = new EventHeaderV4();
+                            header.setTimestamp(
+                                    "binlog.000001".equals(getBinlogFilename()) ? 1000L : 2000L);
+                            getEventListeners()
+                                    .forEach(listener -> listener.onEvent(new Event(header, null)));
+                        }
+                    };
             BinlogOffset timestamp =
-                    MySqlConnectionUtils.findBinlogOffsetBytimestamp(jdbc, null, 1234L);
-            Assertions.assertEquals(BinlogOffset.INITIAL_OFFSET, timestamp);
+                    MySqlConnectionUtils.findBinlogOffsetBytimestamp(jdbc, client, 2000L);
+            Assertions.assertEquals("binlog.000002", timestamp.getFilename());
+            Assertions.assertEquals(0L, timestamp.getPosition());
             Assertions.assertEquals(listingStatement, jdbc.lastStatement);
             Assertions.assertEquals(statusStatement, jdbc.binaryLogStatusStatement());
         }
@@ -122,17 +137,22 @@ public class MySqlTimestampStartupOffsetTest {
         public JdbcConnection query(String statement, ResultSetConsumer consumer)
                 throws SQLException {
             lastStatement = statement;
-            consumer.accept(Mockito.mock(ResultSet.class));
+            consumer.accept(binlogFiles());
             return this;
         }
 
         @Override
         public <T> T queryAndMap(String statement, ResultSetMapper<T> mapper) throws SQLException {
             lastStatement = statement;
+            return mapper.apply(binlogFiles());
+        }
+
+        private static ResultSet binlogFiles() throws SQLException {
             ResultSet result = Mockito.mock(ResultSet.class);
-            Mockito.when(result.next()).thenReturn(true);
-            Mockito.when(result.getString(1)).thenReturn("binlog.000001");
-            return mapper.apply(result);
+            Mockito.when(result.next()).thenReturn(true, true, false);
+            Mockito.when(result.getString(1)).thenReturn("binlog.000001", "binlog.000002");
+            Mockito.when(result.getLong(2)).thenReturn(1024L);
+            return result;
         }
     }
 }
