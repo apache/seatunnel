@@ -75,11 +75,15 @@ checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求�
 `--allowNonRestoredState` 不是安全迁移方案：保留源端位点但丢弃 schema 进度或等待行，
 可能导致数据丢失或使用错误表结构解释数据。
 
-请保留旧任务构件和可恢复的 savepoint 用于回滚。建议规划受控切换：向独立目标执行新的全量快照，
-校验表结构和数据后再切换消费者。复用已有目标时必须显式对账并协调目标结构；
-不要简单丢弃状态后从最新源端位点继续。
+请保留旧任务构件以及升级前创建的、可恢复的 savepoint 用于回滚。升级到本版本时，仍支持从旧版
+keyed 协议生成的 checkpoint（包括 v0 Split 封装与旧版 7 个 `SchemaOperator` 状态）恢复；但本版本
+写入的新快照会清空那 7 个旧版状态并仅将按表协议状态写入 `schemaEvolutionProtocolState`，因此本版本
+生成的 checkpoint 和 savepoint 只能由本版本或更新版本恢复，回滚到旧版二进制必须使用升级前创建的
+savepoint。建议规划受控切换：向独立目标执行新的全量快照，校验表结构和数据后再切换消费者。复用已有目标时
+必须显式对账并协调目标结构；不要简单丢弃状态后从最新源端位点继续。
 
-增量读取并行度必须为一。Sink 仍支持表间并行，但每张源表只分配给一个 Flink Sink 子任务。
+增量读取并行度必须为一，且必须开启 Flink checkpointing（启用 schema evolution 的 Flink 流式作业若关闭
+checkpointing，会在启动构图阶段直接报错）。Sink 仍支持表间并行，但每张源表只分配给一个 Flink Sink 子任务。
 连接器要求及共享物理目标表的限制见 [Flink 路由与故障恢复](../configuration/schema-evolution.md#flink-路由与故障恢复)。
 
 ### Http Sink：`array_mode = true` 时每行作为 JSON 对象发送

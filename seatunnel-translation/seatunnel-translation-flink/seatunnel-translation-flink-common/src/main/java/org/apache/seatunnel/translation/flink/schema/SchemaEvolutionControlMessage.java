@@ -26,7 +26,8 @@ import java.util.Map;
 /** Internal data-plane control messages used by Flink schema evolution operators. */
 public final class SchemaEvolutionControlMessage {
 
-    private static final char SEQUENCE_SEPARATOR = '#';
+    static final char SEQUENCE_SEPARATOR = '#';
+    private static final char TABLE_SEPARATOR = '|';
 
     public static final String SCHEMA_CHANGE_BROADCAST = "schema_change_broadcast";
     public static final String SCHEMA_CHANGE_EVENT = "schema_change_event";
@@ -37,16 +38,34 @@ public final class SchemaEvolutionControlMessage {
     private SchemaEvolutionControlMessage() {}
 
     public static boolean isSchemaBroadcast(SeaTunnelRow row) {
-        return row != null
-                && row.getOptions() != null
-                && row.getOptions().get(SCHEMA_CHANGE_BROADCAST) instanceof SchemaChangeEvent;
+        if (row == null) {
+            return false;
+        }
+        Map<String, Object> options = row.getOptionsOrNull();
+        return options != null && options.get(SCHEMA_CHANGE_BROADCAST) instanceof SchemaChangeEvent;
     }
 
     public static SchemaChangeEvent schemaChangeEvent(SeaTunnelRow row) {
-        if (!isSchemaBroadcast(row)) {
+        if (row == null) {
             return null;
         }
-        return (SchemaChangeEvent) row.getOptions().get(SCHEMA_CHANGE_BROADCAST);
+        Map<String, Object> options = row.getOptionsOrNull();
+        if (options == null) {
+            return null;
+        }
+        Object event = options.get(SCHEMA_CHANGE_BROADCAST);
+        return event instanceof SchemaChangeEvent ? (SchemaChangeEvent) event : null;
+    }
+
+    /**
+     * Scopes a schema-change producer ID to a specific source table so per-table sequences remain
+     * independent across broadcast control routing.
+     */
+    public static String tableScopedProducerId(String producerId, String tableKey) {
+        if (producerId == null || tableKey == null || tableKey.isEmpty()) {
+            return producerId;
+        }
+        return producerId + TABLE_SEPARATOR + tableKey;
     }
 
     public static String schemaChangeId(String producerId, long sequence) {
@@ -76,8 +95,12 @@ public final class SchemaEvolutionControlMessage {
     }
 
     public static String schemaChangeId(SeaTunnelRow row) {
-        if (row != null && row.getOptions() != null) {
-            Object eventId = row.getOptions().get(SCHEMA_CHANGE_ID);
+        if (row == null) {
+            return null;
+        }
+        Map<String, Object> options = row.getOptionsOrNull();
+        if (options != null) {
+            Object eventId = options.get(SCHEMA_CHANGE_ID);
             if (eventId instanceof String) {
                 return (String) eventId;
             }
@@ -86,15 +109,19 @@ public final class SchemaEvolutionControlMessage {
     }
 
     public static boolean isFilteredSchemaChange(SeaTunnelRow row) {
-        return row != null
-                && row.getOptions() != null
-                && Boolean.TRUE.equals(row.getOptions().get(SCHEMA_CHANGE_FILTERED));
+        if (row == null) {
+            return false;
+        }
+        Map<String, Object> options = row.getOptionsOrNull();
+        return options != null && Boolean.TRUE.equals(options.get(SCHEMA_CHANGE_FILTERED));
     }
 
     /** Maps a schema command through a transform while retaining its source-side dependency ID. */
     public static SeaTunnelRow transformedSchemaChangeRow(
             SeaTunnelRow sourceRow, SchemaChangeEvent transformedEvent) {
-        Map<String, Object> options = new HashMap<>(sourceRow.getOptions());
+        Map<String, Object> sourceOptions = sourceRow.getOptionsOrNull();
+        Map<String, Object> options =
+                sourceOptions == null ? new HashMap<>() : new HashMap<>(sourceOptions);
         if (transformedEvent == null) {
             options.put(SCHEMA_CHANGE_FILTERED, true);
         } else {
@@ -110,10 +137,7 @@ public final class SchemaEvolutionControlMessage {
         if (row == null || schemaChangeId == null) {
             return;
         }
-        Map<String, Object> options =
-                row.getOptions() == null ? new HashMap<>() : new HashMap<>(row.getOptions());
-        options.put(REQUIRED_SCHEMA_CHANGE_ID, schemaChangeId);
-        row.setOptions(options);
+        row.getOptions().put(REQUIRED_SCHEMA_CHANGE_ID, schemaChangeId);
     }
 
     /** Copies an internal schema dependency when a transform creates a replacement row. */
@@ -125,33 +149,38 @@ public final class SchemaEvolutionControlMessage {
         if (requiredChangeId == null || requiredChangeId.equals(requiredSchemaChangeId(target))) {
             return;
         }
-        Map<String, Object> options =
-                target.getOptions() == null ? new HashMap<>() : new HashMap<>(target.getOptions());
-        options.put(REQUIRED_SCHEMA_CHANGE_ID, requiredChangeId);
-        target.setOptions(options);
+        target.getOptions().put(REQUIRED_SCHEMA_CHANGE_ID, requiredChangeId);
     }
 
     public static String requiredSchemaChangeId(SeaTunnelRow row) {
-        if (row == null || row.getOptions() == null) {
+        if (row == null) {
             return null;
         }
-        Object requiredChangeId = row.getOptions().get(REQUIRED_SCHEMA_CHANGE_ID);
+        Map<String, Object> options = row.getOptionsOrNull();
+        if (options == null) {
+            return null;
+        }
+        Object requiredChangeId = options.get(REQUIRED_SCHEMA_CHANGE_ID);
         return requiredChangeId instanceof String ? (String) requiredChangeId : null;
     }
 
     public static void clearRequiredSchemaChange(SeaTunnelRow row) {
-        if (row == null
-                || row.getOptions() == null
-                || !row.getOptions().containsKey(REQUIRED_SCHEMA_CHANGE_ID)) {
+        if (row == null) {
             return;
         }
-        if (row.getOptions().size() == 1) {
+        Map<String, Object> existingOptions = row.getOptionsOrNull();
+        if (existingOptions == null || !existingOptions.containsKey(REQUIRED_SCHEMA_CHANGE_ID)) {
+            return;
+        }
+        if (existingOptions.size() == 1) {
             row.setOptions(null);
             return;
         }
-        Map<String, Object> options = new HashMap<>(row.getOptions());
+        Map<String, Object> options = row.getOptions();
         options.remove(REQUIRED_SCHEMA_CHANGE_ID);
-        row.setOptions(options.isEmpty() ? null : options);
+        if (options.isEmpty()) {
+            row.setOptions(null);
+        }
     }
 
     public static SeaTunnelRow sinkSchemaChangeRow(SchemaChangeEvent event, String schemaChangeId) {
