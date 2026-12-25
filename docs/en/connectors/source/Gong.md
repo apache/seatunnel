@@ -23,10 +23,10 @@ window. Built on `connector-http-base`. Batch mode only.
 | --- | --- | --- | --- | --- |
 | access_key | String | Yes | - | Gong access key. |
 | access_key_secret | String | Yes | - | Gong access key secret. |
-| from_date_time | String | Yes | - | Start of the call time window, ISO 8601, e.g. `2026-12-01T00:00:00Z`. |
-| to_date_time | String | Yes | - | End of the call time window, ISO 8601. Must be after `from_date_time`. |
+| from_date_time | String | Yes | - | Inclusive start of the call time window [from_date_time, to_date_time), ISO 8601, e.g. `2026-12-01T00:00:00Z`. |
+| to_date_time | String | Yes | - | Exclusive end of the call time window [from_date_time, to_date_time), ISO 8601. Must be after `from_date_time`. |
 | workspace_id | String | No | - | Optional Gong workspace id filter. |
-| base_url | String | No | `https://api.gong.io` | Gong API base URL. |
+| base_url | String | Yes | - | Required company-specific HTTPS Gong API base URL, e.g. `https://<company>.api.gong.io`. No default. |
 | retry | Int | No | `3` | Max retries on HTTP 429 and 5xx. |
 | retry_backoff_multiplier_ms | Int | No | `100` | Backoff multiplier in milliseconds. |
 | retry_backoff_max_ms | Int | No | `10000` | Maximum backoff time in milliseconds. |
@@ -36,12 +36,21 @@ Gong access key and secret, sent as HTTP Basic authentication. The secret is
 never logged by this connector.
 
 ### from_date_time / to_date_time
-Explicit bounded window. Gong returns calls that started in this range.
+Explicit bounded window `[from_date_time, to_date_time)`: `from_date_time` is
+inclusive and `to_date_time` is exclusive, so adjacent windows do not overlap.
+Gong returns calls that started in this range.
+
+### base_url
+
+Required. Gong assigns a distinct HTTPS API base URL per company (for example
+`https://<company>.api.gong.io`), so this connector has no default base URL and
+rejects non-HTTPS URLs. Use the base URL issued for your company.
 
 ### retry
 Max retries on HTTP 429 and 5xx (and, in the base client, IOExceptions).
 Backoff doubles from `retry_backoff_multiplier_ms` up to `retry_backoff_max_ms`.
-`Retry-After` is not honored.
+`Retry-After` is not honored. Every request attempt, including cursor pages
+and retries, is paced to at most 3 requests per second.
 
 ## Output columns
 
@@ -64,6 +73,7 @@ source {
   Gong {
     access_key = "your-access-key"
     access_key_secret = "your-access-key-secret"
+    base_url = "https://<company>.api.gong.io"
     from_date_time = "2026-12-01T00:00:00Z"
     to_date_time = "2026-12-08T00:00:00Z"
     plugin_output = "gong_calls"
