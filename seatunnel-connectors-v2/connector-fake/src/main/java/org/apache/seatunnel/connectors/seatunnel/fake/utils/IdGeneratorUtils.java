@@ -20,9 +20,12 @@ package org.apache.seatunnel.connectors.seatunnel.fake.utils;
 import org.apache.seatunnel.shade.com.google.common.cache.Cache;
 import org.apache.seatunnel.shade.com.google.common.cache.CacheBuilder;
 
-import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PrimaryKey;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.connectors.seatunnel.fake.config.FakeConfig;
+
+import lombok.AllArgsConstructor;
+import lombok.EqualsAndHashCode;
 
 import java.util.List;
 import java.util.Optional;
@@ -31,17 +34,27 @@ import java.util.concurrent.TimeUnit;
 
 public class IdGeneratorUtils {
 
-    private static final Cache<String, AutoIncrementIdGenerator> idGenerators =
+    private static final Cache<IdGeneratorKey, AutoIncrementIdGenerator> idGenerators =
             CacheBuilder.newBuilder()
                     .maximumSize(1000)
                     .expireAfterWrite(30, TimeUnit.MINUTES)
                     .build();
 
+    /**
+     * Readers in the same job share a counter only for the same fully qualified table and column.
+     */
+    @AllArgsConstructor
+    @EqualsAndHashCode
+    private static final class IdGeneratorKey {
+        private final String jobId;
+        private final TableIdentifier tableId;
+        private final String columnName;
+    }
+
     public static synchronized Optional<AutoIncrementIdGenerator> getIdGenerator(
             String jobId, FakeConfig fakeConfig, String columnName) {
-        CatalogTable catalogTable = fakeConfig.getCatalogTable();
-        String tableName = catalogTable.getTableId().getTableName();
-        String key = String.format("%s:%s_%s", jobId, tableName, columnName);
+        IdGeneratorKey key =
+                new IdGeneratorKey(jobId, fakeConfig.getCatalogTable().getTableId(), columnName);
         AutoIncrementIdGenerator idGenerator = null;
         try {
             idGenerator =
