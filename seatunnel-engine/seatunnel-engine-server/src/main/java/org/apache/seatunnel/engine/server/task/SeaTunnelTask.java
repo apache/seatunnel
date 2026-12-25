@@ -441,7 +441,17 @@ public abstract class SeaTunnelTask extends AbstractTask {
     }
 
     public Set<ActionStateKey> getActionStateKeys() {
-        return getFlowInfo((action, set) -> set.add(ActionStateKey.of(action)));
+        return getFlowInfo(
+                (action, set) -> {
+                    set.add(ActionStateKey.of(action));
+                    if (action instanceof SinkAction
+                            && ((SinkAction<?, ?, ?, ?>) action)
+                                    .getSink()
+                                    .getCommitInfoSerializer()
+                                    .isPresent()) {
+                        set.add(ActionStateKey.ofCommitter(action));
+                    }
+                });
     }
 
     private <T> Set<T> getFlowInfo(BiConsumer<Action, Set<T>> function) {
@@ -632,6 +642,15 @@ public abstract class SeaTunnelTask extends AbstractTask {
                 .forEach(
                         actionFlowLifeCycle -> {
                             try {
+                                if (actionFlowLifeCycle instanceof SinkFlowLifeCycle) {
+                                    ((SinkFlowLifeCycle<?, ?, ?, ?>) actionFlowLifeCycle)
+                                            .restoreCommitterState(
+                                                    stateMap.getOrDefault(
+                                                            ActionStateKey.ofCommitter(
+                                                                    actionFlowLifeCycle
+                                                                            .getAction()),
+                                                            Collections.emptyList()));
+                                }
                                 actionFlowLifeCycle.restoreState(
                                         stateMap.getOrDefault(
                                                 ActionStateKey.of(actionFlowLifeCycle.getAction()),

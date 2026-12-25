@@ -390,6 +390,38 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
     }
 
     /**
+     * Replays persisted direct {@link SinkCommitter} payloads captured in the restored checkpoint.
+     *
+     * <p>Invoked before {@link #restoreState(List)} so prepared transactions from the completed
+     * checkpoint (including any carried forward from earlier tolerated failures) are committed
+     * before writer recovery runs cleanup on uncommitted transactions.
+     *
+     * @param actionStateList checkpoint state assigned to this sink action's direct committer
+     * @throws Exception if payload deserialization or commit fails
+     */
+    public void restoreCommitterState(List<ActionSubtaskState> actionStateList) throws Exception {
+        if (!committer.isPresent() || !commitInfoSerializer.isPresent()) {
+            return;
+        }
+        List<CommitInfoT> restoredCommitInfos =
+                actionStateList.stream()
+                        .map(ActionSubtaskState::getState)
+                        .filter(Objects::nonNull)
+                        .flatMap(Collection::stream)
+                        .filter(Objects::nonNull)
+                        .map(bytes -> sneaky(() -> commitInfoSerializer.get().deserialize(bytes)))
+                        .collect(Collectors.toList());
+        if (!restoredCommitInfos.isEmpty()) {
+            boolean metricsEnabled = runningTask != null && runningTask.isObservabilityEnabled();
+            long commitStartNs = metricsEnabled ? System.nanoTime() : 0L;
+            committer.get().commit(restoredCommitInfos);
+            if (metricsEnabled) {
+                sinkCommitNs.inc(System.nanoTime() - commitStartNs);
+            }
+        }
+    }
+
+    /**
      * Creates the sink writer from the checkpoint state assigned to this action.
      *
      * <p>Serialized states are deserialized with the sink's writer-state serializer. An empty state
@@ -857,6 +889,24 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                             ActionStateKey.of(sinkAction),
                             serializeStates(writerStateSerializer.get(), states));
                 }
+                if (committer.isPresent()) {
+                    if (commitInfoSerializer.isPresent()) {
+                        List<CommitInfoT> pendingToStore =
+                                collectPendingCommitInfosUpTo(barrier.getId());
+                        runningTask.addState(
+                                barrier,
+                                ActionStateKey.ofCommitter(sinkAction),
+                                serializeStates(commitInfoSerializer.get(), pendingToStore));
+                    } else if (!pendingCommitInfos.isEmpty()) {
+                        log.warn(
+                                "Direct sink committer has {} pending commit info(s) at checkpoint {}, "
+                                        + "but sink {} does not provide a CommitInfo serializer; "
+                                        + "pending commit infos cannot be persisted across restore.",
+                                pendingCommitInfos.size(),
+                                barrier.getId(),
+                                sinkAction.getName());
+                    }
+                }
                 if (containAggCommitter) {
                     CommitInfoT commitInfoT = commitInfo.orElse(null);
                     runningTask
@@ -894,6 +944,21 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                 barrier.getId(),
                 System.currentTimeMillis() - startTime,
                 taskLocation);
+    }
+
+    private List<CommitInfoT> collectPendingCommitInfosUpTo(long checkpointId) {
+        NavigableMap<Long, CommitInfoT> toCommitMap =
+                pendingCommitInfos.headMap(checkpointId, true);
+        if (toCommitMap.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<CommitInfoT> result = new ArrayList<>(toCommitMap.size());
+        for (CommitInfoT info : toCommitMap.values()) {
+            if (info != null) {
+                result.add(info);
+            }
+        }
+        return result;
     }
 
     private void abortPreparedWriter(
