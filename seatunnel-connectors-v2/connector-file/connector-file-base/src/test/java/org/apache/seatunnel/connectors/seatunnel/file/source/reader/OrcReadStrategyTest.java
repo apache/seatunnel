@@ -27,6 +27,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.file.util.LocalFileSystemConf;
 
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.FileSystem;
 import org.apache.orc.OrcFile;
 import org.apache.orc.Reader;
 import org.apache.orc.RecordReader;
@@ -126,15 +127,23 @@ public class OrcReadStrategyTest {
             throws Exception {
         Path fullFile = directory.resolve("full.orc");
         Path oldFile = directory.resolve("old.orc");
-        writeIntRows(
-                fullFile,
-                "struct<id:int,amount:int>",
-                new Integer[][] {{1, 991}, {2, null}, {3, 0}});
-        writeIntRows(oldFile, "struct<id:int>", new Integer[][] {{1000}, {1001}, {1002}, {1003}});
+        LocalFileSystemConf.LocalConf localConf = LocalFileSystemConf.javaLocalConf();
+        try (FileSystem fileSystem = FileSystem.get(localConf.toConfiguration())) {
+            writeIntRows(
+                    fileSystem,
+                    fullFile,
+                    "struct<id:int,amount:int>",
+                    new Integer[][] {{1, 991}, {2, null}, {3, 0}});
+            writeIntRows(
+                    fileSystem,
+                    oldFile,
+                    "struct<id:int>",
+                    new Integer[][] {{1000}, {1001}, {1002}, {1003}});
+        }
 
         TestCollector collector = new TestCollector();
         try (OrcReadStrategy reader = new OrcReadStrategy()) {
-            reader.init(new LocalFileSystemConf.LocalConf(FS_DEFAULT_NAME_DEFAULT));
+            reader.init(localConf);
             reader.getSeaTunnelRowTypeInfo(fullFile.toString());
             reader.read(fullFile.toString(), "test", collector);
             reader.read(oldFile.toString(), "test", collector);
@@ -151,13 +160,16 @@ public class OrcReadStrategyTest {
         }
     }
 
-    private static void writeIntRows(Path file, String schemaString, Integer[][] rows)
+    private static void writeIntRows(
+            FileSystem fileSystem, Path file, String schemaString, Integer[][] rows)
             throws IOException {
         TypeDescription schema = TypeDescription.fromString(schemaString);
         try (Writer writer =
                 OrcFile.createWriter(
                         new org.apache.hadoop.fs.Path(file.toUri()),
-                        OrcFile.writerOptions(new Configuration()).setSchema(schema))) {
+                        OrcFile.writerOptions(fileSystem.getConf())
+                                .fileSystem(fileSystem)
+                                .setSchema(schema))) {
             VectorizedRowBatch batch = schema.createRowBatch();
             for (Integer[] row : rows) {
                 for (int i = 0; i < row.length; i++) {
