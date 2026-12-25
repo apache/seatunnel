@@ -148,9 +148,18 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
         if (checkpointState != null) {
             for (IncrementalSplit split : checkpointState.getRemainingSplits()) {
                 IncrementalSplit retainedSplit = pruneSplitTables(split, Collections.emptySet());
-                if (retainedSplit != null) {
-                    remainingSplits.add(retainedSplit);
+                if (retainedSplit == null) {
+                    continue;
                 }
+                // Queued splits bypass addSplits and go straight to a reader after restore.
+                List<CompletedSnapshotSplitInfo> infos =
+                        retainedSplit.getCompletedSnapshotSplitInfos();
+                if (infos != null) {
+                    for (CompletedSnapshotSplitInfo info : infos) {
+                        validateRestoredWatermark(retainedSplit.splitId(), info);
+                    }
+                }
+                remainingSplits.add(retainedSplit);
             }
             if (checkpointState.isAssignedTablesCheckpointed()) {
                 checkpointState.getAssignedTables().stream()
@@ -262,6 +271,7 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
                                 if (!context.getCapturedTables().contains(info.getTableId())) {
                                     continue;
                                 }
+                                validateRestoredWatermark(incrementalSplit.splitId(), info);
                                 context.getSplitCompletedOffsets()
                                         .put(info.getSplitId(), info.getWatermark());
                                 context.getAssignedSnapshotSplit()
@@ -488,12 +498,27 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
         Offset minOffset = null;
         for (SnapshotSplit split : assignedSnapshotSplit) {
             SnapshotSplitWatermark splitWatermark = splitCompletedOffsets.get(split.splitId());
+            if (splitWatermark == null) {
+                throw incompleteCheckpointState(
+                        "Cannot create incremental split for table '%s': missing completed snapshot watermark for assigned split '%s'.",
+                        split.getTableId(), split.splitId());
+            }
+            if (splitWatermark.getHighWatermark() == null) {
+                throw incompleteCheckpointState(
+                        "Cannot create incremental split for table '%s': completed snapshot split '%s' has null high watermark.",
+                        split.getTableId(), split.splitId());
+            }
             if (startWithSnapshotMinimumOffset
                     || !tableWatermarks.containsKey(split.getTableId())) {
                 Offset splitOffset =
                         sourceConfig.isExactlyOnce()
                                 ? splitWatermark.getHighWatermark()
                                 : splitWatermark.getLowWatermark();
+                if (splitOffset == null) {
+                    throw incompleteCheckpointState(
+                            "Cannot create incremental split for table '%s': completed snapshot split '%s' has null low watermark (exactly_once=false).",
+                            split.getTableId(), split.splitId());
+                }
                 if (minOffset == null || splitOffset.isBefore(minOffset)) {
                     minOffset = splitOffset;
                     LOG.debug(
@@ -642,5 +667,24 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
                 }
             }
         }
+    }
+
+    private static void validateRestoredWatermark(
+            String incrementalSplitId, CompletedSnapshotSplitInfo info) {
+        SnapshotSplitWatermark watermark = info.getWatermark();
+        if (watermark == null || watermark.getHighWatermark() == null) {
+            throw incompleteCheckpointState(
+                    "Cannot restore incremental split '%s': completed snapshot split '%s' for table '%s' %s.",
+                    incrementalSplitId,
+                    info.getSplitId(),
+                    info.getTableId(),
+                    watermark == null ? "is missing its watermark" : "has null high watermark");
+        }
+    }
+
+    private static IllegalStateException incompleteCheckpointState(String detail, Object... args) {
+        return new IllegalStateException(
+                String.format(detail, args)
+                        + " The restored checkpoint state is incomplete; submit a new job or restore from another complete checkpoint.");
     }
 }
