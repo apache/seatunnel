@@ -47,7 +47,7 @@ HTTPS URL。请使用为贵公司分配的基础 URL。
 ### retry
 HTTP 429 和 5xx（以及基础客户端中的 IOExceptions）的最大重试次数。退避时间从
 `retry_backoff_multiplier_ms` 开始翻倍，最高可达 `retry_backoff_max_ms`。不遵循
-`Retry-After`。每次请求尝试（包括游标分页和重试）都会限速为每秒最多 3 次请求。
+`Retry-After`。每次网络请求尝试（包括游标分页、状态重试以及 HTTP 客户端内部的自动传输重试）都会限速为每秒最多 3 次请求。5xx 重试耗尽时，错误中会包含最后一次响应中的 `requestId` 和经过清理的 `errors`（如有），以便向 Gong 报告该失败。
 
 ## 输出列
 
