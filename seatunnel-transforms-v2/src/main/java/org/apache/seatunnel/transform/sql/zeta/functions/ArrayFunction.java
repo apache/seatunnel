@@ -20,12 +20,15 @@ import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.common.exception.CommonError;
 import org.apache.seatunnel.common.exception.CommonErrorCode;
 import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.transform.exception.TransformException;
+import org.apache.seatunnel.transform.sql.zeta.ZetaSQLEngine;
 
 import net.sf.jsqlparser.expression.Expression;
 import net.sf.jsqlparser.expression.Function;
+import net.sf.jsqlparser.schema.Column;
 
 import java.math.BigDecimal;
 import java.util.Arrays;
@@ -233,8 +236,24 @@ public class ArrayFunction {
     public static SeaTunnelDataType<?> getElementType(
             Function function, SeaTunnelRowType inputRowType) {
         List<Expression> expressions = CommonFunction.getExpressions(function);
-        String columnName = expressions.get(0).toString();
-        int columnIndex = inputRowType.indexOf(columnName);
+        Expression argument = expressions.get(0);
+        // Column#toString() keeps the table qualifier (t.`my-col`), while the input row type
+        // stores the bare column name, so use Column#getColumnName() when the argument is a column.
+        String columnName =
+                argument instanceof Column
+                        ? ((Column) argument).getColumnName()
+                        : argument.toString();
+        int columnIndex = inputRowType.indexOf(columnName, false);
+        if (columnIndex == -1
+                && columnName.startsWith(ZetaSQLEngine.ESCAPE_IDENTIFIER)
+                && columnName.endsWith(ZetaSQLEngine.ESCAPE_IDENTIFIER)) {
+            columnName = columnName.substring(1, columnName.length() - 1);
+            columnIndex = inputRowType.indexOf(columnName, false);
+        }
+        if (columnIndex == -1) {
+            throw CommonError.illegalArgument(
+                    "column not found: " + argument, "derive ARRAY_MAX/ARRAY_MIN type");
+        }
         ArrayType arrayType = (ArrayType) inputRowType.getFieldType(columnIndex);
         return arrayType.getElementType();
     }
