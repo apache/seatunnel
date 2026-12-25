@@ -875,19 +875,21 @@ network:
 ### 批量停止作业
 
 <details>
-<summary><code>POST</code> <code><b>/hazelcast/rest/maps/stop-jobs</b></code> <code>(如果作业成功停止，返回jobId。)</code></summary>
+<summary><code>POST</code> <code><b>/hazelcast/rest/maps/stop-jobs</b></code> <code>(批量停止作业。)</code></summary>
 
 #### 请求体
+
+`jobId` 支持整数和数字字符串，取值范围为 64 位有符号整数。
 
 ```json
 [
   {
-    "jobId": 881432421482889220,
+    "jobId": 101,
     "isStopWithSavePoint": false,
     "force": false
   },
   {
-    "jobId": 881432456517910529,
+    "jobId": "2147483648",
     "isStopWithSavePoint": false,
     "force": false
   }
@@ -896,13 +898,15 @@ network:
 
 #### 响应
 
+所有停止请求均被接受后，接口返回 HTTP 200，并按请求顺序返回数字类型的作业 ID。
+
 ```json
 [
   {
-    "jobId": 881432421482889220
+    "jobId": 101
   },
   {
-    "jobId": 881432456517910529
+    "jobId": 2147483648
   }
 ]
 ```
