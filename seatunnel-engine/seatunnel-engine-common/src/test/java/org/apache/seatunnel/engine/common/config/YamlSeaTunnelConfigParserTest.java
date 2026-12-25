@@ -197,16 +197,22 @@ public class YamlSeaTunnelConfigParserTest {
     @Test
     public void testCheckpointStorageMaxRetainedIsBounded() {
         CheckpointStorageConfig storageConfig = new CheckpointStorageConfig();
+        int max = ServerConfigOptions.MasterServerConfigOptions.MAX_CHECKPOINT_STORAGE_MAX_RETAINED;
 
         Assertions.assertThrows(
                 IllegalArgumentException.class, () -> storageConfig.setMaxRetainedCheckpoints(0));
         Assertions.assertThrows(
                 IllegalArgumentException.class, () -> storageConfig.setMaxRetainedCheckpoints(-1));
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> storageConfig.setMaxRetainedCheckpoints(max + 1));
 
         storageConfig.setMaxRetainedCheckpoints(1);
         Assertions.assertEquals(1, storageConfig.getMaxRetainedCheckpoints());
         storageConfig.setMaxRetainedCheckpoints(20);
         Assertions.assertEquals(20, storageConfig.getMaxRetainedCheckpoints());
+        storageConfig.setMaxRetainedCheckpoints(max);
+        Assertions.assertEquals(max, storageConfig.getMaxRetainedCheckpoints());
     }
 
     @Test

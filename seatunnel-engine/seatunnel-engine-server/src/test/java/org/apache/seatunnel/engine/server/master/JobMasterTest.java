@@ -24,6 +24,7 @@ import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
+import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
@@ -457,11 +458,46 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
         Assertions.assertNotNull(nestedJobCheckpointConfig);
         Assertions.assertEquals(
                 7, nestedJobCheckpointConfig.getStorage().getMaxRetainedCheckpoints());
+        // Upper bound value is accepted as a job-level override.
+        int maxRetainedUpperBound =
+                ServerConfigOptions.MasterServerConfigOptions.MAX_CHECKPOINT_STORAGE_MAX_RETAINED;
+        long maxJobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        Map<String, Object> maxEnvOptions = new HashMap<>();
+        maxEnvOptions.put(EnvCommonOptions.CHECKPOINT_INTERVAL.key(), 10000L);
+        maxEnvOptions.put(EnvCommonOptions.CHECKPOINT_MAX_RETAINED.key(), maxRetainedUpperBound);
+        JobMaster maxJobMaster =
+                newJobMaster(
+                        maxJobId,
+                        "stream_fakesource_to_file.conf",
+                        "test_job_checkpoint_config_max_retained_upper_bound",
+                        false,
+                        maxEnvOptions);
+        maxJobMaster.init(System.currentTimeMillis(), false);
+        CheckpointConfig maxJobCheckpointConfig =
+                ReflectionUtils.getField(maxJobMaster, "jobCheckpointConfig")
+                        .map(CheckpointConfig.class::cast)
+                        .orElse(null);
+        Assertions.assertNotNull(maxJobCheckpointConfig);
+        Assertions.assertEquals(
+                maxRetainedUpperBound,
+                maxJobCheckpointConfig.getStorage().getMaxRetainedCheckpoints());
     }
 
     @Test
     void testJobCheckpointConfigRejectsInvalidMaxRetained() {
-        for (Object invalidValue : Arrays.asList(0, -1, 2.5, "2.5", "invalid", Long.MAX_VALUE)) {
+        int aboveUpperBound =
+                ServerConfigOptions.MasterServerConfigOptions.MAX_CHECKPOINT_STORAGE_MAX_RETAINED
+                        + 1;
+        for (Object invalidValue :
+                Arrays.asList(
+                        0,
+                        -1,
+                        aboveUpperBound,
+                        Integer.MAX_VALUE,
+                        2.5,
+                        "2.5",
+                        "invalid",
+                        Long.MAX_VALUE)) {
             long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
             Map<String, Object> envOptions = new HashMap<>();
             envOptions.put(EnvCommonOptions.CHECKPOINT_INTERVAL.key(), 10000L);
