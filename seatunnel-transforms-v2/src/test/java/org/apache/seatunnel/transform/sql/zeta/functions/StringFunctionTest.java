@@ -234,6 +234,19 @@ public class StringFunctionTest {
     }
 
     @Test
+    public void testLeftAndRightKeepSupplementaryCharacters() {
+        List<Object> args = new ArrayList<>();
+        args.add("\uD83D\uDE00a");
+        args.add(1);
+        Assertions.assertEquals("\uD83D\uDE00", StringFunction.left(args));
+
+        args.clear();
+        args.add("a\uD83D\uDE00");
+        args.add(1);
+        Assertions.assertEquals("\uD83D\uDE00", StringFunction.right(args));
+    }
+
+    @Test
     public void testConcatAndConcatWs() {
         List<Object> args = new ArrayList<>();
         args.add("Hello");
