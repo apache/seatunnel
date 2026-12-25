@@ -192,7 +192,7 @@ public class DocumentDBItemDeserializer {
         if (value.isDateTime()) {
             instant = Instant.ofEpochMilli(value.asDateTime().getValue());
         } else if (value.isTimestamp()) {
-            instant = Instant.ofEpochSecond(value.asTimestamp().getTime());
+            instant = Instant.ofEpochSecond(Integer.toUnsignedLong(value.asTimestamp().getTime()));
         } else {
             throw new IllegalArgumentException("Value is not a BSON date or timestamp");
         }
