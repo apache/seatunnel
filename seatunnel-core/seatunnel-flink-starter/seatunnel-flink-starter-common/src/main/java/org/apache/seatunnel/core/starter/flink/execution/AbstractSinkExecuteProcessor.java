@@ -169,6 +169,7 @@ public abstract class AbstractSinkExecuteProcessor
                                         fallbackCreateSink,
                                         ((TableSinkFactory) (factory.orElse(null))));
                         sink.setJobContext(jobContext);
+                        jobContext.bindRuntimeJobConfig(sink);
                     } catch (Exception error) {
                         if (!shouldContinueOtherTables()) {
                             throw wrapThrowable(error);

@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.e2e.siblingrestore;
 
+import org.apache.seatunnel.api.configuration.RuntimeJobConfig;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSinkWriter;
 
@@ -27,13 +28,34 @@ import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSinkWriter;
  */
 public class RetryableFailureTestSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void> {
 
-    public RetryableFailureTestSinkWriter() {}
+    private final RuntimeJobConfig config;
+    private boolean observed;
+
+    public RetryableFailureTestSinkWriter(RuntimeJobConfig config) {
+        this.config = config;
+    }
 
     @Override
     public void write(SeaTunnelRow element) {
-        if (!RetryableFailureGate.claimFirstWriter()) {
+        if (observed) {
             return;
         }
+        observed = true;
+        RuntimeJobConfig route = config.get("env").get("custom_parameters").get("route");
+        if (!route.isMissing()) {
+            String name = (String) route.scalar();
+            RetryableFailureGate.recordRoute(name + ":" + element.getField(0));
+            if ("west".equals(name) && RetryableFailureGate.claimRestoredWriter()) {
+                throw new RuntimeException("Injected failure before the first periodic checkpoint");
+            }
+            return;
+        }
+        String output = (String) config.get("source").get(1).get("plugin_output").scalar();
+        if (!RetryableFailureGate.claimFirstWriter()) {
+            RetryableFailureGate.restoredOutput = output;
+            return;
+        }
+        RetryableFailureGate.initialOutput = output;
         try {
             RetryableFailureGate.awaitFailurePermit();
         } catch (InterruptedException e) {

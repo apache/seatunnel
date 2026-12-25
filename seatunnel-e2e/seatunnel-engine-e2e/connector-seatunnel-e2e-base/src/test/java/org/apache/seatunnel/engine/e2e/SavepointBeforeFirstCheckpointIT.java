@@ -28,6 +28,7 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
+import org.apache.seatunnel.engine.e2e.siblingrestore.RetryableFailureGate;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.master.JobMaster;
@@ -35,11 +36,15 @@ import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -86,6 +91,108 @@ public class SavepointBeforeFirstCheckpointIT {
     private static final long CLUSTER_FORMATION_TIMEOUT_SECONDS = 60L;
     private static final long JOB_STATUS_TIMEOUT_SECONDS = 120L;
     private static final long JOB_CLEANUP_TIMEOUT_SECONDS = 120L;
+
+    @Test
+    void editedSubmissionSurvivesFailureBeforeFirstCheckpoint(@TempDir Path directory)
+            throws Exception {
+        String clusterName = "RuntimeConfig_" + System.currentTimeMillis();
+        Path file = directory.resolve("runtime.conf");
+        Path resume = directory.resolve("resume");
+        String submitted =
+                "env { job.mode = STREAMING, parallelism = 1, checkpoint.interval = 3600000, "
+                        + "job.retry.times = 3, job.retry.interval.seconds = 1, custom_parameters { route = east } }\n"
+                        + "source { CheckpointableSequenceSource { start_offset = 0, end_offset = 1000000, "
+                        + "split_num = 1, records_per_poll = 1, emit_interval_ms = 20, "
+                        + "pause_after_offsets_per_split = 1, resume_file = \""
+                        + resume.toAbsolutePath().toString().replace('\\', '/')
+                        + "\" } }\n"
+                        + "transform {}\nsink { RetryableFailureTest {} }\n";
+        Files.write(file, submitted.getBytes(StandardCharsets.UTF_8));
+        RetryableFailureGate.resetRoutes();
+        HazelcastInstanceImpl master =
+                SeaTunnelServerStarter.createMasterHazelcastInstance(
+                        getSeaTunnelConfig(clusterName));
+        HazelcastInstanceImpl worker = null;
+        try {
+            worker =
+                    SeaTunnelServerStarter.createWorkerHazelcastInstance(
+                            getSeaTunnelConfig(clusterName));
+            awaitClusterSize(master, 2);
+            awaitWorkersRegistered(master, 1);
+            Common.setDeployMode(DeployMode.CLIENT);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(clusterName));
+            try (SeaTunnelClient client = new SeaTunnelClient(clientConfig)) {
+                ClientJobProxy original =
+                        client.createExecutionContext(
+                                        file.toString(),
+                                        new JobConfig(),
+                                        getSeaTunnelConfig(clusterName))
+                                .execute();
+                long id = original.getJobId();
+                awaitJobStatus(original, JobStatus.RUNNING);
+                Assertions.assertEquals("east:0", RetryableFailureGate.awaitRoute());
+                requestSavepointWhenCoordinatorReady(client, original, id);
+                awaitJobStatus(original, JobStatus.SAVEPOINT_DONE);
+                awaitJobMasterRemoved(master, id);
+                // The reader is parked after offset 0. Its remaining split must be in the
+                // savepoint.
+                awaitSingleSavepointId(client.getJobClient(), id);
+                JobPipelineCheckpointData saved =
+                        checkpointData(client.getJobClient(), id, RestoreMode.SAVEPOINT).get(0);
+                Assertions.assertTrue(
+                        saved.getTaskStates().entrySet().stream()
+                                .filter(
+                                        entry ->
+                                                entry.getKey()
+                                                        .contains("CheckpointableSequenceSource"))
+                                .flatMap(entry -> entry.getValue().getSubtaskState().stream())
+                                .filter(state -> state != null && state.getState() != null)
+                                .flatMap(state -> state.getState().stream())
+                                .anyMatch(bytes -> bytes != null && bytes.length > 0),
+                        "The savepoint must contain a pending reader split");
+                Files.createFile(resume);
+
+                Files.write(
+                        file,
+                        submitted
+                                .replace("route = east", "route = west")
+                                .getBytes(StandardCharsets.UTF_8));
+                ClientJobProxy restored =
+                        client.restoreExecutionContext(
+                                        file.toString(),
+                                        new JobConfig(),
+                                        getSeaTunnelConfig(clusterName),
+                                        id)
+                                .execute();
+                Assertions.assertEquals(id, restored.getJobId());
+                // The first new writer throws after reading its first row. The retry must
+                // still use the new configuration while restoring from the old savepoint.
+                Assertions.assertEquals("west:1", RetryableFailureGate.awaitRoute());
+                Assertions.assertEquals("west:1", RetryableFailureGate.awaitRoute());
+                awaitJobStatus(restored, JobStatus.RUNNING);
+                Assertions.assertTrue(
+                        checkpointData(client.getJobClient(), id, RestoreMode.CHECKPOINT)
+                                .isEmpty());
+                Assertions.assertEquals(
+                        1,
+                        getJobMaster(master, id)
+                                .getPhysicalPlan()
+                                .getPipelineList()
+                                .get(0)
+                                .getPipelineRestoreNum());
+                restored.cancelJob();
+            }
+        } finally {
+            try {
+                if (worker != null) {
+                    worker.shutdown();
+                }
+            } finally {
+                master.shutdown();
+            }
+        }
+    }
 
     @Test
     public void testSavepointBeforeAnyPeriodicCheckpoint() throws Exception {

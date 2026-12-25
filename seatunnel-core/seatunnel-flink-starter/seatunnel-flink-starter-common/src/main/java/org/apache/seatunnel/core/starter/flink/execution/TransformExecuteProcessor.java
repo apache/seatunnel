@@ -140,6 +140,7 @@ public class TransformExecuteProcessor
                 SeaTunnelTransform transform = factory.createTransform(context).createTransform();
 
                 transform.setJobContext(jobContext);
+                jobContext.bindRuntimeJobConfig(transform);
                 DataStream<SeaTunnelRow> inputStream =
                         flinkTransform(transform, stream.getDataStream());
                 String pluginOutputIdentifier =

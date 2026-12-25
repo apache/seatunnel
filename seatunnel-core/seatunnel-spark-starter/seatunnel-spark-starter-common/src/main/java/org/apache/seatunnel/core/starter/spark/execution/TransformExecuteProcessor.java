@@ -149,6 +149,7 @@ public class TransformExecuteProcessor
                                 classLoader);
                 ConfigValidator.of(context.getOptions()).validate(factory.optionRule());
                 SeaTunnelTransform transform = factory.createTransform(context).createTransform();
+                jobContext.bindRuntimeJobConfig(transform);
 
                 Dataset<Row> inputDataset = sparkTransform(transform, dataset);
                 registerInputTempView(pluginConfig, inputDataset);
@@ -171,7 +172,7 @@ public class TransformExecuteProcessor
         return new ArrayList<>(outputTables.values());
     }
 
-    private Dataset<Row> sparkTransform(SeaTunnelTransform transform, DatasetTableInfo tableInfo) {
+    Dataset<Row> sparkTransform(SeaTunnelTransform transform, DatasetTableInfo tableInfo) {
         MultiTableManager inputManager =
                 new MultiTableManager(tableInfo.getCatalogTables().toArray(new CatalogTable[0]));
         MultiTableManager outputManager =

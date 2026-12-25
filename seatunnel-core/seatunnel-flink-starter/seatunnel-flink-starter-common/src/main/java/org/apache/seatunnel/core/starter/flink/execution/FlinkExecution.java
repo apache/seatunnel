@@ -84,6 +84,11 @@ public class FlinkExecution implements TaskExecution {
     private final List<URL> jarPaths;
 
     public FlinkExecution(Config config) {
+        this(config, config);
+    }
+
+    /** Keep metadata provider substitutions local to the effective plugin options. */
+    public FlinkExecution(Config config, Config submittedConfig) {
         try {
             jarPaths =
                     new ArrayList<>(
@@ -99,9 +104,7 @@ public class FlinkExecution implements TaskExecution {
         }
         Config envConfig = config.getConfig("env");
         registerPlugin(envConfig);
-        JobContext jobContext = new JobContext();
-        jobContext.setJobMode(RuntimeEnvironment.getJobMode(config));
-        jobContext.setEnableCheckpoint(RuntimeEnvironment.getEnableCheckpoint(config));
+        JobContext jobContext = RuntimeEnvironment.createJobContext(config, submittedConfig);
 
         this.sourcePluginExecuteProcessor =
                 new SourceExecuteProcessor(

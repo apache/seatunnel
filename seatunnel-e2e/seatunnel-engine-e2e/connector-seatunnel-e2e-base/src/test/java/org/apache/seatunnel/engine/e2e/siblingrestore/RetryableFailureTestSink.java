@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.e2e.siblingrestore;
 
+import org.apache.seatunnel.api.configuration.RuntimeJobConfig;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSimpleSink;
@@ -25,9 +26,16 @@ import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSinkWriter;
 /** Test-only sink that fails its first row exactly once. See {@link RetryableFailureGate}. */
 public class RetryableFailureTestSink extends AbstractSimpleSink<SeaTunnelRow, Void> {
 
+    private RuntimeJobConfig config;
+
+    @Override
+    public void setRuntimeJobConfig(RuntimeJobConfig config) {
+        this.config = config;
+    }
+
     @Override
     public AbstractSinkWriter<SeaTunnelRow, Void> createWriter(SinkWriter.Context context) {
-        return new RetryableFailureTestSinkWriter();
+        return new RetryableFailureTestSinkWriter(config);
     }
 
     @Override

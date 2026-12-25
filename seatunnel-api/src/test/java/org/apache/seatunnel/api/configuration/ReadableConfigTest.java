@@ -23,10 +23,19 @@ import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigResolveOptions;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
+import org.apache.seatunnel.api.common.JobContext;
+import org.apache.seatunnel.api.source.SeaTunnelJobAware;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
+import java.io.Serializable;
 import java.net.URISyntaxException;
 import java.nio.file.Paths;
 import java.time.Duration;
@@ -39,6 +48,83 @@ public class ReadableConfigTest {
     private static final String CONFIG_PATH = "/conf/option-test.conf";
     private static ReadonlyConfig config;
     private static Map<String, Object> map;
+
+    @Test
+    void readsLiteralKeysArraysAndNullsWithoutExposingContainers() {
+        RuntimeJobConfig config =
+                RuntimeJobConfig.fromConfig(
+                        ConfigFactory.parseString(
+                                "\"a.b\" = \"secret-value\", a { b = [null, { \"0\" = 12345678901 }] }"));
+        Assertions.assertEquals("secret-value", config.get("a.b").scalar());
+        RuntimeJobConfig array = config.get("a").get("b");
+        Assertions.assertEquals(2, array.size());
+        Assertions.assertTrue(array.get(0).isNull());
+        Assertions.assertFalse(array.get(0).isMissing());
+        Assertions.assertNull(array.get(0).scalar());
+        Assertions.assertEquals(12345678901L, array.get(1).get("0").scalar());
+        Assertions.assertTrue(array.get(2).isMissing());
+        Assertions.assertTrue(config.get("absent").get(1).get("field").isMissing());
+        Assertions.assertThrows(UnsupportedOperationException.class, () -> config.keys().clear());
+        Assertions.assertThrows(IllegalStateException.class, array::scalar);
+        Assertions.assertThrows(IllegalStateException.class, () -> array.get(2).scalar());
+        Assertions.assertThrows(IllegalArgumentException.class, () -> array.get(-1));
+        Assertions.assertThrows(IllegalStateException.class, () -> array.get("0"));
+        Assertions.assertFalse(config.toString().contains("secret-value"));
+        Assertions.assertFalse(config.get("a.b").toString().contains("secret-value"));
+    }
+
+    @Test
+    void onlyAnOptedInPluginRetainsTheViewAcrossDeployment() throws Exception {
+        JobContext context =
+                JobContext.forSubmission(
+                        RuntimeJobConfig.fromConfig(
+                                ConfigFactory.parseString("rules { east = 7, west = 9 }")));
+        ConfigConsumer plugin = new ConfigConsumer();
+        context.bindRuntimeJobConfig(plugin);
+        context.bindRuntimeJobConfig(new SeaTunnelJobAware() {});
+        ConfigConsumer deployed = roundTrip(plugin);
+        Assertions.assertEquals(7, deployed.lookup("east"));
+        Assertions.assertEquals(9, deployed.lookup("west"));
+
+        ConfigConsumer legacy = new ConfigConsumer();
+        roundTrip(context).bindRuntimeJobConfig(legacy);
+        Assertions.assertNull(legacy.config);
+        new JobContext(42L).bindRuntimeJobConfig(legacy);
+        Assertions.assertNull(legacy.config);
+
+        JobContext.forSubmission(
+                        RuntimeJobConfig.fromConfig(
+                                ConfigFactory.parseString("rules { east = 11 }")))
+                .bindRuntimeJobConfig(plugin);
+        Assertions.assertEquals(11, roundTrip(plugin).lookup("east"));
+        Assertions.assertEquals(7, roundTrip(deployed).lookup("east"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T extends Serializable> T roundTrip(T original)
+            throws IOException, ClassNotFoundException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ObjectOutputStream output = new ObjectOutputStream(bytes)) {
+            output.writeObject(original);
+        }
+        try (ObjectInputStream input =
+                new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+            return (T) input.readObject();
+        }
+    }
+
+    private static final class ConfigConsumer implements SeaTunnelJobAware, Serializable {
+        private RuntimeJobConfig config;
+
+        @Override
+        public void setRuntimeJobConfig(RuntimeJobConfig config) {
+            this.config = config;
+        }
+
+        private Object lookup(String key) {
+            return config.get("rules").get(key).scalar();
+        }
+    }
 
     @Test
     public void testToConfigPreservesInvalidPathKey() {

@@ -49,6 +49,10 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -1121,6 +1125,20 @@ public class ClusterFaultToleranceTwoPipelineIT {
 
             // The sink's first row is parked on this permit; opening it is what injects the single
             // recoverable failure, after the sibling is provably finished.
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            "table_flaky", RetryableFailureGate.initialOutput()));
+            // Editing the client file must not affect an in-place pipeline retry.
+            Path submittedFile = Paths.get(testResources.getRight());
+            String original = new String(Files.readAllBytes(submittedFile), StandardCharsets.UTF_8);
+            Assertions.assertTrue(original.contains("table_flaky"));
+            Files.write(
+                    submittedFile,
+                    original.replace("table_flaky", "table_updated")
+                            .getBytes(StandardCharsets.UTF_8));
             RetryableFailureGate.permitFailure();
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -1167,6 +1185,7 @@ public class ClusterFaultToleranceTwoPipelineIT {
                     healthyPipeline.getPipelineRestoreNum(),
                     "The finished sibling must never be restored");
             Assertions.assertEquals(PipelineStatus.FINISHED, flakyPipeline.getPipelineState());
+            Assertions.assertEquals("table_flaky", RetryableFailureGate.restoredOutput());
             Assertions.assertEquals(
                     1,
                     flakyPipeline.getPipelineRestoreNum(),

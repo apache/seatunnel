@@ -256,6 +256,7 @@ public abstract class AbstractSourceExecuteProcessor
                             null);
 
             source._1().setJobContext(jobContext);
+            jobContext.bindRuntimeJobConfig(source._1());
             ensureJobModeMatch(jobContext, source._1());
 
             sources.add(new SourceTableInfo(source._1(), source._2()));
