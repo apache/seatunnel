@@ -27,6 +27,7 @@ CREATE TABLE products (
   _id VARCHAR(512) NOT NULL PRIMARY KEY,
   name VARCHAR(255) NOT NULL,
   description VARCHAR(512),
+  event_time DATETIME(3),
   weight VARCHAR(255)
 );
 

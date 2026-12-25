@@ -37,9 +37,9 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
-import java.time.temporal.ChronoUnit;
 
 public class BsonToRowDataConvertersTest {
     private final BsonToRowDataConverters converterFactory = new BsonToRowDataConverters();
@@ -118,29 +118,31 @@ public class BsonToRowDataConvertersTest {
 
     @Test
     public void testConvertBsonToLocalDateTime() {
-        LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.MILLIS);
-        long epochMilli = now.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        ZoneId zone = ZoneId.systemDefault();
+        BsonTimestamp timestamp = new BsonTimestamp(1_700_000_000, 7);
+        LocalDateTime expected =
+                LocalDateTime.ofInstant(Instant.parse("2023-11-14T22:13:20Z"), zone);
+        BsonDateTime dateTime = new BsonDateTime(1_700_000_000_123L);
+        LocalDateTime withMillis = expected.plusNanos(123_000_000);
 
-        // localDataTime converter
-        BsonToRowDataConverters.BsonToRowDataConverter localDataTimeConverter =
+        BsonToRowDataConverters.BsonToRowDataConverter timestampConverter =
                 converterFactory.createConverter(LocalTimeType.LOCAL_DATE_TIME_TYPE);
-        Assertions.assertEquals(now, localDataTimeConverter.convert(new BsonTimestamp(epochMilli)));
-        Assertions.assertEquals(now, localDataTimeConverter.convert(new BsonDateTime(epochMilli)));
-
-        // localDate converter
-        BsonToRowDataConverters.BsonToRowDataConverter localDataConverter =
+        BsonToRowDataConverters.BsonToRowDataConverter dateConverter =
                 converterFactory.createConverter(LocalTimeType.LOCAL_DATE_TYPE);
-        Assertions.assertEquals(
-                now.toLocalDate(), localDataConverter.convert(new BsonTimestamp(epochMilli)));
-        Assertions.assertEquals(
-                now.toLocalDate(), localDataConverter.convert(new BsonDateTime(epochMilli)));
-
-        // localTime converter
-        BsonToRowDataConverters.BsonToRowDataConverter localTimeConverter =
+        BsonToRowDataConverters.BsonToRowDataConverter timeConverter =
                 converterFactory.createConverter(LocalTimeType.LOCAL_TIME_TYPE);
+
+        Assertions.assertEquals(expected, timestampConverter.convert(timestamp));
         Assertions.assertEquals(
-                now.toLocalTime(), localTimeConverter.convert(new BsonTimestamp(epochMilli)));
+                expected, timestampConverter.convert(new BsonTimestamp(1_700_000_000, 99)));
         Assertions.assertEquals(
-                now.toLocalTime(), localTimeConverter.convert(new BsonDateTime(epochMilli)));
+                LocalDateTime.ofInstant(Instant.ofEpochSecond(4_294_967_295L), zone),
+                timestampConverter.convert(new BsonTimestamp(-1, 7)));
+        Assertions.assertEquals(expected.toLocalDate(), dateConverter.convert(timestamp));
+        Assertions.assertEquals(expected.toLocalTime(), timeConverter.convert(timestamp));
+
+        Assertions.assertEquals(withMillis, timestampConverter.convert(dateTime));
+        Assertions.assertEquals(withMillis.toLocalDate(), dateConverter.convert(dateTime));
+        Assertions.assertEquals(withMillis.toLocalTime(), timeConverter.convert(dateTime));
     }
 }

@@ -45,6 +45,7 @@ import org.bson.BsonInt32;
 import org.bson.BsonInt64;
 import org.bson.BsonObjectId;
 import org.bson.BsonString;
+import org.bson.BsonTimestamp;
 import org.bson.types.Decimal128;
 import org.bson.types.ObjectId;
 import org.junit.jupiter.api.Assertions;
@@ -52,9 +53,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -280,29 +281,33 @@ public class MongoDBConnectorDeserializationSchemaTest {
                 "{\"key\": \"123456\", \"value\": 123456789}",
                 schema.convertToObject(getDataType("string"), document));
 
-        LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.MILLIS);
-        long epochMilli = now.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
-        // check localDate
+        ZoneId zone = ZoneId.systemDefault();
+        BsonTimestamp timestamp = new BsonTimestamp(1_700_000_000, 7);
+        LocalDateTime expected =
+                LocalDateTime.ofInstant(Instant.parse("2023-11-14T22:13:20Z"), zone);
+        BsonDateTime dateTime = new BsonDateTime(1_700_000_000_123L);
+        LocalDateTime withMillis = expected.plusNanos(123_000_000);
+
         Assertions.assertEquals(
-                now.toLocalDate(),
-                schema.convertToObject(getDataType("date"), new BsonDateTime(epochMilli)));
+                expected, schema.convertToObject(getDataType("timestamp"), timestamp));
         Assertions.assertEquals(
-                now.toLocalDate(),
-                schema.convertToObject(getDataType("date"), new BsonDateTime(epochMilli)));
-        // check localTime
+                expected,
+                schema.convertToObject(
+                        getDataType("timestamp"), new BsonTimestamp(1_700_000_000, 99)));
         Assertions.assertEquals(
-                now.toLocalTime(),
-                schema.convertToObject(getDataType("time"), new BsonDateTime(epochMilli)));
+                LocalDateTime.ofInstant(Instant.ofEpochSecond(4_294_967_295L), zone),
+                schema.convertToObject(getDataType("timestamp"), new BsonTimestamp(-1, 7)));
         Assertions.assertEquals(
-                now.toLocalTime(),
-                schema.convertToObject(getDataType("time"), new BsonDateTime(epochMilli)));
-        // check localDateTime
+                expected.toLocalDate(), schema.convertToObject(getDataType("date"), timestamp));
         Assertions.assertEquals(
-                now,
-                schema.convertToObject(getDataType("timestamp"), new BsonDateTime(epochMilli)));
+                expected.toLocalTime(), schema.convertToObject(getDataType("time"), timestamp));
+
         Assertions.assertEquals(
-                now,
-                schema.convertToObject(getDataType("timestamp"), new BsonDateTime(epochMilli)));
+                withMillis, schema.convertToObject(getDataType("timestamp"), dateTime));
+        Assertions.assertEquals(
+                withMillis.toLocalDate(), schema.convertToObject(getDataType("date"), dateTime));
+        Assertions.assertEquals(
+                withMillis.toLocalTime(), schema.convertToObject(getDataType("time"), dateTime));
     }
 
     private SeaTunnelDataType<?> getDataType(String fieldName) {

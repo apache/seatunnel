@@ -65,6 +65,8 @@ enumerator 会先恢复这些待处理的 split，然后对整张集合重新执
 | Object            | ROW               |
 | Array             | ARRAY             |
 
+读取 BSON `Timestamp` 字段时，连接器按无符号 Unix 秒数转换时间，忽略同一秒内的递增序号。BSON `DateTime` 字段保留毫秒精度。两者都使用 JVM 默认时区。
+
 针对 MongoDB 中的特殊类型，连接器使用扩展 JSON（Extended JSON）格式映射到 SeaTunnel 的
 `STRING` 类型。
 
