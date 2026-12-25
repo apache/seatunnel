@@ -18,7 +18,9 @@
 package org.apache.seatunnel.api.configuration.util;
 
 import org.apache.seatunnel.api.configuration.Option;
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 
+import lombok.AccessLevel;
 import lombok.Getter;
 
 import java.util.ArrayList;
@@ -33,6 +35,10 @@ public class Condition<T> {
     private final ConditionOperator operator;
     private final Option<?> compareOption;
     private final ConditionExtension<T> extension;
+
+    @Getter(AccessLevel.NONE)
+    private boolean includeValueInError;
+
     private Boolean and = null;
     private Condition<?> next = null;
 
@@ -90,6 +96,24 @@ public class Condition<T> {
         return new Condition<>(option, op, expectValue, null);
     }
 
+    /**
+     * Returns a detached condition that includes this option's value in validation errors. Only use
+     * for non-sensitive options. Rules sharing the original condition are unchanged.
+     */
+    public Condition<T> withValueInError() {
+        Condition<T> copy = copyChain();
+        copy.includeValueInError = true;
+        return copy;
+    }
+
+    String describeFailure(ReadonlyConfig config) {
+        String description = toString();
+        if (includeValueInError) {
+            return description + " (was " + config.get(option) + ")";
+        }
+        return description;
+    }
+
     public <E> Condition<T> and(Option<E> option, E expectValue) {
         return and(of(option, expectValue));
     }
@@ -142,10 +166,17 @@ public class Condition<T> {
         return hasNext() ? this.next.getTailCondition() : this;
     }
 
-    /** Copies the mutable chain links while retaining the options, operands and extensions. */
-    Condition<T> copyChain() {
+    /** Copies a single operand without its links to the rest of the expression. */
+    Condition<T> copyOperand() {
         Condition<T> copy =
                 new Condition<>(option, operator, expectValue, compareOption, extension);
+        copy.includeValueInError = includeValueInError;
+        return copy;
+    }
+
+    /** Copies the mutable chain links while retaining the options, operands and extensions. */
+    Condition<T> copyChain() {
+        Condition<T> copy = copyOperand();
         copy.and = and;
         copy.next = next == null ? null : next.copyChain();
         return copy;
