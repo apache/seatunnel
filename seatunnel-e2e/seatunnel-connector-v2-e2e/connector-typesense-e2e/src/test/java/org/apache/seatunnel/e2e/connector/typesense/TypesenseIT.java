@@ -24,6 +24,7 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.RandomUtils;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.serialization.Serializer;
+import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
@@ -36,10 +37,13 @@ import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.catalog.exception.TableAlreadyExistException;
 import org.apache.seatunnel.api.table.catalog.exception.TableNotExistException;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.seatunnel.typesense.catalog.TypesenseCatalog;
 import org.apache.seatunnel.connectors.seatunnel.typesense.client.TypesenseClient;
 import org.apache.seatunnel.connectors.seatunnel.typesense.config.TypesenseBaseOptions;
+import org.apache.seatunnel.connectors.seatunnel.typesense.config.TypesenseSinkOptions;
+import org.apache.seatunnel.connectors.seatunnel.typesense.sink.TypesenseSinkWriter;
 import org.apache.seatunnel.connectors.seatunnel.typesense.source.TypesenseSource;
 import org.apache.seatunnel.connectors.seatunnel.typesense.source.TypesenseSourceSplit;
 import org.apache.seatunnel.connectors.seatunnel.typesense.source.TypesenseSourceState;
@@ -194,6 +198,49 @@ public class TypesenseIT extends TestSuiteBase implements TestResource {
                 container.executeJob("/fake_to_typesense_with_create_when_not_exists.conf");
         Assertions.assertEquals(0, execResult.getExitCode());
         Assertions.assertEquals(typesenseClient.search(sinkCollection, null, 0).getFound(), 5);
+    }
+
+    @Test
+    public void testDeleteAfterBufferedUpdate() throws Exception {
+        typesenseClient.createCollection(sinkCollection);
+        typesenseClient.insert(
+                sinkCollection, Collections.singletonList("{\"id\":\"42\",\"name\":\"old\"}"));
+        Assertions.assertEquals(1, typesenseClient.collectionDocNum(sinkCollection));
+
+        Map<String, Object> config = connectionConfig();
+        config.put(TypesenseSinkOptions.PRIMARY_KEYS.key(), Collections.singletonList("id"));
+        CatalogTable table =
+                CatalogTable.of(
+                        TableIdentifier.of("typesense", "db", sinkCollection),
+                        TableSchema.builder()
+                                .column(
+                                        PhysicalColumn.of(
+                                                "id", BasicType.STRING_TYPE, 10L, false, null, ""))
+                                .column(
+                                        PhysicalColumn.of(
+                                                "name", BasicType.STRING_TYPE, 10L, true, null, ""))
+                                .build(),
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        "");
+        TypesenseSinkWriter writer =
+                new TypesenseSinkWriter(
+                        mock(SinkWriter.Context.class),
+                        table,
+                        ReadonlyConfig.fromMap(config),
+                        10,
+                        1);
+        try {
+            SeaTunnelRow row = new SeaTunnelRow(new Object[] {"42", "updated"});
+            row.setRowKind(RowKind.UPDATE_AFTER);
+            writer.write(row);
+            row.setRowKind(RowKind.DELETE);
+            writer.write(row);
+            writer.prepareCommit();
+        } finally {
+            writer.close();
+        }
+        Assertions.assertEquals(0, typesenseClient.collectionDocNum(sinkCollection));
     }
 
     @TestTemplate
