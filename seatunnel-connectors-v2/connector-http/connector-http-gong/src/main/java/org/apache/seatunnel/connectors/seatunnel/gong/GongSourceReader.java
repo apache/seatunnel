@@ -31,11 +31,17 @@ import org.apache.seatunnel.connectors.seatunnel.http.source.HttpSourceReader;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * Reader that re-implements executeRequest to retry HTTP 429 and 5xx with exponential backoff
- * before handing the response to the base reader.
+ * Reader that paces every Gong request attempt (pages and retries) to at most 3 requests per
+ * second, and retries HTTP 429 and 5xx with exponential backoff.
  */
 @Slf4j
 public class GongSourceReader extends HttpSourceReader {
+
+    /** Minimum spacing between request starts: Gong allows at most 3 requests per second. */
+    private static final long MIN_REQUEST_INTERVAL_NANOS = 334_000_000L;
+
+    /** Shared across readers in this JVM so parallel readers cannot burst past the limit. */
+    private static long lastRequestStartNanos;
 
     public GongSourceReader(
             HttpParameter httpParameter,
@@ -60,6 +66,7 @@ public class GongSourceReader extends HttpSourceReader {
         long maxWaitMillis = httpParameter.getRetryBackoffMaxMillis();
         int attempt = 1;
         while (true) {
+            paceRequest();
             HttpResponse response = super.executeRequest();
             int code = response.getCode();
             boolean retryable = code == 429 || (code >= 500 && code < 600);
@@ -93,5 +100,21 @@ public class GongSourceReader extends HttpSourceReader {
             waitMillis = Math.min(waitMillis * 2, maxWaitMillis);
             attempt++;
         }
+    }
+
+    /**
+     * Waits until the next request may start without exceeding Gong's limit of 3 requests per
+     * second per company. Called before every attempt, so cursor pages and retries are paced
+     * as well; retry backoff alone does not bound the page request rate.
+     */
+    private static synchronized void paceRequest() throws InterruptedException {
+        long now = System.nanoTime();
+        if (lastRequestStartNanos != 0L) {
+            long waitNanos = lastRequestStartNanos + MIN_REQUEST_INTERVAL_NANOS - now;
+            if (waitNanos > 0L) {
+                Thread.sleep(waitNanos / 1_000_000L, (int) (waitNanos % 1_000_000L));
+            }
+        }
+        lastRequestStartNanos = System.nanoTime();
     }
 }
