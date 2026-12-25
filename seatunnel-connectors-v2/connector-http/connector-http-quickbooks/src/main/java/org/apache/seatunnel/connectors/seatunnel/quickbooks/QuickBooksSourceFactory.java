@@ -51,13 +51,13 @@ public class QuickBooksSourceFactory implements TableSourceFactory {
     public OptionRule optionRule() {
         return OptionRule.builder()
                 .required(
-                        QuickBooksOptions.TOKEN,
-                        QuickBooksOptions.REALM_ID,
-                        QuickBooksOptions.BASE_URL)
+                        QuickBooksSourceOptions.TOKEN,
+                        QuickBooksSourceOptions.REALM_ID,
+                        QuickBooksSourceOptions.BASE_URL)
                 .optional(
-                        QuickBooksOptions.PAGE_SIZE,
-                        QuickBooksOptions.RETRY,
-                        QuickBooksOptions.ALLOW_INSECURE_HTTP)
+                        QuickBooksSourceOptions.PAGE_SIZE,
+                        QuickBooksSourceOptions.RETRY,
+                        QuickBooksSourceOptions.ALLOW_INSECURE_HTTP)
                 .build();
     }
 

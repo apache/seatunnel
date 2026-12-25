@@ -47,14 +47,14 @@ final class QuickBooksSourceReader extends AbstractSingleSplitReader<SeaTunnelRo
             new ObjectMapper()
                     .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
                     .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-    private final QuickBooksOptions options;
+    private final QuickBooksSourceOptions options;
     private final SingleSplitReaderContext context;
     private final String tableId;
     private CloseableHttpClient client;
     private final CountDownLatch closed = new CountDownLatch(1);
 
     QuickBooksSourceReader(
-            QuickBooksOptions options, CatalogTable table, SingleSplitReaderContext context) {
+            QuickBooksSourceOptions options, CatalogTable table, SingleSplitReaderContext context) {
         this.options = options;
         this.context = context;
         tableId = table.getTablePath().toString();

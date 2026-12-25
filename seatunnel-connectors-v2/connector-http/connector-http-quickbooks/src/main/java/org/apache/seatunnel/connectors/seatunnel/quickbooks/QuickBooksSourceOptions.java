@@ -25,7 +25,7 @@ import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import java.io.Serializable;
 import java.net.URI;
 
-final class QuickBooksOptions implements Serializable {
+final class QuickBooksSourceOptions implements Serializable {
     static final Option<String> TOKEN =
             Options.key("token")
                     .stringType()
@@ -64,7 +64,7 @@ final class QuickBooksOptions implements Serializable {
     final int pageSize;
     final int retry;
 
-    QuickBooksOptions(ReadonlyConfig config) {
+    QuickBooksSourceOptions(ReadonlyConfig config) {
         ConfigValidator.of(config).validate(new QuickBooksSourceFactory().optionRule());
         token = config.get(TOKEN);
         if (!token.matches("[!-~]+")) {

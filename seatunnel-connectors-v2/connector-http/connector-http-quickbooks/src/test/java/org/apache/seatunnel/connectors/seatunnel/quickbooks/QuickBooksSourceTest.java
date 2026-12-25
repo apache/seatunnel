@@ -412,7 +412,7 @@ class QuickBooksSourceTest {
         config.remove("retry");
         config.remove("page_size");
         ReadonlyConfig settings = ReadonlyConfig.fromMap(config);
-        QuickBooksOptions defaults = new QuickBooksOptions(settings);
+        QuickBooksSourceOptions defaults = new QuickBooksSourceOptions(settings);
         Assertions.assertEquals(100, defaults.pageSize);
         Assertions.assertEquals(3, defaults.retry);
         QuickBooksSourceFactory factory = new QuickBooksSourceFactory();
@@ -445,7 +445,8 @@ class QuickBooksSourceTest {
         config.put("base_url", "https://quickbooks.api.intuit.com");
         for (int size : new int[] {1, 1000}) {
             config.put("page_size", size);
-            QuickBooksOptions settings = new QuickBooksOptions(ReadonlyConfig.fromMap(config));
+            QuickBooksSourceOptions settings =
+                    new QuickBooksSourceOptions(ReadonlyConfig.fromMap(config));
             Assertions.assertEquals(size, settings.pageSize);
             Assertions.assertEquals(
                     "https://quickbooks.api.intuit.com/v3/company/123/query",

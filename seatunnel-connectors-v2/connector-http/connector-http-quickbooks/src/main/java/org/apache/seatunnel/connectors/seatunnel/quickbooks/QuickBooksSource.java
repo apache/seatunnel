@@ -39,11 +39,11 @@ import java.util.List;
 
 public class QuickBooksSource extends AbstractSingleSplitSource<SeaTunnelRow> {
     static final DecimalType MONEY = new DecimalType(38, 6);
-    private final QuickBooksOptions config;
+    private final QuickBooksSourceOptions config;
     private final CatalogTable table;
 
     public QuickBooksSource(ReadonlyConfig options) {
-        config = new QuickBooksOptions(options);
+        config = new QuickBooksSourceOptions(options);
         TableSchema.Builder schema = TableSchema.builder();
         schema.column(PhysicalColumn.of("id", BasicType.STRING_TYPE, 0, false, null, null));
         schema.column(PhysicalColumn.of("doc_number", BasicType.STRING_TYPE, 0, true, null, null));
