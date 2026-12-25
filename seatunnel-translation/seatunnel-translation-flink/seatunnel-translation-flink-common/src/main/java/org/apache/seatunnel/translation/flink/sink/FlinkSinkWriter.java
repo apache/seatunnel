@@ -21,6 +21,8 @@ import org.apache.seatunnel.api.common.metrics.Counter;
 import org.apache.seatunnel.api.common.metrics.Meter;
 import org.apache.seatunnel.api.common.metrics.MetricNames;
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
+import org.apache.seatunnel.api.sink.DirtyDataAwareSinkWriter;
+import org.apache.seatunnel.api.sink.DirtyRecordThresholdExceededException;
 import org.apache.seatunnel.api.sink.MultiTableResourceManager;
 import org.apache.seatunnel.api.sink.SupportResourceShare;
 import org.apache.seatunnel.api.sink.SupportSchemaEvolutionSinkWriter;
@@ -67,6 +69,8 @@ public class FlinkSinkWriter<InputT, CommT, WriterStateT>
 
     private final Counter sinkWriteBytes;
 
+    private final Counter sinkDirtyRecordCount;
+
     private final Meter sinkWriterQPS;
 
     private long checkpointId;
@@ -106,6 +110,10 @@ public class FlinkSinkWriter<InputT, CommT, WriterStateT>
         MetricsContext metricsContext = context.getMetricsContext();
         this.sinkWriteCount = metricsContext.counter(MetricNames.SINK_WRITE_COUNT);
         this.sinkWriteBytes = metricsContext.counter(MetricNames.SINK_WRITE_BYTES);
+        this.sinkDirtyRecordCount =
+                sinkWriter instanceof DirtyDataAwareSinkWriter
+                        ? metricsContext.counter(MetricNames.SINK_DIRTY_RECORD_COUNT)
+                        : null;
         this.sinkWriterQPS = metricsContext.meter(MetricNames.SINK_WRITE_QPS);
         if (sinkWriter instanceof SupportResourceShare) {
             resourceManager =
@@ -127,7 +135,21 @@ public class FlinkSinkWriter<InputT, CommT, WriterStateT>
             return;
         }
 
-        sinkWriter.write(seaTunnelRow);
+        try {
+            if (sinkWriter instanceof DirtyDataAwareSinkWriter) {
+                boolean accepted =
+                        ((DirtyDataAwareSinkWriter<SeaTunnelRow, CommT, WriterStateT>) sinkWriter)
+                                .writeAndReport(seaTunnelRow);
+                if (!accepted) {
+                    sinkDirtyRecordCount.inc();
+                    return;
+                }
+            } else {
+                sinkWriter.write(seaTunnelRow);
+            }
+        } catch (DirtyRecordThresholdExceededException e) {
+            throw new SuppressRestartsException(e);
+        }
         sinkWriteCount.inc();
         sinkWriteBytes.inc(seaTunnelRow.getBytesSize());
         sinkWriterQPS.markEvent();

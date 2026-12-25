@@ -34,7 +34,6 @@ import org.apache.spark.sql.connector.write.DataWriter;
 import org.apache.spark.sql.connector.write.DataWriterFactory;
 import org.apache.spark.sql.connector.write.streaming.StreamingDataWriterFactory;
 
-import java.io.IOException;
 import java.sql.DriverManager;
 
 public class SeaTunnelSparkDataWriterFactory<CommitInfoT, StateT>
@@ -91,11 +90,15 @@ public class SeaTunnelSparkDataWriterFactory<CommitInfoT, StateT>
                         new DefaultEventProcessor(jobId),
                         dirtyRecordCollector);
         SinkWriter<SeaTunnelRow, CommitInfoT, StateT> writer;
-        SinkCommitter<CommitInfoT> committer;
         try {
             writer = sink.createWriter(context);
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to create SinkWriter.", e);
+        } catch (Exception failure) {
+            try {
+                dirtyRecordCollector.close();
+            } catch (Exception closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
+            throw new RuntimeException("Failed to create SinkWriter.", failure);
         }
         writer =
                 DirtyDataAwareSinkWriter.wrap(
@@ -107,12 +110,17 @@ public class SeaTunnelSparkDataWriterFactory<CommitInfoT, StateT>
                                 : null,
                         context);
         try {
-            committer = sink.createCommitter().orElse(null);
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to create SinkCommitter.", e);
+            SinkCommitter<CommitInfoT> committer = sink.createCommitter().orElse(null);
+            return new SeaTunnelSparkDataWriter<>(
+                    writer, committer, new MultiTableManager(catalogTables), 0, context);
+        } catch (Exception failure) {
+            try {
+                writer.close();
+            } catch (Exception closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
+            throw new RuntimeException("Failed to create SinkCommitter.", failure);
         }
-        return new SeaTunnelSparkDataWriter<>(
-                writer, committer, new MultiTableManager(catalogTables), 0, context);
     }
 
     @Override
