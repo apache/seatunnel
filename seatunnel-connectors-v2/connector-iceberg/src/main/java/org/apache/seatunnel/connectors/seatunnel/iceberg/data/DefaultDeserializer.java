@@ -107,7 +107,11 @@ public class DefaultDeserializer implements Deserializer {
             case FIXED:
                 return byte[].class.cast(icebergValue);
             case BINARY:
-                return ByteBuffer.class.cast(icebergValue).array();
+                // Iceberg readers may reuse the buffer for the next record.
+                ByteBuffer buffer = ByteBuffer.class.cast(icebergValue).duplicate();
+                byte[] bytes = new byte[buffer.remaining()];
+                buffer.get(bytes);
+                return bytes;
             case DECIMAL:
                 return BigDecimal.class.cast(icebergValue);
             case STRUCT:
