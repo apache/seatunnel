@@ -51,9 +51,18 @@ class ReaderCommandMailboxTest {
                 SourceCommandAdmissionStatus.TERMINAL_REJECTED,
                 mailbox.offer(command(4L, SourceCommandKind.CANCEL)).getStatus());
 
+        SourceCommandEnvelope restore = command(4L, SourceCommandKind.RESTORED_SPLITS);
+        Assertions.assertEquals(
+                SourceCommandAdmissionStatus.RETRY_LATER, mailbox.offer(restore).getStatus());
+        Assertions.assertEquals(
+                SourceCommandAdmissionStatus.RETRY_LATER,
+                mailbox.offer(command(4L, SourceCommandKind.READER_CHECKPOINT_REPORT)).getStatus());
         Assertions.assertEquals(1L, mailbox.pollNext().getSenderSequence());
+        Assertions.assertEquals(
+                SourceCommandAdmissionStatus.ACCEPTED, mailbox.offer(restore).getStatus());
         Assertions.assertEquals(2L, mailbox.pollNext().getSenderSequence());
         Assertions.assertEquals(3L, mailbox.pollNext().getSenderSequence());
+        Assertions.assertEquals(4L, mailbox.pollNext().getSenderSequence());
         Assertions.assertNull(mailbox.pollNext());
         Assertions.assertEquals(0L, workerBudget.getUsedBytes());
     }

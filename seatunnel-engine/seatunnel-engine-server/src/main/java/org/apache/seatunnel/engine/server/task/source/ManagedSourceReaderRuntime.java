@@ -63,6 +63,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /**
  * Single-owner event loop for a managed Source reader.
@@ -138,6 +139,7 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
     private long wakeupPollGeneration;
     private long cancelledPollGeneration;
     private boolean registrationAccepted;
+    private boolean restoreInProgress;
     /**
      * Terminal flag written by close() on the owner loop and read by admission and watchdog
      * threads; volatile so those threads observe close without relying on an unrelated lock.
@@ -765,11 +767,15 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
         coordinatorFence =
                 new CoordinatorFence(command.getCoordinatorEpoch(), command.getSenderAttemptId());
         registrationAccepted = true;
+        sendStagedRestoreCommands(command.getCommandId());
+    }
+
+    private void finishEpochStart(String commandId) {
+        restoreInProgress = false;
         if (lifecycle.getMainState() == ManagedSourceLifecycleState.RESTORING) {
             lifecycle.finishRestore();
         }
-        sendStagedRestoreCommands();
-        sendCommandApplied(command.getCommandId(), Collections.emptyList());
+        sendCommandApplied(commandId, Collections.emptyList());
     }
 
     private void applySplits(List<SplitT> splits, String commandId, List<String> splitIds) {
@@ -837,28 +843,49 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
 
     private void sendCheckpointReports(Barrier barrier, List<String> splitIds) {
         List<List<String>> chunks = chunkSplitIds(splitIds);
-        String groupId = UUID.randomUUID().toString();
-        int[] admittedChunks = {0};
-        for (int chunkIndex = 0; chunkIndex < chunks.size(); chunkIndex++) {
-            List<String> chunk = chunks.get(chunkIndex);
-            byte[] payload =
-                    SourceCommandCodec.encodeReaderCheckpointReport(
-                            barrier.getId(), appliedCommandWatermark, chunk);
-            sendCoordinatorCommand(
-                    SourceCommandKind.READER_CHECKPOINT_REPORT,
-                    SourceCommandDurability.CHECKPOINT_COUPLED,
-                    SourceCommandCodec.READER_CHECKPOINT_REPORT_CODEC,
-                    groupId,
-                    chunkIndex,
-                    chunks.size(),
-                    payload,
-                    () -> {
-                        admittedChunks[0]++;
-                        if (admittedChunks[0] == chunks.size()) {
-                            finishBarrier(barrier);
-                        }
-                    });
+        long watermark = appliedCommandWatermark;
+        List<Supplier<byte[]>> payloads = new ArrayList<>(chunks.size());
+        for (List<String> chunk : chunks) {
+            payloads.add(
+                    () ->
+                            SourceCommandCodec.encodeReaderCheckpointReport(
+                                    barrier.getId(), watermark, chunk));
         }
+        sendChunk(
+                SourceCommandKind.READER_CHECKPOINT_REPORT,
+                SourceCommandCodec.READER_CHECKPOINT_REPORT_CODEC,
+                UUID.randomUUID().toString(),
+                payloads,
+                0,
+                () -> finishBarrier(barrier));
+    }
+
+    /**
+     * Encode one chunk at a time. An acknowledgement is dispatched on a later owner turn, after the
+     * previous reservation has been returned. Retries reuse the exact in-flight envelope.
+     */
+    private void sendChunk(
+            SourceCommandKind kind,
+            int codec,
+            String groupId,
+            List<Supplier<byte[]>> payloads,
+            int index,
+            CheckedRunnable completed) {
+        sendCoordinatorCommand(
+                kind,
+                SourceCommandDurability.CHECKPOINT_COUPLED,
+                codec,
+                groupId,
+                index,
+                payloads.size(),
+                payloads.get(index).get(),
+                () -> {
+                    if (index + 1 == payloads.size()) {
+                        completed.run();
+                    } else {
+                        sendChunk(kind, codec, groupId, payloads, index + 1, completed);
+                    }
+                });
     }
 
     private List<List<String>> chunkSplitIds(List<String> splitIds) {
@@ -1003,31 +1030,28 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
      * before the epoch application command. The coordinator therefore cannot replay an old
      * assignment before applying the checkpoint ownership proof.
      */
-    private void sendStagedRestoreCommands() {
+    private void sendStagedRestoreCommands(String commandId) {
         if (stagedRestoredSplitStates.isEmpty() && stagedRestoredAssignmentSplitIds.isEmpty()) {
+            finishEpochStart(commandId);
             return;
         }
-        List<byte[]> payloads = new ArrayList<>();
+        List<Supplier<byte[]>> payloads = new ArrayList<>();
         appendRestoredStateChunks(payloads);
         appendRestoredProofChunks(payloads);
-        String groupId = UUID.randomUUID().toString();
-        for (int chunkIndex = 0; chunkIndex < payloads.size(); chunkIndex++) {
-            sendCoordinatorCommand(
-                    SourceCommandKind.RESTORED_SPLITS,
-                    SourceCommandDurability.CHECKPOINT_COUPLED,
-                    SourceCommandCodec.RESTORED_SPLITS_CODEC,
-                    groupId,
-                    chunkIndex,
-                    payloads.size(),
-                    payloads.get(chunkIndex),
-                    () -> {});
-        }
         stagedRestoredSplitStates.clear();
         stagedRestoredAssignmentSplitIds.clear();
+        restoreInProgress = true;
+        sendChunk(
+                SourceCommandKind.RESTORED_SPLITS,
+                SourceCommandCodec.RESTORED_SPLITS_CODEC,
+                UUID.randomUUID().toString(),
+                payloads,
+                0,
+                () -> finishEpochStart(commandId));
     }
 
     /** Chunks connector split state so no restore command can exceed the production wire limit. */
-    private void appendRestoredStateChunks(List<byte[]> payloads) {
+    private void appendRestoredStateChunks(List<Supplier<byte[]>> payloads) {
         List<byte[]> current = new ArrayList<>();
         int currentBytes = SourceCommandCodec.restoredSplitsBaseSize();
         for (byte[] splitState : stagedRestoredSplitStates) {
@@ -1041,8 +1065,11 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
             if (!current.isEmpty()
                     && (current.size() >= SourceCommandCodec.maxCollectionSize()
                             || entryBytes > config.getMaxCommandPayloadBytes() - currentBytes)) {
+                List<byte[]> chunk = current;
                 payloads.add(
-                        SourceCommandCodec.encodeRestoredSplits(current, Collections.emptyList()));
+                        () ->
+                                SourceCommandCodec.encodeRestoredSplits(
+                                        chunk, Collections.emptyList()));
                 current = new ArrayList<>();
                 currentBytes = SourceCommandCodec.restoredSplitsBaseSize();
             }
@@ -1050,12 +1077,14 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
             currentBytes = Math.addExact(currentBytes, entryBytes);
         }
         if (!current.isEmpty()) {
-            payloads.add(SourceCommandCodec.encodeRestoredSplits(current, Collections.emptyList()));
+            List<byte[]> chunk = current;
+            payloads.add(
+                    () -> SourceCommandCodec.encodeRestoredSplits(chunk, Collections.emptyList()));
         }
     }
 
     /** Chunks assignment proof identifiers independently from connector split state. */
-    private void appendRestoredProofChunks(List<byte[]> payloads) {
+    private void appendRestoredProofChunks(List<Supplier<byte[]>> payloads) {
         List<String> current = new ArrayList<>();
         int currentBytes = SourceCommandCodec.restoredSplitsBaseSize();
         for (String splitId : stagedRestoredAssignmentSplitIds) {
@@ -1069,8 +1098,11 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
             if (!current.isEmpty()
                     && (current.size() >= SourceCommandCodec.maxCollectionSize()
                             || entryBytes > config.getMaxCommandPayloadBytes() - currentBytes)) {
+                List<String> chunk = current;
                 payloads.add(
-                        SourceCommandCodec.encodeRestoredSplits(Collections.emptyList(), current));
+                        () ->
+                                SourceCommandCodec.encodeRestoredSplits(
+                                        Collections.emptyList(), chunk));
                 current = new ArrayList<>();
                 currentBytes = SourceCommandCodec.restoredSplitsBaseSize();
             }
@@ -1078,7 +1110,9 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
             currentBytes = Math.addExact(currentBytes, entryBytes);
         }
         if (!current.isEmpty()) {
-            payloads.add(SourceCommandCodec.encodeRestoredSplits(Collections.emptyList(), current));
+            List<String> chunk = current;
+            payloads.add(
+                    () -> SourceCommandCodec.encodeRestoredSplits(Collections.emptyList(), chunk));
         }
     }
 
@@ -1165,12 +1199,9 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
         switch (admission.getStatus()) {
             case ACCEPTED:
             case DUPLICATE:
-                try {
-                    outbound.acceptedCallback.run();
-                } finally {
-                    releaseOutbound(outbound.command);
-                    inFlightOutbound = null;
-                }
+                releaseOutbound(outbound.command);
+                inFlightOutbound = null;
+                outbound.acceptedCallback.run();
                 sendNextOutbound();
                 return;
             case RETRY_LATER:
@@ -1505,7 +1536,7 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
     }
 
     private ControlEvent pollNextReadyEvent() {
-        if (!lifecycle.isCheckpointBarrierPending()) {
+        if (!restoreInProgress && !lifecycle.isCheckpointBarrierPending()) {
             return orderedEvents.poll();
         }
         Iterator<ControlEvent> iterator = orderedEvents.iterator();

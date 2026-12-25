@@ -46,7 +46,7 @@ import static org.apache.seatunnel.e2e.common.util.ContainerUtil.PROJECT_ROOT_PA
  *
  * <p>The cluster boots with {@code managed-source-runtime} enabled, and FakeSource explicitly
  * declares the managed capability. These tests therefore run a real job through the managed Reader
- * and coordinator event loops while unsupported connectors remain on the legacy lane.
+ * and coordinator event loops while unsupported connectors fail deployment.
  *
  * <p>Each test asserts the lane that was actually selected. Without that assertion a silent
  * fallback to the legacy lane would still pass, which would make this suite worse than no coverage
@@ -147,6 +147,9 @@ public class ManagedSourceRuntimeIT extends SeaTunnelEngineContainer {
                                         getCompletedCheckpointCount(String.valueOf(jobId))
                                                 > restoredCheckpoints);
                             });
+            Assertions.assertFalse(
+                    server.getLogs().contains("Reader-to-coordinator outbound window is full"),
+                    "A restore must not exhaust the reader window or rely on a restarted attempt");
             // Restoring managed state into the legacy lane, or vice versa, fails closed with these
             // messages rather than silently changing execution semantics.
             Assertions.assertFalse(

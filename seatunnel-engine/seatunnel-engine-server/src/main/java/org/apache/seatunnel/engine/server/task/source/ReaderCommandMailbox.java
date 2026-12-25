@@ -136,9 +136,7 @@ public final class ReaderCommandMailbox {
                             && (normalCommands >= normalMaxCommands
                                     || bytes > normalMaxBytes - normalBytes))) {
                 return ack(
-                        reserved
-                                ? SourceCommandAdmissionStatus.TERMINAL_REJECTED
-                                : SourceCommandAdmissionStatus.RETRY_LATER,
+                        command.capacityExceededStatus(),
                         command,
                         retryAfterMillis,
                         reserved

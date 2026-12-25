@@ -303,8 +303,9 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
      *
      * @param serializedSplits connector split state bytes received from a failed Reader
      * @param subtask failed Reader subtask
+     * @return false only if no bytes were retained and the caller may retry this chunk
      */
-    public void admitLegacySerializedRestoredSplits(List<byte[]> serializedSplits, int subtask) {
+    public boolean admitLegacySerializedRestoredSplits(List<byte[]> serializedSplits, int subtask) {
         List<byte[]> owned = new ArrayList<>(serializedSplits.size());
         long totalBytes = 0L;
         for (byte[] serializedSplit : serializedSplits) {
@@ -321,8 +322,7 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
         }
         List<byte[]> immutableOwned = Collections.unmodifiableList(owned);
         if (!outboundMemoryBudget.tryReserve(totalBytes)) {
-            throw new IllegalStateException(
-                    "Managed Source worker memory budget is exhausted during split restore");
+            return false;
         }
         long reservedBytes = totalBytes;
         boolean admitted =
@@ -347,9 +347,8 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
                         () -> outboundMemoryBudget.release(reservedBytes));
         if (!admitted) {
             outboundMemoryBudget.release(reservedBytes);
-            throw new IllegalStateException(
-                    "Managed Source coordinator mailbox is full during split restore");
         }
+        return admitted;
     }
 
     public SourceCommandAdmissionAck admitReaderCommand(SourceCommandEnvelope command) {
@@ -394,9 +393,7 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
             boolean reserved = command.usesReservedCapacity();
             if (!hasControlCapacity(reserved)) {
                 return ack(
-                        reserved
-                                ? SourceCommandAdmissionStatus.TERMINAL_REJECTED
-                                : SourceCommandAdmissionStatus.RETRY_LATER,
+                        command.capacityExceededStatus(),
                         command,
                         -1L,
                         "Source coordinator control mailbox capacity exhausted");

@@ -895,16 +895,60 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
             throw new IllegalStateException(
                     "Cannot silently restore managed Source Reader state in the legacy lane");
         }
-        try {
-            runningTask
-                    .getExecutionContext()
-                    .sendToMember(
-                            new RestoredSplitOperation(enumeratorTaskLocation, splits, indexID),
-                            enumeratorTaskAddress)
-                    .get();
-        } catch (InterruptedException | ExecutionException e) {
-            log.warn("source request split failed.", e);
-            throw new RuntimeException(e);
+        if (runtimeSelection != null && runtimeSelection.getMode().hasManagedCoordinator()) {
+            // Only the coordinator-only lane has an admission budget. Preserve one operation
+            // for legacy enumerators, whose addSplitsBack callback may depend on the full list.
+            int first = 0;
+            long bytes = 0L;
+            long limit = managedSourceRuntimeConfig.getReaderMailboxMaxBytes();
+            for (int i = 0; i < splits.size(); i++) {
+                int size = splits.get(i).length;
+                if (size > limit) {
+                    throw new IllegalArgumentException(
+                            "Source split exceeds the managed restore mailbox for reader "
+                                    + indexID);
+                }
+                if (bytes > limit - size) {
+                    sendRestoredSplits(splits.subList(first, i), true);
+                    first = i;
+                    bytes = 0L;
+                }
+                bytes += size;
+            }
+            sendRestoredSplits(splits.subList(first, splits.size()), true);
+        } else {
+            sendRestoredSplits(splits, false);
+        }
+    }
+
+    /**
+     * Retry only an explicit rejection before admission. A lost response is ambiguous and must fail
+     * the attempt rather than applying the same connector state twice.
+     */
+    private void sendRestoredSplits(List<byte[]> splits, boolean managedCoordinator)
+            throws InterruptedException, ExecutionException, IOException {
+        long started = System.nanoTime();
+        while (true) {
+            Object response =
+                    runningTask
+                            .getExecutionContext()
+                            .sendToMember(
+                                    new RestoredSplitOperation(
+                                            enumeratorTaskLocation, splits, indexID),
+                                    enumeratorTaskAddress)
+                            .get();
+            if (!managedCoordinator || !Boolean.FALSE.equals(response)) {
+                return;
+            }
+            long remaining =
+                    managedSourceRuntimeConfig.getCommandRetryDeadlineMillis()
+                            - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            if (remaining <= 0L) {
+                throw new IOException(
+                        "Managed Source restore admission timed out for reader " + indexID);
+            }
+            Thread.sleep(
+                    Math.min(remaining, managedSourceRuntimeConfig.getRetryInitialBackoffMillis()));
         }
     }
 

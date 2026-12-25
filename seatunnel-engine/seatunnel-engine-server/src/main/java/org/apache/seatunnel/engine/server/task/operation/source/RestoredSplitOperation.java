@@ -39,6 +39,12 @@ public class RestoredSplitOperation extends TaskOperation {
 
     private List<byte[]> splits;
     private Integer subtaskIndex;
+    private transient Boolean admitted;
+
+    @Override
+    public Object getResponse() {
+        return admitted;
+    }
 
     public RestoredSplitOperation() {}
 
@@ -89,7 +95,7 @@ public class RestoredSplitOperation extends TaskOperation {
                     SourceSplitEnumeratorTask<SourceSplit> task =
                             taskExecutionService.getTask(taskLocation);
                     if (task.isManagedCoordinatorRuntime()) {
-                        task.addSerializedSplitsBack(splits, subtaskIndex);
+                        admitted = task.addSerializedSplitsBack(splits, subtaskIndex);
                         return null;
                     }
                     ClassLoader taskClassLoader =

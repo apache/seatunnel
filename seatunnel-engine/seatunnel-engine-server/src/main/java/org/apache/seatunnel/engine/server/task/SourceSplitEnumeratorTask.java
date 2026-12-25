@@ -304,12 +304,13 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
      * @param serializedSplits versioned connector split bytes
      * @param subtaskId failed Reader subtask
      */
-    public void addSerializedSplitsBack(List<byte[]> serializedSplits, int subtaskId) {
+    public boolean addSerializedSplitsBack(List<byte[]> serializedSplits, int subtaskId) {
         if (!isManagedCoordinatorRuntime()) {
             throw new IllegalStateException(
                     "Serialized split admission requires the managed coordinator runtime");
         }
-        managedCoordinatorRuntime.admitLegacySerializedRestoredSplits(serializedSplits, subtaskId);
+        return managedCoordinatorRuntime.admitLegacySerializedRestoredSplits(
+                serializedSplits, subtaskId);
     }
 
     public void receivedReader(TaskLocation readerId, Address memberAddr)

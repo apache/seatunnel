@@ -222,6 +222,20 @@ public final class SourceCommandEnvelope implements Serializable {
         return kind.isReservedControl() || durability == SourceCommandDurability.TERMINAL;
     }
 
+    /**
+     * Acknowledging a chunk frees the sender's bytes before the receiver processes its payload. The
+     * next chunk must be retryable if the receiver is still draining its window.
+     */
+    SourceCommandAdmissionStatus capacityExceededStatus() {
+        if (kind == SourceCommandKind.RESTORED_SPLITS
+                || kind == SourceCommandKind.READER_CHECKPOINT_REPORT) {
+            return SourceCommandAdmissionStatus.RETRY_LATER;
+        }
+        return usesReservedCapacity()
+                ? SourceCommandAdmissionStatus.TERMINAL_REJECTED
+                : SourceCommandAdmissionStatus.RETRY_LATER;
+    }
+
     private void validateHeader() {
         if (protocolVersion <= 0 || payloadVersion <= 0 || codecId < 0) {
             throw new IllegalArgumentException("Source command versions and codec must be valid");
