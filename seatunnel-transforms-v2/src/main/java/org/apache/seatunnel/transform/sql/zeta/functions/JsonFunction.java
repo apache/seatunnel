@@ -17,13 +17,25 @@
 
 package org.apache.seatunnel.transform.sql.zeta.functions;
 
-import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonProcessingException;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonGenerator;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonParser;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonToken;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.core.util.JsonGeneratorDelegate;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.core.util.JsonParserDelegate;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.DeserializationFeature;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.json.JsonMapper;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.MissingNode;
 
 import org.apache.seatunnel.common.exception.CommonError;
-import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.transform.sql.zeta.ZetaSQLFunction;
 
+import java.io.IOException;
+import java.io.StringWriter;
+import java.io.UncheckedIOException;
+import java.math.BigDecimal;
 import java.util.List;
 
 /**
@@ -51,8 +63,11 @@ import java.util.List;
  *   <li>path does not match / indexes out of bounds &rarr; {@code null}
  *   <li>a JSON {@code null} value &rarr; {@code null}
  *   <li>a string value &rarr; the unquoted string content
- *   <li>a number or boolean &rarr; the value rendered as text
- *   <li>an object or array &rarr; the raw (compact) JSON text of that node
+ *   <li>a number or boolean &rarr; the value rendered as text; a decimal number keeps all of its
+ *       digits and its scale, in plain notation while its scale is within &plusmn;9999 and in
+ *       scientific notation beyond that, so the text stays short
+ *   <li>an object or array &rarr; the compact JSON text of that node; decimal numbers inside it are
+ *       written the same way
  * </ul>
  *
  * <p>JSON is parsed via the shaded Jackson runtime shared across SeaTunnel; the path walker is a
@@ -60,6 +75,24 @@ import java.util.List;
  * JSONPath engine.
  */
 public class JsonFunction {
+
+    /**
+     * Reads decimal numbers as {@link java.math.BigDecimal} with their scale kept. Reading them as
+     * {@code double} keeps only about 17 significant digits, so {@code 12345678901234567.89} came
+     * back as {@code 1.2345678901234568E16}.
+     */
+    private static final ObjectMapper DECIMAL_PRESERVING_MAPPER =
+            JsonMapper.builder()
+                    .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                    .disable(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
+                    .build();
+
+    /**
+     * The largest scale, either way, that a decimal is written with in plain notation. It is the
+     * limit Jackson applies to {@code WRITE_BIGDECIMAL_AS_PLAIN}. The plain text of a decimal grows
+     * with its scale, so {@code 1e-100000000} would expand to about 100 million characters.
+     */
+    private static final int MAX_PLAIN_DECIMAL_SCALE = 9999;
 
     private JsonFunction() {}
 
@@ -89,14 +122,16 @@ public class JsonFunction {
             return null;
         }
         JsonNode node;
-        try {
-            node = JsonUtils.stringToJsonNode(json);
-        } catch (JsonProcessingException e) {
+        try (JsonParser parser =
+                new DecimalFloatParser(DECIMAL_PRESERVING_MAPPER.createParser(json))) {
+            node = DECIMAL_PRESERVING_MAPPER.readTree(parser);
+        } catch (IOException e) {
             // Return null on invalid JSON rather than raising.
             return null;
         }
         if (node == null) {
-            return null;
+            // No content at all: treat it as a missing node, as readTree(String) does.
+            node = MissingNode.getInstance();
         }
         return render(resolvePath(node, path));
     }
@@ -180,6 +215,32 @@ public class JsonFunction {
         return current;
     }
 
+    /**
+     * Renders a decimal number in plain notation, keeping its scale, while the scale is within 9999
+     * either way; beyond that it uses the short scientific notation of {@link
+     * BigDecimal#toString()} instead of building the plain text. Scalars and numbers inside a
+     * container both go through this method.
+     */
+    private static String formatDecimal(BigDecimal value) {
+        int scale = value.scale();
+        if (scale < -MAX_PLAIN_DECIMAL_SCALE || scale > MAX_PLAIN_DECIMAL_SCALE) {
+            return value.toString();
+        }
+        return value.toPlainString();
+    }
+
+    private static String renderContainer(JsonNode node) {
+        StringWriter out = new StringWriter();
+        try (JsonGenerator generator =
+                new DecimalFormattingGenerator(DECIMAL_PRESERVING_MAPPER.createGenerator(out))) {
+            DECIMAL_PRESERVING_MAPPER.writeTree(generator, node);
+        } catch (IOException e) {
+            // Writing to a StringWriter does not fail.
+            throw new UncheckedIOException(e);
+        }
+        return out.toString();
+    }
+
     /** Renders the matched node per the return semantics (see class Javadoc). */
     private static String render(JsonNode node) {
         if (node == null || node.isNull()) {
@@ -188,13 +249,51 @@ public class JsonFunction {
         switch (node.getNodeType()) {
             case OBJECT:
             case ARRAY:
-                return node.toString();
-            case STRING:
+                return renderContainer(node);
             case NUMBER:
+                return node.isBigDecimal() ? formatDecimal(node.decimalValue()) : node.asText();
+            case STRING:
             case BOOLEAN:
                 return node.asText();
             default:
                 return node.asText();
+        }
+    }
+
+    /**
+     * Reports every floating-point token as a {@code BIG_DECIMAL}, so the tree reader takes its
+     * decimal value directly. Otherwise the reader first parses the number as a {@code double} and
+     * keeps a value outside the {@code double} range, such as {@code 1e400}, as {@code Infinity}.
+     */
+    private static final class DecimalFloatParser extends JsonParserDelegate {
+
+        DecimalFloatParser(JsonParser delegate) {
+            super(delegate);
+        }
+
+        @Override
+        public NumberType getNumberType() throws IOException {
+            if (currentToken() == JsonToken.VALUE_NUMBER_FLOAT) {
+                return NumberType.BIG_DECIMAL;
+            }
+            return super.getNumberType();
+        }
+    }
+
+    /** Writes each decimal number of a container with {@link #formatDecimal(BigDecimal)}. */
+    private static final class DecimalFormattingGenerator extends JsonGeneratorDelegate {
+
+        DecimalFormattingGenerator(JsonGenerator delegate) {
+            super(delegate, false);
+        }
+
+        @Override
+        public void writeNumber(BigDecimal value) throws IOException {
+            if (value == null) {
+                writeNull();
+                return;
+            }
+            delegate.writeNumber(formatDecimal(value));
         }
     }
 }

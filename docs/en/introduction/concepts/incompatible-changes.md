@@ -554,6 +554,14 @@ The Zeta SQL ARRAY function now declares TINYINT elements as `ARRAY<TINYINT>`, m
     put it first instead, as in `COALESCE(decimal_col, bigint_col)`. Reordering is not a drop-in
     change though: it also changes which argument wins when both are non-null.
 
+### Zeta SQL Transform: GET_JSON_OBJECT returns decimal numbers as written
+
+- **Behavior change: decimal numbers in `GET_JSON_OBJECT` results keep their digits and scale, in plain notation**
+  - **Affected component**: `seatunnel-transforms-v2`, `JsonFunction` (`GET_JSON_OBJECT` in the Zeta SQL transform and the Calcite UDF)
+  - **Description**: The JSON document was parsed with the shared `ObjectMapper`, which reads a number that has a fraction or an exponent as a `double`, so the returned text kept only about 17 significant digits and used the `double` rendering. Such numbers are now read as `BigDecimal` with their scale kept and written in plain notation while the scale is between -9999 and 9999, and in scientific notation outside that range (for example `1E-10000`), both as a scalar result and inside a returned object or array. The return type is still `STRING`; integers, strings, booleans, `null` handling and the path grammar are unchanged.
+  - **Impact**: The returned text changes for decimal numbers only: `12345678901234567.89` instead of `1.2345678901234568E16`, `19.90` instead of `19.9` (the written scale is kept), `0.00000015` instead of `1.5E-7`, `100000` instead of `100000.0` for `1e5`, `[0.00000015]` instead of `[1.5E-7]` for an array, and the digits of a number outside the `double` range, such as `1e400`, instead of `Infinity`.
+  - **Migration Guide**: No configuration change is needed. Review steps that compare the returned text, such as `GET_JSON_OBJECT(...) = '19.9'`, snapshot tests, or keys built from the string. Steps that `CAST` the result to a numeric type receive the exact value and need no change. (#14042)
+
 ### DuckDB timestamp source values
 
 DuckDB `TIMESTAMP_S`, `TIMESTAMP_MS` and `TIMESTAMP_NS` source values now map to SeaTunnel `TIMESTAMP` instead of falling back to `STRING`. All four DuckDB timestamp types report their native fractional-second precision (`TIMESTAMP` 6, `TIMESTAMP_S` 0, `TIMESTAMP_MS` 3, `TIMESTAMP_NS` 9). MySQL automatic DDL uses this precision up to its 6-digit limit, so a `TIMESTAMP_NS` source column becomes `DATETIME(6)` and cannot retain all 9 source digits. Review downstream schemas and remove any time-zone compensation previously applied to these values.
