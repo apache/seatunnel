@@ -32,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
+import okhttp3.mockwebserver.SocketPolicy;
 
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
@@ -112,6 +113,59 @@ public class GongSourceReaderTest {
                                 RuntimeException.class, () -> reader.executeRequest());
                 Assertions.assertTrue(ex.getMessage().contains("HTTP 500"));
                 Assertions.assertEquals(4, server.getRequestCount());
+            } finally {
+                reader.close();
+            }
+        }
+    }
+
+    @Test
+    public void testTransportRetriesPacedToThreePerSecond() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(
+                    new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST));
+            server.enqueue(
+                    new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST));
+            server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+            server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+            server.enqueue(new MockResponse().setResponseCode(200).setBody("{}"));
+            server.start();
+            GongSourceReader reader = newReader(server, 3);
+            reader.open();
+            try {
+                long start = System.currentTimeMillis();
+                Assertions.assertEquals(200, reader.executeRequest().getCode());
+                long elapsed = System.currentTimeMillis() - start;
+                Assertions.assertTrue(server.getRequestCount() >= 3, "transport retries expected");
+                Assertions.assertTrue(
+                        elapsed >= 600,
+                        "every wire attempt must be paced, elapsed=" + elapsed);
+            } finally {
+                reader.close();
+            }
+        }
+    }
+
+    @Test
+    public void testExhausted5xxIncludesSanitizedRequestIdAndErrors() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            String body =
+                    "{\"requestId\":\"req-123\",\"errors\":[\"upstream boom\","
+                            + "\"bad <tag> test-secret\"]}";
+            for (int i = 0; i < 4; i++) {
+                server.enqueue(new MockResponse().setResponseCode(500).setBody(body));
+            }
+            server.start();
+            GongSourceReader reader = newReader(server, 3);
+            reader.open();
+            try {
+                RuntimeException ex =
+                        Assertions.assertThrows(
+                                RuntimeException.class, () -> reader.executeRequest());
+                Assertions.assertTrue(ex.getMessage().contains("requestId=req-123"), ex.getMessage());
+                Assertions.assertTrue(ex.getMessage().contains("upstream boom"), ex.getMessage());
+                Assertions.assertFalse(ex.getMessage().contains("test-secret"), ex.getMessage());
+                Assertions.assertFalse(ex.getMessage().contains("<tag>"), ex.getMessage());
             } finally {
                 reader.close();
             }
