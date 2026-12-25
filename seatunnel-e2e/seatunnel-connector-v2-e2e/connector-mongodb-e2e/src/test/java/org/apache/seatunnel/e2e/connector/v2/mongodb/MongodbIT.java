@@ -30,11 +30,14 @@ import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.factory.TableSinkFactoryContext;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.RowKind;
+import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.config.MongodbBaseOptions;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.config.MongodbSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.exception.MongodbConnectorException;
+import org.apache.seatunnel.connectors.seatunnel.mongodb.serde.DocumentRowDataDeserializer;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.serde.RowDataDocumentSerializer;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.serde.RowDataToBsonConverters;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.sink.MongoKeyExtractor;
@@ -50,6 +53,7 @@ import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 
 import org.bson.BsonDocument;
+import org.bson.BsonDouble;
 import org.bson.Document;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -646,6 +650,27 @@ public class MongodbIT extends AbstractMongodbIT {
             throws IOException, InterruptedException {
         runTransactionSinkFlow(MONGODB_TRANSACTION_SINK_TABLE, false);
         runTransactionSinkFlow(MONGODB_TRANSACTION_UPSERT_TABLE, true);
+    }
+
+    @Test
+    public void testRejectNaNInIntField() {
+        MongoCollection<BsonDocument> collection =
+                client.getDatabase(MONGODB_DATABASE)
+                        .getCollection("invalid_int", BsonDocument.class);
+        try {
+            collection.insertOne(new BsonDocument("quantity", new BsonDouble(Double.NaN)));
+            BsonDocument document = collection.find().first();
+            Assertions.assertNotNull(document);
+            String[] fields = {"quantity"};
+            SeaTunnelRowType rowType =
+                    new SeaTunnelRowType(fields, new SeaTunnelDataType<?>[] {BasicType.INT_TYPE});
+            DocumentRowDataDeserializer reader =
+                    new DocumentRowDataDeserializer(fields, rowType, false);
+            Assertions.assertThrows(
+                    MongodbConnectorException.class, () -> reader.deserialize(document));
+        } finally {
+            collection.drop();
+        }
     }
 
     @TestTemplate

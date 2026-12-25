@@ -97,6 +97,8 @@ db.grantRolesToUser("<USER_NAME>", ["<ROLE_NAME>"])
 | Object            | ROW                 |
 | Array             | ARRAY               |
 
+当 schema 将 BSON `Double` 映射为 `INT` 或 `BIGINT` 时，数据源会向零截断小数。遇到 `NaN`、无穷大或截断后超出目标类型范围的值时，读取会失败。对于 `BIGINT`，`-2^63` 是有效值，`2^63` 则超出范围。
+
 对于MongoDB中的特定类型，我们使用扩展JSON格式将其映射到Seatunnel STRING类型。
 
 | MongoDB BSON type |                                       SeaTunnel STRING                                       |
