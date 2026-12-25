@@ -26,7 +26,7 @@ window. Built on `connector-http-base`. Batch mode only.
 | from_date_time | String | Yes | - | Inclusive start of the call time window [from_date_time, to_date_time), ISO 8601, e.g. `2026-12-01T00:00:00Z`. |
 | to_date_time | String | Yes | - | Exclusive end of the call time window [from_date_time, to_date_time), ISO 8601. Must be after `from_date_time`. |
 | workspace_id | String | No | - | Optional Gong workspace id filter. |
-| base_url | String | Yes | - | Required company-specific HTTPS Gong API base URL, e.g. `https://<company>.api.gong.io`. No default. |
+| base_url | String | Yes | - | Required company-specific HTTPS Gong API base URL, e.g. `https://na-12345.api.gong.io` or `https://eu-12345.api.gong.io`. No default. |
 | retry | Int | No | `3` | Max retries on HTTP 429 and 5xx. |
 | retry_backoff_multiplier_ms | Int | No | `100` | Backoff multiplier in milliseconds. |
 | retry_backoff_max_ms | Int | No | `10000` | Maximum backoff time in milliseconds. |
@@ -43,7 +43,7 @@ Gong returns calls that started in this range.
 ### base_url
 
 Required. Gong assigns a distinct HTTPS API base URL per company (for example
-`https://<company>.api.gong.io`), so this connector has no default base URL and
+`https://na-12345.api.gong.io` or `https://eu-12345.api.gong.io`), so this connector has no default base URL and
 rejects non-HTTPS URLs. Use the base URL issued for your company.
 
 ### retry
@@ -73,7 +73,7 @@ source {
   Gong {
     access_key = "your-access-key"
     access_key_secret = "your-access-key-secret"
-    base_url = "https://<company>.api.gong.io"
+    base_url = "https://na-12345.api.gong.io"
     from_date_time = "2026-12-01T00:00:00Z"
     to_date_time = "2026-12-08T00:00:00Z"
     plugin_output = "gong_calls"
