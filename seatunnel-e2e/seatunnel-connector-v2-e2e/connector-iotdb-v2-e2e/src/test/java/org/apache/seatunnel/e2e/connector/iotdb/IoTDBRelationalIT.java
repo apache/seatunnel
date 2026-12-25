@@ -324,8 +324,12 @@ public class IoTDBRelationalIT extends TestSuiteBase implements TestResource {
             // The fixed start keeps this repeatable and spans the DST overlap.
             long timestamp = 1730611800000L + TimeUnit.MINUTES.toMillis(i);
             RowRecord record = new RowRecord(timestamp);
-            record.addField(new Binary(("tag" + i).getBytes()), TSDataType.STRING);
-            record.addField(new Binary(("attr" + i).getBytes()), TSDataType.STRING);
+            // Row 0 carries null TAG, ATTRIBUTE and DATE values, while row 1 keeps
+            // non-null values, so the relational sink persists and reads back both.
+            boolean nullRow = i == 0;
+            record.addField(nullRow ? null : new Binary(("tag" + i).getBytes()), TSDataType.STRING);
+            record.addField(
+                    nullRow ? null : new Binary(("attr" + i).getBytes()), TSDataType.STRING);
             record.addField(Boolean.FALSE, TSDataType.BOOLEAN);
             record.addField(Byte.valueOf(Byte.MAX_VALUE).intValue(), TSDataType.INT32);
             record.addField(Short.valueOf(Short.MAX_VALUE).intValue(), TSDataType.INT32);
@@ -335,14 +339,14 @@ public class IoTDBRelationalIT extends TestSuiteBase implements TestResource {
             record.addField(Double.MAX_VALUE, TSDataType.DOUBLE);
             record.addField(new Binary("testText".getBytes()), TSDataType.TEXT);
             LocalDate ld = LocalDate.of(2024, 12, 25);
-            record.addField(20241225, TSDataType.DATE);
+            record.addField(nullRow ? null : 20241225, TSDataType.DATE);
             record.addField(timestamp, TSDataType.TIMESTAMP);
             record.addField(new Binary("0x3939".getBytes()), TSDataType.BLOB);
             rowRecords.add(record);
 
             tb.addTimestamp(i, timestamp);
-            tb.addValue(i, 0, "tag" + i);
-            tb.addValue(i, 1, "attr" + i);
+            tb.addValue(i, 0, nullRow ? null : "tag" + i);
+            tb.addValue(i, 1, nullRow ? null : "attr" + i);
             tb.addValue(i, 2, Boolean.FALSE);
             tb.addValue(i, 3, Byte.MAX_VALUE);
             tb.addValue(i, 4, Short.MAX_VALUE);
@@ -352,7 +356,7 @@ public class IoTDBRelationalIT extends TestSuiteBase implements TestResource {
             tb.addValue(i, 8, Double.MAX_VALUE);
             tb.addValue(i, 9, "testString");
             tb.addValue(i, 10, "testText");
-            tb.addValue(i, 11, ld);
+            tb.addValue(i, 11, nullRow ? null : ld);
             tb.addValue(i, 12, timestamp);
             tb.addValue(i, 13, "99");
         }
@@ -399,17 +403,30 @@ public class IoTDBRelationalIT extends TestSuiteBase implements TestResource {
             for (int fieldIndex = 0; fieldIndex < testDatasetRowFields.size(); fieldIndex++) {
                 Field testDatasetRowField = testDatasetRowFields.get(fieldIndex);
                 Field sinkDatasetRowField = sinkDatasetRowFields.get(fieldIndex + 1);
-                Object expectedValue =
-                        testDatasetRowField.getObjectValue(testDatasetRowField.getDataType());
-                if (testDatasetRowField.getDataType() == TSDataType.TIMESTAMP) {
-                    expectedValue = (Long) expectedValue + timestampOffset;
-                    Assertions.assertEquals(
-                            expectedTimestampFieldType, sinkDatasetRowField.getDataType());
-                }
-                Assertions.assertEquals(
-                        expectedValue,
-                        sinkDatasetRowField.getObjectValue(sinkDatasetRowField.getDataType()));
+                assertFieldEquals(
+                        testDatasetRowField,
+                        sinkDatasetRowField,
+                        timestampOffset,
+                        expectedTimestampFieldType);
             }
+        }
+    }
+
+    private void assertFieldEquals(
+            Field expected,
+            Field actual,
+            long timestampOffset,
+            TSDataType expectedTimestampFieldType) {
+        boolean expectedNull = expected == null || expected.getDataType() == null;
+        boolean actualNull = actual == null || actual.getDataType() == null;
+        Assertions.assertEquals(expectedNull, actualNull);
+        if (!expectedNull) {
+            Object expectedValue = expected.getObjectValue(expected.getDataType());
+            if (expected.getDataType() == TSDataType.TIMESTAMP) {
+                expectedValue = (Long) expectedValue + timestampOffset;
+                Assertions.assertEquals(expectedTimestampFieldType, actual.getDataType());
+            }
+            Assertions.assertEquals(expectedValue, actual.getObjectValue(actual.getDataType()));
         }
     }
 
