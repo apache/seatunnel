@@ -29,12 +29,16 @@ import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.factory.TableSinkFactoryContext;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.RowKind;
+import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.config.MongodbBaseOptions;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.config.MongodbSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.exception.MongodbConnectorException;
+import org.apache.seatunnel.connectors.seatunnel.mongodb.serde.DocumentRowDataDeserializer;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.serde.RowDataDocumentSerializer;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.serde.RowDataToBsonConverters;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.sink.MongoKeyExtractor;
@@ -51,6 +55,7 @@ import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 
 import org.bson.BsonDocument;
 import org.bson.Document;
+import org.bson.types.Decimal128;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
@@ -94,6 +99,24 @@ import static org.mockito.Mockito.verify;
 
 @Slf4j
 public class MongodbIT extends AbstractMongodbIT {
+
+    @Test
+    public void testDecimalOverflowAfterRounding() {
+        MongoCollection<Document> amounts =
+                client.getDatabase(MONGODB_DATABASE).getCollection("decimal_overflow");
+        amounts.insertOne(new Document("amount", Decimal128.parse("999.995")));
+        BsonDocument document = amounts.withDocumentClass(BsonDocument.class).find().first();
+        Assertions.assertNotNull(document);
+        String[] fields = {"amount"};
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(fields, new SeaTunnelDataType<?>[] {new DecimalType(5, 2)});
+        DocumentRowDataDeserializer deserializer =
+                new DocumentRowDataDeserializer(fields, rowType, false);
+        MongodbConnectorException error =
+                Assertions.assertThrows(
+                        MongodbConnectorException.class, () -> deserializer.deserialize(document));
+        Assertions.assertTrue(error.getMessage().contains("DECIMAL(5,2)"));
+    }
 
     @Test
     @Timeout(60)

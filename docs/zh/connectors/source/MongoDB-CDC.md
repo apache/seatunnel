@@ -110,6 +110,8 @@ db.grantRolesToUser("<USER_NAME>", ["<ROLE_NAME>"])
 
 > 1.在SeaTunnel中使用DECIMAL类型时，请注意最大范围不能超过34位数字，这意味着您应该使用DECIMAL(34,18)。<br/>
 
+读取 `DECIMAL(p,s)` 时，连接器先按 `HALF_UP` 规则将数值舍入到小数点后 `s` 位。如果结果的总位数超过 `p`，连接器会报转换错误。例如，`999.995` 舍入为 `1000.00` 后超出 `DECIMAL(5,2)` 的范围，可将字段类型调整为 `DECIMAL(6,2)`。BSON 空值仍映射为 `NULL`。
+
 ## 源配置项
 
 > **注意：** MongoDB-CDC 复用 CDC 基础选项规则，因此少量面向 JDBC 的快照选项
