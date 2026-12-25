@@ -351,6 +351,8 @@ seatunnel:
 <details>
  <summary><code>GET</code> <code><b>/running-jobs?page=1&rows=10</b></code> <code>(查询作业及其当前状态的概览。)</code></summary>
 
+服务端在分页前按初始化时间降序排列作业。初始化时间相同时，`jobId` 数值较大的作业排在前面。
+
 #### 参数
 
 > | 参数名称 | 是否必传 | 参数类型 | 参数描述 |
@@ -407,11 +409,15 @@ seatunnel:
 <details>
  <summary><code>GET</code> <code><b>/running-jobs/summary</b></code> <code>(返回不包含 DAG 和指标的轻量运行中作业列表。)</code></summary>
 
+摘要的排序和分页规则与 `/running-jobs` 相同。
+
 #### 参数
 
 | 查询参数 | 是否必填 | 默认值 | 描述 |
 |---------|---------|--------|------|
 | `full`  | 否       | `false` | 设置为 `true` 时，该接口返回与 `/running-jobs` 相同的完整作业列表（包含 DAG 和指标），而不是轻量摘要。 |
+| `page`  | 否       | 全部作业 | 页号，从 1 开始。传入 `page` 时返回 `{"data": [...], "total": n}`。 |
+| `rows`  | 否       | `10` | 传入 `page` 时每页返回的作业数。 |
 
 #### 响应
 

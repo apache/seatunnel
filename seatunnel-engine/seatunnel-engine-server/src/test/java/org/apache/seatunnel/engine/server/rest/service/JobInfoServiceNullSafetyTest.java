@@ -23,14 +23,20 @@ import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.serializable.JobDataSerializerHook;
+import org.apache.seatunnel.engine.server.CoordinatorService;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
+import org.apache.seatunnel.engine.server.rest.servlet.PageBaseServlet;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.hazelcast.core.HazelcastInstance;
+import com.hazelcast.internal.json.Json;
 import com.hazelcast.internal.json.JsonArray;
 import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.internal.nio.IOUtil;
@@ -39,13 +45,21 @@ import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuil
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
+import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletResponse;
+
 import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -107,6 +121,76 @@ class JobInfoServiceNullSafetyTest {
         Assertions.assertNotNull(basicInfo);
         Assertions.assertEquals("legacy-job", getFieldValue(basicInfo, "jobName"));
         Assertions.assertEquals(createTime, getFieldValue(basicInfo, "createTime"));
+    }
+
+    @ParameterizedTest(name = "running jobs with summary={0}")
+    @ValueSource(booleans = {true, false})
+    void shouldKeepRunningJobPagesStableWhenMapOrderChanges(boolean summary) throws IOException {
+        SeaTunnelServer server = mock(SeaTunnelServer.class);
+        CoordinatorService coordinator = mock(CoordinatorService.class);
+        when(server.getCoordinatorService()).thenReturn(coordinator);
+        when(coordinator.shouldShowAsRunningJob(10L)).thenReturn(true);
+        when(coordinator.shouldShowAsRunningJob(9L)).thenReturn(true);
+        JobInfoService service =
+                new JobInfoService(nodeEngine) {
+                    @Override
+                    protected SeaTunnelServer getSeaTunnelServer(boolean shouldBeMaster) {
+                        return server;
+                    }
+
+                    @Override
+                    protected JsonObject convertToJson(
+                            JobInfo jobInfo, long id, boolean withDiagnostics) {
+                        Assertions.assertFalse(summary, "Summary must skip full job conversion");
+                        return new JsonObject().add(RestConstant.JOB_ID, String.valueOf(id));
+                    }
+                };
+        Supplier<JsonArray> listJobs =
+                summary ? service::getRunningJobsSummaryJson : service::getRunningJobsJson;
+        Map<Object, Object> jobs = new LinkedHashMap<>();
+        jobs.put(10L, new JobInfo(2000L, null));
+        jobs.put(9L, new JobInfo(2000L, null));
+        when(runningJobInfoMap.entrySet()).thenReturn(jobs.entrySet());
+
+        String first = runningJobOnPage(listJobs.get(), 1);
+        jobs.put(10L, jobs.remove(10L));
+        String second = runningJobOnPage(listJobs.get(), 2);
+        Assertions.assertEquals(Arrays.asList("10", "9"), Arrays.asList(first, second));
+
+        // An older job with a larger id still follows the tie. Hidden jobs stay out of the list.
+        when(coordinator.shouldShowAsRunningJob(11L)).thenReturn(true);
+        jobs.put(11L, new JobInfo(1000L, null));
+        jobs.put(12L, new JobInfo(3000L, null));
+        JsonArray unpaged = listJobs.get();
+        Assertions.assertEquals(3, unpaged.size());
+        Assertions.assertEquals(
+                first, unpaged.get(0).asObject().getString(RestConstant.JOB_ID, null));
+        Assertions.assertEquals(
+                second, unpaged.get(1).asObject().getString(RestConstant.JOB_ID, null));
+        Assertions.assertEquals(
+                "11", unpaged.get(2).asObject().getString(RestConstant.JOB_ID, null));
+    }
+
+    private String runningJobOnPage(JsonArray jobs, int page) throws IOException {
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getParameterMap())
+                .thenReturn(
+                        Map.of(
+                                "page",
+                                new String[] {String.valueOf(page)},
+                                "rows",
+                                new String[] {"1"}));
+        HttpServletResponse response = mock(HttpServletResponse.class);
+        StringWriter output = new StringWriter();
+        when(response.getWriter()).thenReturn(new PrintWriter(output));
+        new PageBaseServlet(nodeEngine) {
+            void writePage() throws IOException {
+                writeJsonWithPagination(request, response, jobs);
+            }
+        }.writePage();
+        JsonObject result = Json.parse(output.toString()).asObject();
+        Assertions.assertEquals(2, result.getInt("total", -1));
+        return result.get("data").asArray().get(0).asObject().getString(RestConstant.JOB_ID, null);
     }
 
     /**
