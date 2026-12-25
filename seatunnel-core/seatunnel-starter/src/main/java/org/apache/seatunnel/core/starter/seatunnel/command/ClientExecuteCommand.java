@@ -57,6 +57,7 @@ import com.hazelcast.internal.util.ConcurrencyUtil;
 import lombok.extern.slf4j.Slf4j;
 
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Collections;
@@ -119,11 +120,13 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
                 String runningJobMetrics = engineClient.getJobClient().getRunningJobMetrics();
                 System.out.println(runningJobMetrics);
             } else if (null != clientCommandArgs.getJobId()) {
-                String jobState =
-                        engineClient
-                                .getJobClient()
-                                .getJobDetailStatus(Long.parseLong(clientCommandArgs.getJobId()));
-                System.out.println(jobState);
+                long jobId = Long.parseLong(clientCommandArgs.getJobId());
+                String jobState = engineClient.getJobClient().getJobDetailStatus(jobId);
+                System.out.println(
+                        Boolean.getBoolean("seatunnel.cli.stdout.terminal")
+                                ? JobDetailFormatter.format(
+                                        jobId, jobState, Clock.systemDefaultZone())
+                                : jobState);
             } else if (null != clientCommandArgs.getCancelJobId()) {
                 List<String> cancelJobIds = clientCommandArgs.getCancelJobId();
                 for (String cancelJobId : cancelJobIds) {
