@@ -1637,10 +1637,10 @@ jobs:
       matrix:
         java: [ '11', '17' ]
         os: [ 'ubuntu-latest' ]
-    # A green run of this job takes 113-115 minutes on ubuntu-latest (JdbcOracleIT alone is
-    # about 25 minutes), so the previous 120 minute budget left ordinary runner variance no
-    # room and cancelled roughly every other run one or two classes before the end.
-    timeout-minutes: 150
+    # A green run of this job takes 112-146 minutes on ubuntu-latest (JdbcOracleIT alone is
+    # about 25 minutes), so the previous 150 minute budget left ordinary runner variance no
+    # room and cancelled slower runs in the last test class.
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - name: Set up JDK ${{ matrix.java }}
