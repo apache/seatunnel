@@ -150,7 +150,9 @@ import ChangeLog from '../changelog/connector-file-local.md';
 
 仅在 `have_partition` 为 `true` 时使用。
 
-基于选定字段进行数据分区。
+分区字段必须存在于输入表中。如果指定了 `sink_columns`，也必须包含这些字段。优先按列名精确匹配。没有精确匹配时，仅允许唯一的忽略大小写匹配。例如，输入同时包含 `Region` 和 `region` 时，配置 `REGION` 会因匹配不唯一而报错。
+
+默认分区目录保留 `partition_by` 中的字段名和顺序。例如，配置 `partition_by = ["Region"]` 时，`Region` 值为 `US` 的记录会写入 `Region=US/` 目录。
 
 分区字段的值为 `NULL` 时，会以字面量 `null` 写入分区目录（例如 `c_null=null`），而不是作为缺失值处理。
 
@@ -173,6 +175,10 @@ import ChangeLog from '../changelog/connector-file-local.md';
 ### sink_columns [array]
 
 需要写入文件的列，默认值为从 `Transform` 或 `Source` 获取的所有列。字段的顺序决定了实际写入文件的顺序。
+
+启用表结构变更后，新增仅大小写不同的列时，原有输出列仍读取原来的字段。例如，`sink_columns` 中的 `Region` 最初匹配输入列 `region`，之后新增 `Region` 列时，文件会同时写入这两列。
+
+如果新增列与分区键精确匹配，原分区列会按 `sink_columns` 指定的顺序写回文件。未配置 `sink_columns` 时，按输入列顺序写入。恢复表结构后也遵循此规则。
 
 ### is_enable_transaction [boolean]
 

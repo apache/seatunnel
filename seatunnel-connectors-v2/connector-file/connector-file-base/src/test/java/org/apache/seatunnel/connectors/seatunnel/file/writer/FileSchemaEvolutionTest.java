@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.file.writer;
 
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigValueFactory;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
@@ -653,6 +654,10 @@ public class FileSchemaEvolutionTest {
             return beingWrittenFile;
         }
 
+        Object[] project(Object... fields) {
+            return safeProjectedRow(new SeaTunnelRow(fields)).getFields();
+        }
+
         Object callGetFieldSafe(SeaTunnelRow row, int index) {
             return getFieldSafe(row, index);
         }
@@ -701,6 +706,190 @@ public class FileSchemaEvolutionTest {
                 FileConnectorException.class,
                 () -> new FileSinkConfig(ReadonlyConfig.fromConfig(config), BASE_ROW_TYPE),
                 "binary format must reject schema_evolution_enabled=true at config time");
+    }
+
+    private static NoOpWriteStrategy caseSensitiveStrategy(String partition) {
+        return caseSensitiveStrategy(partition, "Region", "region");
+    }
+
+    private static NoOpWriteStrategy caseSensitiveStrategy(
+            String partition, String first, String second, String... sinkColumns) {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", first, second},
+                        new SeaTunnelDataType[] {
+                            BasicType.INT_TYPE, BasicType.STRING_TYPE, BasicType.STRING_TYPE
+                        });
+        Config config =
+                ConfigFactory.parseString(
+                        "path = \"/tmp/test\"\nschema_evolution_enabled = true\npartition_by = ["
+                                + partition
+                                + "]");
+        if (sinkColumns.length > 0) {
+            config =
+                    config.withValue(
+                            "sink_columns",
+                            ConfigValueFactory.fromIterable(Arrays.asList(sinkColumns)));
+        }
+        NoOpWriteStrategy strategy =
+                new NoOpWriteStrategy(
+                        new FileSinkConfig(ReadonlyConfig.fromConfig(config), rowType));
+        strategy.setCatalogTable(
+                CatalogTableUtil.getCatalogTable(TABLE_ID.getTableName(), rowType));
+        return strategy;
+    }
+
+    @Test
+    void shouldKeepExactPartitionAndOutputColumnsAfterRestore() throws IOException {
+        NoOpWriteStrategy strategy = caseSensitiveStrategy("Region");
+        SeaTunnelRowType restored =
+                new SeaTunnelRowType(
+                        new String[] {"Region", "region", "id"},
+                        new SeaTunnelDataType[] {
+                            BasicType.STRING_TYPE, BasicType.STRING_TYPE, BasicType.INT_TYPE
+                        });
+        strategy.applySchemaChange(
+                new RestoreTableSchemaEvent(
+                        CatalogTableUtil.getCatalogTable(TABLE_ID.getTableName(), restored)));
+
+        Assertions.assertEquals(
+                Collections.singletonMap("Region=US", Collections.singletonList("US")),
+                strategy.generatorPartitionDir(new SeaTunnelRow(new Object[] {"US", "CA", 1})));
+        Assertions.assertEquals(Arrays.asList("region", "id"), strategy.getSinkColumnNames());
+        Assertions.assertEquals(Arrays.asList(1, 2), strategy.getSinkColumnsIndexInRow());
+    }
+
+    @Test
+    void shouldKeepSelectedColumnWhenNewColumnMatchesConfiguredSpelling() throws IOException {
+        NoOpWriteStrategy strategy =
+                caseSensitiveStrategy("id", "region", "city", "id", "Region", "city");
+        Assertions.assertArrayEquals(
+                new Object[] {"CA", "Paris"}, strategy.project(1, "CA", "Paris"));
+
+        PhysicalColumn column =
+                PhysicalColumn.of("Region", BasicType.STRING_TYPE, 128L, true, null, null);
+        strategy.applySchemaChange(AlterTableAddColumnEvent.add(TABLE_ID, column));
+
+        Assertions.assertArrayEquals(
+                new Object[] {"CA", "Paris", "US"}, strategy.project(1, "CA", "Paris", "US"));
+    }
+
+    @Test
+    void shouldPreserveSelectedOrderWhenAddingCaseVariantFirst() throws IOException {
+        NoOpWriteStrategy strategy =
+                caseSensitiveStrategy("id", "region", "city", "id", "city", "REGION");
+        PhysicalColumn column =
+                PhysicalColumn.of("Region", BasicType.STRING_TYPE, 128L, true, null, null);
+
+        strategy.applySchemaChange(AlterTableAddColumnEvent.addFirst(TABLE_ID, column));
+
+        Assertions.assertArrayEquals(
+                new Object[] {"US", "Paris", "CA"}, strategy.project("US", 1, "CA", "Paris"));
+    }
+
+    @Test
+    void shouldUseNewExactPartitionAndKeepThePreviousFieldInTheFile() throws IOException {
+        NoOpWriteStrategy strategy = caseSensitiveStrategy("Region", "region", "city");
+        PhysicalColumn column =
+                PhysicalColumn.of("Region", BasicType.STRING_TYPE, 128L, true, null, null);
+        strategy.applySchemaChange(AlterTableAddColumnEvent.addFirst(TABLE_ID, column));
+        Assertions.assertEquals(
+                Collections.singletonMap("Region=US", Collections.singletonList("US")),
+                strategy.generatorPartitionDir(
+                        new SeaTunnelRow(new Object[] {"US", 1, "CA", "NY"})));
+        Assertions.assertEquals(
+                Arrays.asList("id", "region", "city"), strategy.getSinkColumnNames());
+        Assertions.assertEquals(Arrays.asList(1, 2, 3), strategy.getSinkColumnsIndexInRow());
+    }
+
+    @Test
+    void shouldKeepConfiguredOrderWhenPartitionSwitchesToExactMatch() throws IOException {
+        NoOpWriteStrategy strategy =
+                caseSensitiveStrategy("Region", "region", "city", "city", "id", "region");
+        Assertions.assertArrayEquals(new Object[] {"Paris", 1}, strategy.project(1, "CA", "Paris"));
+
+        PhysicalColumn column =
+                PhysicalColumn.of("Region", BasicType.STRING_TYPE, 128L, true, null, null);
+        strategy.applySchemaChange(AlterTableAddColumnEvent.add(TABLE_ID, column));
+
+        Assertions.assertEquals(
+                Collections.singletonMap("Region=US", Collections.singletonList("US")),
+                strategy.generatorPartitionDir(
+                        new SeaTunnelRow(new Object[] {2, "CA", "Paris", "US"})));
+        Assertions.assertArrayEquals(
+                new Object[] {"Paris", 2, "CA"}, strategy.project(2, "CA", "Paris", "US"));
+    }
+
+    @Test
+    void shouldKeepInputOrderWhenAnotherPartitionIsStillExcluded() throws IOException {
+        NoOpWriteStrategy strategy = caseSensitiveStrategy("id,Region", "region", "city");
+        Assertions.assertArrayEquals(new Object[] {"Paris"}, strategy.project(1, "CA", "Paris"));
+
+        PhysicalColumn column =
+                PhysicalColumn.of("Region", BasicType.STRING_TYPE, 128L, true, null, null);
+        strategy.applySchemaChange(AlterTableAddColumnEvent.add(TABLE_ID, column));
+
+        Assertions.assertEquals(
+                Collections.singletonMap("id=2/Region=US", Arrays.asList("2", "US")),
+                strategy.generatorPartitionDir(
+                        new SeaTunnelRow(new Object[] {2, "CA", "Paris", "US"})));
+        Assertions.assertArrayEquals(
+                new Object[] {"CA", "Paris"}, strategy.project(2, "CA", "Paris", "US"));
+    }
+
+    @Test
+    void shouldKeepConfiguredOrderWhenRestoringTheNewPartition() throws IOException {
+        NoOpWriteStrategy strategy =
+                caseSensitiveStrategy("Region", "region", "city", "city", "id", "region");
+        SeaTunnelRowType restored =
+                new SeaTunnelRowType(
+                        new String[] {"id", "region", "city", "Region"},
+                        new SeaTunnelDataType[] {
+                            BasicType.INT_TYPE,
+                            BasicType.STRING_TYPE,
+                            BasicType.STRING_TYPE,
+                            BasicType.STRING_TYPE
+                        });
+        strategy.applySchemaChange(
+                new RestoreTableSchemaEvent(
+                        CatalogTableUtil.getCatalogTable(TABLE_ID.getTableName(), restored)));
+
+        Assertions.assertArrayEquals(
+                new Object[] {"Paris", 2, "CA"}, strategy.project(2, "CA", "Paris", "US"));
+    }
+
+    @Test
+    void shouldRejectAnAmbiguousPartitionAfterSchemaChange() {
+        NoOpWriteStrategy strategy = caseSensitiveStrategy("REGION", "region", "city");
+        PhysicalColumn column =
+                PhysicalColumn.of("Region", BasicType.STRING_TYPE, 128L, true, null, null);
+        FileConnectorException error =
+                Assertions.assertThrows(
+                        FileConnectorException.class,
+                        () ->
+                                strategy.applySchemaChange(
+                                        AlterTableAddColumnEvent.add(TABLE_ID, column)));
+        Assertions.assertTrue(error.getMessage().contains("REGION"), error.getMessage());
+        Assertions.assertTrue(error.getMessage().contains("ambiguous"), error.getMessage());
+    }
+
+    @Test
+    void shouldNotSwitchToAnotherColumnWhenPartitionIsDropped() {
+        NoOpWriteStrategy strategy = caseSensitiveStrategy("Region");
+        IllegalStateException error =
+                Assertions.assertThrows(
+                        IllegalStateException.class,
+                        () ->
+                                strategy.applySchemaChange(
+                                        new AlterTableDropColumnEvent(TABLE_ID, "Region")));
+        Assertions.assertTrue(error.getMessage().contains("Region"), error.getMessage());
+    }
+
+    @Test
+    void shouldDropOnlyTheExactOutputColumn() throws IOException {
+        NoOpWriteStrategy strategy = caseSensitiveStrategy("id");
+        strategy.applySchemaChange(new AlterTableDropColumnEvent(TABLE_ID, "Region"));
+        Assertions.assertEquals(Collections.singletonList("region"), strategy.getSinkColumnNames());
     }
 
     @Test

@@ -37,12 +37,15 @@ import org.apache.hadoop.fs.Path;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -178,6 +181,79 @@ class AbstractWriteStrategyTest {
         writeFuture.get(5, TimeUnit.SECONDS);
         abortFuture.get(5, TimeUnit.SECONDS);
         Assertions.assertTrue(deleteCalled.await(5, TimeUnit.SECONDS));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "region, US, , region=US",
+        "Region, US, , Region=US",
+        "Region, US, ${k0}/${v0}, Region/US",
+        "Region, , , Region=null"
+    })
+    void generatorPartitionDirPreservesColumnName(
+            String field, String value, String expression, String expectedDir) {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", field},
+                        new SeaTunnelDataType[] {BasicType.INT_TYPE, BasicType.STRING_TYPE});
+        FileSinkConfig config =
+                newPartitionedFileSinkConfig(rowType, expression, Collections.singletonList(field));
+
+        Assertions.assertEquals(
+                Collections.singletonMap(
+                        expectedDir, Collections.singletonList(String.valueOf(value))),
+                new TestTextWriteStrategy(config)
+                        .generatorPartitionDir(new SeaTunnelRow(new Object[] {1, value})));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"Region, region, US, CA, 2", "region, Region, CA, US, 1"})
+    void shouldPreferExactPartitionAndOutputNames(
+            String first, String second, String firstValue, String secondValue, int outputIndex) {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", first, second},
+                        new SeaTunnelDataType[] {
+                            BasicType.INT_TYPE, BasicType.STRING_TYPE, BasicType.STRING_TYPE
+                        });
+        FileSinkConfig config =
+                newPartitionedFileSinkConfig(rowType, null, Collections.singletonList("Region"));
+
+        Assertions.assertEquals(
+                Collections.singletonMap("Region=US", Collections.singletonList("US")),
+                new TestTextWriteStrategy(config)
+                        .generatorPartitionDir(
+                                new SeaTunnelRow(new Object[] {1, firstValue, secondValue})));
+        Assertions.assertEquals(Arrays.asList(0, outputIndex), config.getSinkColumnsIndexInRow());
+    }
+
+    @Test
+    void shouldPreservePartitionSpellingForUniqueCaseInsensitiveMatch() {
+        FileSinkConfig config =
+                newPartitionedFileSinkConfig(
+                        newPartitionRowType(), null, Collections.singletonList("C_Null"));
+        Assertions.assertEquals(
+                Collections.singletonMap("C_Null=US", Collections.singletonList("US")),
+                new TestTextWriteStrategy(config)
+                        .generatorPartitionDir(new SeaTunnelRow(new Object[] {1, "US"})));
+        Assertions.assertEquals(Collections.singletonList("id"), config.getSinkColumnList());
+    }
+
+    @Test
+    void generatorPartitionDirFollowsConfiguredFieldOrder() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "City", "Region"},
+                        new SeaTunnelDataType[] {
+                            BasicType.INT_TYPE, BasicType.STRING_TYPE, BasicType.STRING_TYPE
+                        });
+        FileSinkConfig config =
+                newPartitionedFileSinkConfig(rowType, null, Arrays.asList("Region", "City"));
+
+        Assertions.assertEquals(
+                Collections.singletonMap("Region=US/City=Boston", Arrays.asList("US", "Boston")),
+                new TestTextWriteStrategy(config)
+                        .generatorPartitionDir(new SeaTunnelRow(new Object[] {1, "Boston", "US"})));
     }
 
     @Test
@@ -393,11 +469,17 @@ class AbstractWriteStrategyTest {
 
     private static FileSinkConfig newPartitionedFileSinkConfig(
             SeaTunnelRowType rowType, String partitionDirExpression) {
+        return newPartitionedFileSinkConfig(
+                rowType, partitionDirExpression, Collections.singletonList("c_null"));
+    }
+
+    private static FileSinkConfig newPartitionedFileSinkConfig(
+            SeaTunnelRowType rowType, String partitionDirExpression, List<String> partitionFields) {
         Map<String, Object> writeConfig = new HashMap<>();
         writeConfig.put("tmp_path", TMP_PATH);
         writeConfig.put("path", "/tmp/seatunnel-target");
         writeConfig.put("file_format_type", FileFormat.TEXT.name());
-        writeConfig.put("partition_by", Collections.singletonList("c_null"));
+        writeConfig.put("partition_by", partitionFields);
         if (partitionDirExpression != null) {
             writeConfig.put("partition_dir_expression", partitionDirExpression);
         }

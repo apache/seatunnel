@@ -447,6 +447,17 @@ public class LocalFileIT extends TestSuiteBase {
     }
 
     @TestTemplate
+    public void testLocalFileMixedCasePartitionColumn(TestContainer container)
+            throws IOException, InterruptedException {
+        new TestHelper(container).execute("/text/fake_to_local_file_mixed_case_partition.conf");
+        Container.ExecResult result =
+                baseContainer.execInContainer(
+                        "sh", "-c", "cat /tmp/seatunnel/text_mixed_case_partition/Region=US/*.txt");
+        Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+        Assertions.assertEquals("Paris|1", result.getStdout().trim());
+    }
+
+    @TestTemplate
     public void testLocalFileNullPartitionValue(TestContainer container)
             throws IOException, InterruptedException {
         TestHelper helper = new TestHelper(container);

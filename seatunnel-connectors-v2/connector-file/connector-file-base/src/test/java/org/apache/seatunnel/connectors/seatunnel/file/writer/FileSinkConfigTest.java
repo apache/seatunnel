@@ -25,10 +25,13 @@ import org.apache.seatunnel.api.sink.DataSaveMode;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.connectors.seatunnel.file.exception.FileConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.file.sink.config.FileSinkConfig;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.File;
 import java.net.URL;
@@ -85,6 +88,42 @@ public class FileSinkConfigTest {
         List<Integer> sinkColumnsIndexInRow = fileSinkConfig.getSinkColumnsIndexInRow();
         Assertions.assertEquals(
                 sinkColumnsIndexInRow.size(), seaTunnelRowTypeInfo.getFieldNames().length);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "sink_columns = [data, Missing, ts]"})
+    public void testMissingPartitionFieldFailsDuringInitialization(String sinkColumns) {
+        Config config =
+                ConfigFactory.parseString(
+                        "path = \"/data/test\"\n"
+                                + sinkColumns
+                                + "\n"
+                                + "partition_by = [Missing, ts]");
+
+        FileConnectorException error =
+                Assertions.assertThrows(
+                        FileConnectorException.class,
+                        () -> new FileSinkConfig(ReadonlyConfig.fromConfig(config), newRowType()));
+        Assertions.assertTrue(error.getMessage().contains("Missing"), error.getMessage());
+    }
+
+    @Test
+    void shouldRejectAmbiguousPartitionColumn() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "Region", "region"},
+                        new SeaTunnelDataType[] {
+                            BasicType.INT_TYPE, BasicType.STRING_TYPE, BasicType.STRING_TYPE
+                        });
+        Config config =
+                ConfigFactory.parseString(
+                        "path = \"/data/test\"\nsink_columns = [id, REGION]\npartition_by = [REGION]");
+        FileConnectorException error =
+                Assertions.assertThrows(
+                        FileConnectorException.class,
+                        () -> new FileSinkConfig(ReadonlyConfig.fromConfig(config), rowType));
+        Assertions.assertTrue(error.getMessage().contains("REGION"), error.getMessage());
+        Assertions.assertTrue(error.getMessage().contains("ambiguous"), error.getMessage());
     }
 
     @Test
