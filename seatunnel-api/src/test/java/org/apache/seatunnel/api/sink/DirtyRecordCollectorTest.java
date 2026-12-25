@@ -47,6 +47,8 @@ import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.io.ByteArrayInputStream;
@@ -551,6 +553,65 @@ public class DirtyRecordCollectorTest {
                 raw,
                 DirtyDataAwareSinkWriter.wrap(
                         raw, NoOpDirtyRecordCollector.INSTANCE, 0, null, null));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testFactoryPreservesInputCompletion(boolean schemaAware) throws Exception {
+        SinkWriter<String, Void, Void> delegate = completionDelegate(schemaAware);
+        TestCountingCollector collector = new TestCountingCollector();
+        SinkWriter<String, Void, Void> writer =
+                DirtyDataAwareSinkWriter.wrap(delegate, collector, 0, null, null);
+
+        writer.prepareCommit(1L);
+        writer.snapshotState(1L);
+        Mockito.verify(delegate, Mockito.never()).finish();
+        Mockito.clearInvocations(delegate);
+
+        writer.finish();
+        writer.finish();
+        writer.prepareCommit(2L);
+        org.mockito.InOrder order = Mockito.inOrder(delegate);
+        order.verify(delegate, Mockito.times(2)).finish();
+        order.verify(delegate).prepareCommit(2L);
+        Assertions.assertFalse(collector.closed);
+        Mockito.clearInvocations(delegate);
+
+        writer.abortPrepare();
+        writer.close();
+        Mockito.verify(delegate, Mockito.never()).finish();
+        Mockito.verify(delegate).abortPrepare();
+        Mockito.verify(delegate).close();
+        Assertions.assertTrue(collector.closed);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testFactoryPropagatesInputCompletionFailure(boolean schemaAware) throws Exception {
+        SinkWriter<String, Void, Void> delegate = completionDelegate(schemaAware);
+        IOException failure = new IOException("unmatched UPDATE_BEFORE");
+        Mockito.doThrow(failure).when(delegate).finish();
+        TestCountingCollector collector = new TestCountingCollector();
+        SinkWriter<String, Void, Void> writer =
+                DirtyDataAwareSinkWriter.wrap(delegate, collector, 0, null, null);
+
+        Assertions.assertSame(failure, Assertions.assertThrows(IOException.class, writer::finish));
+        Mockito.verify(delegate, Mockito.never()).prepareCommit();
+        Mockito.verify(delegate, Mockito.never()).prepareCommit(Mockito.anyLong());
+        Assertions.assertEquals(0L, collector.getDirtyRecordCount());
+        Assertions.assertFalse(collector.closed);
+        writer.close();
+        Mockito.verify(delegate).close();
+        Assertions.assertTrue(collector.closed);
+    }
+
+    private static SinkWriter<String, Void, Void> completionDelegate(boolean schemaAware) {
+        return Mockito.mock(
+                SinkWriter.class,
+                schemaAware
+                        ? Mockito.withSettings()
+                                .extraInterfaces(SupportSchemaEvolutionSinkWriter.class)
+                        : Mockito.withSettings());
     }
 
     @Test
@@ -1077,6 +1138,12 @@ public class DirtyRecordCollectorTest {
         private final AtomicLong count = new AtomicLong();
         private Throwable lastException;
         private String lastMessage;
+        private boolean closed;
+
+        @Override
+        public void close() {
+            closed = true;
+        }
 
         @Override
         public void collect(

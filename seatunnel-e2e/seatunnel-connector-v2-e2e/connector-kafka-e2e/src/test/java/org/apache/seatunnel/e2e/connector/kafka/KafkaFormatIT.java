@@ -18,6 +18,8 @@
 
 package org.apache.seatunnel.e2e.connector.kafka;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
@@ -84,6 +86,7 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -121,6 +124,8 @@ public class KafkaFormatIT extends TestSuiteBase implements TestResource {
     // ---------------------------Canal Format Parameter---------------------------------------
 
     private static final String CANAL_KAFKA_SINK_TOPIC = "test-canal-sink";
+    private static final String CANAL_INCOMPLETE_TOPIC = "test-canal-incomplete";
+    private static final String CANAL_MERGE_KAFKA_SINK_TOPIC = "test-canal-merge-sink";
     private static final String CANAL_DATA_PATH = "/canal/canal_data.txt";
     private static final String CANAL_KAFKA_SOURCE_TOPIC = "test-cdc_mds";
 
@@ -143,6 +148,8 @@ public class KafkaFormatIT extends TestSuiteBase implements TestResource {
                     COMPATIBLE_KAFKA_SOURCE_TOPIC,
                     DEBEZIUM_KAFKA_SOURCE_TOPIC,
                     CANAL_KAFKA_SINK_TOPIC,
+                    CANAL_MERGE_KAFKA_SINK_TOPIC,
+                    CANAL_INCOMPLETE_TOPIC,
                     OGG_KAFKA_SINK_TOPIC,
                     MAXWELL_KAFKA_SINK_TOPIC,
                     DEBEZIUM_KAFKA_SINK_TOPIC);
@@ -383,9 +390,32 @@ public class KafkaFormatIT extends TestSuiteBase implements TestResource {
     @TestTemplate
     public void testFormatCanalCheck(TestContainer container)
             throws IOException, InterruptedException {
+        checkFormatCanal(container, "noop");
+    }
+
+    @TestTemplate
+    public void testFormatCanalWithDirtyCollector(TestContainer container)
+            throws IOException, InterruptedException {
+        checkFormatCanal(container, "log");
+    }
+
+    private void checkFormatCanal(TestContainer container, String collectorType)
+            throws IOException, InterruptedException {
         LOG.info("====================== Check Canal======================");
+        TopicPartition mergedPartition = new TopicPartition(CANAL_MERGE_KAFKA_SINK_TOPIC, 0);
+        long mergeStartOffset =
+                kafkaConsumer
+                        .endOffsets(Collections.singletonList(mergedPartition))
+                        .get(mergedPartition);
+        TopicPartition defaultPartition = new TopicPartition(CANAL_KAFKA_SINK_TOPIC, 0);
+        long defaultStartOffset =
+                kafkaConsumer
+                        .endOffsets(Collections.singletonList(defaultPartition))
+                        .get(defaultPartition);
         Container.ExecResult execCanalResultKafka =
-                container.executeJob("/canalFormatIT/kafka_source_canal_to_kafka.conf");
+                container.executeJob(
+                        "/canalFormatIT/kafka_source_canal_to_kafka.conf",
+                        Collections.singletonList("dirty_collector_type=" + collectorType));
         Assertions.assertEquals(
                 0, execCanalResultKafka.getExitCode(), execCanalResultKafka.getStderr());
         Container.ExecResult execCanalResultToPgSql =
@@ -393,7 +423,37 @@ public class KafkaFormatIT extends TestSuiteBase implements TestResource {
         Assertions.assertEquals(
                 0, execCanalResultToPgSql.getExitCode(), execCanalResultToPgSql.getStderr());
         // Check Canal
-        checkCanalFormat();
+        checkCanalFormat(defaultStartOffset);
+        checkCanalMergedUpdates(mergeStartOffset);
+    }
+
+    @TestTemplate
+    public void testCanalIncompleteInputFailsBeforeCommit(TestContainer container)
+            throws IOException, InterruptedException {
+        checkCanalIncompleteInput(container, "noop");
+    }
+
+    @TestTemplate
+    public void testCanalIncompleteInputWithDirtyCollector(TestContainer container)
+            throws IOException, InterruptedException {
+        checkCanalIncompleteInput(container, "log");
+    }
+
+    private void checkCanalIncompleteInput(TestContainer container, String collectorType)
+            throws IOException, InterruptedException {
+        TopicPartition partition = new TopicPartition(CANAL_INCOMPLETE_TOPIC, 0);
+        long startOffset =
+                kafkaConsumer.endOffsets(Collections.singletonList(partition)).get(partition);
+        Container.ExecResult result =
+                container.executeJob(
+                        "/canalFormatIT/kafka_incomplete_update.conf",
+                        Collections.singletonList("dirty_collector_type=" + collectorType));
+        String output = result.getStdout() + result.getStderr();
+        Assertions.assertNotEquals(0, result.getExitCode(), output);
+        Assertions.assertTrue(output.contains("unmatched UPDATE_BEFORE"), output);
+        Assertions.assertEquals(
+                startOffset,
+                kafkaConsumer.endOffsets(Collections.singletonList(partition)).get(partition));
     }
 
     @TestTemplate
@@ -602,7 +662,58 @@ public class KafkaFormatIT extends TestSuiteBase implements TestResource {
         Assertions.assertIterableEquals(postgreSinkTableList, checkArraysResult);
     }
 
-    private void checkCanalFormat() {
+    /** Checks only records appended by this engine invocation, including exact event counts. */
+    private void checkCanalMergedUpdates(long startOffset) throws IOException {
+        TopicPartition partition = new TopicPartition(CANAL_MERGE_KAFKA_SINK_TOPIC, 0);
+        kafkaConsumer.unsubscribe();
+        try {
+            kafkaConsumer.assign(Collections.singletonList(partition));
+            kafkaConsumer.seek(partition, startOffset);
+            Assertions.assertEquals(
+                    startOffset + 12L,
+                    kafkaConsumer.endOffsets(Collections.singletonList(partition)).get(partition));
+            List<JsonNode> events = new ArrayList<>();
+            ObjectMapper mapper = new ObjectMapper();
+            await().atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                for (ConsumerRecord<String, String> record :
+                                        kafkaConsumer.poll(Duration.ofMillis(1000))) {
+                                    Assertions.assertNotNull(
+                                            record.value(), "No Kafka tombstones expected");
+                                    events.add(mapper.readTree(record.value()));
+                                }
+                                Assertions.assertEquals(12, events.size());
+                            });
+            for (int i = 0; i < 9; i++) {
+                Assertions.assertEquals("INSERT", events.get(i).get("type").asText());
+                Assertions.assertEquals(
+                        1101 + i, events.get(i).get("data").get(0).get("id").asInt());
+                Assertions.assertTrue(events.get(i).get("old").isNull());
+            }
+            int[] updatedIndexes = {0, 6};
+            String[] newWeights = {"4.56", "7.88"};
+            for (int i = 0; i < updatedIndexes.length; i++) {
+                JsonNode update = events.get(9 + i);
+                JsonNode before = events.get(updatedIndexes[i]).get("data").get(0);
+                Assertions.assertEquals("UPDATE", update.get("type").asText());
+                Assertions.assertEquals(1, update.get("old").size());
+                Assertions.assertEquals(before, update.get("old").get(0));
+                JsonNode after = update.get("data").get(0);
+                Assertions.assertEquals(before.get("id"), after.get("id"));
+                Assertions.assertEquals(before.get("name"), after.get("name"));
+                Assertions.assertEquals(before.get("description"), after.get("description"));
+                Assertions.assertEquals(newWeights[i], after.get("weight").asText());
+            }
+            Assertions.assertEquals("DELETE", events.get(11).get("type").asText());
+            Assertions.assertEquals(events.get(8).get("data"), events.get(11).get("data"));
+            Assertions.assertTrue(events.get(11).get("old").isNull());
+        } finally {
+            kafkaConsumer.unsubscribe();
+        }
+    }
+
+    private void checkCanalFormat(long startOffset) {
         List<String> expectedResult =
                 Arrays.asList(
                         "{\"old\":null,\"data\":[{\"id\":1101,\"name\":\"scooter\",\"description\":\"Small 2-wheel scooter\",\"weight\":\"3.14\"}],\"type\":\"INSERT\",\"database\":null,\"table\":\"test-cdc_mds\",\"ts\":1697788900618}",
@@ -621,44 +732,55 @@ public class KafkaFormatIT extends TestSuiteBase implements TestResource {
                         "{\"old\":null,\"data\":[{\"id\":1109,\"name\":\"spare tire\",\"description\":\"24 inch spare tire\",\"weight\":\"22.2\"}],\"type\":\"DELETE\",\"database\":null,\"table\":\"test-cdc_mds\",\"ts\":1697788900619}");
 
         ArrayList<String> result = new ArrayList<>();
-        ArrayList<String> topics = new ArrayList<>();
-        topics.add(CANAL_KAFKA_SINK_TOPIC);
-        kafkaConsumer.subscribe(topics);
-        await().atMost(60000, TimeUnit.MILLISECONDS)
-                .untilAsserted(
-                        () -> {
-                            ConsumerRecords<String, String> consumerRecords =
-                                    kafkaConsumer.poll(Duration.ofMillis(1000));
-                            for (ConsumerRecord<String, String> record : consumerRecords) {
-                                result.add(record.value());
-                            }
-                            Assertions.assertEquals(expectedResult, result);
-                        });
+        TopicPartition partition = new TopicPartition(CANAL_KAFKA_SINK_TOPIC, 0);
+        kafkaConsumer.unsubscribe();
+        try {
+            kafkaConsumer.assign(Collections.singletonList(partition));
+            kafkaConsumer.seek(partition, startOffset);
+            Assertions.assertEquals(
+                    startOffset + expectedResult.size(),
+                    kafkaConsumer.endOffsets(Collections.singletonList(partition)).get(partition));
+            await().atMost(60000, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                ConsumerRecords<String, String> consumerRecords =
+                                        kafkaConsumer.poll(Duration.ofMillis(1000));
+                                for (ConsumerRecord<String, String> record : consumerRecords) {
+                                    result.add(record.value());
+                                }
+                                Assertions.assertEquals(expectedResult, result);
+                            });
 
-        LOG.info("==================== start kafka canal format to pg check ====================");
+            LOG.info(
+                    "==================== start kafka canal format to pg check ====================");
 
-        List<List<Object>> postgreSinkTableList = getPostgreSinkTableList(PG_SINK_TABLE1);
+            List<List<Object>> postgreSinkTableList = getPostgreSinkTableList(PG_SINK_TABLE1);
 
-        List<List<Object>> expected =
-                Stream.<List<Object>>of(
-                                Arrays.asList(1101, "scooter", "Small 2-wheel scooter", "4.56"),
-                                Arrays.asList(1102, "car battery", "12V car battery", "8.1"),
-                                Arrays.asList(
-                                        1103,
-                                        "12-pack drill bits",
-                                        "12-pack of drill bits with sizes ranging from #40 to #3",
-                                        "0.8"),
-                                Arrays.asList(1104, "hammer", "12oz carpenter's hammer", "0.75"),
-                                Arrays.asList(1105, "hammer", "14oz carpenter's hammer", "0.875"),
-                                Arrays.asList(1106, "hammer", "16oz carpenter's hammer", "1.0"),
-                                Arrays.asList(1107, "rocks", "box of assorted rocks", "7.88"),
-                                Arrays.asList(
-                                        1108,
-                                        "jacket",
-                                        "water resistent black wind breaker",
-                                        "0.1"))
-                        .collect(Collectors.toList());
-        Assertions.assertIterableEquals(expected, postgreSinkTableList);
+            List<List<Object>> expected =
+                    Stream.<List<Object>>of(
+                                    Arrays.asList(1101, "scooter", "Small 2-wheel scooter", "4.56"),
+                                    Arrays.asList(1102, "car battery", "12V car battery", "8.1"),
+                                    Arrays.asList(
+                                            1103,
+                                            "12-pack drill bits",
+                                            "12-pack of drill bits with sizes ranging from #40 to #3",
+                                            "0.8"),
+                                    Arrays.asList(
+                                            1104, "hammer", "12oz carpenter's hammer", "0.75"),
+                                    Arrays.asList(
+                                            1105, "hammer", "14oz carpenter's hammer", "0.875"),
+                                    Arrays.asList(1106, "hammer", "16oz carpenter's hammer", "1.0"),
+                                    Arrays.asList(1107, "rocks", "box of assorted rocks", "7.88"),
+                                    Arrays.asList(
+                                            1108,
+                                            "jacket",
+                                            "water resistent black wind breaker",
+                                            "0.1"))
+                            .collect(Collectors.toList());
+            Assertions.assertIterableEquals(expected, postgreSinkTableList);
+        } finally {
+            kafkaConsumer.unsubscribe();
+        }
     }
 
     private void checkMaxWellFormat() {

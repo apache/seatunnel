@@ -11,7 +11,7 @@ SeaTunnel supports to interpret Canal JSON messages as INSERT/UPDATE/DELETE mess
         real-time materialized views on databases
         temporal join changing history of a database table and so on.
 
-SeaTunnel also supports to encode the INSERT/UPDATE/DELETE messages in SeaTunnel as Canal JSON messages, and emit to storage like Kafka. However, currently SeaTunnel can’t combine UPDATE_BEFORE and UPDATE_AFTER into a single UPDATE message. Therefore, SeaTunnel encodes UPDATE_BEFORE and UPDATE_AFTER as DELETE and INSERT Canal messages.
+SeaTunnel encodes UPDATE_BEFORE and UPDATE_AFTER as DELETE and INSERT Canal messages by default. The [Kafka sink](../sink/Kafka.md#merge-update-events) can combine adjacent matching pairs into a single UPDATE with `merge_update_event = true`; configure identity fields and preserve the documented event ordering.
 
 ## Limitations
 

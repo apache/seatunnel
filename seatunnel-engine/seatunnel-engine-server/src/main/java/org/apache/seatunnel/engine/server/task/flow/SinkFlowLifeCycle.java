@@ -812,6 +812,9 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
             boolean prepared = false;
             try {
                 long prepareStartNs = metricsEnabled ? System.nanoTime() : 0L;
+                if (barrier.isEndOfInput(taskLocation)) {
+                    writer.finish();
+                }
                 lastCommitInfo = writer.prepareCommit(barrier.getId());
                 drainCollectedTerminalWriteOutcomes();
                 flushDeferredTerminalWriteOutcomes();

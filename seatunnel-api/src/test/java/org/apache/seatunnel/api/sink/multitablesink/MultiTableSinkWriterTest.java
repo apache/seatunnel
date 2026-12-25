@@ -46,6 +46,7 @@ import org.apache.seatunnel.common.constants.JobMode;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -75,6 +76,52 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.awaitility.Awaitility.await;
 
 public class MultiTableSinkWriterTest {
+
+    @Test
+    void finishDrainsQueuedRowsBeforeCompletingSubWriters() throws Exception {
+        SinkWriter<SeaTunnelRow, Object, Object> delegate =
+                Mockito.mock(
+                        SinkWriter.class,
+                        Mockito.withSettings().extraInterfaces(SupportMultiTableSinkWriter.class));
+        SinkIdentifier identifier = SinkIdentifier.of("test.table", 0);
+        MultiTableSinkWriter writer =
+                new MultiTableSinkWriter(
+                        Collections.singletonMap(identifier, delegate),
+                        1,
+                        Collections.singletonMap(identifier, new TestSinkWriterContext()));
+        try {
+            SeaTunnelRow row = buildRow("test.table", 1);
+            writer.write(row);
+            writer.finish();
+            org.mockito.InOrder order = Mockito.inOrder(delegate);
+            order.verify(delegate).write(row);
+            order.verify(delegate).finish();
+        } finally {
+            writer.close();
+        }
+    }
+
+    @Test
+    void finishPropagatesSubWriterIntegrityFailures() throws Exception {
+        SinkWriter<SeaTunnelRow, Object, Object> delegate =
+                Mockito.mock(
+                        SinkWriter.class,
+                        Mockito.withSettings().extraInterfaces(SupportMultiTableSinkWriter.class));
+        IOException failure = new IOException("incomplete input");
+        Mockito.doThrow(failure).when(delegate).finish();
+        SinkIdentifier identifier = SinkIdentifier.of("test.table", 0);
+        MultiTableSinkWriter writer =
+                new MultiTableSinkWriter(
+                        Collections.singletonMap(identifier, delegate),
+                        1,
+                        Collections.singletonMap(identifier, new TestSinkWriterContext()));
+        try {
+            Assertions.assertThrows(IOException.class, writer::finish);
+            Mockito.verify(delegate, Mockito.never()).prepareCommit(Mockito.anyLong());
+        } finally {
+            writer.close();
+        }
+    }
 
     @Test
     public void testPrepareCommitState() throws IOException {

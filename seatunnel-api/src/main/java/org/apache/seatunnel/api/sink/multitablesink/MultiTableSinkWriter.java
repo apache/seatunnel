@@ -793,6 +793,48 @@ public class MultiTableSinkWriter
         return multiTableStates;
     }
 
+    /** Drains queued rows before completing each active writer under its write lock. */
+    @Override
+    public void finish() throws IOException {
+        checkQueueRemain();
+        subSinkErrorCheck();
+        for (int i = 0; i < sinkWritersWithIndex.size(); i++) {
+            for (Map.Entry<SinkIdentifier, SinkWriter<SeaTunnelRow, ?, ?>> entry :
+                    new ArrayList<>(sinkWritersWithIndex.get(i).entrySet())) {
+                String tableId = entry.getKey().getTableIdentifier();
+                Throwable failure = null;
+                synchronized (runnable.get(i)) {
+                    if (isTableFailed(tableId)) {
+                        continue;
+                    }
+                    try {
+                        executeWithTableRetry(
+                                tableId,
+                                MultiTableFailurePhase.CHECKPOINT,
+                                () -> {
+                                    entry.getValue().finish();
+                                    return null;
+                                });
+                    } catch (InterruptedException error) {
+                        Thread.currentThread().interrupt();
+                        throwAsIOException(error);
+                    } catch (Throwable error) {
+                        if (!failurePolicy.continueOtherTables()) {
+                            throwAsIOException(error);
+                        }
+                        failure = error;
+                    }
+                }
+                // Isolation acquires other queue locks, so release this queue's lock first.
+                if (failure != null) {
+                    handleTableFailure(tableId, MultiTableFailurePhase.CHECKPOINT, failure);
+                }
+            }
+        }
+        waitRuntimeTableFailuresHandled();
+        subSinkErrorCheck();
+    }
+
     @Override
     public Optional<MultiTableCommitInfo> prepareCommit() throws IOException {
         return Optional.empty();
