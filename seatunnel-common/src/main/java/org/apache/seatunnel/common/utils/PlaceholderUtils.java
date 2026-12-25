@@ -23,6 +23,8 @@ import org.apache.seatunnel.shade.com.typesafe.config.ConfigOriginFactory;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigValue;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Predicate;
@@ -143,9 +145,9 @@ public class PlaceholderUtils {
                         ConfigOriginFactory.newSimple(),
                         "",
                         String.format(
-                                "Unterminated placeholder starting at index %d: '%s'. "
+                                "Unterminated placeholder starting at index %d. "
                                         + "Please check for unbalanced quotes or missing closing brace.",
-                                start, input.substring(start, Math.min(start + 4, input.length()))),
+                                start),
                         null);
             }
 
@@ -279,19 +281,69 @@ public class PlaceholderUtils {
     }
 
     /**
-     * check user input value of config option has only one placeholder without any extra
-     * concatenation
+     * check user input value of config option is a placeholder without any extra concatenation
      *
      * @param input user input value of config option
-     * @return true if user input value has only one placeholder without any extra concatenation
+     * @return true if user input value is a placeholder without any extra concatenation
      */
-    public static boolean hasOnlyOnePlaceholder(String input) {
+    public static boolean isPlaceholder(String input) {
         String trimmedInput = input.trim();
         if (!trimmedInput.startsWith(PLACEHOLDER_STARTER)) {
             return false;
         }
         int closePos = findPlaceholderClosePos(trimmedInput, 2);
         return closePos == trimmedInput.length() - 1;
+    }
+
+    public static List<int[]> findPlaceholders(String input) {
+        List<int[]> result = new ArrayList<>();
+        if (input == null) return result;
+        int quotes = 0;
+
+        for (int i = 0; i < input.length(); i++) {
+            char c = input.charAt(i);
+            if (c == '"' && !isEscaped(input, i)) {
+                quotes++;
+            } else if (c == '$'
+                    && i + 1 < input.length()
+                    && input.charAt(i + 1) == '{'
+                    && quotes % 2 == 0) {
+                int start = i, depth = 1, j = i + 2;
+                while (j < input.length() && depth > 0) {
+                    char ch = input.charAt(j);
+                    if (ch == '"' && !isEscaped(input, j)) {
+                        quotes++;
+                    } else if (quotes % 2 == 0) {
+                        if (ch == '{') depth++;
+                        else if (ch == '}') depth--;
+                    }
+                    if (depth == 0) break;
+                    j++;
+                }
+                if (depth > 0) {
+                    throw new PlaceholderSyntaxException(
+                            "Unclosed placeholder starting at index: " + start);
+                }
+                if (quotes % 2 != 0) {
+                    throw new PlaceholderSyntaxException(
+                            "Unbalanced quotes inside placeholder at index: " + start);
+                }
+                String inner = input.substring(start + 2, j);
+                if (inner.trim().isEmpty()) {
+                    throw new PlaceholderSyntaxException(
+                            "Empty placeholder '${}' is not allowed. Use '${name}' or '${name:}' instead.");
+                }
+                result.add(new int[] {start, j});
+                i = j;
+            }
+        }
+        return result;
+    }
+
+    private static boolean isEscaped(String s, int index) {
+        int count = 0;
+        for (int i = index - 1; i >= 0 && s.charAt(i) == '\\'; i--) count++;
+        return (count & 1) == 1;
     }
 
     /**
@@ -311,7 +363,7 @@ public class PlaceholderUtils {
      */
     public static String getRawUserValueForSinglePlaceholder(
             String input, Map<String, String> userConfigMap) {
-        if (input == null || !hasOnlyOnePlaceholder(input)) {
+        if (input == null || !isPlaceholder(input)) {
             return null;
         }
         String trimmedInput = input.trim();
@@ -359,6 +411,12 @@ public class PlaceholderUtils {
                     && defaultValue.contains(PLACEHOLDER_STARTER)) {
                 throwBadDefaultValueException(key);
             }
+        }
+    }
+
+    public static class PlaceholderSyntaxException extends RuntimeException {
+        public PlaceholderSyntaxException(String message) {
+            super(message);
         }
     }
 

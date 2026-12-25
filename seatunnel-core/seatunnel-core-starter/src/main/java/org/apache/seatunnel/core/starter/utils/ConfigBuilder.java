@@ -54,7 +54,7 @@ import java.util.stream.Collectors;
 import static org.apache.seatunnel.common.utils.ConfigValueUtils.isStructured;
 import static org.apache.seatunnel.common.utils.ConfigValueUtils.parseStructuredValueForKey;
 import static org.apache.seatunnel.common.utils.ConfigValueUtils.parseValue;
-import static org.apache.seatunnel.common.utils.PlaceholderUtils.hasOnlyOnePlaceholder;
+import static org.apache.seatunnel.common.utils.PlaceholderUtils.isPlaceholder;
 
 /** Used to build the {@link Config} from config file. */
 @Slf4j
@@ -407,7 +407,7 @@ public class ConfigBuilder {
                                                 userConfigMap,
                                                 defaultConfigMap);
                                 if (!replacedValue.equals(variableString)) {
-                                    if (hasOnlyOnePlaceholder(variableString)) {
+                                    if (isPlaceholder(variableString)) {
                                         String rawUserValue =
                                                 PlaceholderUtils
                                                         .getRawUserValueForSinglePlaceholder(
@@ -459,7 +459,7 @@ public class ConfigBuilder {
                         defaultConfigMap);
 
         if (!replacedValue.equals(variableString)) {
-            if (hasOnlyOnePlaceholder(variableString)) {
+            if (isPlaceholder(variableString)) {
                 String rawUserValue =
                         PlaceholderUtils.getRawUserValueForSinglePlaceholder(
                                 variableString, userConfigMap);

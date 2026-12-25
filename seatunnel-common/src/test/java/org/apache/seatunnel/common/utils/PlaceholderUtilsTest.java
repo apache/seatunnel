@@ -50,7 +50,7 @@ public class PlaceholderUtilsTest {
     @Test
     void testNestedJsonPlaceholdersWithDefault() {
         String input =
-                "${table_filter:{\"plugin_input\":\"mysql_source\",\"plugin_output\":\"table_filter\",\"include_fields\":[movie_id,unix_time]}}";
+                "${table_filter:{\"plugin_input\":\"mysql_source\",\"plugin_output\":\"table_filter\",\"include_fields\":[\"movie_id\",\"unix_time\"]}}";
 
         String result =
                 PlaceholderUtils.processPlaceholders(
@@ -59,7 +59,7 @@ public class PlaceholderUtilsTest {
                         new LinkedHashMap<String, String>(),
                         new LinkedHashMap<String, String>());
         assertEquals(
-                "{\"plugin_input\":\"mysql_source\",\"plugin_output\":\"table_filter\",\"include_fields\":[movie_id,unix_time]}",
+                "{\"plugin_input\":\"mysql_source\",\"plugin_output\":\"table_filter\",\"include_fields\":[\"movie_id\",\"unix_time\"]}",
                 result);
     }
 
@@ -89,11 +89,11 @@ public class PlaceholderUtilsTest {
 
     @Test
     void testMixedPlaceholdersWithArrayDefault() {
-        String input = "${hosts:host}_${list:[a,b,c]}:${port:3306}";
+        String input = "${hosts:host}_${list:[\"a\",\"b\",\"c\"]}:${port:3306}";
         String result =
                 PlaceholderUtils.processPlaceholders(
                         input, key -> false, Collections.emptyMap(), new LinkedHashMap<>());
-        assertEquals("host_[a,b,c]:3306", result);
+        assertEquals("host_[\"a\",\"b\",\"c\"]:3306", result);
     }
 
     @Test
@@ -121,21 +121,24 @@ public class PlaceholderUtilsTest {
     @Test
     void testMissingClosingBraceThrows() {
         String input = "${key:default";
-        assertThrows(
-                ConfigException.BadValue.class,
-                () ->
-                        PlaceholderUtils.processPlaceholders(
-                                input, key -> false, new LinkedHashMap<>(), new LinkedHashMap<>()));
+        ConfigException.BadValue ex =
+                assertThrows(
+                        ConfigException.BadValue.class,
+                        () ->
+                                PlaceholderUtils.processPlaceholders(
+                                        input, key -> false, new LinkedHashMap<>(), new LinkedHashMap<>()));
+        // The error message must not echo the raw input (PR #12810 F2).
+        assertFalse(ex.getMessage().contains(input));
     }
 
     @Test
     void testDefaultListString() {
-        String input = "${key:[0-9]}";
+        String input = "${key:[\"0-9\"]}";
         String result =
                 PlaceholderUtils.processPlaceholders(
                         input, key -> false, new LinkedHashMap<>(), new LinkedHashMap<>());
 
-        assertEquals("[0-9]", result);
+        assertEquals("[\"0-9\"]", result);
     }
 
     @Test
@@ -152,7 +155,7 @@ public class PlaceholderUtilsTest {
 
     @Test
     void testDefaultListValueWithNotResolvedPlaceholder() {
-        String value = "${k:[v1,v2,${v3}_aaa]}";
+        String value = "${k:[\"v1\",\"v2\",${v3}_aaa]}";
 
         Assertions.assertThrows(
                 ConfigException.BadValue.class,
@@ -163,12 +166,12 @@ public class PlaceholderUtilsTest {
 
     @Test
     void testDefaultListValueWithQuotedPlaceholder() {
-        String value = "${\"k\":[v1,v2,\"${v3}\",\"${v4}_aaa\"]}";
+        String value = "${\"k\":[\"v1\",\"v2\",\"${v3}\",\"${v4}_aaa\"]}";
         Object result =
                 PlaceholderUtils.processPlaceholders(
                         value, key -> false, new LinkedHashMap<>(), new LinkedHashMap<>());
 
-        Assertions.assertEquals("[v1,v2,\"${v3}\",\"${v4}_aaa\"]", result);
+        Assertions.assertEquals("[\"v1\",\"v2\",\"${v3}\",\"${v4}_aaa\"]", result);
     }
 
     @Test
@@ -218,9 +221,9 @@ public class PlaceholderUtilsTest {
 
     @Test
     void testHasOnlyOnePlaceholder() {
-        assertTrue(PlaceholderUtils.hasOnlyOnePlaceholder("${k}"));
-        assertTrue(PlaceholderUtils.hasOnlyOnePlaceholder("${k:v}"));
-        assertFalse(PlaceholderUtils.hasOnlyOnePlaceholder("prefix_${k}_suffix"));
-        assertFalse(PlaceholderUtils.hasOnlyOnePlaceholder("${k1},${k2}"));
+        assertTrue(PlaceholderUtils.isPlaceholder("${k}"));
+        assertTrue(PlaceholderUtils.isPlaceholder("${k:v}"));
+        assertFalse(PlaceholderUtils.isPlaceholder("prefix_${k}_suffix"));
+        assertFalse(PlaceholderUtils.isPlaceholder("${k1},${k2}"));
     }
 }

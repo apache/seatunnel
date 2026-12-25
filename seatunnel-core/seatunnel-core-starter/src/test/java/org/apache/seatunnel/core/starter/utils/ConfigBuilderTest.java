@@ -179,17 +179,17 @@ public class ConfigBuilderTest {
         Assertions.assertEquals("[a-z]", config.getString("option"));
     }
 
-    /** An unquoted -i value that looks like a List is re-typed into a List. */
+    /** A JSON array -i value is parsed into a List. */
     @Test
-    public void testUnquotedUserValueIsListForSinglePlaceholder(@TempDir Path tempDir)
+    public void testJsonArrayUserValueIsListForSinglePlaceholder(@TempDir Path tempDir)
             throws IOException {
         String configText =
                 "option = \"${option}\"\n" + "source { FakeSource {} }\n" + "sink { Console {} }\n";
 
-        Path configFile = tempDir.resolve("unquoted_single_placeholder.conf");
+        Path configFile = tempDir.resolve("json_array_single_placeholder.conf");
         Files.write(configFile, configText.getBytes(StandardCharsets.UTF_8));
 
-        Config config = ConfigBuilder.of(configFile, Arrays.asList("option=[a-z]"));
+        Config config = ConfigBuilder.of(configFile, Arrays.asList("option=[\"a-z\"]"));
 
         Assertions.assertEquals(Arrays.asList("a-z"), config.getStringList("option"));
     }
