@@ -86,6 +86,13 @@ export interface Job {
   errorMsg: string
   createTime: string
   finishTime: string
+  /**
+   * Epoch milliseconds of the same instants as `createTime` / `finishTime`.
+   * Older servers omit them (or send ''), so treat them as optional.
+   */
+  createTimeMillis?: number | ''
+  startTimeMillis?: number | ''
+  finishTimeMillis?: number | ''
   envOptions?: EnvOptions
   jobDag: {
     jobId: string
