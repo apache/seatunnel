@@ -21,7 +21,10 @@
 package org.apache.seatunnel.engine.imap.storage.file;
 
 import org.apache.seatunnel.engine.imap.storage.api.ExpirableValue;
+import org.apache.seatunnel.engine.imap.storage.file.bean.IMapFileData;
 import org.apache.seatunnel.engine.imap.storage.file.common.FileConstants;
+import org.apache.seatunnel.engine.imap.storage.file.wal.reader.DefaultReader;
+import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FileSystem;
@@ -35,6 +38,7 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -140,6 +144,47 @@ public class IMapFileStorageTest {
         STORAGE.store("array", data);
         Long[] array = (Long[]) STORAGE.loadAll().get("array");
         Assertions.assertEquals(array[6], 111111111L);
+    }
+
+    @Test
+    void testDeleteAllAppendsOneRecordPerKey() throws IOException {
+        IMapFileStorage storage = newStorage("delete-all");
+        List<Object> keys = Arrays.asList("delete-all-1", "delete-all-2", "delete-all-3");
+        keys.forEach(key -> Assertions.assertTrue(storage.store(key, 1L)));
+
+        Assertions.assertTrue(storage.deleteAll(keys).isEmpty());
+        Assertions.assertTrue(storage.loadAllKeys().isEmpty());
+
+        // Closing the storage drains the WAL queue, so every record is on disk afterwards.
+        storage.destroy(false);
+        DefaultReader reader = new DefaultReader();
+        reader.initialize(storage.fs, new ProtoStuffSerializer());
+        long deleteRecords =
+                reader.readAllData(new Path("/tmp/imap-kris-test/2/test-one/delete-all")).stream()
+                        .filter(IMapFileData::isDeleted)
+                        .count();
+        Assertions.assertEquals(keys.size(), deleteRecords);
+    }
+
+    @Test
+    void testDeleteAllReturnsFailedKeys() {
+        IMapFileStorage storage = newStorage("delete-all-failure");
+        // A closed storage rejects every write.
+        storage.destroy(false);
+
+        Assertions.assertEquals(
+                Collections.singleton("key"), storage.deleteAll(Collections.singletonList("key")));
+    }
+
+    private static IMapFileStorage newStorage(String businessName) {
+        Map<String, Object> properties = new HashMap<>();
+        properties.put("fs.defaultFS", "file:///");
+        properties.put(FileConstants.FileInitProperties.BUSINESS_KEY, businessName);
+        properties.put(FileConstants.FileInitProperties.NAMESPACE_KEY, "/tmp/imap-kris-test/2");
+        properties.put(FileConstants.FileInitProperties.CLUSTER_NAME, "test-one");
+        IMapFileStorage storage = new IMapFileStorage();
+        storage.initialize(properties);
+        return storage;
     }
 
     @AfterAll
