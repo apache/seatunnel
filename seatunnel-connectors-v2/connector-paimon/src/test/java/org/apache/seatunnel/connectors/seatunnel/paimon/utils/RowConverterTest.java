@@ -857,6 +857,91 @@ public class RowConverterTest {
     }
 
     @Test
+    public void seaTunnelToPaimonRejectsIncompatibleNestedFieldTypeWhenParentRowIsNull() {
+        SeaTunnelRowType sourceAddrType =
+                new SeaTunnelRowType(
+                        new String[] {"city", "state"},
+                        new SeaTunnelDataType<?>[] {BasicType.STRING_TYPE, BasicType.STRING_TYPE});
+        SeaTunnelRowType sourceType =
+                new SeaTunnelRowType(
+                        new String[] {"addr", "name"},
+                        new SeaTunnelDataType<?>[] {sourceAddrType, BasicType.STRING_TYPE});
+        RowType sinkAddrType =
+                RowType.of(
+                        new DataType[] {DataTypes.INT(), DataTypes.STRING()},
+                        new String[] {"state", "city"});
+        RowType sinkRowType =
+                RowType.of(
+                        new DataType[] {DataTypes.STRING(), sinkAddrType},
+                        new String[] {"name", "addr"});
+        TableSchema sinkSchema = tableSchema(sinkRowType);
+
+        SeaTunnelRow nullAddrRow = new SeaTunnelRow(new Object[] {null, "Jane"});
+        SeaTunnelRow nonNullAddrRow =
+                new SeaTunnelRow(
+                        new Object[] {new SeaTunnelRow(new Object[] {"NY", "100"}), "Jane"});
+
+        String expectedMessage =
+                CommonError.writeRowErrorWithSchemaIncompatibleSchema(
+                                "Paimon",
+                                "state" + StringUtils.SPACE + "STRING",
+                                new DataField(0, "state", DataTypes.STRING()).asSQLString(),
+                                sinkAddrType.getFields().get(0).asSQLString())
+                        .getMessage();
+
+        SeaTunnelRuntimeException resolveEx =
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () -> RowConverter.resolveFieldMapping(sourceType, sinkSchema));
+        SeaTunnelRuntimeException nullAddrEx =
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () -> RowConverter.reconvert(nullAddrRow, sourceType, sinkSchema));
+        SeaTunnelRuntimeException nonNullAddrEx =
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () -> RowConverter.reconvert(nonNullAddrRow, sourceType, sinkSchema));
+
+        Assertions.assertEquals(expectedMessage, resolveEx.getMessage());
+        Assertions.assertEquals(expectedMessage, nullAddrEx.getMessage());
+        Assertions.assertEquals(expectedMessage, nonNullAddrEx.getMessage());
+
+        // Also reject incompatible nested DECIMAL precision/scale when parent ROW is null
+        SeaTunnelRowType sourceDecimalRowType =
+                new SeaTunnelRowType(
+                        new String[] {"amount"},
+                        new SeaTunnelDataType<?>[] {new DecimalType(30, 8)});
+        SeaTunnelRowType sourceWithDecimalRow =
+                new SeaTunnelRowType(
+                        new String[] {"detail", "name"},
+                        new SeaTunnelDataType<?>[] {sourceDecimalRowType, BasicType.STRING_TYPE});
+        RowType sinkDecimalRowType =
+                RowType.of(new DataType[] {DataTypes.DECIMAL(10, 2)}, new String[] {"amount"});
+        TableSchema sinkWithDecimalRow =
+                tableSchema(
+                        RowType.of(
+                                new DataType[] {DataTypes.STRING(), sinkDecimalRowType},
+                                new String[] {"name", "detail"}));
+
+        SeaTunnelRuntimeException decimalEx =
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () ->
+                                RowConverter.reconvert(
+                                        new SeaTunnelRow(new Object[] {null, "Jane"}),
+                                        sourceWithDecimalRow,
+                                        sinkWithDecimalRow));
+        Assertions.assertEquals(
+                CommonError.writeRowErrorWithSchemaIncompatibleSchema(
+                                "Paimon",
+                                "amount" + StringUtils.SPACE + "DECIMAL",
+                                new DataField(0, "amount", DataTypes.DECIMAL(30, 8)).asSQLString(),
+                                sinkDecimalRowType.getFields().get(0).asSQLString())
+                        .getMessage(),
+                decimalEx.getMessage());
+    }
+
+    @Test
     public void
             seaTunnelToPaimonRejectsNestedFieldCountMismatchAndDeeplyNestedMissingFieldWhenNull() {
         SeaTunnelRowType sourceAddrType =

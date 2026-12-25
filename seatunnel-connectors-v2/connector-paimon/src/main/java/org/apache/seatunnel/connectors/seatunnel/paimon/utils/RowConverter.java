@@ -645,8 +645,9 @@ public class RowConverter {
 
     /**
      * Precompute the immutable source-to-sink {@link FieldMapping} for {@code seaTunnelRowType} and
-     * {@code sinkTableSchema}. Nested {@code ROW} schemas are validated recursively here so a
-     * {@code null} parent {@code ROW} still enforces child field identity and count before writing.
+     * {@code sinkTableSchema}. Field names, counts, and declared types (including nested {@code
+     * ROW} schemas) are validated recursively here so a {@code null} field or parent {@code ROW}
+     * still enforces schema compatibility before writing.
      */
     public static FieldMapping resolveFieldMapping(
             SeaTunnelRowType seaTunnelRowType, TableSchema sinkTableSchema) {
@@ -665,6 +666,7 @@ public class RowConverter {
         FieldMapping[] nestedMappings = null;
         for (int i = 0; i < fieldTypes.length; i++) {
             int sourceIndex = sourceFieldIndices == null ? i : sourceFieldIndices[i];
+            checkFieldSchemaCompatibility(sourceIndex, i, seaTunnelRowType, sinkFields);
             if (fieldTypes[sourceIndex] instanceof SeaTunnelRowType
                     && sinkFields.get(i).type() instanceof RowType) {
                 if (nestedMappings == null) {
@@ -694,12 +696,11 @@ public class RowConverter {
                 null);
     }
 
-    private static void checkCanWriteWithSchema(
+    private static void checkFieldSchemaCompatibility(
             int sourceIndex,
             int sinkIndex,
             SeaTunnelRowType seaTunnelRowType,
-            List<DataField> fields,
-            Object fieldValue) {
+            List<DataField> fields) {
         String sourceFieldName = seaTunnelRowType.getFieldName(sourceIndex);
         SeaTunnelDataType<?> sourceFieldType = seaTunnelRowType.getFieldType(sourceIndex);
         DataField sinkDataField = fields.get(sinkIndex);
@@ -727,10 +728,33 @@ public class RowConverter {
                         exceptDataField.asSQLString(),
                         sinkDataField.asSQLString());
             }
+        }
+    }
+
+    private static void checkCanWriteWithSchema(
+            int sourceIndex,
+            int sinkIndex,
+            SeaTunnelRowType seaTunnelRowType,
+            List<DataField> fields,
+            Object fieldValue) {
+        checkFieldSchemaCompatibility(sourceIndex, sinkIndex, seaTunnelRowType, fields);
+        SeaTunnelDataType<?> sourceFieldType = seaTunnelRowType.getFieldType(sourceIndex);
+        DataField sinkDataField = fields.get(sinkIndex);
+        DataType sinkDataType = sinkDataField.type();
+        if (sourceFieldType instanceof DecimalType
+                && sinkDataType instanceof org.apache.paimon.types.DecimalType) {
+            org.apache.paimon.types.DecimalType sinkDecimalType =
+                    (org.apache.paimon.types.DecimalType) sinkDataType;
             BigDecimal bd =
                     ((BigDecimal) fieldValue)
                             .setScale(sinkDecimalType.getScale(), RoundingMode.HALF_UP);
             if (bd.precision() > sinkDecimalType.getPrecision()) {
+                String sourceFieldName = seaTunnelRowType.getFieldName(sourceIndex);
+                DataField exceptDataField =
+                        new DataField(
+                                sinkIndex,
+                                sourceFieldName,
+                                RowTypeConverter.reconvert(sourceFieldName, sourceFieldType));
                 String message =
                         String.format(
                                 "`%s` field value is: %s, except field schema of sink is %s, but the field in sink table with actual schema is %s. Please check the schema of the sink table.",
