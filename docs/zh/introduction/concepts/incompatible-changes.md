@@ -69,7 +69,7 @@ checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求�
 
 ### Flink schema evolution：checkpoint 协议与按表路由
 
-启用 schema evolution 的 Flink CDC 任务改为使用按表 keyed state 保存 Sink schema 进度和等待行。
+启用 schema evolution 的 Flink CDC 任务改为使用按表 keyed state 保存 Transform 已提交输入 schema、Sink schema 进度和等待行（取代了此前无状态的 Transform 算子与旧版 Sink/Source 实现）。
 源端协议和算子拓扑也不同于此前的本地协调器实现及 broadcast/union state 实现。
 这些旧实现生成的 checkpoint 和 savepoint 不支持直接用于升级恢复，当前没有状态迁移适配器。
 `--allowNonRestoredState` 不是安全迁移方案：保留源端位点但丢弃 schema 进度或等待行，

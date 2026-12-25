@@ -131,19 +131,29 @@ public class TransformExecuteProcessor
                         fromSourceTable(pluginConfig, new ArrayList<>(outputTables.values()))
                                 .orElse(input);
                 TableTransformFactory factory = plugins.get(i);
+                ReadonlyConfig options = ReadonlyConfig.fromConfig(pluginConfig);
                 TableTransformFactoryContext context =
                         new TableTransformFactoryContext(
-                                stream.getCatalogTables(),
-                                ReadonlyConfig.fromConfig(pluginConfig),
-                                classLoader);
+                                stream.getCatalogTables(), options, classLoader);
                 ConfigValidator.of(context.getOptions()).validate(factory.optionRule());
                 SeaTunnelTransform transform = factory.createTransform(context).createTransform();
 
                 transform.setJobContext(jobContext);
                 DataStream<SeaTunnelRow> inputStream =
-                        flinkTransform(transform, stream.getDataStream());
-                String pluginOutputIdentifier =
-                        ReadonlyConfig.fromConfig(pluginConfig).get(PLUGIN_OUTPUT);
+                        stream.isSchemaEvolutionEnabled()
+                                ? stream.getDataStream()
+                                        .keyBy(
+                                                new SchemaEvolutionTransformFunction
+                                                        .TableKeySelector())
+                                        .flatMap(
+                                                new SchemaEvolutionTransformFunction(
+                                                        transform, stream.getCatalogTables()),
+                                                TypeInformation.of(SeaTunnelRow.class))
+                                        .name(
+                                                String.format(
+                                                        "%s-Transform", transform.getPluginName()))
+                                : flinkTransform(transform, stream.getDataStream());
+                String pluginOutputIdentifier = options.get(PLUGIN_OUTPUT);
                 // TODO transform support multi tables
                 outputTables.put(
                         pluginOutputIdentifier,
@@ -188,13 +198,13 @@ public class TransformExecuteProcessor
      * require synchronization. The atomic close guard also makes cleanup safe when Flink invokes
      * more than one cleanup path.
      */
-    private abstract static class LifecycleAwareTransformFunction extends AbstractRichFunction {
+    abstract static class LifecycleAwareTransformFunction extends AbstractRichFunction {
 
         protected final SeaTunnelTransform<SeaTunnelRow> transform;
         private final AtomicBoolean closed = new AtomicBoolean();
         private transient boolean opened;
 
-        private LifecycleAwareTransformFunction(SeaTunnelTransform<SeaTunnelRow> transform) {
+        LifecycleAwareTransformFunction(SeaTunnelTransform<SeaTunnelRow> transform) {
             this.transform = transform;
         }
 

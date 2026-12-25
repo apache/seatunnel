@@ -67,6 +67,9 @@ Flink 将每张源表的数据发送到一个 Sink 子任务，不同表可以�
 
 Schema 控制消息与数据走同一个按表分区的通道。每张表的 schema 进度、最新结构和等待行
 保存在 keyed state 中，在 Flink 支持的扩缩容恢复中一起迁移。
+开启模式演进链路中的 Transform 算子同样运行在该按表分区的协议内，按表持久化已提交的输入 schema，
+确保故障或 Savepoint 恢复后在处理依赖数据行之前先还原运行时 schema；当 Transform 拒绝不兼容的
+schema 变更时，作业会以不可重启异常明确快速失败。
 由于源端 schema 序号跨表递增，每条控制消息需要发送到所有已配置表，控制流量随表数量增长。
 等待行按表限制为 100,000 条、估算大小 64 MiB；仍需按子任务承载的全部表配置状态后端和内存，
 缩容时尤其需要注意。
@@ -80,7 +83,8 @@ Source 在输出 schema 变更以及分配 Split 后（包括恢复）暂停轮�
 完成通知后继续，因此 checkpoint 必须持续开启并正常推进。这个流控不等于外部事务提交确认，
 连接器的 flush、commit 和 DDL 顺序仍需满足要求，特别是 XA prepare 不等于 commit。
 
-旧版 Flink schema evolution checkpoint 不会自动迁移到新的 keyed 协议。
+旧版 Flink schema evolution 的 checkpoint 与 savepoint（包括此前以无状态算子运行、现升级为按表 keyed
+有状态算子的 Transform 链路）不会自动迁移到新的 keyed 协议。
 升级已有任务前请阅读[不兼容变更](../concepts/incompatible-changes.md)。
 
 ## 多库多表路由
