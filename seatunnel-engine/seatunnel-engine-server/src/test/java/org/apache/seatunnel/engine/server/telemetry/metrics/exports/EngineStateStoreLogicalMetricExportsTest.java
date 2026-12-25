@@ -249,7 +249,7 @@ class EngineStateStoreLogicalMetricExportsTest {
 
     private void seedConnectorJarRefCounters() {
         IMap<ConnectorJarIdentifier, RefCount> connectorJarRefCounters =
-                instance.getMap(Constant.IMAP_CONNECTOR_JAR_REF_COUNTERS);
+                instance.getMap(EngineStateStoreNames.CONNECTOR_JAR_REF_COUNTERS);
         connectorJarRefCounters.put(
                 ConnectorJarIdentifier.of(
                         ConnectorJarType.CONNECTOR_PLUGIN_JAR, "a.jar", "/tmp/a.jar"),

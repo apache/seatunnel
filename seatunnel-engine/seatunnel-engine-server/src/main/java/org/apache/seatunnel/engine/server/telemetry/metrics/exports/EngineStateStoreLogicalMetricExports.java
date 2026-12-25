@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.telemetry.metrics.exports;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.common.statestore.jar.ConnectorJarRefCountStateStore;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
 import org.apache.seatunnel.engine.server.telemetry.metrics.AbstractCollector;
@@ -227,13 +228,8 @@ public class EngineStateStoreLogicalMetricExports extends AbstractCollector {
         return total;
     }
 
-    private com.hazelcast.map.IMap<?, org.apache.seatunnel.engine.core.job.RefCount>
-            getConnectorJarRefCounters() {
-        return getNode()
-                .hazelcastInstance
-                .getMap(
-                        org.apache.seatunnel.engine.common.Constant
-                                .IMAP_CONNECTOR_JAR_REF_COUNTERS);
+    private ConnectorJarRefCountStateStore getConnectorJarRefCounters() {
+        return getServer().getEngineContext().getStateStores().connectorJarRefCountStore();
     }
 
     private void runSafely(String metricGroup, Runnable runnable) {
