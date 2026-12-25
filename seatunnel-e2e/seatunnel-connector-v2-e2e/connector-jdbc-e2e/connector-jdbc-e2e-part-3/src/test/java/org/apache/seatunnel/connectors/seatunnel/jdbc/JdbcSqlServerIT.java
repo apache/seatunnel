@@ -21,6 +21,7 @@ import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.tuple.Pair;
 
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
@@ -38,12 +39,16 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.JdbcOutputFormat;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.JdbcOutputFormatBuilder;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.connection.SimpleJdbcConnectionProvider;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.sqlserver.SqlServerDialect;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.executor.SqlserverBulkCopyBatchStatementExecutor;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
+import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
+import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
+import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.MSSQLServerContainer;
 import org.testcontainers.containers.output.Slf4jLogConsumer;
@@ -52,6 +57,7 @@ import org.testcontainers.utility.DockerLoggerFactory;
 
 import java.math.BigDecimal;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -63,6 +69,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -90,6 +97,14 @@ public class JdbcSqlServerIT extends AbstractJdbcIT {
     private static final String DRIVER_CLASS = "com.microsoft.sqlserver.jdbc.SQLServerDriver";
     private static final List<String> CONFIG_FILE =
             Lists.newArrayList("/jdbc_sqlserver_source_to_sink.conf");
+    private static final String BULK_COPY_NATIVE_TEMPORAL_CONFIG =
+            "/jdbc_sqlserver_source_to_sink_use_copy.conf";
+    private static final String BULK_COPY_DEFAULT_TEMPORAL_CONFIG =
+            "/jdbc_sqlserver_source_to_sink_use_copy_default_temporal.conf";
+    private static final String BULK_COPY_TEMPORAL_SINK = "test_copy_temporal_sink";
+    private static final String SPARK_COMPATIBLE_DATETIME2 = "2026-01-02T03:04:05.247571";
+    private static final String BULK_COPY_COLUMNS =
+            "INT_IDENTITY_TEST, BIGINT_TEST, BINARY_TEST, BIT_TEST, CHAR_TEST, DATE_TEST, DATETIME_TEST, DATETIME2_TEST, DECIMAL_TEST, FLOAT_TEST, INT_TEST, MONEY_TEST, NCHAR_TEST, NUMERIC_TEST, NVARCHAR_TEST, REAL_TEST, SMALLINT_TEST, SMALLMONEY_TEST, TIME_TEST, TINYINT_TEST, VARBINARY_TEST, VARCHAR_TEST, DATETIMEOFFSET_TEST, IMAGE_TEST, NTEXT_TEST, NVARCHAR_MAX_TEST, TEXT_TEST, UNIQUEIDENTIFIER_TEST, VARBINARY_MAX_TEST, VARCHAR_MAX_TEST, XML_TEST, UDT_TEST";
     private static final String CREATE_SQL =
             "CREATE TABLE %s (\n"
                     + "\tINT_IDENTITY_TEST int identity,\n"
@@ -242,9 +257,113 @@ public class JdbcSqlServerIT extends AbstractJdbcIT {
         String sql = "CREATE TYPE UDTDECIMAL FROM decimal(12, 2);";
         try {
             connection.prepareStatement(sql).executeUpdate();
+            createBulkCopySinkTable(connection);
         } catch (Exception e) {
             throw new SeaTunnelRuntimeException(
                     JdbcITErrorCode.CREATE_TABLE_FAILED, "Fail to execute sql " + sql, e);
+        }
+    }
+
+    /**
+     * Verifies default driver-mode bulk copy for values supported by every tested engine.
+     *
+     * <p>Spark's TIMESTAMP_TZ representation preserves offsets but truncates fractions past
+     * milliseconds. The native-mode test covers seven-digit precision only where the engine can
+     * transport it without loss.
+     */
+    @TestTemplate
+    public void testSqlServerBulkCopyWritesByColumnName(TestContainer container) throws Exception {
+        verifyBulkCopyWrite(
+                container,
+                BULK_COPY_DEFAULT_TEMPORAL_CONFIG,
+                "2026-01-02T03:04:05.123+05:45",
+                "03:04:05.123",
+                123000000);
+    }
+
+    /**
+     * Verifies native SQL Server temporal bulk copy through engines that preserve seven-digit
+     * fractions.
+     */
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK},
+            disabledReason =
+                    "Spark serializes TIMESTAMP_TZ through epoch milliseconds and cannot preserve "
+                            + "the seven-digit precision asserted by this native-driver mode test.")
+    @TestTemplate
+    public void testSqlServerBulkCopyNativeTemporalModePreservesSevenDigits(TestContainer container)
+            throws Exception {
+        verifyBulkCopyWrite(
+                container,
+                BULK_COPY_NATIVE_TEMPORAL_CONFIG,
+                "2026-01-02T03:04:05.1234567+05:45",
+                "03:04:05.1234567",
+                123456700);
+    }
+
+    /**
+     * Verifies the executor's direct driver path preserves seven-digit temporal values
+     * independently of engine serialization.
+     */
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.FLINK, EngineType.SPARK},
+            disabledReason =
+                    "This direct-driver test has no engine behavior; pipeline coverage is provided "
+                            + "by the engine-aware bulk-copy tests.")
+    @TestTemplate
+    public void testSqlServerBulkCopyRawWriterPreservesSevenDigitTemporalValues(
+            TestContainer container) throws Exception {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("DROP TABLE IF EXISTS dbo." + BULK_COPY_TEMPORAL_SINK);
+            statement.execute(
+                    "CREATE TABLE dbo."
+                            + BULK_COPY_TEMPORAL_SINK
+                            + " (OFFSET_VALUE datetimeoffset(7) NOT NULL, TIME_VALUE time(7) NOT NULL)");
+            connection.commit();
+        }
+        try {
+            List<Column> temporalColumns =
+                    Arrays.asList(
+                            PhysicalColumn.of(
+                                    "OFFSET_VALUE",
+                                    BasicType.OFFSET_DATE_TIME_TYPE,
+                                    34L,
+                                    7,
+                                    false,
+                                    null,
+                                    null),
+                            PhysicalColumn.of(
+                                    "TIME_VALUE",
+                                    LocalTimeType.LOCAL_TIME_TYPE,
+                                    16L,
+                                    7,
+                                    false,
+                                    null,
+                                    null));
+            SqlserverBulkCopyBatchStatementExecutor executor =
+                    new SqlserverBulkCopyBatchStatementExecutor(
+                            "dbo." + BULK_COPY_TEMPORAL_SINK, temporalColumns);
+            executor.prepareStatements(connection);
+            executor.addToBatch(
+                    new SeaTunnelRow(
+                            new Object[] {
+                                OffsetDateTime.parse("2026-01-02T03:04:05.1234567+05:45"),
+                                LocalTime.parse("03:04:05.1234567")
+                            }));
+            executor.executeBatch();
+            connection.commit();
+            assertTemporalValues(
+                    BULK_COPY_TEMPORAL_SINK, "OFFSET_VALUE", "TIME_VALUE", "", 123456700);
+        } finally {
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("DROP TABLE IF EXISTS dbo." + BULK_COPY_TEMPORAL_SINK);
+                connection.commit();
+            } catch (SQLException e) {
+                connection.rollback();
+                throw e;
+            }
         }
     }
 
@@ -299,7 +418,8 @@ public class JdbcSqlServerIT extends AbstractJdbcIT {
                                 LocalDate.now(), // DATE_TEST
                                 LocalDateTime.now(), // DATETIME_TEST
                                 LocalDateTime.now(), // DATETIME2_TEST
-                                OffsetDateTime.now(), // DATETIMEOFFSET_TEST
+                                OffsetDateTime.parse("2026-01-02T03:04:05.1234567+05:45")
+                                        .plusSeconds(i), // DATETIMEOFFSET_TEST
                                 new BigDecimal("123.45"), // DECIMAL_TEST
                                 3.14f, // FLOAT_TEST
                                 new byte[255], // IMAGE_TEST
@@ -772,6 +892,199 @@ public class JdbcSqlServerIT extends AbstractJdbcIT {
                 statement.execute("DROP TABLE IF EXISTS [dbo].[" + tableName + "]");
                 connection.commit();
             }
+        }
+    }
+
+    private void verifyBulkCopyWrite(
+            TestContainer container,
+            String configFile,
+            String offsetDateTime,
+            String time,
+            int expectedNanos)
+            throws Exception {
+        Map<Integer, String[]> originalTemporalValues = new LinkedHashMap<>();
+        try (Statement statement = connection.createStatement();
+                ResultSet rows =
+                        statement.executeQuery(
+                                "SELECT INT_IDENTITY_TEST, CAST(DATETIME2_TEST AS VARCHAR(27)), "
+                                        + "CAST(DATETIMEOFFSET_TEST AS VARCHAR(40)), "
+                                        + "CAST(TIME_TEST AS VARCHAR(16)) FROM dbo.source")) {
+            while (rows.next()) {
+                originalTemporalValues.put(
+                        rows.getInt(1),
+                        new String[] {rows.getString(2), rows.getString(3), rows.getString(4)});
+            }
+        }
+        super.clearTable(SQLSERVER_SCHEMA, "test_copy_sink");
+        try {
+            try (PreparedStatement seed =
+                    connection.prepareStatement(
+                            "UPDATE dbo.source SET DATETIME2_TEST = CAST(? AS DATETIME2(7)), "
+                                    + "DATETIMEOFFSET_TEST = CAST(? AS DATETIMEOFFSET(7)), "
+                                    + "TIME_TEST = CAST(? AS TIME(7))")) {
+                seed.setString(1, SPARK_COMPATIBLE_DATETIME2);
+                seed.setString(2, offsetDateTime);
+                seed.setString(3, time);
+                Assertions.assertEquals(100, seed.executeUpdate());
+                connection.commit();
+            }
+            Container.ExecResult result = container.executeJob(configFile);
+            Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+            String[] fields = BULK_COPY_COLUMNS.split(", ");
+            Object[] expected;
+            try (Statement statement = connection.createStatement();
+                    ResultSet rows =
+                            statement.executeQuery(
+                                    "SELECT "
+                                            + BULK_COPY_COLUMNS
+                                            + " FROM dbo.source ORDER BY INT_IDENTITY_TEST")) {
+                expected = toArrayResult(rows, fields);
+            }
+            Assertions.assertEquals(100, expected.length, "source fixture must be populated");
+            Object[] actual;
+            try (Statement statement = connection.createStatement();
+                    ResultSet rows =
+                            statement.executeQuery(
+                                    "SELECT "
+                                            + BULK_COPY_COLUMNS
+                                            + " FROM dbo.test_copy_sink ORDER BY INT_IDENTITY_TEST")) {
+                actual = toArrayResult(rows, fields);
+            }
+            Assertions.assertArrayEquals(
+                    expected, actual, "bulk-copy target must preserve every selected value");
+            assertDateTime2Precision("test_copy_sink", " WHERE INT_IDENTITY_TEST = 1");
+            assertTemporalValues(
+                    "test_copy_sink",
+                    "DATETIMEOFFSET_TEST",
+                    "TIME_TEST",
+                    " WHERE INT_IDENTITY_TEST = 1",
+                    expectedNanos);
+            try (Statement statement = connection.createStatement();
+                    ResultSet rows =
+                            statement.executeQuery(
+                                    "SELECT COUNT(*) FROM dbo.test_copy_sink WHERE EXTRA_DEFAULT_TEST = 'bulk-default'")) {
+                Assertions.assertTrue(rows.next());
+                Assertions.assertEquals(
+                        100, rows.getInt(1), "omitted destination column must use its default");
+            }
+        } finally {
+            // Text CAST avoids losing fractions through JDBC temporal conversion and isolates other
+            // templates.
+            try (PreparedStatement restore =
+                    connection.prepareStatement(
+                            "UPDATE dbo.source SET DATETIME2_TEST = CAST(? AS DATETIME2(7)), "
+                                    + "DATETIMEOFFSET_TEST = CAST(? AS DATETIMEOFFSET(7)), "
+                                    + "TIME_TEST = CAST(? AS TIME(7)) WHERE INT_IDENTITY_TEST = ?")) {
+                for (Map.Entry<Integer, String[]> original : originalTemporalValues.entrySet()) {
+                    restore.setString(1, original.getValue()[0]);
+                    restore.setString(2, original.getValue()[1]);
+                    restore.setString(3, original.getValue()[2]);
+                    restore.setInt(4, original.getKey());
+                    restore.addBatch();
+                }
+                restore.executeBatch();
+                connection.commit();
+            } catch (SQLException e) {
+                connection.rollback();
+                throw e;
+            } finally {
+                super.clearTable(SQLSERVER_SCHEMA, "test_copy_sink");
+            }
+        }
+    }
+
+    private void assertDateTime2Precision(String table, String filter) throws SQLException {
+        try (Statement statement = connection.createStatement();
+                ResultSet rows =
+                        statement.executeQuery(
+                                "SELECT DATEPART(NANOSECOND, DATETIME2_TEST) FROM dbo."
+                                        + table
+                                        + filter)) {
+            Assertions.assertTrue(rows.next());
+            Assertions.assertEquals(
+                    247571000,
+                    rows.getInt(1),
+                    "datetime2 precision must remain representable by every tested engine");
+        }
+    }
+
+    private void assertTemporalValues(
+            String table,
+            String offsetDateTimeColumn,
+            String timeColumn,
+            String filter,
+            int expectedNanos)
+            throws SQLException {
+        try (Statement statement = connection.createStatement();
+                ResultSet rows =
+                        statement.executeQuery(
+                                "SELECT DATEPART(TZOFFSET, "
+                                        + offsetDateTimeColumn
+                                        + "), DATEPART(NANOSECOND, "
+                                        + offsetDateTimeColumn
+                                        + "), DATEPART(NANOSECOND, "
+                                        + timeColumn
+                                        + ") "
+                                        + "FROM dbo."
+                                        + table
+                                        + filter)) {
+            Assertions.assertTrue(rows.next());
+            assertTemporalValues(rows, expectedNanos);
+        }
+    }
+
+    private void assertTemporalValues(ResultSet rows, int expectedNanos) throws SQLException {
+        Assertions.assertEquals(345, rows.getInt(1), "non-hour offset must be preserved");
+        Assertions.assertEquals(
+                expectedNanos, rows.getInt(2), "datetimeoffset fraction must be preserved");
+        Assertions.assertEquals(expectedNanos, rows.getInt(3), "time fraction must be preserved");
+    }
+
+    /**
+     * Creates the destination for the bulk-copy fixture's selected SQL Server types.
+     *
+     * <p>The leading default column is deliberately absent from the source projection.
+     */
+    private void createBulkCopySinkTable(Connection connection) throws SQLException {
+        String createSql =
+                "CREATE TABLE \"dbo\".\"test_copy_sink\" (\n"
+                        + "    EXTRA_DEFAULT_TEST varchar(20) NOT NULL DEFAULT 'bulk-default',\n"
+                        + "    INT_IDENTITY_TEST int IDENTITY(1,1) NOT NULL,\n"
+                        + "    BIGINT_TEST bigint NOT NULL,\n"
+                        + "    BINARY_TEST binary(255) NULL,\n"
+                        + "    BIT_TEST bit NULL,\n"
+                        + "    CHAR_TEST char(255) COLLATE Chinese_PRC_CS_AS NULL,\n"
+                        + "    DATE_TEST date NULL,\n"
+                        + "    DATETIME_TEST datetime NULL,\n"
+                        + "    DATETIME2_TEST datetime2 NULL,\n"
+                        + "    DECIMAL_TEST decimal(18,2) NULL,\n"
+                        + "    FLOAT_TEST float NULL,\n"
+                        + "    INT_TEST int NULL,\n"
+                        + "    MONEY_TEST money NULL,\n"
+                        + "    NCHAR_TEST nchar(1) COLLATE Chinese_PRC_CS_AS NULL,\n"
+                        + "    NUMERIC_TEST numeric(18,2) NULL,\n"
+                        + "    NVARCHAR_TEST nvarchar(16) COLLATE Chinese_PRC_CS_AS NULL,\n"
+                        + "    REAL_TEST real NULL,\n"
+                        + "    SMALLINT_TEST smallint NULL,\n"
+                        + "    SMALLMONEY_TEST smallmoney NULL,\n"
+                        + "    TIME_TEST time NULL,\n"
+                        + "    TINYINT_TEST tinyint NULL,\n"
+                        + "    VARBINARY_TEST varbinary(255) NULL,\n"
+                        + "    VARCHAR_TEST varchar(16) COLLATE Chinese_PRC_CS_AS NULL,\n"
+                        + "    DATETIMEOFFSET_TEST datetimeoffset NULL,\n"
+                        + "    IMAGE_TEST image NULL,\n"
+                        + "    NTEXT_TEST ntext COLLATE Chinese_PRC_CS_AS NULL,\n"
+                        + "    NVARCHAR_MAX_TEST nvarchar(MAX) COLLATE Chinese_PRC_CS_AS NULL,\n"
+                        + "    TEXT_TEST text COLLATE Chinese_PRC_CS_AS NULL,\n"
+                        + "    UNIQUEIDENTIFIER_TEST uniqueidentifier NULL,\n"
+                        + "    VARBINARY_MAX_TEST varbinary(MAX) NULL,\n"
+                        + "    VARCHAR_MAX_TEST varchar(MAX) COLLATE Chinese_PRC_CS_AS NULL,\n"
+                        + "    XML_TEST xml NULL,\n"
+                        + "    UDT_TEST UDTDECIMAL NULL,\n"
+                        + "    CONSTRAINT PK_TEST_INDEX2 PRIMARY KEY (INT_IDENTITY_TEST)\n"
+                        + ");";
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(createSql);
         }
     }
 
