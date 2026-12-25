@@ -513,6 +513,17 @@ public abstract class AbstractTestFlinkContainer extends AbstractTestContainer {
                 "PATCH", flinkRestEndpoint() + "/jobs/" + jobId + "?mode=cancel", null);
     }
 
+    /** Reads the actual job state after asynchronous lifecycle operations such as cancellation. */
+    public String getFlinkJobStatus(String jobId) throws IOException {
+        JsonNode response =
+                executeFlinkRestRequest("GET", flinkRestEndpoint() + "/jobs/" + jobId, null);
+        String state = response.path("state").asText();
+        if (state.isEmpty()) {
+            throw new IllegalStateException("Flink job response has no state: " + response);
+        }
+        return state;
+    }
+
     /** Returns the number of TaskManagers currently registered with the Flink cluster. */
     public int getRegisteredTaskManagerCount() throws IOException {
         return executeFlinkRestRequest("GET", flinkRestEndpoint() + "/taskmanagers", null)
