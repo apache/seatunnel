@@ -43,8 +43,7 @@ import java.util.concurrent.Executors;
 public class GongIT extends TestSuiteBase {
 
     private static final int GATEWAY_PORT = 18080;
-    private static final List<String> REQUESTS =
-            Collections.synchronizedList(new ArrayList<>());
+    private static final List<String> REQUESTS = Collections.synchronizedList(new ArrayList<>());
     private static final List<String> AUTHORIZATIONS =
             Collections.synchronizedList(new ArrayList<>());
     private static final HttpServer SERVER = startServer();
@@ -121,8 +120,7 @@ public class GongIT extends TestSuiteBase {
                     exchange -> {
                         String query = exchange.getRequestURI().getRawQuery();
                         REQUESTS.add(query == null ? "" : query);
-                        AUTHORIZATIONS.add(
-                                exchange.getRequestHeaders().getFirst("Authorization"));
+                        AUTHORIZATIONS.add(exchange.getRequestHeaders().getFirst("Authorization"));
                         String body =
                                 query != null && query.contains("cursor=page-2")
                                         ? page(callJson("call-3", "Third call"), null)
