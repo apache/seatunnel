@@ -27,6 +27,10 @@ checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求�
 - 当 `enable_multi_lines = true` 时，分页现在会在完整响应处理后推进一次。总页数未知的 `PageNumber` 分页会将 `pageing.batch_size` 与整份响应经过字段提取后实际输出的行数比较，满页继续，短页或空页结束。游标分页使用最后一个非空白行中的游标，当其缺失、为空或等于请求游标时结束。此前逐行更新进度可能导致分页提前终止。非多行的非空响应仍使用原有的 JSON 大小计算方式。
 - 如果 API 会返回中间空页，请在 `PageNumber` 模式下将 `pageing.total_page_size` 配置为已知的正数总页数。对于总页数未知或游标分页的接口，请调整 API，使其在仍有数据时返回非空页，并在 `Cursor` 模式下提供可用的下一页游标。对于多行响应，请将 `pageing.batch_size` 设置为每个完整响应预期输出的行数，包括字段提取展开的行，并在使用 `Cursor` 模式时确保最后一个非空白行包含下一页游标。
 
+### Zeta 固定 slot 心跳格式
+
+配置 `dynamic-slot: false` 的 Worker 可以发送紧凑心跳，用每个 slot 的分配标识代替重复的 Worker 地址和 slot 包装对象。该格式经过协商：在 Active Master 声明能够解析紧凑心跳之前，Worker 始终发送旧版心跳，并在 Active Master 切换、Master 重启或心跳失败后重新协商。序列化前，Worker 会核对实际连接对端的成员 UUID。如果 UUID 未知、发生变化，或 Hazelcast 只能按地址发送，Worker 会使用旧版格式。紧凑心跳只会发送给声明支持它的 Master，因此 Worker 与旧版 Master 通信时仍使用旧版格式，回退 Master 后其 Worker 会回到旧版格式。此改动保持作业配置和 checkpoint 格式兼容。
+
 ### IoTDBv2 写入端启用默认批次大小
 
 省略 `batch_size` 时，IoTDBv2 的树模型和表模型现在都会在每个写入器缓存满 1,024 条记录时写入数据。
