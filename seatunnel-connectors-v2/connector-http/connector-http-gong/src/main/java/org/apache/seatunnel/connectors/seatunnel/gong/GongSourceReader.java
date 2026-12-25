@@ -38,6 +38,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -136,21 +137,21 @@ public class GongSourceReader extends HttpSourceReader {
             }
             StringBuilder details = new StringBuilder();
             JsonNode requestId = root.get("requestId");
-            if (requestId != null && requestId.isTextual()) {
-                String sanitized = sanitize(requestId.asText());
+            if (requestId != null && !requestId.isNull()) {
+                String sanitized = sanitize(requestId.isTextual() ? requestId.asText() : requestId.toString());
                 if (!sanitized.isEmpty()) {
                     details.append(", requestId=").append(sanitized);
                 }
             }
             JsonNode errors = root.get("errors");
-            if (errors != null && errors.isArray()) {
+            if (errors != null && !errors.isNull()) {
                 List<String> sanitizedErrors = new ArrayList<>();
-                for (JsonNode error : errors) {
+                for (JsonNode error : errors.isArray() ? errors : Collections.singletonList(errors)) {
                     if (sanitizedErrors.size() >= 5) {
                         break;
                     }
-                    if (error.isTextual()) {
-                        String sanitized = sanitize(error.asText());
+                    if (!error.isNull()) {
+                        String sanitized = sanitize(error.isTextual() ? error.asText() : error.toString());
                         if (!sanitized.isEmpty()) {
                             sanitizedErrors.add(sanitized);
                         }
@@ -168,7 +169,38 @@ public class GongSourceReader extends HttpSourceReader {
         }
     }
 
+    private String scrubSecrets(String value) {
+        String result = value;
+        if (httpParameter.getHeaders() != null) {
+            for (String headerValue : httpParameter.getHeaders().values()) {
+                if (headerValue == null || headerValue.length() < 4) {
+                    continue;
+                }
+                result = result.replace(headerValue, "***");
+                int space = headerValue.indexOf(' ');
+                if (space >= 0 && headerValue.length() - space > 4) {
+                    String token = headerValue.substring(space + 1).trim();
+                    result = result.replace(token, "***");
+                    try {
+                        String decoded =
+                                new String(
+                                        Base64.getDecoder().decode(token),
+                                        StandardCharsets.UTF_8);
+                        for (String part : decoded.split(":", -1)) {
+                            if (part.length() >= 4) {
+                                result = result.replace(part, "***");
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
     private String sanitize(String value) {
+        value = scrubSecrets(value);
         StringBuilder sanitized = new StringBuilder();
         for (int i = 0; i < value.length() && sanitized.length() < 200; i++) {
             char c = value.charAt(i);
