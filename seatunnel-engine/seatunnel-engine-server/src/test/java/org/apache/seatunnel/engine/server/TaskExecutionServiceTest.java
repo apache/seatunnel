@@ -700,7 +700,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         // Second deploy while task is still active — simulates master-failover re-deploy.
         // Before this fix this threw RuntimeException("TaskGroupLocation: ... already exists").
         TaskDeployState secondResult = taskExecutionService.deployTask(data);
-        assertEquals(TaskDeployState.success(), secondResult);
+        assertTrue(secondResult.isSuccess());
+        assertEquals(info.getExecutionId(), secondResult.getExecutionId());
 
         // The original task group must still be active — not interrupted by the second deploy.
         Assertions.assertNotNull(taskExecutionService.getActiveExecutionContext(location));

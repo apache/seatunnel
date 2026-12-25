@@ -533,7 +533,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                             taskGroup.getTaskGroupLocation(), taskImmutableInfo.getExecutionId()));
 
             synchronized (this) {
-                if (executionContexts.containsKey(taskGroup.getTaskGroupLocation())) {
+                TaskGroupContext activeContext =
+                        executionContexts.get(taskGroup.getTaskGroupLocation());
+                if (activeContext != null) {
                     // Task is actively running (present in executionContexts, not
                     // finishedExecutionContexts). This happens during master failover: the new
                     // master restores state and tries to re-deploy tasks that never stopped on
@@ -551,7 +553,10 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                 taskImmutableInfo.getJobId(), entry.getValue());
                     }
                     acquiredClassLoaderJars.clear();
-                    return TaskDeployState.success();
+                    // Tell the master which execution is still running so it accepts that
+                    // attempt's terminal notification instead of treating it as a stale
+                    // notification from a superseded execution.
+                    return TaskDeployState.success(activeContext.getExecutionId());
                 }
                 AtomicBoolean classLoaderOwnershipTransferred = new AtomicBoolean();
                 deployLocalTask(
@@ -659,7 +664,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                         new TaskExecutionState(
                                                 taskGroup.getTaskGroupLocation(),
                                                 ExecutionState.FAILED,
-                                                s);
+                                                s,
+                                                executionId);
                             }
                             logger.info(
                                     String.format(
@@ -1646,20 +1652,30 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                             String.format(
                                     "taskGroup %s complete with FINISHED", taskGroupLocation));
                     future.complete(
-                            new TaskExecutionState(taskGroupLocation, ExecutionState.FINISHED));
+                            new TaskExecutionState(
+                                    taskGroupLocation,
+                                    ExecutionState.FINISHED,
+                                    context.getExecutionId()));
                     return;
                 } else if (isCancel.get()) {
                     logger.info(
                             String.format(
                                     "taskGroup %s complete with CANCELED", taskGroupLocation));
                     future.complete(
-                            new TaskExecutionState(taskGroupLocation, ExecutionState.CANCELED));
+                            new TaskExecutionState(
+                                    taskGroupLocation,
+                                    ExecutionState.CANCELED,
+                                    context.getExecutionId()));
                     return;
                 } else {
                     logger.info(
                             String.format("taskGroup %s complete with FAILED", taskGroupLocation));
                     future.complete(
-                            new TaskExecutionState(taskGroupLocation, ExecutionState.FAILED, ex));
+                            new TaskExecutionState(
+                                    taskGroupLocation,
+                                    ExecutionState.FAILED,
+                                    ex,
+                                    context.getExecutionId()));
                 }
             }
             if (!isCancel.get() && ex != null) {
