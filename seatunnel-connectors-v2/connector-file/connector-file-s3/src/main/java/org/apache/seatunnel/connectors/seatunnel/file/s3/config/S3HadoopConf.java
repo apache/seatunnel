@@ -107,15 +107,10 @@ public class S3HadoopConf extends HadoopConf {
         s3Options.put("fs.s3n.awsSecretAccessKey", secretKey);
     }
 
-    /**
-     * The AWS credentials provider contract every configured provider class must implement. Hadoop
-     * S3A's {@code S3AUtils.createAWSCredentialProvider} performs the exact same {@code
-     * AWSCredentialsProvider.isAssignableFrom(clazz)} check (and rejects abstract classes) before
-     * it reflectively instantiates the class, so validating it here only moves that failure
-     * earlier, from an opaque worker-side {@code IOException} to an actionable config-parse-time
-     * error. It never rejects anything Hadoop itself would have accepted.
-     */
+    // Hadoop 3.4 uses SDK v2 and can adapt custom v1 providers when the v1 SDK is present.
     private static final String AWS_CREDENTIALS_PROVIDER_INTERFACE =
+            "software.amazon.awssdk.auth.credentials.AwsCredentialsProvider";
+    private static final String LEGACY_AWS_CREDENTIALS_PROVIDER_INTERFACE =
             "com.amazonaws.auth.AWSCredentialsProvider";
 
     /**
@@ -124,9 +119,9 @@ public class S3HadoopConf extends HadoopConf {
      * provider classes, so each entry is validated independently.
      *
      * <p>Provider names are parsed with Hadoop's own {@link StringUtils#getTrimmedStrings(String)}
-     * utility. This preserves Hadoop 3.1.4 behavior for whitespace, newlines, and trailing
-     * separators while still allowing an interior empty entry such as {@code "A,,B"} to fail with
-     * an actionable error.
+     * utility. This preserves Hadoop behavior for whitespace, newlines, and trailing separators
+     * while still allowing an interior empty entry such as {@code "A,,B"} to fail with an
+     * actionable error.
      *
      * <p>The provider is ultimately instantiated on every worker by Hadoop S3A, and the classpath
      * of the node building this configuration (client/coordinator, or a module embedding this
@@ -167,6 +162,10 @@ public class S3HadoopConf extends HadoopConf {
      * @param providerClassName the fully-qualified credentials provider class name
      */
     private static void checkCredentialsProviderClass(String providerClassName) {
+        // Hadoop maps the legacy default to its SDK v2 IAM provider before class loading.
+        if (S3FileBaseOptions.INSTANCE_PROFILE_CREDENTIALS_PROVIDER.equals(providerClassName)) {
+            return;
+        }
         for (ClassLoader classLoader : credentialsProviderClassLoaders()) {
             if (classLoader == null) {
                 continue;
@@ -182,7 +181,7 @@ public class S3HadoopConf extends HadoopConf {
                 // checked. Try the next loader instead of treating a skipped check as success.
                 continue;
             }
-            assertImplementsCredentialsProvider(providerClass, providerInterface);
+            assertImplementsCredentialsProvider(providerClass, providerInterface, classLoader);
             return;
         }
         LOGGER.warn(
@@ -196,20 +195,20 @@ public class S3HadoopConf extends HadoopConf {
                 AWS_CREDENTIALS_PROVIDER_INTERFACE);
     }
 
-    /**
-     * Asserts the resolved provider class can actually be used by Hadoop S3A: it must implement
-     * {@link #AWS_CREDENTIALS_PROVIDER_INTERFACE} and must not be abstract. These are exactly the
-     * two conditions {@code S3AUtils.createAWSCredentialProvider} enforces before instantiation, so
-     * this check never rejects a class Hadoop would have accepted — it only surfaces the failure at
-     * config-parse time with an actionable message instead of an opaque worker-side error.
-     *
-     * <p>The caller resolves both classes through the same candidate classloader. If either class
-     * is unavailable it tries the next loader, so an isolated thread context classloader cannot
-     * bypass validation when the connector classloader can perform it.
-     */
+    private static boolean isLegacyProvider(Class<?> providerClass, ClassLoader loader) {
+        try {
+            return Class.forName(LEGACY_AWS_CREDENTIALS_PROVIDER_INTERFACE, false, loader)
+                    .isAssignableFrom(providerClass);
+        } catch (ClassNotFoundException ignored) {
+            // SDK v1 is optional in Hadoop 3.4.
+            return false;
+        }
+    }
+
     private static void assertImplementsCredentialsProvider(
-            Class<?> providerClass, Class<?> providerInterface) {
-        if (!providerInterface.isAssignableFrom(providerClass)) {
+            Class<?> providerClass, Class<?> providerInterface, ClassLoader loader) {
+        if (!providerInterface.isAssignableFrom(providerClass)
+                && !isLegacyProvider(providerClass, loader)) {
             throw new IllegalArgumentException(
                     String.format(
                             "The S3A credentials provider class '%s' does not implement '%s'. "

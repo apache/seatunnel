@@ -28,8 +28,35 @@ import org.apache.seatunnel.connectors.seatunnel.file.config.HadoopConf;
 import org.apache.seatunnel.connectors.seatunnel.file.exception.FileConnectorException;
 
 public class HdfsFileHadoopConfig extends HadoopConf {
+    // Preserve the serial UID of configurations written before adding the scheme overrides.
+    private static final long serialVersionUID = 2246697305694885400L;
+
     public HdfsFileHadoopConfig(String hdfsNameKey) {
         super(hdfsNameKey);
+    }
+
+    /** Each proxy closes its own filesystem, so disable caching under the actual Azure scheme. */
+    @Override
+    public String getSchema() {
+        if (hdfsNameKey != null && hdfsNameKey.startsWith("abfs://")) {
+            return "abfs";
+        }
+        if (hdfsNameKey != null && hdfsNameKey.startsWith("abfss://")) {
+            return "abfss";
+        }
+        return super.getSchema();
+    }
+
+    @Override
+    public String getFsHdfsImpl() {
+        switch (getSchema()) {
+            case "abfs":
+                return "org.apache.hadoop.fs.azurebfs.AzureBlobFileSystem";
+            case "abfss":
+                return "org.apache.hadoop.fs.azurebfs.SecureAzureBlobFileSystem";
+            default:
+                return super.getFsHdfsImpl();
+        }
     }
 
     public static HadoopConf buildWithConfig(ReadonlyConfig readonlyConfig) {

@@ -88,6 +88,7 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.lessThan;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 
 @Slf4j
 public class RestApiIT {
@@ -396,6 +397,7 @@ public class RestApiIT {
         given().get(loggersUrl)
                 .then()
                 .statusCode(200)
+                .header("Server", nullValue())
                 .body("node", notNullValue())
                 .body("loggers.name", hasItem("root"));
 
