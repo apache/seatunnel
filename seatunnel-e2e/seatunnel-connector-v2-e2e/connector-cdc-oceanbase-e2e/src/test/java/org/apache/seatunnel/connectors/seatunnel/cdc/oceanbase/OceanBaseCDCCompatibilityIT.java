@@ -17,6 +17,13 @@
 
 package org.apache.seatunnel.connectors.seatunnel.cdc.oceanbase;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.table.connector.TableSource;
+import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
+import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.offset.BinlogOffset;
+import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.utils.MySqlConnectionUtils;
+import org.apache.seatunnel.connectors.seatunnel.cdc.oceanbase.source.OceanBaseIncrementalSource;
+import org.apache.seatunnel.connectors.seatunnel.cdc.oceanbase.source.OceanBaseIncrementalSourceFactory;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.ContainerExtendedFactory;
@@ -28,12 +35,15 @@ import org.apache.seatunnel.e2e.common.junit.TestContainerExtension;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.output.Slf4jLogConsumer;
 import org.testcontainers.lifecycle.Startables;
 import org.testcontainers.utility.DockerLoggerFactory;
 
+import io.debezium.config.Configuration;
+import io.debezium.connector.mysql.MySqlConnection;
 import lombok.extern.slf4j.Slf4j;
 
 import java.sql.Connection;
@@ -44,6 +54,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
@@ -141,6 +152,55 @@ public class OceanBaseCDCCompatibilityIT extends TestSuiteBase implements TestRe
     public void tearDown() {
         if (MYSQL_CONTAINER != null) {
             MYSQL_CONTAINER.close();
+        }
+    }
+
+    @Test
+    void testBinlogDiscoveryOnMasterStatusServer() throws SQLException {
+        String table = MYSQL_DATABASE + ".binlog_discovery";
+        executeSql("CREATE TABLE " + table + " (id INT PRIMARY KEY)");
+        ReadonlyConfig options =
+                ReadonlyConfig.fromMap(
+                        Map.of(
+                                "plugin_name",
+                                "OceanBase-CDC",
+                                "url",
+                                MYSQL_CONTAINER.getJdbcUrl(),
+                                "username",
+                                MYSQL_USER_NAME,
+                                "password",
+                                MYSQL_USER_PASSWORD,
+                                "table-names",
+                                List.of(table)));
+        TableSourceFactoryContext context =
+                new TableSourceFactoryContext(options, getClass().getClassLoader());
+        TableSource<?, ?, ?> tableSource =
+                new OceanBaseIncrementalSourceFactory().createSource(context);
+        OceanBaseIncrementalSource<?> source =
+                (OceanBaseIncrementalSource<?>) tableSource.createSource();
+        Configuration config =
+                source.createSourceConfigFactory(options).create(0).getDbzConfiguration();
+        try (MySqlConnection jdbc = MySqlConnectionUtils.createMySqlConnection(config)) {
+            Assertions.assertEquals("SHOW MASTER STATUS", jdbc.binaryLogStatusStatement());
+            BinlogOffset first = MySqlConnectionUtils.earliestBinlogOffset(jdbc);
+            BinlogOffset atEpoch =
+                    MySqlConnectionUtils.findBinlogOffsetBytimestamp(
+                            jdbc, MySqlConnectionUtils.createBinaryClient(config), 0L);
+            Assertions.assertEquals(4L, first.getPosition());
+            Assertions.assertEquals(first.getFilename(), atEpoch.getFilename());
+
+            // MySQL 8.0 accepts both spellings, so check the SQL sent on this connection.
+            List<String> queries = new ArrayList<>();
+            jdbc.query(
+                    "SELECT SQL_TEXT FROM performance_schema.events_statements_history "
+                            + "WHERE THREAD_ID = PS_CURRENT_THREAD_ID() "
+                            + "AND SQL_TEXT IN ('SHOW MASTER LOGS', 'SHOW BINARY LOGS') ORDER BY EVENT_ID",
+                    rs -> {
+                        while (rs.next()) {
+                            queries.add(rs.getString(1));
+                        }
+                    });
+            Assertions.assertEquals(List.of("SHOW BINARY LOGS", "SHOW BINARY LOGS"), queries);
         }
     }
 
