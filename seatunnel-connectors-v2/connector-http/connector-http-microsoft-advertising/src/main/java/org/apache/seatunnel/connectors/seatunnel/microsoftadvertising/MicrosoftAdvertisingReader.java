@@ -353,6 +353,10 @@ final class MicrosoftAdvertisingReader
         }
     }
 
+    /**
+     * Verifies the refetched page against the saved position before publishing its digest. Network
+     * work runs outside the checkpoint locks.
+     */
     private Page page(Collector<SeaTunnelRow> output, Position position, Callable<Page> fetch)
             throws Exception {
         Page received = get(Page.class, fetch, config.requestTimeout);
@@ -380,6 +384,10 @@ final class MicrosoftAdvertisingReader
         ads = null;
     }
 
+    /**
+     * Advances under the checkpoint locks. Release the previous file and clear both saved and
+     * transient job state so the next resource cannot reuse its job ID, URL or row offset.
+     */
     private void nextJob() {
         if (csv != null) {
             http.release(csv);
@@ -665,6 +673,10 @@ final class MicrosoftAdvertisingReader
         output.collect(row);
     }
 
+    /**
+     * Takes the collector lock before the reader lock so a snapshot cannot separate an emitted row
+     * from the corresponding position change.
+     */
     private void commit(Collector<SeaTunnelRow> output, Runnable change) {
         synchronized (output.getCheckpointLock()) {
             synchronized (checkpoint) {

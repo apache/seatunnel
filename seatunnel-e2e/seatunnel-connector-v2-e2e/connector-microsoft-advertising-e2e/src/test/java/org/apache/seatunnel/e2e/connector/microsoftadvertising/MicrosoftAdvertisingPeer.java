@@ -285,8 +285,12 @@ public final class MicrosoftAdvertisingPeer {
                     output.write(body, prefix, body.length - prefix);
                 }
             } else {
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
-                while (System.nanoTime() - deadline < 0) {
+                // Keep the response live beyond the 180-second download timeout so that a
+                // natural peer close cannot satisfy the cancellation assertion.
+                long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(4);
+                while (System.nanoTime() - deadline < 0
+                        && !Files.exists(root.resolve(name + ".release"))
+                        && !Files.exists(root.resolve("stop"))) {
                     output.write(' ');
                     output.flush();
                     Thread.sleep(50L);

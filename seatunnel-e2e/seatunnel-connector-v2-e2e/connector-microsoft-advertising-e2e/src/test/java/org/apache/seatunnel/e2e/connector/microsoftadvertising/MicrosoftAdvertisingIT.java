@@ -849,12 +849,21 @@ class MicrosoftAdvertisingIT extends TestSuiteBase {
             Awaitility.await()
                     .atMost(10, TimeUnit.SECONDS)
                     .until(() -> engine.exists(name + ".disconnect"));
+            long started = Long.parseLong(engine.lines(name + ".started").get(0));
+            long closed = Long.parseLong(engine.lines(name + ".disconnect").get(0));
+            assertTrue(
+                    closed - started < settings.downloadTimeout,
+                    "cancellation must precede the download deadline");
             assertRows(name, Collections.emptyMap());
             consumed(name, steps.size());
         } finally {
-            if (!running.isDone()) {
-                engine.cancelJob(job);
-                running.cancel(true);
+            try {
+                engine.touch(name + ".release");
+            } finally {
+                if (!running.isDone()) {
+                    engine.cancelJob(job);
+                    running.cancel(true);
+                }
             }
         }
     }
@@ -1596,8 +1605,10 @@ class MicrosoftAdvertisingIT extends TestSuiteBase {
         }
 
         private Container.ExecResult probe(String mode) throws Exception {
-            ContainerUtil.copyAllConnectorJarToContainer(
+            // Stage only the connectors built for this suite, even when the probe runs first.
+            ContainerUtil.copyConnectorJarToContainer(
                     server,
+                    "/microsoft-advertising-one.conf",
                     getConnectorModulePath(),
                     getConnectorNamePrefix(),
                     getConnectorType(),
