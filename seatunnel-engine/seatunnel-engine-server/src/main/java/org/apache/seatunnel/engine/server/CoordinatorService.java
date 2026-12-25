@@ -124,6 +124,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.api.options.EnvCommonOptions.CHECKPOINT_INTERVAL;
@@ -188,6 +189,122 @@ public class CoordinatorService {
      * value: job master;
      */
     private final Map<Long, JobMaster> runningJobMasterMap = new ConcurrentHashMap<>();
+
+    /**
+     * Submissions that have been accepted by this coordinator but whose {@link JobMaster} is not in
+     * {@link #pendingJobQueue} yet, keyed by job id.
+     *
+     * <p>{@link #submitJob} performs the "is this job id already known" check and the call that
+     * publishes the new {@link JobMaster} on different threads: the check runs on the caller thread
+     * and the publication happens inside the asynchronous admission task. Without this registry two
+     * client retries that reach the coordinator before the first admission task finishes both pass
+     * the check, both build a {@link JobMaster} for the same job id and both enqueue it. The
+     * duplicate JobMasters then drive the same {@code PhysicalPlan} task groups through the state
+     * machine at the same time, which leaves the job RUNNING forever after its tasks have already
+     * finished. The registry makes admission of one job id atomic: the first caller owns the
+     * future, every concurrent duplicate gets that same future instead of starting a second
+     * admission.
+     */
+    private final Map<Long, CompletableFuture<Void>> submittingJobFutures =
+            new ConcurrentHashMap<>();
+
+    /**
+     * Message used for the RPC future of a submission that this coordinator generation will not
+     * complete, either because the coordinator stepped down before publishing the job or because it
+     * stepped down afterwards.
+     *
+     * <p>Once the admission persisted its {@link JobInfo}, the step-down deliberately keeps that
+     * record and the next active master can still restore and run the job, so the message must not
+     * claim the submission definitely failed and must name the job id for log correlation.
+     */
+    private static String submissionNotCompletedMessage(long jobId) {
+        return String.format(
+                "The coordinator service stepped down while submitting job %s; the job may still be restored by the next active master, check its status before submitting again.",
+                jobId);
+    }
+
+    /**
+     * Fails the caller-facing future of a submission whose coordinator generation may no longer
+     * publish its {@link JobMaster}.
+     *
+     * <p>The outcome is undetermined rather than failed: the admission may already have persisted
+     * its {@link JobInfo}, which the next active master restores the job from, so the message tells
+     * the caller to check the job status instead of resubmitting.
+     */
+    private static void failStaleSubmission(long jobId, CompletableFuture<Void> jobSubmitFuture) {
+        jobSubmitFuture.completeExceptionally(
+                new JobException(submissionNotCompletedMessage(jobId)));
+    }
+
+    /**
+     * Generation of this coordinator's ownership of the active-master role, incremented when the
+     * coordinator is cleared on step-down.
+     *
+     * <p>An admission task runs on the coordinator executor, so it can outlive the generation that
+     * started it: {@code clearCoordinatorService()} does not wait for the admission before
+     * releasing the pending queue. An admission captures the generation when it claims the job id
+     * and re-checks it under {@link #coordinatorGenerationLock} in the same critical section that
+     * inserts its {@link PendingJobInfo} into the queue, so it cannot overwrite the entry the next
+     * activation restores for the same job id. It also uses the generation to keep the persisted
+     * {@link JobInfo} of an admission that has been published already: the step-down fails only the
+     * caller-facing future, while that record is exactly what the next active master restores the
+     * job from.
+     */
+    private final AtomicLong coordinatorGeneration = new AtomicLong();
+
+    /**
+     * Guards the generation bump against the two admission decisions that depend on it: the
+     * pending-queue publication and the durable-record rollback.
+     *
+     * <p>{@code clearCoordinatorService()} holds the coordinator monitor while it waits up to 20
+     * seconds for the executor to terminate. An admission task that has not published, or that lost
+     * ownership, also runs on that executor and takes this dedicated lock only around its short
+     * generation re-check plus the queue insertion or durable-record removal, so it cannot be
+     * delayed by that wait while the either/or guarantee with the bump is preserved.
+     */
+    private final Object coordinatorGenerationLock = new Object();
+
+    /**
+     * Test-only gate invoked after the "job already known" check and before the job id is claimed
+     * in {@link #submittingJobFutures}.
+     *
+     * <p>It exists so a regression test can hold a duplicate submission inside the window where the
+     * job is not visible yet but the claim has not been taken. Production code never installs it.
+     */
+    @VisibleForTesting static volatile Consumer<Long> submissionClaimGate;
+
+    /**
+     * Test-only gate invoked after the admission persisted its {@link JobInfo} and initialized the
+     * {@link JobMaster}, but before the coordinator-generation check publishes it.
+     *
+     * <p>It exists so a regression test can step the coordinator down inside that window and let
+     * the next active master restore the persisted record before the stale admission resumes.
+     * Production code never installs it.
+     */
+    @VisibleForTesting static volatile Consumer<Long> admissionPauseGate;
+
+    /**
+     * Test-only gate invoked after an admission read a still-current coordinator generation, but
+     * before it publishes its {@link PendingJobInfo} and before it takes the generation fence.
+     *
+     * <p>It exists so a regression test can complete a real step-down and successor restore inside
+     * that exact window, then resume the stale attempt and assert that the re-read under the fence
+     * stops it from overwriting the restored entry's queue index. Production code never installs
+     * it.
+     */
+    @VisibleForTesting static volatile Consumer<Long> admissionPublicationGate;
+
+    /**
+     * Test-only gate invoked after an admission published its {@link PendingJobInfo} under the
+     * generation fence, but before it completes the submission response.
+     *
+     * <p>It exists so a regression test can step the coordinator down in that window: the
+     * publication is still owned by the stepped-down generation, which must drop only its local
+     * queue entry and keep the durable {@link JobInfo} the next active master restores the job
+     * from. Publication itself is fenced, so the queue insertion can no longer be used as the
+     * interleaving point. Production code never installs it.
+     */
+    @VisibleForTesting static volatile Consumer<Long> admissionPostPublicationGate;
 
     private final PeekBlockingQueue<PendingJobInfo> pendingJobQueue =
             new PeekBlockingQueue<>(PendingJobInfo::getJobId);
@@ -1319,6 +1436,22 @@ public class CoordinatorService {
         schedulingJobMasters.forEach(JobMaster::interrupt);
         schedulingJobMasters.clear();
         schedulingPendingJobIds.clear();
+        // Fence the admissions that are still running for this generation before any local state is
+        // released: a task that has not published its JobMaster yet must not publish it into the
+        // queue of the next generation, and a task that published it already must keep the
+        // persisted JobInfo instead of rolling it back (see submitJob).
+        synchronized (coordinatorGenerationLock) {
+            coordinatorGeneration.incrementAndGet();
+        }
+        // Fail the submissions this generation accepted but did not finish admitting yet, so their
+        // callers stop waiting on a future this generation will never complete. This is a
+        // response-only failure: it does not cancel the admission task, which may still be
+        // executing, and it does not by itself decide whether the admission is rolled back.
+        submittingJobFutures.forEach(
+                (jobId, future) ->
+                        future.completeExceptionally(
+                                new JobException(submissionNotCompletedMessage(jobId))));
+        submittingJobFutures.clear();
         pendingJobQueue.release();
         // interrupt all JobMaster
         runningJobMasterMap.values().forEach(JobMaster::interrupt);
@@ -1433,90 +1566,261 @@ public class CoordinatorService {
             return new PassiveCompletableFuture<>(jobSubmitFuture);
         }
 
-        MDCExecutorService mdcExecutorService = MDCTracer.tracing(jobId, executorService);
-        mdcExecutorService.submit(
-                () -> {
-                    JobMaster jobMaster = null;
-                    JobInfo submittedJobInfo = null;
-                    try {
-                        JobImmutableInformation submittedJobImmutableInformation =
-                                deserializeJobImmutableInformation(jobImmutableInformation);
-                        validateCheckpointRestoreSourceJobIsTerminal(
-                                submittedJobImmutableInformation, jobId);
-                        if (isStartWithSavePoint) {
-                            cleanupPendingPipelineCleanupForRestore(jobId);
-                        }
-                        JobCleanupRecord pendingCleanupRecord =
-                                pendingJobCleanupIMap != null
-                                        ? pendingJobCleanupIMap.get(jobId)
-                                        : null;
-                        if (pendingCleanupRecord != null
-                                && isCleanupOwnedByCurrentJob(jobId, pendingCleanupRecord)) {
-                            if (isStartWithSavePoint) {
-                                cleanupPendingJobStateForRestore(jobId, pendingCleanupRecord);
-                            } else {
-                                throw new JobException(
-                                        String.format(
-                                                "The job id %s is waiting for terminal state cleanup, please retry later.",
-                                                jobId));
-                            }
-                        }
+        // The running-job check above only sees JobMasters that have already been published to the
+        // pending queue. Admission publishes that JobMaster asynchronously, so two retries of the
+        // same job id can both pass the check before either admission finishes. Claim the job id
+        // atomically here and let concurrent duplicates share the owner's future; otherwise both
+        // callers build a JobMaster and the duplicate state machines corrupt the job's terminal
+        // state.
+        Consumer<Long> claimGate = submissionClaimGate;
+        if (claimGate != null) {
+            claimGate.accept(jobId);
+        }
+        // Capture the generation that owns this admission before claiming the job id. Everything
+        // this admission publishes or rolls back belongs to that generation; a step-down that
+        // happens later must not be undone by the admission task.
+        final long admissionGeneration = coordinatorGeneration.get();
+        CompletableFuture<Void> inFlightSubmission =
+                submittingJobFutures.putIfAbsent(jobId, jobSubmitFuture);
+        if (inFlightSubmission != null) {
+            logger.warning(
+                    String.format(
+                            "The job %s is currently being submitted; no need to submit again.",
+                            jobId));
+            return new PassiveCompletableFuture<>(inFlightSubmission);
+        }
+        // The claim above only serializes callers that overlap with an in-flight admission. A
+        // caller that passed the running-job check, was delayed, and arrives after the owner
+        // published its JobMaster and released the claim would take a free slot while the job is
+        // already known, and start a second admission for the same id. Recheck visibility after
+        // the claim: if the job is already published, release the claim and resolve like the
+        // already-running case instead of admitting it again.
+        if (getJobMaster(jobId) != null) {
+            submittingJobFutures.remove(jobId, jobSubmitFuture);
+            logger.warning(
+                    String.format(
+                            "The job %s is currently running; no need to submit again.", jobId));
+            jobSubmitFuture.complete(null);
+            return new PassiveCompletableFuture<>(jobSubmitFuture);
+        }
 
-                        jobMaster =
-                                new JobMaster(
-                                        jobId,
-                                        jobImmutableInformation,
-                                        this.nodeEngine,
-                                        mdcExecutorService,
-                                        getResourceManager(),
-                                        getJobHistoryService(),
-                                        runningJobStateIMap,
-                                        runningJobStateTimestampsIMap,
-                                        ownedSlotProfilesIMap,
-                                        runningJobInfoIMap,
-                                        engineConfig,
-                                        seaTunnelServer);
-                        if (!isStartWithSavePoint
-                                && getJobHistoryService().getJobMetrics(jobId)
-                                        != JobMetrics.empty()) {
-                            throw new JobException(
-                                    String.format(
-                                            "The job id %s has already been submitted and is not starting with a savepoint.",
-                                            jobId));
+        MDCExecutorService mdcExecutorService = MDCTracer.tracing(jobId, executorService);
+        try {
+            mdcExecutorService.submit(
+                    () -> {
+                        try {
+                            JobMaster jobMaster = null;
+                            JobInfo submittedJobInfo = null;
+                            PendingJobInfo pendingJobInfo = null;
+                            // Whether this admission actually published its JobMaster. The outcome
+                            // must be tracked independently of jobSubmitFuture: a coordinator
+                            // step-down completes that future exceptionally even when the
+                            // admission it notifies about has already succeeded.
+                            boolean admitted = false;
+                            try {
+                                JobImmutableInformation submittedJobImmutableInformation =
+                                        deserializeJobImmutableInformation(jobImmutableInformation);
+                                validateCheckpointRestoreSourceJobIsTerminal(
+                                        submittedJobImmutableInformation, jobId);
+                                if (isStartWithSavePoint) {
+                                    cleanupPendingPipelineCleanupForRestore(jobId);
+                                }
+                                JobCleanupRecord pendingCleanupRecord =
+                                        pendingJobCleanupIMap != null
+                                                ? pendingJobCleanupIMap.get(jobId)
+                                                : null;
+                                if (pendingCleanupRecord != null
+                                        && isCleanupOwnedByCurrentJob(
+                                                jobId, pendingCleanupRecord)) {
+                                    if (isStartWithSavePoint) {
+                                        cleanupPendingJobStateForRestore(
+                                                jobId, pendingCleanupRecord);
+                                    } else {
+                                        throw new JobException(
+                                                String.format(
+                                                        "The job id %s is waiting for terminal state cleanup, please retry later.",
+                                                        jobId));
+                                    }
+                                }
+
+                                jobMaster =
+                                        new JobMaster(
+                                                jobId,
+                                                jobImmutableInformation,
+                                                this.nodeEngine,
+                                                mdcExecutorService,
+                                                getResourceManager(),
+                                                getJobHistoryService(),
+                                                runningJobStateIMap,
+                                                runningJobStateTimestampsIMap,
+                                                ownedSlotProfilesIMap,
+                                                runningJobInfoIMap,
+                                                engineConfig,
+                                                seaTunnelServer);
+                                if (!isStartWithSavePoint
+                                        && getJobHistoryService().getJobMetrics(jobId)
+                                                != JobMetrics.empty()) {
+                                    throw new JobException(
+                                            String.format(
+                                                    "The job id %s has already been submitted and is not starting with a savepoint.",
+                                                    jobId));
+                                }
+                                long initializationTimestamp = System.currentTimeMillis();
+                                submittedJobInfo =
+                                        new JobInfo(
+                                                initializationTimestamp, jobImmutableInformation);
+                                runningJobInfoIMap.put(jobId, submittedJobInfo);
+                                jobMaster.init(initializationTimestamp, false);
+                                Consumer<Long> pauseGate = admissionPauseGate;
+                                if (pauseGate != null) {
+                                    pauseGate.accept(jobId);
+                                }
+                                // Initialize the JobMaster and add it to the pendingJobQueue,
+                                // ensuring that calling the getJobMaster method does not return
+                                // NULL when the jobSubmitFuture is still running.
+                                pendingJobInfo =
+                                        new PendingJobInfo(PendingSourceState.SUBMIT, jobMaster);
+                                if (admissionGeneration != coordinatorGeneration.get()) {
+                                    // The generation that claimed this job id stepped down while
+                                    // the JobMaster was being initialized. Publishing here would
+                                    // add a JobMaster to a queue that belongs to another
+                                    // generation, next to the one its restore creates for the same
+                                    // job id. The caller is told the outcome is undetermined; the
+                                    // durable JobInfo is kept below so the next active master can
+                                    // still restore the job.
+                                    failStaleSubmission(jobId, jobSubmitFuture);
+                                } else {
+                                    // The read above is the optimistic fast path; the decision
+                                    // that actually gates the queue write is re-made under the
+                                    // generation fence below. That fence is required because a
+                                    // check-then-publish could read the still-current generation,
+                                    // pause, and then insert after clearCoordinatorService()
+                                    // cleared the queue and the next activation restored a fresh
+                                    // PendingJobInfo for the same job id. That insert would
+                                    // overwrite the successor's queue index
+                                    // (PeekBlockingQueue.put replaces its jobIdMap entry
+                                    // unconditionally), so the restored master would lose its
+                                    // getJobMaster() visibility and the stale identity-conditional
+                                    // removal could not give it back. Re-read the generation under
+                                    // the same lock that clearCoordinatorService() uses for the
+                                    // bump and publish in that same critical section. Only this
+                                    // short check-and-publish runs under the lock: deserialization,
+                                    // DAG construction, JobMaster.init and the response completion
+                                    // stay outside it.
+                                    Consumer<Long> publicationGate = admissionPublicationGate;
+                                    if (publicationGate != null) {
+                                        publicationGate.accept(jobId);
+                                    }
+                                    synchronized (coordinatorGenerationLock) {
+                                        if (admissionGeneration != coordinatorGeneration.get()) {
+                                            failStaleSubmission(jobId, jobSubmitFuture);
+                                        } else {
+                                            pendingJobQueue.put(pendingJobInfo);
+                                            admitted = true;
+                                        }
+                                    }
+                                    if (admitted) {
+                                        Consumer<Long> postPublicationGate =
+                                                admissionPostPublicationGate;
+                                        if (postPublicationGate != null) {
+                                            postPublicationGate.accept(jobId);
+                                        }
+                                        // We specify that when init is complete, the submitJob is
+                                        // complete.
+                                        jobSubmitFuture.complete(null);
+                                    }
+                                }
+                            } catch (Throwable e) {
+                                String errorMsg = ExceptionUtils.getMessage(e);
+                                logger.severe(
+                                        String.format("submit job %s error %s ", jobId, errorMsg));
+                                jobSubmitFuture.completeExceptionally(new JobException(errorMsg));
+                            }
+                            boolean steppedDown =
+                                    admissionGeneration != coordinatorGeneration.get();
+                            if (admitted) {
+                                if (steppedDown || jobSubmitFuture.isCompletedExceptionally()) {
+                                    // The admission succeeded but the coordinator stepped down
+                                    // before the response was sent; the step-down completed the RPC
+                                    // future without the admission having failed. The persisted
+                                    // JobInfo is exactly what the next active master restores this
+                                    // job from, so it must survive this coordinator generation;
+                                    // only the local queue entry this generation no longer owns is
+                                    // dropped, identity-conditional so a restored entry for the
+                                    // same job id is never evicted.
+                                    pendingJobQueue.remove(pendingJobInfo);
+                                    runningJobMasterMap.remove(jobId, jobMaster);
+                                    logger.warning(
+                                            String.format(
+                                                    "The job %s has been admitted, but the coordinator stepped down before the submission response was completed. "
+                                                            + "The persisted job info is kept for the next active master to restore; jobName: %s",
+                                                    jobId,
+                                                    jobMaster
+                                                            .getJobImmutableInformation()
+                                                            .getJobName()));
+                                } else {
+                                    jobMaster.getPhysicalPlan().updateJobState(JobStatus.PENDING);
+                                    logger.info(
+                                            String.format(
+                                                    "The submit job enter the pending queue , jobId: %s , jobName: %s",
+                                                    jobId,
+                                                    jobMaster
+                                                            .getJobImmutableInformation()
+                                                            .getJobName()));
+                                }
+                            } else {
+                                // The admission did not publish a JobMaster, so this attempt must
+                                // not leave anything behind for its job id. The removals are value
+                                // or identity conditional: the durable JobInfo is removed only
+                                // while it is still the instance this attempt wrote, and the local
+                                // copies only when they are the ones this attempt created, so
+                                // entries created by a newer generation are not evicted alongside
+                                // them.
+                                //
+                                // Losing coordinator ownership is not the same as a failed
+                                // admission: once the JobInfo is persisted and the JobMaster is
+                                // initialized, the next active master can already restore that
+                                // record. Removing it from a stale generation would delete the
+                                // recovery point of a job the successor is driving. Re-check the
+                                // generation under the dedicated generation lock, so either this
+                                // generation still owns the admission and nothing was published,
+                                // or ownership moved and the durable record is kept. The lock is
+                                // deliberately not the coordinator monitor: the step-down holds
+                                // that monitor while it waits for this executor to terminate.
+                                boolean ownershipLost;
+                                synchronized (coordinatorGenerationLock) {
+                                    ownershipLost =
+                                            admissionGeneration != coordinatorGeneration.get();
+                                    if (submittedJobInfo != null && !ownershipLost) {
+                                        runningJobInfoIMap.remove(jobId, submittedJobInfo);
+                                    }
+                                }
+                                if (ownershipLost) {
+                                    logger.warning(
+                                            String.format(
+                                                    "The coordinator stepped down while admitting job %s; the persisted job info is kept for the next active master to restore instead of being rolled back by the stale generation. jobName: %s",
+                                                    jobId,
+                                                    jobMaster == null
+                                                            ? "unknown"
+                                                            : jobMaster
+                                                                    .getJobImmutableInformation()
+                                                                    .getJobName()));
+                                }
+                                if (jobMaster != null) {
+                                    runningJobMasterMap.remove(jobId, jobMaster);
+                                }
+                                if (pendingJobInfo != null) {
+                                    pendingJobQueue.remove(pendingJobInfo);
+                                }
+                            }
+                        } finally {
+                            submittingJobFutures.remove(jobId, jobSubmitFuture);
                         }
-                        long initializationTimestamp = System.currentTimeMillis();
-                        submittedJobInfo =
-                                new JobInfo(initializationTimestamp, jobImmutableInformation);
-                        runningJobInfoIMap.put(jobId, submittedJobInfo);
-                        jobMaster.init(initializationTimestamp, false);
-                        // Initialize the JobMaster and add it to the pendingJobQueue, ensuring that
-                        // calling the getJobMaster method does not return NULL when the
-                        // jobSubmitFuture is still running.
-                        PendingJobInfo pendingJobInfo =
-                                new PendingJobInfo(PendingSourceState.SUBMIT, jobMaster);
-                        pendingJobQueue.put(pendingJobInfo);
-                        // We specify that when init is complete, the submitJob is complete.
-                        jobSubmitFuture.complete(null);
-                    } catch (Throwable e) {
-                        String errorMsg = ExceptionUtils.getMessage(e);
-                        logger.severe(String.format("submit job %s error %s ", jobId, errorMsg));
-                        jobSubmitFuture.completeExceptionally(new JobException(errorMsg));
-                    }
-                    if (!jobSubmitFuture.isCompletedExceptionally()) {
-                        jobMaster.getPhysicalPlan().updateJobState(JobStatus.PENDING);
-                        logger.info(
-                                String.format(
-                                        "The submit job enter the pending queue , jobId: %s , jobName: %s",
-                                        jobId,
-                                        jobMaster.getJobImmutableInformation().getJobName()));
-                    } else {
-                        if (submittedJobInfo != null) {
-                            runningJobInfoIMap.remove(jobId, submittedJobInfo);
-                        }
-                        runningJobMasterMap.remove(jobId);
-                        pendingJobQueue.removeById(jobId);
-                    }
-                });
+                    });
+        } catch (Throwable e) {
+            submittingJobFutures.remove(jobId, jobSubmitFuture);
+            jobSubmitFuture.completeExceptionally(new JobException(ExceptionUtils.getMessage(e)));
+        }
         return new PassiveCompletableFuture<>(jobSubmitFuture);
     }
 
