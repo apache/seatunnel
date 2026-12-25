@@ -40,6 +40,9 @@ For a CDC job this includes:
 
 Each checkpoint is written as a single state file directly under `<namespace>/<job-id>/`; there are no per-pipeline, per-checkpoint or per-task subdirectories. The default namespace depends on `storage.type`: the default `localfile` backend uses `/tmp/seatunnel/checkpoint/` on Linux and `C:\ProgramData\seatunnel\checkpoint\` on Windows, while the `hdfs` backend (and any backend configured through `plugin-config`) falls back to `/seatunnel/checkpoint/` when no `namespace` key is set.
 
+When a new master takes over, it selects each pipeline's file with the latest timestamp in the filename.
+If two files share a millisecond, the higher numeric checkpoint ID wins.
+
 ### Configuration reference
 
 ```yaml
