@@ -41,8 +41,16 @@ public class CheckpointStorageConfig {
 
     public void setMaxRetainedCheckpoints(int maxRetainedCheckpoints) {
         checkArgument(
-                maxRetainedCheckpoints >= MINIMAL_MAX_RETAINED_CHECKPOINTS,
-                "The minimum max-retained checkpoints is 1, but was "
+                maxRetainedCheckpoints >= MINIMAL_MAX_RETAINED_CHECKPOINTS
+                        && maxRetainedCheckpoints
+                                <= ServerConfigOptions.MasterServerConfigOptions
+                                        .MAX_CHECKPOINT_STORAGE_MAX_RETAINED,
+                "The max-retained checkpoints must be between "
+                        + MINIMAL_MAX_RETAINED_CHECKPOINTS
+                        + " and "
+                        + ServerConfigOptions.MasterServerConfigOptions
+                                .MAX_CHECKPOINT_STORAGE_MAX_RETAINED
+                        + ", but was "
                         + maxRetainedCheckpoints
                         + ".");
         this.maxRetainedCheckpoints = maxRetainedCheckpoints;

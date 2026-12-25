@@ -39,7 +39,7 @@ Whether to retain completed checkpoint data after this job is cancelled, so the 
 
 ### checkpoint.max-retained
 
-The maximum number of retained checkpoints for this job (must be at least `1`). If configured, this job-level option overrides the cluster default `max-retained` (in `seatunnel.yaml` under `seatunnel.engine.checkpoint.storage`). Only works in the Zeta engine. See [State Storage and Recovery](../../engines/zeta/state-storage-and-recovery.md) for the cluster-level default and retention behavior.
+The number of retained checkpoints for this job after each batched prune (must be between `1` and `4096`). Zeta prunes completed checkpoints in batches: once `2 * N` completed checkpoints accumulate, the oldest `N` are deleted, so up to `2 * N - 1` completed checkpoints can temporarily remain on storage between prunes. If configured, this job-level option overrides the cluster default `max-retained` (in `seatunnel.yaml` under `seatunnel.engine.checkpoint.storage`). Only works in the Zeta engine. See [State Storage and Recovery](../../engines/zeta/state-storage-and-recovery.md) for the cluster-level default and retention behavior.
 
 ### metalake_enabled
 

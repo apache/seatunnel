@@ -39,7 +39,7 @@
 
 ### checkpoint.max-retained
 
-该作业保留的最大检查点数量（最小值为 `1`）。配置后将覆盖集群级默认值 `max-retained`（位于 `seatunnel.yaml` 的 `seatunnel.engine.checkpoint.storage` 下）。仅适用于 Zeta 引擎。集群级默认值与保留策略详见 [State Storage and Recovery](../../engines/zeta/state-storage-and-recovery.md)。
+该作业在每次批量清理后保留的检查点数量（取值范围为 `1` 到 `4096`）。Zeta 按批次清理已完成检查点：当累计完成 `2 * N` 个检查点时删除最早的 `N` 个，因此在两次批量清理之间，存储上最多会临时保留 `2 * N - 1` 个已完成检查点。配置后将覆盖集群级默认值 `max-retained`（位于 `seatunnel.yaml` 的 `seatunnel.engine.checkpoint.storage` 下）。仅适用于 Zeta 引擎。集群级默认值与保留策略详见 [State Storage and Recovery](../../engines/zeta/state-storage-and-recovery.md)。
 
 ### metalake_enabled
 

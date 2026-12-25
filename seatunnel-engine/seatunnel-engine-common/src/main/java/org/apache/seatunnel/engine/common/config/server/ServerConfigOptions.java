@@ -268,11 +268,26 @@ public class ServerConfigOptions {
                         .defaultValue("localfile")
                         .withDescription("The checkpoint storage type.");
 
+        /**
+         * Upper bound for {@link #CHECKPOINT_STORAGE_MAX_RETAINED}. Between batched prunes the
+         * coordinator retains up to {@code 2 * max-retained - 1} completed checkpoint IDs in memory
+         * and on storage, so bounding the setting prevents a single job from exhausting master heap
+         * or accumulating unbounded checkpoint files.
+         */
+        public static final int MAX_CHECKPOINT_STORAGE_MAX_RETAINED = 4096;
+
         public static final Option<Integer> CHECKPOINT_STORAGE_MAX_RETAINED =
                 Options.key("max-retained")
                         .intType()
                         .defaultValue(20)
-                        .withDescription("The maximum number of retained checkpoints.");
+                        .withDescription(
+                                "The number of retained checkpoints kept after each batched prune. "
+                                        + "Pruning removes the oldest N checkpoints once 2 * N "
+                                        + "completed checkpoints accumulate, so up to 2 * N - 1 "
+                                        + "checkpoints can temporarily exist between prunes. Must "
+                                        + "be between 1 and "
+                                        + MAX_CHECKPOINT_STORAGE_MAX_RETAINED
+                                        + ".");
 
         public static final Option<CheckpointStorageConfig> CHECKPOINT_STORAGE =
                 Options.key("storage")

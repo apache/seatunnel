@@ -72,8 +72,10 @@ seatunnel:
 
 - Checkpoints are **not** automatically deleted by `history-job-expire-minutes`. They must be
   cleaned up manually or via the retention policy below.
-- Only the latest `checkpoint.storage.max-retained` checkpoints (default 20, minimum 1) are kept;
-  older checkpoint data is removed. You can override this per job by setting
+- Retained checkpoints are controlled by `checkpoint.storage.max-retained` (default 20, valid
+  range `1` to `4096`). Zeta prunes completed checkpoints in batches: once `2 * N` completed
+  checkpoints accumulate, the oldest `N` are deleted, so up to `2 * N - 1` completed checkpoints
+  can temporarily exist on storage between prunes. You can override this per job by setting
   `checkpoint.max-retained` in the job `env`. Directories of jobs killed unexpectedly may remain on
   disk.
 - By default, canceled jobs still clean up existing checkpoint data. If you want to retain the

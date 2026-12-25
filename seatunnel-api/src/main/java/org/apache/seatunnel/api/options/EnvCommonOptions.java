@@ -114,8 +114,12 @@ public class EnvCommonOptions {
                     .intType()
                     .noDefaultValue()
                     .withDescription(
-                            "The maximum number of retained checkpoints for this job. "
-                                    + "If configured, this job-level option overrides the cluster default.");
+                            "The number of retained checkpoints for this job after each batched "
+                                    + "prune (must be between 1 and 4096). Pruning deletes the "
+                                    + "oldest N checkpoints once 2 * N completed checkpoints "
+                                    + "accumulate, so up to 2 * N - 1 checkpoints can temporarily "
+                                    + "remain between prunes. If configured, this job-level option "
+                                    + "overrides the cluster default.");
 
     public static Option<SaveModeExecuteLocation> SAVEMODE_EXECUTE_LOCATION =
             Options.key("savemode.execute.location")
