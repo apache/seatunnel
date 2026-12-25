@@ -39,13 +39,15 @@ public class GongSourceOptions extends HttpCommonOptions {
             Options.key("from_date_time")
                     .stringType()
                     .noDefaultValue()
-                    .withDescription("Inclusive start of window [from_date_time, to_date_time), ISO-8601");
+                    .withDescription(
+                            "Inclusive start of window [from_date_time, to_date_time), ISO-8601");
 
     public static final Option<String> TO_DATE_TIME =
             Options.key("to_date_time")
                     .stringType()
                     .noDefaultValue()
-                    .withDescription("Exclusive end of window [from_date_time, to_date_time), ISO-8601");
+                    .withDescription(
+                            "Exclusive end of window [from_date_time, to_date_time), ISO-8601");
 
     public static final Option<String> WORKSPACE_ID =
             Options.key("workspace_id")
