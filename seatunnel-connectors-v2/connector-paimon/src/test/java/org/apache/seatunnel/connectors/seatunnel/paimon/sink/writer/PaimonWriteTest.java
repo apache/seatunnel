@@ -25,14 +25,19 @@ import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
 import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
 import org.apache.seatunnel.api.table.type.MapType;
+import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.constants.JobMode;
 import org.apache.seatunnel.connectors.seatunnel.paimon.catalog.PaimonCatalog;
 import org.apache.seatunnel.connectors.seatunnel.paimon.config.PaimonHadoopConfiguration;
@@ -40,18 +45,26 @@ import org.apache.seatunnel.connectors.seatunnel.paimon.config.PaimonSinkConfig;
 import org.apache.seatunnel.connectors.seatunnel.paimon.sink.PaimonSink;
 import org.apache.seatunnel.connectors.seatunnel.paimon.sink.PaimonSinkWriter;
 import org.apache.seatunnel.connectors.seatunnel.paimon.sink.bucket.PaimonBucketAssignerFactory;
+import org.apache.seatunnel.connectors.seatunnel.paimon.sink.commit.PaimonAggregatedCommitInfo;
+import org.apache.seatunnel.connectors.seatunnel.paimon.sink.commit.PaimonAggregatedCommitter;
+import org.apache.seatunnel.connectors.seatunnel.paimon.sink.commit.PaimonCommitInfo;
 import org.apache.seatunnel.connectors.seatunnel.paimon.sink.state.PaimonSinkState;
 
 import org.apache.paimon.data.BinaryRow;
+import org.apache.paimon.data.InternalRow;
 import org.apache.paimon.index.IndexFileMeta;
 import org.apache.paimon.io.CompactIncrement;
 import org.apache.paimon.io.DataFileMeta;
 import org.apache.paimon.io.DataIncrement;
 import org.apache.paimon.io.IndexIncrement;
 import org.apache.paimon.manifest.FileSource;
+import org.apache.paimon.reader.RecordReader;
+import org.apache.paimon.reader.RecordReaderIterator;
 import org.apache.paimon.stats.SimpleStats;
+import org.apache.paimon.table.FileStoreTable;
 import org.apache.paimon.table.sink.CommitMessage;
 import org.apache.paimon.table.sink.CommitMessageImpl;
+import org.apache.paimon.table.source.ReadBuilder;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -64,6 +77,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 public class PaimonWriteTest {
@@ -438,6 +452,205 @@ public class PaimonWriteTest {
                         new PaimonHadoopConfiguration(),
                         new PaimonBucketAssignerFactory());
         Assertions.assertTrue(paimonSinkWriter.waitCompaction());
+    }
+
+    @Test
+    void testWriteReorderedColumnsAndRefreshMappingOnSchemaChange() throws Exception {
+        String reorderedTableName = "reordered_test_table";
+        TablePath reorderedTablePath = TablePath.of(DATABASE_NAME, reorderedTableName);
+        TableIdentifier tableIdentifier =
+                TableIdentifier.of(CATALOG_NAME, DATABASE_NAME, reorderedTableName);
+
+        SeaTunnelRowType targetBuyerType =
+                new SeaTunnelRowType(
+                        new String[] {"buyer_id", "name"},
+                        new SeaTunnelDataType<?>[] {BasicType.LONG_TYPE, BasicType.STRING_TYPE});
+        TableSchema targetTableSchema =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.of(
+                                        "pk_id", BasicType.LONG_TYPE, (Long) null, false, null, ""))
+                        .column(
+                                PhysicalColumn.of(
+                                        "first_label",
+                                        BasicType.STRING_TYPE,
+                                        (Long) null,
+                                        true,
+                                        null,
+                                        ""))
+                        .column(
+                                PhysicalColumn.of(
+                                        "second_label",
+                                        BasicType.STRING_TYPE,
+                                        (Long) null,
+                                        true,
+                                        null,
+                                        ""))
+                        .column(
+                                PhysicalColumn.of(
+                                        "buyer", targetBuyerType, (Long) null, true, null, ""))
+                        .primaryKey(PrimaryKey.of("pk_id", Collections.singletonList("pk_id")))
+                        .build();
+        Map<String, String> targetTableOptions = new HashMap<>();
+        targetTableOptions.put("bucket", "1");
+        paimonCatalog.createTable(
+                reorderedTablePath,
+                CatalogTable.of(
+                        tableIdentifier,
+                        targetTableSchema,
+                        targetTableOptions,
+                        Collections.emptyList(),
+                        "reordered target table"),
+                false);
+
+        SeaTunnelRowType sourceBuyerType =
+                new SeaTunnelRowType(
+                        new String[] {"name", "buyer_id"},
+                        new SeaTunnelDataType<?>[] {BasicType.STRING_TYPE, BasicType.LONG_TYPE});
+        TableSchema sourceTableSchema =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.of(
+                                        "second_label",
+                                        BasicType.STRING_TYPE,
+                                        (Long) null,
+                                        true,
+                                        null,
+                                        ""))
+                        .column(
+                                PhysicalColumn.of(
+                                        "buyer", sourceBuyerType, (Long) null, true, null, ""))
+                        .column(
+                                PhysicalColumn.of(
+                                        "first_label",
+                                        BasicType.STRING_TYPE,
+                                        (Long) null,
+                                        true,
+                                        null,
+                                        ""))
+                        .column(
+                                PhysicalColumn.of(
+                                        "pk_id", BasicType.LONG_TYPE, (Long) null, false, null, ""))
+                        .primaryKey(PrimaryKey.of("pk_id", Collections.singletonList("pk_id")))
+                        .build();
+        CatalogTable sourceCatalogTable =
+                CatalogTable.of(
+                        tableIdentifier,
+                        sourceTableSchema,
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        "reordered source table");
+
+        Map<String, Object> properties = new HashMap<>();
+        properties.put("warehouse", "/tmp/paimon");
+        properties.put("plugin_name", "Paimon");
+        properties.put("database", DATABASE_NAME);
+        properties.put("table", reorderedTableName);
+        ReadonlyConfig sinkConfig = ReadonlyConfig.fromMap(properties);
+        JobContext jobContext = new JobContext();
+        jobContext.setJobMode(JobMode.BATCH);
+
+        FileStoreTable paimonTable =
+                (FileStoreTable) paimonCatalog.getPaimonTable(reorderedTablePath);
+        PaimonHadoopConfiguration hadoopConfig = new PaimonHadoopConfiguration();
+        PaimonSinkWriter writer =
+                new PaimonSinkWriter(
+                        context,
+                        sinkConfig,
+                        sourceCatalogTable,
+                        paimonTable,
+                        commitUser,
+                        jobContext,
+                        new PaimonSinkConfig(sinkConfig),
+                        hadoopConfig,
+                        new PaimonBucketAssignerFactory());
+        PaimonAggregatedCommitter committer =
+                new PaimonAggregatedCommitter(paimonTable, hadoopConfig);
+        try {
+            writer.write(
+                    new SeaTunnelRow(
+                            new Object[] {
+                                "second-1",
+                                new SeaTunnelRow(new Object[] {"Alice", 1001L}),
+                                "first-1",
+                                1L
+                            }));
+            writer.write(new SeaTunnelRow(new Object[] {"second-2", null, "first-2", 2L}));
+            Optional<PaimonCommitInfo> commit1 = writer.prepareCommit(1L);
+            Assertions.assertTrue(commit1.isPresent());
+            PaimonAggregatedCommitInfo agg1 =
+                    committer.combine(Collections.singletonList(commit1.get()));
+            Assertions.assertTrue(committer.commit(Collections.singletonList(agg1)).isEmpty());
+
+            // Verify schema evolution invalidates and refreshes the cached field mapping
+            writer.applySchemaChange(
+                    AlterTableAddColumnEvent.add(
+                            tableIdentifier,
+                            PhysicalColumn.of(
+                                    "extra_col",
+                                    BasicType.STRING_TYPE,
+                                    (Long) null,
+                                    true,
+                                    null,
+                                    "")));
+            writer.write(
+                    new SeaTunnelRow(
+                            new Object[] {
+                                "second-3",
+                                new SeaTunnelRow(new Object[] {"Bob", 1003L}),
+                                "first-3",
+                                3L,
+                                "extra-3"
+                            }));
+            Optional<PaimonCommitInfo> commit2 = writer.prepareCommit(2L);
+            Assertions.assertTrue(commit2.isPresent());
+            PaimonAggregatedCommitInfo agg2 =
+                    committer.combine(Collections.singletonList(commit2.get()));
+            Assertions.assertTrue(committer.commit(Collections.singletonList(agg2)).isEmpty());
+
+            FileStoreTable refreshedTable;
+            try (PaimonCatalog readCatalog = PaimonCatalog.loadPaimonCatalog(sinkConfig)) {
+                readCatalog.open();
+                refreshedTable = (FileStoreTable) readCatalog.getPaimonTable(reorderedTablePath);
+            }
+            Assertions.assertEquals(
+                    Arrays.asList("pk_id", "first_label", "second_label", "buyer", "extra_col"),
+                    refreshedTable.schema().fieldNames());
+            ReadBuilder readBuilder = refreshedTable.newReadBuilder();
+            Map<Long, List<Object>> actualByPk = new HashMap<>();
+            try (RecordReader<InternalRow> reader =
+                            readBuilder.newRead().createReader(readBuilder.newScan().plan());
+                    RecordReaderIterator<InternalRow> iterator =
+                            new RecordReaderIterator<>(reader)) {
+                while (iterator.hasNext()) {
+                    InternalRow row = iterator.next();
+                    Long pk = row.getLong(0);
+                    String firstLabel = row.getString(1).toString();
+                    String secondLabel = row.getString(2).toString();
+                    Object buyer =
+                            row.isNullAt(3)
+                                    ? null
+                                    : Arrays.asList(
+                                            row.getRow(3, 2).getLong(0),
+                                            row.getRow(3, 2).getString(1).toString());
+                    String extraCol = row.isNullAt(4) ? null : row.getString(4).toString();
+                    actualByPk.put(pk, Arrays.asList(firstLabel, secondLabel, buyer, extraCol));
+                }
+            }
+            Assertions.assertEquals(3, actualByPk.size());
+            Assertions.assertEquals(
+                    Arrays.asList("first-1", "second-1", Arrays.asList(1001L, "Alice"), null),
+                    actualByPk.get(1L));
+            Assertions.assertEquals(
+                    Arrays.asList("first-2", "second-2", null, null), actualByPk.get(2L));
+            Assertions.assertEquals(
+                    Arrays.asList("first-3", "second-3", Arrays.asList(1003L, "Bob"), "extra-3"),
+                    actualByPk.get(3L));
+        } finally {
+            writer.close();
+            committer.close();
+            paimonCatalog.dropTable(reorderedTablePath, true);
+        }
     }
 
     @AfterEach

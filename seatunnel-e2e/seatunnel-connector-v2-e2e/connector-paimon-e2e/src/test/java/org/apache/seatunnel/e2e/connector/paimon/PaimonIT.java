@@ -56,6 +56,7 @@ import org.apache.paimon.table.source.ReadBuilder;
 import org.apache.paimon.table.source.TableRead;
 import org.apache.paimon.table.source.TableScan;
 import org.apache.paimon.types.DataTypes;
+import org.apache.paimon.types.RowType;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -66,11 +67,16 @@ import org.testcontainers.utility.MountableFile;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
 
 @DisabledOnContainer(
         value = {TestContainerId.FLINK_1_13, TestContainerId.SPARK_2_4},
@@ -205,6 +211,115 @@ public class PaimonIT extends TestSuiteBase implements TestResource {
         Container.ExecResult readProjectionResult =
                 container.executeJob("/paimon_projection_to_assert.conf");
         Assertions.assertEquals(0, readProjectionResult.getExitCode());
+    }
+
+    @TestTemplate
+    public void testWriteReorderedColumnsByFieldName(TestContainer container) throws Exception {
+        String hostWarehouse = HOST_VOLUME_MOUNT_PATH + "/paimon_reordered";
+        String containerWarehouse = CONTAINER_VOLUME_MOUNT_PATH + "/paimon_reordered";
+        Options options = new Options();
+        options.set("warehouse", hostWarehouse);
+        Identifier tableId = Identifier.create(DATABASE_NAME, "st_test_reordered");
+        try (Catalog catalog = CatalogFactory.createCatalog(CatalogContext.create(options))) {
+            catalog.createDatabase(DATABASE_NAME, true);
+            catalog.dropTable(tableId, true);
+            try {
+                RowType buyerType =
+                        RowType.builder()
+                                .field("buyer_id", DataTypes.BIGINT())
+                                .field("name", DataTypes.STRING())
+                                .build();
+                Schema targetSchema =
+                        Schema.newBuilder()
+                                .column("pk_id", DataTypes.BIGINT().notNull())
+                                .column("first_label", DataTypes.STRING())
+                                .column("second_label", DataTypes.STRING())
+                                .column("buyer", buyerType)
+                                .primaryKey("pk_id")
+                                .option("bucket", "1")
+                                .build();
+                catalog.createTable(tableId, targetSchema, false);
+                makeWorldWritable(Paths.get(hostWarehouse));
+
+                Throwable jobFailure = null;
+                try {
+                    Container.ExecResult writeResult =
+                            container.executeJob("/fake_to_paimon_reordered.conf");
+                    Assertions.assertEquals(
+                            0,
+                            writeResult.getExitCode(),
+                            writeResult.getStdout() + writeResult.getStderr());
+                } catch (Exception | AssertionError failure) {
+                    jobFailure = failure;
+                    throw failure;
+                } finally {
+                    try {
+                        container.executeExtraCommands(
+                                c ->
+                                        c.execInContainer(
+                                                "sh",
+                                                "-c",
+                                                "chmod -R a+rwX "
+                                                        + containerWarehouse
+                                                        + " || true"));
+                    } catch (Exception | AssertionError cleanupFailure) {
+                        if (jobFailure != null) {
+                            jobFailure.addSuppressed(cleanupFailure);
+                        } else {
+                            throw cleanupFailure;
+                        }
+                    }
+                }
+
+                FileStoreTable table = (FileStoreTable) catalog.getTable(tableId);
+                Assertions.assertEquals(
+                        Arrays.asList("pk_id", "first_label", "second_label", "buyer"),
+                        table.schema().fieldNames());
+                ReadBuilder readBuilder = table.newReadBuilder();
+                Map<Long, List<Object>> actualByPk = new HashMap<>();
+                try (RecordReader<InternalRow> reader =
+                                readBuilder.newRead().createReader(readBuilder.newScan().plan());
+                        RecordReaderIterator<InternalRow> iterator =
+                                new RecordReaderIterator<>(reader)) {
+                    while (iterator.hasNext()) {
+                        InternalRow row = iterator.next();
+                        long pk = row.getLong(0);
+                        String firstLabel = row.getString(1).toString();
+                        String secondLabel = row.getString(2).toString();
+                        Object buyer =
+                                row.isNullAt(3)
+                                        ? null
+                                        : Arrays.asList(
+                                                row.getRow(3, 2).getLong(0),
+                                                row.getRow(3, 2).getString(1).toString());
+                        actualByPk.put(pk, Arrays.asList(firstLabel, secondLabel, buyer));
+                    }
+                }
+                Assertions.assertEquals(2, actualByPk.size());
+                Assertions.assertEquals(
+                        Arrays.asList("first-val-1", "second-val-1", Arrays.asList(1001L, "Alice")),
+                        actualByPk.get(1L));
+                Assertions.assertEquals(
+                        Arrays.asList("first-val-2", "second-val-2", null), actualByPk.get(2L));
+            } finally {
+                catalog.dropTable(tableId, true);
+            }
+        }
+    }
+
+    private static void makeWorldWritable(Path root) throws IOException {
+        if (!Files.exists(root)) {
+            return;
+        }
+        try (Stream<Path> paths = Files.walk(root)) {
+            paths.forEach(
+                    path -> {
+                        File file = path.toFile();
+                        file.setReadable(true, false);
+                        file.setWritable(true, false);
+                        file.setExecutable(true, false);
+                    });
+        }
     }
 
     @TestTemplate
