@@ -91,6 +91,9 @@ import java.util.zip.ZipOutputStream;
 @Slf4j
 public class LocalFileIT extends TestSuiteBase {
 
+    /** Shared by the Flink job manager and task manager, see fake_to_local_excel_numeric.conf */
+    private static final String EXCEL_NUMERIC_DIR = "/tmp/seatunnel_mnt/excel_numeric";
+
     private GenericContainer<?> baseContainer;
 
     @TempDir private Path orcCompressionDirectory;
@@ -395,6 +398,21 @@ public class LocalFileIT extends TestSuiteBase {
                         container.execInContainer(
                                 "chmod", "1777", "/tmp/fake_empty", "/seatunnel/read/binary2");
                 Assertions.assertEquals(0, permissions.getExitCode(), permissions.getStderr());
+
+                // Start empty; the Flink task manager runs as a non-root user and must write here
+                Container.ExecResult excelSetup =
+                        container.execInContainer(
+                                "sh",
+                                "-c",
+                                "rm -rf "
+                                        + EXCEL_NUMERIC_DIR
+                                        + " && mkdir -p "
+                                        + EXCEL_NUMERIC_DIR
+                                        + "/output "
+                                        + EXCEL_NUMERIC_DIR
+                                        + "/pending && chmod -R 777 "
+                                        + EXCEL_NUMERIC_DIR);
+                Assertions.assertEquals(0, excelSetup.getExitCode(), excelSetup.getStderr());
             };
 
     @TestTemplate
@@ -428,6 +446,9 @@ public class LocalFileIT extends TestSuiteBase {
         helper.execute("/excel/special_excel_to_assert.conf");
         helper.execute("/excel/local_filter_excel_to_assert.conf");
         helper.execute("/excel/local_filter_regex_excel_to_assert.conf");
+        helper.execute("/excel/fake_to_local_excel_numeric.conf");
+        helper.execute("/excel/local_excel_numeric_poi_to_assert.conf");
+        helper.execute("/excel/local_excel_numeric_easyexcel_to_assert.conf");
     }
 
     @TestTemplate
