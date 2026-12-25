@@ -49,7 +49,7 @@ rejects non-HTTPS URLs. Use the base URL issued for your company.
 ### retry
 Max retries on HTTP 429 and 5xx (and, in the base client, IOExceptions).
 Backoff doubles from `retry_backoff_multiplier_ms` up to `retry_backoff_max_ms`.
-`Retry-After` is not honored. Every request attempt, including cursor pages
+`Retry-After` is not honored. Every wire attempt, including cursor pages, status retries and automatic transport retries inside the HTTP client
 and retries, is paced to at most 3 requests per second.
 
 ## Output columns
