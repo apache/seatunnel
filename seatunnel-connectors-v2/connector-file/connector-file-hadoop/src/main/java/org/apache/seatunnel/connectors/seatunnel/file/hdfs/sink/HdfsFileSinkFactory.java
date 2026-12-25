@@ -121,6 +121,7 @@ public class HdfsFileSinkFactory extends BaseMultipleTableFileSinkFactory {
                         Arrays.asList(
                                 FileFormat.TEXT, FileFormat.JSON, FileFormat.CSV, FileFormat.XML),
                         HdfsFileSinkOptions.ENCODING)
+                .optional(HdfsFileSinkOptions.BYTES_ENCODING)
                 .optional(HdfsFileSinkOptions.SINK_COLUMNS)
                 .optional(HdfsFileSinkOptions.IS_ENABLE_TRANSACTION)
                 .optional(HdfsFileSinkOptions.DATE_FORMAT_LEGACY)

@@ -66,6 +66,7 @@ The explicit `service_account_key_file` option takes precedence over the corresp
 | skip_header_row_number | long | no | `0` | Number of initial text or CSV rows to skip. |
 | csv_use_header_line | boolean | no | `false` | Use the header line to parse the file, only used when the file format is `csv` and the file contains an RFC 4180 header line. |
 | encoding | string | no | `UTF-8` | Character encoding for text, JSON, CSV, and XML files. |
+| bytes_encoding | enum | no | UTF8 | Only used when `file_format_type` is `text` or `csv`. How BYTES values are represented: `UTF8` (plain text, bytes that are not valid UTF-8 are lost) or `BASE64` (every value can be restored). Use the same value for writing and reading, and do not use a Base64 character (letters, digits, `+`, `/`, `=`) as the field delimiter. An empty value is read as null in both modes. |
 | date_format | string | no | `yyyy-MM-dd` | Date type format, used to tell the connector how to convert string to date. |
 | datetime_format | string | no | `yyyy-MM-dd HH:mm:ss` | Datetime type format, used to tell the connector how to convert string to datetime. |
 | time_format | string | no | `HH:mm:ss` | Time type format, used to tell the connector how to convert string to time. |

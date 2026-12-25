@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.format.text;
 
+import org.apache.seatunnel.api.serialization.BytesEncoding;
 import org.apache.seatunnel.api.serialization.SerializationSchema;
 import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.MapType;
@@ -64,6 +65,8 @@ public class TextSerializationSchema implements SerializationSchema {
      */
     private final ZoneId wallClockTimestampTzZoneId;
 
+    private final BytesEncoding bytesEncoding;
+
     private TextSerializationSchema(
             @NonNull SeaTunnelRowType seaTunnelRowType,
             String[] separators,
@@ -73,7 +76,8 @@ public class TextSerializationSchema implements SerializationSchema {
             Charset charset,
             String nullValue,
             boolean wallClockTimestampTz,
-            ZoneId wallClockTimestampTzZoneId) {
+            ZoneId wallClockTimestampTzZoneId,
+            BytesEncoding bytesEncoding) {
         this.seaTunnelRowType = seaTunnelRowType;
         this.separators = separators;
         this.dateFormatter = dateFormatter;
@@ -86,6 +90,7 @@ public class TextSerializationSchema implements SerializationSchema {
                 wallClockTimestampTzZoneId == null
                         ? ZoneId.systemDefault()
                         : wallClockTimestampTzZoneId;
+        this.bytesEncoding = bytesEncoding;
     }
 
     public static Builder builder() {
@@ -103,6 +108,7 @@ public class TextSerializationSchema implements SerializationSchema {
         private String nullValue = "";
         private boolean wallClockTimestampTz = false;
         private ZoneId wallClockTimestampTzZoneId = null;
+        private BytesEncoding bytesEncoding = BytesEncoding.UTF8;
 
         private Builder() {}
 
@@ -166,6 +172,12 @@ public class TextSerializationSchema implements SerializationSchema {
             return this;
         }
 
+        /** Sets how BYTES values are represented. The other side must use the same encoding. */
+        public Builder bytesEncoding(BytesEncoding bytesEncoding) {
+            this.bytesEncoding = bytesEncoding;
+            return this;
+        }
+
         public TextSerializationSchema build() {
             return new TextSerializationSchema(
                     seaTunnelRowType,
@@ -176,7 +188,8 @@ public class TextSerializationSchema implements SerializationSchema {
                     charset,
                     nullValue,
                     wallClockTimestampTz,
-                    wallClockTimestampTzZoneId);
+                    wallClockTimestampTzZoneId,
+                    bytesEncoding);
         }
     }
 
@@ -244,7 +257,7 @@ public class TextSerializationSchema implements SerializationSchema {
             case NULL:
                 return "";
             case BYTES:
-                return new String((byte[]) field, StandardCharsets.UTF_8);
+                return bytesEncoding.encode((byte[]) field);
             case ARRAY:
                 SeaTunnelDataType<?> elementType = ((ArrayType<?, ?>) fieldType).getElementType();
                 return Arrays.stream((Object[]) field)

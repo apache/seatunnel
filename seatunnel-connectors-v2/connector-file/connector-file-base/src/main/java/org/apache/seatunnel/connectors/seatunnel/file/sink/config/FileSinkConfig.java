@@ -20,6 +20,7 @@ package org.apache.seatunnel.connectors.seatunnel.file.sink.config;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.serialization.BytesEncoding;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated;
 import org.apache.seatunnel.connectors.seatunnel.file.config.BaseFileSinkConfig;
@@ -64,6 +65,8 @@ public class FileSinkConfig extends BaseFileSinkConfig implements PartitionConfi
     private boolean isEnableTransaction;
 
     private String encoding;
+
+    private BytesEncoding bytesEncoding;
 
     // ---------------------generator by config params-------------------
 
@@ -131,6 +134,7 @@ public class FileSinkConfig extends BaseFileSinkConfig implements PartitionConfi
         this.fileNameTimeFormat = pluginConfig.get(FileBaseSinkOptions.FILENAME_TIME_FORMAT);
         this.isEnableTransaction = pluginConfig.get(FileBaseSinkOptions.IS_ENABLE_TRANSACTION);
         this.encoding = pluginConfig.get(FileBaseSinkOptions.ENCODING);
+        this.bytesEncoding = pluginConfig.get(FileBaseSinkOptions.BYTES_ENCODING);
 
         if (this.isEnableTransaction
                 && !this.fileNameExpression.contains(FileBaseSinkOptions.TRANSACTION_EXPRESSION)) {

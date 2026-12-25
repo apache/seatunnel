@@ -353,7 +353,8 @@ public class TextReadStrategy extends AbstractReadStrategy {
                         .nullFormat(
                                 readonlyConfig
                                         .getOptional(FileBaseSourceOptions.NULL_FORMAT)
-                                        .orElse(null));
+                                        .orElse(null))
+                        .bytesEncoding(readonlyConfig.get(FileBaseSourceOptions.BYTES_ENCODING));
         if (isMergePartition) {
             deserializationSchema =
                     builder.seaTunnelRowType(userDefinedRowTypeWithPartition).build();

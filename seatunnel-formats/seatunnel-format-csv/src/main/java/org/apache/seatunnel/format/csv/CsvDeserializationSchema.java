@@ -19,6 +19,7 @@ package org.apache.seatunnel.format.csv;
 
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
+import org.apache.seatunnel.api.serialization.BytesEncoding;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.TablePath;
@@ -71,6 +72,7 @@ public class CsvDeserializationSchema implements Serializable {
     private final String nullFormat;
     private final CsvLineProcessor processor;
     private final CatalogTable catalogTable;
+    private final BytesEncoding bytesEncoding;
     private final Object[] defaultValues;
 
     @SuppressWarnings("MagicNumber")
@@ -89,13 +91,15 @@ public class CsvDeserializationSchema implements Serializable {
             String encoding,
             String nullFormat,
             CsvLineProcessor processor,
-            CatalogTable catalogTable) {
+            CatalogTable catalogTable,
+            BytesEncoding bytesEncoding) {
         this.seaTunnelRowType = seaTunnelRowType;
         this.separators = separators;
         this.encoding = encoding;
         this.nullFormat = nullFormat;
         this.processor = processor;
         this.catalogTable = catalogTable;
+        this.bytesEncoding = bytesEncoding;
         Map<String, Column> columnsByName = new HashMap<>();
         if (catalogTable != null) {
             for (Column column : catalogTable.getTableSchema().getColumns()) {
@@ -137,6 +141,7 @@ public class CsvDeserializationSchema implements Serializable {
         private String encoding = StandardCharsets.UTF_8.name();
         private String nullFormat;
         private CsvLineProcessor csvLineProcessor = new DefaultCsvLineProcessor();
+        private BytesEncoding bytesEncoding = BytesEncoding.UTF8;
 
         private Builder() {}
 
@@ -190,6 +195,12 @@ public class CsvDeserializationSchema implements Serializable {
             return this;
         }
 
+        /** Sets how BYTES values are represented. The other side must use the same encoding. */
+        public Builder bytesEncoding(BytesEncoding bytesEncoding) {
+            this.bytesEncoding = bytesEncoding;
+            return this;
+        }
+
         public CsvDeserializationSchema build() {
             return new CsvDeserializationSchema(
                     seaTunnelRowType,
@@ -197,7 +208,8 @@ public class CsvDeserializationSchema implements Serializable {
                     encoding,
                     nullFormat,
                     csvLineProcessor,
-                    catalogTable);
+                    catalogTable,
+                    bytesEncoding);
         }
     }
 
@@ -540,7 +552,7 @@ public class CsvDeserializationSchema implements Serializable {
             case NULL:
                 return null;
             case BYTES:
-                return field.getBytes(StandardCharsets.UTF_8);
+                return bytesEncoding.decode(field, fieldName);
             case DATE:
                 return isDefaultValue ? DateUtils.parse(field) : parseDate(field, fieldName);
             case TIME:

@@ -113,6 +113,7 @@ public class ObsFileSinkFactory implements TableSinkFactory {
                         FileBaseSinkOptions.PARTITION_BY,
                         FileBaseSinkOptions.PARTITION_DIR_EXPRESSION,
                         FileBaseSinkOptions.IS_PARTITION_FIELD_WRITE_IN_FILE)
+                .optional(FileBaseSinkOptions.BYTES_ENCODING)
                 .optional(FileBaseSinkOptions.SINK_COLUMNS)
                 .optional(FileBaseSinkOptions.IS_ENABLE_TRANSACTION)
                 .optional(FileBaseSinkOptions.DATE_FORMAT_LEGACY)

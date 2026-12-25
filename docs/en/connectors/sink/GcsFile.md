@@ -86,6 +86,7 @@ The explicit `service_account_key_file` option takes precedence over the corresp
 | row_delimiter | string | conditional | `\n` | Row delimiter for text, CSV, and JSON. |
 | field_delimiter | string | conditional | `\001` for text and `,` for csv | Field delimiter for text and csv. |
 | encoding | string | conditional | `UTF-8` | Encoding for text, CSV, JSON, and XML. |
+| bytes_encoding | enum | no | UTF8 | Only used when `file_format_type` is `text` or `csv`. How BYTES values are represented: `UTF8` (plain text, bytes that are not valid UTF-8 are lost) or `BASE64` (every value can be restored). Use the same value for writing and reading, and do not use a Base64 character (letters, digits, `+`, `/`, `=`) as the field delimiter. An empty value is read as null in both modes. |
 | enable_header_write | boolean | conditional | `false` | Writes a header for text or CSV output. |
 | compress_codec | string | no | `none` | Compression codec supported by the selected format. |
 | date_format | string | no | `yyyy-MM-dd` | Date type format used when writing date values with `text`, `csv`, `excel`, or `xml` output. |

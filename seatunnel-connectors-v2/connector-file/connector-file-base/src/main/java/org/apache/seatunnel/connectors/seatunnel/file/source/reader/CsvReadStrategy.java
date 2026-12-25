@@ -298,7 +298,8 @@ public class CsvReadStrategy extends AbstractReadStrategy {
                         .nullFormat(
                                 readonlyConfig
                                         .getOptional(FileBaseSourceOptions.NULL_FORMAT)
-                                        .orElse(null));
+                                        .orElse(null))
+                        .bytesEncoding(readonlyConfig.get(FileBaseSourceOptions.BYTES_ENCODING));
         if (pluginConfig.hasPath(FileBaseSourceOptions.CSV_USE_HEADER_LINE.key())) {
             firstLineAsHeader =
                     pluginConfig.getBoolean(FileBaseSourceOptions.CSV_USE_HEADER_LINE.key());

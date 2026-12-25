@@ -84,6 +84,7 @@ If you use SeaTunnel Engine, It automatically integrated the hadoop jar when you
 | compress_codec              | string  | no       | none                        |
 | archive_compress_codec      | string  | no       | none                        |
 | encoding                    | string  | no       | UTF-8                       |
+| bytes_encoding              | enum    | no       | UTF8                        |
 | null_format                 | string  | no       | -                           |
 | binary_chunk_size           | int     | no       | 1024                        |
 | binary_complete_file_mode   | boolean | no       | false                       |
@@ -516,6 +517,10 @@ Note: gz compressed excel file needs to compress the original file or specify th
 
 Only used when file_format_type is json,text,csv,xml.
 The encoding of the file to read. This param will be parsed by `Charset.forName(encoding)`.
+
+### bytes_encoding [enum]
+
+Only used when `file_format_type` is `text` or `csv`. How BYTES values are represented: `UTF8` (plain text, bytes that are not valid UTF-8 are lost) or `BASE64` (every value can be restored). Use the same value for writing and reading, and do not use a Base64 character (letters, digits, `+`, `/`, `=`) as the field delimiter. An empty value is read as null in both modes.
 
 ### null_format [string]
 
