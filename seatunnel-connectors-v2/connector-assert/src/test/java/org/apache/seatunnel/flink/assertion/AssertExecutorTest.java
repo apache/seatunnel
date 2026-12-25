@@ -344,6 +344,36 @@ public class AssertExecutorTest {
     }
 
     @Test
+    public void testRowEqualsToWithNullArray() {
+        SeaTunnelRowType type =
+                new SeaTunnelRowType(
+                        new String[] {"items"}, new SeaTunnelDataType[] {ArrayType.INT_ARRAY_TYPE});
+        ConfigValue expected =
+                ConfigFactory.parseString("equals_to = [null]").getValue("equals_to");
+        assertFieldRuleEqualsTo(expected, type, new SeaTunnelRow(new Object[] {null}));
+        assertFieldRuleEqualsTo(
+                expected, type, new SeaTunnelRow(new Object[] {new Integer[] {1}}), false);
+    }
+
+    @Test
+    public void testArrayEqualsToWithNullElement() {
+        ConfigValue expected =
+                ConfigFactory.parseString("equals_to = [null, 1]").getValue("equals_to");
+        assertFieldRuleEqualsTo(expected, ArrayType.INT_ARRAY_TYPE, new Integer[] {null, 1});
+        assertFieldRuleEqualsTo(
+                expected, ArrayType.INT_ARRAY_TYPE, new Integer[] {null, null}, false);
+    }
+
+    @Test
+    public void testMapEqualsToWithNullValue() {
+        MapType<String, String> type = new MapType<>(BasicType.STRING_TYPE, BasicType.STRING_TYPE);
+        ConfigValue expected =
+                ConfigFactory.parseString("equals_to = { k0 = null }").getValue("equals_to");
+        assertFieldRuleEqualsTo(expected, type, Collections.singletonMap("k0", null));
+        assertFieldRuleEqualsTo(expected, type, Collections.singletonMap("k1", null), false);
+    }
+
+    @Test
     public void testArrayTypeCheck() {
         assertFieldRuleNotNull(ArrayType.INT_ARRAY_TYPE, new Integer[] {0, 1, 2});
     }
