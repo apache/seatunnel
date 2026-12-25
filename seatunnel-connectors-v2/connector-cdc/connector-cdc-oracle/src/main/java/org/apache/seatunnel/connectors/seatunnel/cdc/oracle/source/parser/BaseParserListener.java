@@ -20,6 +20,8 @@ package org.apache.seatunnel.connectors.seatunnel.cdc.oracle.source.parser;
 import io.debezium.ddl.parser.oracle.generated.PlSqlParser;
 import io.debezium.ddl.parser.oracle.generated.PlSqlParserBaseListener;
 
+import java.util.Locale;
+
 public class BaseParserListener extends PlSqlParserBaseListener {
 
     /**
@@ -50,7 +52,7 @@ public class BaseParserListener extends PlSqlParserBaseListener {
         if (text != null && text.length() > 2 && text.startsWith("\"") && text.endsWith("\"")) {
             return text.substring(1, text.length() - 1);
         }
-        return (upperCaseIfNotQuoted && text != null) ? text.toUpperCase() : text;
+        return (upperCaseIfNotQuoted && text != null) ? text.toUpperCase(Locale.ROOT) : text;
     }
 
     String getColumnName(final PlSqlParser.Column_nameContext ctx) {

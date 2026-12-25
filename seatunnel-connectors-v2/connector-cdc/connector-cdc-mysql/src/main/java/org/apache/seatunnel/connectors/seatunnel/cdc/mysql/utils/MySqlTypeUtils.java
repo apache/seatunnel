@@ -32,6 +32,7 @@ import io.debezium.relational.RelationalDatabaseConnectorConfig;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 
 /** Utilities for converting from MySQL types to SeaTunnel types. */
@@ -98,7 +99,7 @@ public class MySqlTypeUtils {
         if (column.length() >= 0) {
             builder.length((long) column.length()).precision((long) column.length());
         }
-        String dataType = column.typeName().toUpperCase();
+        String dataType = column.typeName().toUpperCase(Locale.ROOT);
         //  Handle edge case where Debezium may report type as "SET UNSIGNED" #issue-10451
         if ("SET UNSIGNED".equals(dataType)) {
             log.warn(
