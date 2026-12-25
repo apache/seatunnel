@@ -28,6 +28,8 @@ import org.apache.seatunnel.engine.server.common.statestore.counter.CounterState
 import org.apache.seatunnel.engine.server.common.statestore.counter.hazelcast.HazelcastCounterStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.hazelcast.HazelcastMetricsSnapshotStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.workergroup.WorkerGroupStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.workergroup.hazelcast.HazelcastWorkerGroupStateStore;
 
 import com.hazelcast.spi.impl.NodeEngine;
 
@@ -37,6 +39,7 @@ import static org.apache.seatunnel.engine.server.common.statestore.EngineStateSt
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.CHECKPOINT_MONITOR;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.ERROR_HANDLER_COUNTER;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.RUNNING_JOB_METRICS;
+import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.WORKER_GROUPS;
 
 /**
  * {@link EngineStateStores} implementation backed by Hazelcast.
@@ -79,9 +82,14 @@ public class HazelcastEngineStateStores implements EngineStateStores {
             CheckpointOverviewStateStore checkpointOverviewStateStore =
                     new HazelcastCheckpointOverviewStateStore(
                             nodeEngine.getHazelcastInstance().getMap(CHECKPOINT_MONITOR));
+            // The map is resolved on first use, so it is only created on clusters that enable
+            // worker groups.
+            WorkerGroupStateStore workerGroupStore =
+                    new HazelcastWorkerGroupStateStore(
+                            () -> nodeEngine.getHazelcastInstance().getMap(WORKER_GROUPS));
             this.authoritativeStateStores =
                     new DefaultAuthoritativeStateStores(
-                            checkpointCounterStore, errorHandlerCounterStore);
+                            checkpointCounterStore, errorHandlerCounterStore, workerGroupStore);
             this.auxiliaryStateStores =
                     new DefaultAuxiliaryStateStores(
                             metricsSnapshotStore, checkpointOverviewStateStore);

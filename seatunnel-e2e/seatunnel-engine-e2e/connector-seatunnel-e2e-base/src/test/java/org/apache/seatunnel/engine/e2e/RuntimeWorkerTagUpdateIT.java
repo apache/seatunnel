@@ -23,6 +23,7 @@ import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
@@ -83,7 +84,9 @@ import static org.hamcrest.Matchers.equalTo;
  *       released, proving admission uses the retagged attributes;
  *   <li>clearing the tags with an empty map makes the worker ineligible again, so a {@code g3} job
  *       stays PENDING even though the pool is completely free, and re-applying {@code g3} admits
- *       it.
+ *       it;
+ *   <li>on this cluster, which does not use worker groups, the key that carries the worker name on
+ *       other clusters can be set and removed like any other tag.
  * </ol>
  */
 @Slf4j
@@ -230,6 +233,32 @@ public class RuntimeWorkerTagUpdateIT {
                     () -> untaggedPoolJob.getJobStatus() == JobStatus.RUNNING);
             awaitBothSlotsOwned(
                     untaggedPoolJob.getJobId(), "the re-admitted g3 job must own both slots");
+
+            // 7. This cluster does not use worker groups, so the key that carries the worker
+            //    name on a cluster that does is a tag like any other here: it can be set and
+            //    removed over HTTP, as before worker groups existed.
+            Map<String, String> withWorkerNameKey = tags("group", "g3");
+            withWorkerNameKey.put(Constant.WORKER_NAME_ATTRIBUTE, "legacy-value");
+            updateTags(workerHttpPort, withWorkerNameKey);
+            awaitCondition(
+                    "the master matches the worker by the worker name key like by any other tag",
+                    () ->
+                            overview(
+                                            masterHttpPort,
+                                            tags(Constant.WORKER_NAME_ATTRIBUTE, "legacy-value"),
+                                            "workers")
+                                    == 1);
+            updateTags(workerHttpPort, tags("group", "g3"));
+            awaitCondition(
+                    "the worker name key is removed like any other tag",
+                    () ->
+                            overview(
+                                            masterHttpPort,
+                                            tags(Constant.WORKER_NAME_ATTRIBUTE, "legacy-value"),
+                                            "workers")
+                                    == 0);
+            assertStillRunningWithBothSlots(
+                    untaggedPoolJob, "setting and removing the key must not disturb a running job");
         } finally {
             cleanup();
         }
