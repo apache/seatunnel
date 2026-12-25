@@ -24,6 +24,7 @@ import java.util.Collections;
 import java.util.List;
 
 public class PhysicalExecutionFlow<T extends Action, F extends FlowConfig> extends Flow {
+    private static final long serialVersionUID = 1799941107264602866L;
 
     private final T action;
     private F config;

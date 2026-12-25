@@ -53,6 +53,7 @@ import java.util.stream.Collectors;
 import static org.apache.seatunnel.api.options.EnvCommonOptions.SINK_FLUSH_INTERVAL;
 
 public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunnelTask {
+    private static final long serialVersionUID = 6569283852270965937L;
 
     private static final ILogger LOGGER = Logger.getLogger(SourceSeaTunnelTask.class);
 

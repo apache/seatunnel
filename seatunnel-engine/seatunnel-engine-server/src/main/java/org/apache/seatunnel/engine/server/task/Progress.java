@@ -28,6 +28,7 @@ import java.io.IOException;
 import java.io.Serializable;
 
 public class Progress implements IdentifiedDataSerializable, Serializable {
+    private static final long serialVersionUID = 3797895521101992221L;
 
     private boolean madeProgress;
     private boolean isDone;

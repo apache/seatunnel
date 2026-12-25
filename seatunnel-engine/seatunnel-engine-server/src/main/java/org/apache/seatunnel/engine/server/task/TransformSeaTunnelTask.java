@@ -37,6 +37,7 @@ import lombok.NonNull;
 import java.util.Map;
 
 public class TransformSeaTunnelTask extends SeaTunnelTask {
+    private static final long serialVersionUID = 3199367592543247406L;
 
     private static final ILogger LOGGER = Logger.getLogger(TransformSeaTunnelTask.class);
 

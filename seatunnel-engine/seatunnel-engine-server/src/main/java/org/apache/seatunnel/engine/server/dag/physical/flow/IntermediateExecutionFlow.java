@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class IntermediateExecutionFlow<F extends FlowConfig> extends Flow {
+    private static final long serialVersionUID = -4476878252973921567L;
 
     private final IntermediateQueue queue;
 

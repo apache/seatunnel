@@ -1,0 +1,41 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+# Engine classes that the master sends to a worker as part of a task, with their serialVersionUID
+# and serializable fields. Checked by TaskSerialVersionUidTest.
+org.apache.seatunnel.engine.core.dag.actions.AbstractAction 3925798015051025148 config:org.apache.seatunnel.engine.core.dag.actions.Config,connectorJarIdentifiers:java.util.Set,id:long,jarUrls:java.util.Set,name:java.lang.String,parallelism:int
+org.apache.seatunnel.engine.core.dag.actions.SinkAction -8715419530793414312 sink:org.apache.seatunnel.api.sink.SeaTunnelSink
+org.apache.seatunnel.engine.core.dag.actions.SinkConfig -2655538728523048634 tablePath:org.apache.seatunnel.api.table.catalog.TablePath
+org.apache.seatunnel.engine.core.dag.actions.SourceAction -4104531889750766731 source:org.apache.seatunnel.api.source.SeaTunnelSource
+org.apache.seatunnel.engine.core.dag.internal.IntermediateQueue -3049265155605303992 capacity:int,id:long,name:java.lang.String,parallelism:int
+org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier 1 connectorJarID:[B,fileName:java.lang.String,storagePath:java.lang.String,type:org.apache.seatunnel.engine.core.job.ConnectorJarType
+org.apache.seatunnel.engine.server.dag.physical.config.IntermediateQueueConfig 359090775438200503 capacity:int,queueID:long
+org.apache.seatunnel.engine.server.dag.physical.config.SinkConfig -2882421135074252320 committerTask:org.apache.seatunnel.engine.server.execution.TaskLocation,containCommitter:boolean
+org.apache.seatunnel.engine.server.dag.physical.config.SourceConfig -7418701341940583804 enumeratorTask:org.apache.seatunnel.engine.server.execution.TaskLocation
+org.apache.seatunnel.engine.server.dag.physical.flow.Flow 2199354499966689870 next:java.util.List
+org.apache.seatunnel.engine.server.dag.physical.flow.IntermediateExecutionFlow -4476878252973921567 config:org.apache.seatunnel.engine.server.dag.physical.config.FlowConfig,queue:org.apache.seatunnel.engine.core.dag.internal.IntermediateQueue
+org.apache.seatunnel.engine.server.dag.physical.flow.PhysicalExecutionFlow 1799941107264602866 action:org.apache.seatunnel.engine.core.dag.actions.Action,config:org.apache.seatunnel.engine.server.dag.physical.config.FlowConfig
+org.apache.seatunnel.engine.server.execution.TaskGroupLocation -8321526709920799751 jobId:long,pipelineId:int,taskGroupId:long
+org.apache.seatunnel.engine.server.execution.TaskLocation 6110992751648086856 index:int,taskGroupLocation:org.apache.seatunnel.engine.server.execution.TaskGroupLocation,taskID:long
+org.apache.seatunnel.engine.server.task.AbstractTask -2524701323779523718 closeCalled:boolean,executionContext:org.apache.seatunnel.engine.server.execution.TaskExecutionContext,jobID:long,prepareCloseBarrierId:java.util.concurrent.atomic.AtomicLong,prepareCloseStatus:boolean,progress:org.apache.seatunnel.engine.server.task.Progress,restoreComplete:org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture,startCalled:boolean,taskLocation:org.apache.seatunnel.engine.server.execution.TaskLocation
+org.apache.seatunnel.engine.server.task.CoordinatorTask -3957168748281681077 metricsContext:org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext
+org.apache.seatunnel.engine.server.task.Progress 3797895521101992221 isDone:boolean,madeProgress:boolean
+org.apache.seatunnel.engine.server.task.SeaTunnelTask 2604309561613784425 allCycles:java.util.List,cancelRequested:boolean,checkpointStates:java.util.Map,currState:org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState,cycleAcks:java.util.Map,envOptions:java.util.Map,executionFlow:org.apache.seatunnel.engine.server.dag.physical.flow.Flow,flowFutures:java.util.List,indexID:int,metricsContext:org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext,outputs:java.util.List,startFlowLifeCycle:org.apache.seatunnel.engine.server.task.flow.FlowLifeCycle,taskBelongGroup:org.apache.seatunnel.engine.server.execution.TaskGroup
+org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask 5906594537520393503 aggregatedCommitter:org.apache.seatunnel.api.sink.SinkAggregatedCommitter,checkpointBarrierCounter:java.util.Map,checkpointCommitInfoMap:java.util.concurrent.ConcurrentMap,commitInfoCache:java.util.concurrent.ConcurrentMap,completableFuture:org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture,currState:org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState,maxWriterSize:int,receivedSinkWriter:boolean,sink:org.apache.seatunnel.engine.core.dag.actions.SinkAction,writerAddressMap:java.util.Map
+org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask 6569283852270965937 envOption:java.util.Map,sourceFlow:org.apache.seatunnel.engine.server.dag.physical.flow.PhysicalExecutionFlow
+org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask -3713701594297977775 currState:org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState,enumerator:org.apache.seatunnel.api.source.SourceSplitEnumerator,enumeratorContext:org.apache.seatunnel.engine.server.task.context.SeaTunnelSplitEnumeratorContext,enumeratorStateSerializer:org.apache.seatunnel.api.serialization.Serializer,maxReaderSize:int,prepareCloseTriggered:boolean,readerRegisterComplete:boolean,source:org.apache.seatunnel.engine.core.dag.actions.SourceAction,splitSerializer:org.apache.seatunnel.api.serialization.Serializer,taskIDToTaskLocationMapping:java.util.Map,taskIndexToTaskLocationMapping:java.util.Map,taskMemberMapping:java.util.Map,unfinishedReaders:java.util.Set
+org.apache.seatunnel.engine.server.task.TransformSeaTunnelTask 3199367592543247406 collector:org.apache.seatunnel.api.transform.Collector
