@@ -148,6 +148,16 @@ public class MySqlVectorTypeLexer extends MySqlLexer {
         if (token.getChannel() != Token.DEFAULT_CHANNEL) {
             return token;
         }
+        // ANSI_QUOTES names are STRING_LITERAL tokens. The grammar needs an identifier here.
+        // Restrict the conversion to the name before a VECTOR type, leaving values untouched.
+        if (token.getType() == STRING_LITERAL
+                && token.getText().startsWith("\"")
+                && (statementFirstTokenType == CREATE || statementFirstTokenType == ALTER)
+                && !selectSeen
+                && atColumnNamePosition(0)
+                && VECTOR.equalsIgnoreCase(peekDefaultChannelToken().getText())) {
+            ((WritableToken) token).setType(REVERSE_QUOTE_ID);
+        }
         if (isVectorColumnType(token)) {
             ((WritableToken) token).setType(VARBINARY);
         }
@@ -160,24 +170,21 @@ public class MySqlVectorTypeLexer extends MySqlLexer {
                 && VECTOR.equalsIgnoreCase(token.getText())
                 && (statementFirstTokenType == CREATE || statementFirstTokenType == ALTER)
                 && !selectSeen
-                && followsColumnName()
+                && recentTokenIsName[0]
+                && atColumnNamePosition(1)
                 && COLUMN_TYPE_FOLLOWERS.contains(peekDefaultChannelToken().getType());
     }
 
-    /**
-     * True when the previous tokens are a column name in one of the column definition positions.
-     */
-    private boolean followsColumnName() {
-        if (!recentTokenIsName[0]) {
-            return false;
-        }
-        if (COLUMN_NAME_PREDECESSORS.contains(recentTokenTypes[1])) {
+    /** Checks the tokens before the current (0) or previous (1) column name. */
+    private boolean atColumnNamePosition(int index) {
+        if (COLUMN_NAME_PREDECESSORS.contains(recentTokenTypes[index])) {
             return true;
         }
         // CHANGE [COLUMN] old_name new_name VECTOR
-        return recentTokenIsName[1]
-                && (recentTokenTypes[2] == CHANGE
-                        || (recentTokenTypes[2] == COLUMN && recentTokenTypes[3] == CHANGE));
+        return recentTokenIsName[index]
+                && (recentTokenTypes[index + 1] == CHANGE
+                        || (recentTokenTypes[index + 1] == COLUMN
+                                && recentTokenTypes[index + 2] == CHANGE));
     }
 
     private void trackStatement(Token token) {

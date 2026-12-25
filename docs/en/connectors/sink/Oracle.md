@@ -53,15 +53,19 @@ semantics (using XA transaction guarantee).
 |--------------------------------------------------------------------------------------|---------------------|
 | INTEGER                                                                              | DECIMAL(38,0)       |
 | FLOAT                                                                                | DECIMAL(38, 18)     |
-| NUMBER(precision <= 9, scale == 0)                                                   | INT                 |
-| NUMBER(9 < precision <= 18, scale == 0)                                              | BIGINT              |
-| NUMBER(18 < precision, scale == 0)                                                   | DECIMAL(38, 0)      |
-| NUMBER(scale != 0)                                                                   | DECIMAL(38, 18)     |
+| NUMBER(precision == 1, scale == 0)                                                   | BOOLEAN when `decimal_type_narrowing` is `true` (default); otherwise `DECIMAL(1, 0)` |
+| NUMBER(2 <= precision <= 9, scale == 0)                                              | INT when `decimal_type_narrowing` is `true` (default); otherwise `DECIMAL(precision, 0)` |
+| NUMBER(9 < precision <= 18, scale == 0)                                              | BIGINT when `decimal_type_narrowing` is `true` (default); otherwise `DECIMAL(precision, 0)` |
+| NUMBER(18 < precision < 38, scale == 0)                                              | DECIMAL(precision, 0) |
+| NUMBER(precision >= 38, scale == 0)                                                  | DECIMAL(38, 0)      |
+| NUMBER(scale > 0)                                                                    | DECIMAL(precision, min(scale, 18)) |
+| NUMBER(scale < 0)                                                                    | Normalized to `DECIMAL(precision - scale, 0)`, or `LONG`/`INT`/`BOOLEAN` when decimal narrowing applies. Missing precision/scale default to 38/18. |
 | BINARY_DOUBLE                                                                        | DOUBLE              |
 | BINARY_FLOAT<br/>REAL                                                                | FLOAT               |
 | CHAR<br/>NCHAR<br/>NVARCHAR2<br/>VARCHAR2<br/>LONG<br/>ROWID<br/>NCLOB<br/>CLOB<br/> | STRING              |
 | DATE                                                                                 | TIMESTAMP           |
-| TIMESTAMP<br/>TIMESTAMP WITH LOCAL TIME ZONE                                         | TIMESTAMP           |
+| TIMESTAMP<br/>TIMESTAMP(s)                                                           | TIMESTAMP(s)        |
+| TIMESTAMP WITH TIME ZONE<br/>TIMESTAMP WITH LOCAL TIME ZONE                          | TIMESTAMP_TZ        |
 | BLOB<br/>RAW<br/>LONG RAW<br/>BFILE                                                  | BYTES               |
 
 ## Options
@@ -87,6 +91,7 @@ semantics (using XA transaction guarantee).
 | transaction_timeout_sec                   | Int     | No       | -1                           | The timeout after the transaction is opened, the default is -1 (never timeout). Note that setting the timeout may affect<br/>exactly-once semantics                                                                                            |
 | auto_commit                               | Boolean | No       | true                         | Automatic transaction commit is enabled by default. Oracle sink uses manual commit internally even when this is `true`, so failed batches stay atomic and preserve the original data error.                                                     |
 | properties                                | Map     | No       | -                            | Additional connection configuration parameters,when properties and URL have the same parameters, the priority is determined by the <br/>specific implementation of the driver. For example, in MySQL, properties take precedence over the URL. |
+| handle_blob_as_string                     | Boolean | No       | false                        | If true, the Oracle catalog reads BLOB columns as STRING instead of BYTES when mapping table metadata. This option does not override the target column type chosen when generating a CREATE TABLE statement. Only supported for Oracle.       |
 | common-options                            |         | No       | -                            | Sink plugin common parameters, please refer to [Sink Common Options](../common-options/sink-common-options.md) for details                                                                                                                                    |
 | schema_save_mode                          | Enum    | No       | CREATE_SCHEMA_WHEN_NOT_EXIST | Before the synchronous task is turned on, different treatment schemes are selected for the existing surface structure of the target side.                                                                                                      |
 | data_save_mode                            | Enum    | No       | APPEND_DATA                  | Before the synchronous task is turned on, different processing schemes are selected for data existing data on the target side.                                                                                                                 |
@@ -96,7 +101,8 @@ semantics (using XA transaction guarantee).
 
 ### Tips
 
-> If partition_column is not set, it will run in single concurrency, and if partition_column is set, it will be executed  in parallel according to the concurrency of tasks.
+> Sink concurrency follows the job or pipeline parallelism. `partition_column` is a JDBC
+> source option for splitting reads; it does not control how the sink distributes writes.
 
 ## Task Example
 

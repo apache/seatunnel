@@ -133,6 +133,12 @@ public class CustomMySqlAntlrDdlParserTest {
         Assertions.assertNull(namesTable.columnWithName("vector"));
         Assertions.assertEquals("INT", namesTable.columnWithName("extra").typeName());
 
+        parser.parse("CREATE TABLE quoted (id INT, \"embedding\" VECTOR(2))", tables);
+        parser.parse("ALTER TABLE quoted MODIFY COLUMN \"embedding\" VECTOR(3)", tables);
+        Table quoted = tables.forTable(new TableId("test_db", null, "quoted"));
+        Assertions.assertEquals("VECTOR", quoted.columnWithName("embedding").typeName());
+        Assertions.assertEquals(3, quoted.columnWithName("embedding").length());
+
         // A VECTOR column next to a column named vector that is used in an expression.
         parser.parse("CREATE TABLE mixed (vector INT, v VECTOR(2), CHECK (vector > 0))", tables);
         Table mixedTable = tables.forTable(new TableId("test_db", null, "mixed"));
@@ -165,6 +171,14 @@ public class CustomMySqlAntlrDdlParserTest {
         Assertions.assertEquals(PrimitiveByteArrayType.INSTANCE, added.getDataType());
         Assertions.assertEquals(16L, added.getColumnLength());
         Assertions.assertEquals("VECTOR(4)", added.getSourceType());
+
+        parser.parse("ALTER TABLE products ADD COLUMN \"embedding\" VECTOR(2)", new Tables());
+        events = parser.getAndClearParsedColumnEvents();
+        Assertions.assertEquals(1, events.size());
+        Column quoted = ((AlterTableAddColumnEvent) events.get(0)).getColumn();
+        Assertions.assertEquals("embedding", quoted.getName());
+        Assertions.assertEquals(PrimitiveByteArrayType.INSTANCE, quoted.getDataType());
+        Assertions.assertEquals(8L, quoted.getColumnLength());
     }
 
     @Test
@@ -300,6 +314,54 @@ public class CustomMySqlAntlrDdlParserTest {
         Column varcharColumn = ((AlterTableModifyColumnEvent) events.get(2)).getColumn();
         Assertions.assertEquals("c_varchar", varcharColumn.getName());
         Assertions.assertEquals("VARCHAR(64)", varcharColumn.getSourceType());
+    }
+
+    /**
+     * {@code RENAME COLUMN} keeps the column definition, so the event carries only the new name and
+     * the resolver completes the definition from the table. Without the event, the change records
+     * carry a column the schema does not have, and its values are lost.
+     */
+    @Test
+    void testParseAlterTableRenameColumn() {
+        List<AlterTableColumnEvent> events =
+                parseColumnEvents(
+                        "ALTER TABLE products RENAME COLUMN c_name TO c_full_name, "
+                                + "ADD COLUMN c_note VARCHAR(32) NULL");
+        Assertions.assertEquals(2, events.size());
+
+        AlterTableChangeColumnEvent renameEvent = (AlterTableChangeColumnEvent) events.get(0);
+        Assertions.assertEquals("c_name", renameEvent.getOldColumn());
+        Assertions.assertEquals("c_full_name", renameEvent.getColumn().getName());
+        Assertions.assertNull(renameEvent.getColumn().getDataType());
+        Assertions.assertFalse(renameEvent.isFirst());
+        Assertions.assertNull(renameEvent.getAfterColumn());
+
+        Assertions.assertEquals(
+                "c_note", ((AlterTableAddColumnEvent) events.get(1)).getColumn().getName());
+    }
+
+    /**
+     * Column names are case-insensitive in MySQL, and Debezium keeps the name of a column that a
+     * rename changes only in case, so the schema keeps it as well.
+     */
+    @Test
+    void testParseAlterTableRenameColumnOnlyInCaseHasNoEvent() {
+        Assertions.assertTrue(
+                parseColumnEvents("ALTER TABLE products RENAME COLUMN c_name TO C_NAME").isEmpty());
+        Assertions.assertTrue(
+                parseColumnEvents("ALTER TABLE products RENAME COLUMN c_name TO c_name").isEmpty());
+    }
+
+    private static List<AlterTableColumnEvent> parseColumnEvents(String ddl) {
+        MySqlSourceConfigFactory factory = new MySqlSourceConfigFactory();
+        factory.hostname("localhost");
+        factory.username("test");
+        factory.password("test");
+        CustomMySqlAntlrDdlParser parser =
+                new CustomMySqlAntlrDdlParser(factory.create(0).getDbzConnectorConfig());
+        parser.setCurrentDatabase("test_db");
+        parser.parse(ddl, new Tables());
+        return parser.getAndClearParsedColumnEvents();
     }
 
     @Test

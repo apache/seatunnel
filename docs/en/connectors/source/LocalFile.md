@@ -57,7 +57,7 @@ For bounded Zeta jobs, restore resumes pending file splits after readers registe
 
 | name                       | type    | required | default value                        |
 |----------------------------|---------|----------|--------------------------------------|
-| path                       | string  | yes      | -                                    |
+| path                       | string  | conditionally yes | -                         |
 | file_format_type           | string  | conditionally yes | -                         |
 | read_columns               | list    | no       | -                                    |
 | read_partitions | list | no | - |
@@ -73,8 +73,8 @@ For bounded Zeta jobs, restore resumes pending file splits after readers registe
 | excel_engine               | string  | no       | POI                                  |
 | excel_use_header_line      | boolean | no       | false                                |
 | poi_excel_max_file_size    | long    | no       | 52428800                             |
-| xml_row_tag                | string  | no       | -                                    |
-| xml_use_attr_format        | boolean | no       | -                                    |
+| xml_row_tag | string | conditional | - |
+| xml_use_attr_format | boolean | conditional | - |
 | csv_use_header_line        | boolean | no       | false                                |
 | file_filter_pattern        | string  | no       | -                                    |
 | filename_extension         | string  | no       | -                                    |
@@ -114,7 +114,7 @@ For bounded Zeta jobs, restore resumes pending file splits after readers registe
 
 ### path [string]
 
-The source file path.
+The source file path. Required when reading a single table; at the top level it is mutually exclusive with `tables_configs`, so it can be omitted when `tables_configs` is used.
 
 ### file_format_type [string]
 
@@ -253,6 +253,10 @@ Note: Only single-column (top-to-bottom) PDF layouts are supported. Multi-column
 
 The read column list of the data source, user can use it to implement field projection.
 
+For Parquet files, the reader also skips unselected top-level column data. Selected nested fields
+are read in full, and output column order is unchanged. Explicit Hadoop Parquet projections, reader
+schemas and record filters retain their existing behavior and disable automatic column pruning.
+
 ### delimiter/field_delimiter [string]
 
 **delimiter** parameter will deprecate after version 2.3.5, please use **field_delimiter** instead.
@@ -375,13 +379,13 @@ The maximum Excel file size in bytes that the POI engine can read. The default v
 
 ### xml_row_tag [string]
 
-Only need to be configured when file_format is xml.
+Only need to be configured when file_format is xml. Required when reading `xml` files.
 
 Specifies the tag name of the data rows within the XML file.
 
 ### xml_use_attr_format [boolean]
 
-Only need to be configured when file_format is xml.
+Only need to be configured when file_format is xml. Required when reading `xml` files.
 
 Specifies Whether to process data using the tag attribute format.
 
@@ -468,10 +472,10 @@ The compress codec of archive files and the details that supported as the follow
 
 | archive_compress_codec | file_format        | archive_compress_suffix |
 |------------------------|--------------------|-------------------------|
-| ZIP                    | txt,json,excel,xml | .zip                    |
-| TAR                    | txt,json,excel,xml | .tar                    |
-| TAR_GZ                 | txt,json,excel,xml | .tar.gz                 |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                    | txt,json,csv,excel,xml | .zip                    |
+| TAR                    | txt,json,csv,excel,xml | .tar                    |
+| TAR_GZ                 | txt,json,csv,excel,xml | .tar.gz                 |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 Note: gz compressed excel file needs to compress the original file or specify the file suffix, such as e2e.xls ->e2e_test.xls.gz
@@ -483,8 +487,9 @@ The encoding of the file to read. This param will be parsed by `Charset.forName(
 
 ### null_format [string]
 
-Only used when file_format_type is `text` or `csv`.
-null_format to define which strings can be represented as null.
+Used when `file_format_type` is `text` or `csv`. Defines which field value represents null.
+For CSV with a configured `schema.columns[].defaultValue`, a matching `null_format` value or a column absent from the file header uses that default. An empty CSV field still produces null unless it matches `null_format`; columns without a default keep their existing behavior.
+CSV defaults are validated when the reader is created. DATE and TIMESTAMP defaults may use a different supported format from the file data.
 
 e.g: `\N`
 
@@ -650,6 +655,10 @@ Whether to sort files by modification time in descending order. Default is `fals
 When enabled, files will be sorted by their modification time (newest first). This is useful when:
 - Reading files with evolving schemas and you want schema inference to use the latest file
 - You need to process files in chronological order
+
+### metalake_type [string]
+
+The type of metalake service, currently supports `gravitino`.
 
 ### common options
 

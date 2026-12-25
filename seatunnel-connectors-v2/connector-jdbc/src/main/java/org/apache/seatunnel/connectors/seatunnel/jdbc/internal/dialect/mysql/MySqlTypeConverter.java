@@ -206,7 +206,7 @@ public class MySqlTypeConverter implements TypeConverter<BasicTypeDefine<MysqlTy
                         .defaultValue(typeDefine.getDefaultValue())
                         .comment(typeDefine.getComment());
 
-        String mysqlDataType = typeDefine.getDataType().toUpperCase();
+        String mysqlDataType = typeDefine.getDataType().toUpperCase(Locale.ROOT);
         if (mysqlDataType.endsWith("ZEROFILL")) {
             mysqlDataType =
                     mysqlDataType.substring(0, mysqlDataType.length() - "ZEROFILL".length()).trim();
@@ -367,6 +367,12 @@ public class MySqlTypeConverter implements TypeConverter<BasicTypeDefine<MysqlTy
                 builder.dataType(PrimitiveByteArrayType.INSTANCE);
                 break;
             case MYSQL_VECTOR:
+                // MySQL-compatible servers also expose VECTOR, with different wire formats.
+                // Only a MySQL 9 catalog or the MySQL CDC VECTOR parser selects this version.
+                if (version != MySqlVersion.V_9_0) {
+                    throw CommonError.convertToSeaTunnelTypeError(
+                            DatabaseIdentifier.MYSQL, mysqlDataType, typeDefine.getName());
+                }
                 if (typeDefine.getLength() == null || typeDefine.getLength() <= 0) {
                     builder.columnLength(MYSQL_VECTOR_DEFAULT_DIMENSION * Float.BYTES);
                 } else {

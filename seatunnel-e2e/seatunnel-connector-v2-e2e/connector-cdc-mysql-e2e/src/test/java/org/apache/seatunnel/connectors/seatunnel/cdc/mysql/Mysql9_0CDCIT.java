@@ -141,6 +141,40 @@ public class Mysql9_0CDCIT extends AbstractMysqlCDCITBase {
                                                     "2", "000020400000C03F", "0000C03F00002040")),
                                     queryVectorHex(VECTOR_SINK_TABLE));
                         });
+
+        // Exercise the schema event and its next row on the Zeta schema-evolution path.
+        if (container.identifier().getEngineType() == EngineType.SEATUNNEL) {
+            try (Connection connection = openConnection();
+                    Statement statement = connection.createStatement()) {
+                statement.execute("SET SESSION sql_mode = 'ANSI_QUOTES'");
+                statement.execute(
+                        "ALTER TABLE "
+                                + VECTOR_SOURCE_TABLE
+                                + " ADD COLUMN \"embedding\" VECTOR(2)");
+                statement.execute(
+                        "UPDATE "
+                                + VECTOR_SOURCE_TABLE
+                                + " SET embedding = STRING_TO_VECTOR('[1.5,2.5]') WHERE id = 2");
+            }
+            await().atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                assertJobStillRunning(job);
+                                try (Connection connection = openConnection();
+                                        Statement statement = connection.createStatement();
+                                        ResultSet rows =
+                                                statement.executeQuery(
+                                                        "SELECT * FROM "
+                                                                + VECTOR_SINK_TABLE
+                                                                + " WHERE id = 2")) {
+                                    Assertions.assertTrue(rows.next());
+                                    Assertions.assertEquals(4, rows.getMetaData().getColumnCount());
+                                    Assertions.assertArrayEquals(
+                                            new byte[] {0, 0, (byte) 0xC0, 0x3F, 0, 0, 0x20, 0x40},
+                                            rows.getBytes("embedding"));
+                                }
+                            });
+        }
     }
 
     /**

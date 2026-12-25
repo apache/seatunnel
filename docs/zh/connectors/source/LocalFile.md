@@ -57,7 +57,7 @@ import ChangeLog from '../changelog/connector-file-local.md';
 
 | 名称                         | 类型      | 是否必须 | 默认值                 |
 |----------------------------|---------|------|---------------------|
-| path                       | string  | 是    | -                   |
+| path                       | string  | 视情况而定 | -                |
 | file_format_type           | string  | 视情况而定 | -                |
 | read_columns               | list    | 否    | -                   |
 | read_partitions | list | 否 | - |
@@ -73,8 +73,8 @@ import ChangeLog from '../changelog/connector-file-local.md';
 | excel_engine               | string  | 否    | POI                 |
 | excel_use_header_line      | boolean | 否    | false               |
 | poi_excel_max_file_size    | long    | 否    | 52428800            |
-| xml_row_tag                | string  | 否    | -                   |
-| xml_use_attr_format        | boolean | 否    | -                   |
+| xml_row_tag | string | 条件必填 | - |
+| xml_use_attr_format | boolean | 条件必填 | - |
 | csv_use_header_line        | boolean | 否    | false               |
 | file_filter_pattern        | string  | 否    | -                   |
 | filename_extension         | string  | 否    | -                   |
@@ -114,7 +114,7 @@ import ChangeLog from '../changelog/connector-file-local.md';
 
 ### path [string]
 
-源文件路径。
+源文件路径。读取单表时必须配置；在顶层与 `tables_configs` 互斥，使用 `tables_configs` 时可以不配置。
 
 ### file_format_type [string]
 
@@ -253,6 +253,9 @@ PDF 特有的解析行为如下：
 
 数据源的读取列列表，用户可以使用它来实现字段投影。
 
+对于 Parquet 文件，读取器还会跳过未选择的顶层列数据。选中的嵌套字段仍完整读取，输出列顺序保持不变。
+显式配置 Hadoop Parquet 投影、读取模式或记录过滤器时，保持原有行为，不启用自动列裁剪。
+
 ### delimiter/field_delimiter [string]
 
 **delimiter** 参数将在 2.3.5 版本后弃用，请使用 **field_delimiter** 代替。
@@ -374,13 +377,13 @@ POI 引擎允许读取的最大 Excel 文件大小，单位为字节。默认值
 
 ### xml_row_tag [string]
 
-仅在 file_format 为 xml 时需要配置。
+仅在 file_format 为 xml 时需要配置。读取 `xml` 文件时必填。
 
 指定 XML 文件中数据行的标签名称。
 
 ### xml_use_attr_format [boolean]
 
-仅在 file_format 为 xml 时需要配置。
+仅在 file_format 为 xml 时需要配置。读取 `xml` 文件时必填。
 
 指定是否使用标签属性格式处理数据。
 
@@ -467,10 +470,10 @@ abc.*
 
 | archive_compress_codec | file_format        | archive_compress_suffix |
 |------------------------|--------------------|-------------------------|
-| ZIP                    | txt,json,excel,xml | .zip                    |
-| TAR                    | txt,json,excel,xml | .tar                    |
-| TAR_GZ                 | txt,json,excel,xml | .tar.gz                 |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                    | txt,json,csv,excel,xml | .zip                    |
+| TAR                    | txt,json,csv,excel,xml | .tar                    |
+| TAR_GZ                 | txt,json,csv,excel,xml | .tar.gz                 |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 注意：gz 压缩的 excel 文件需要压缩原始文件或指定文件后缀，例如 e2e.xls ->e2e_test.xls.gz
@@ -482,8 +485,9 @@ abc.*
 
 ### null_format [string]
 
-仅在 file_format_type 为 `text` 或 `csv` 时使用。
-null_format 定义哪些字符串可以表示为 null。
+当 `file_format_type` 为 `text` 或 `csv` 时使用。指定表示 null 的字段值。
+对于配置了 `schema.columns[].defaultValue` 的 CSV，如果字段值匹配 `null_format`，或文件表头缺少该列，则使用配置的默认值。空 CSV 字段仍为 null，除非它与 `null_format` 匹配；未配置默认值的列保持原有行为。
+CSV 默认值在创建读取器时进行校验。DATE 和 TIMESTAMP 默认值可以使用与文件数据不同的受支持格式。
 
 例如：`\N`
 
@@ -750,6 +754,7 @@ LocalFile {
       path = "/apps/hive/demo/teacher"
       file_format_type = "json"
     }
+  ]
 }
 
 ```
