@@ -356,6 +356,8 @@ None.
 <details>
  <summary><code>GET</code> <code><b>/running-jobs?page=1&rows=10</b></code> <code>(Query an overview over running jobs and their current state.)</code></summary>
 
+Jobs appear in descending order of initialization time. For jobs initialized at the same time, the larger numeric `jobId` comes first. The server applies this order before pagination.
+
 #### Parameters
 
 > | name  |   type   | data type | description                                                                       |
@@ -414,11 +416,15 @@ None.
 <details>
  <summary><code>GET</code> <code><b>/running-jobs/summary</b></code> <code>(Returns a lightweight running-job list without DAG or metrics.)</code></summary>
 
+The summary uses the same ordering and pagination as `/running-jobs`.
+
 #### Parameters
 
 | Query parameter | Required | Default | Description |
 |-----------------|----------|---------|-------------|
 | `full`          | no       | `false` | When set to `true`, the endpoint returns the same full job list as `/running-jobs` (including DAG and metrics) instead of the lightweight summary. |
+| `page`          | no       | All jobs | Page number, starting at 1. Supplying `page` returns `{"data": [...], "total": n}`. |
+| `rows`          | no       | `10` | Number of jobs per page when `page` is supplied. |
 
 #### Responses
 
