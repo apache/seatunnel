@@ -28,7 +28,7 @@ describes how to set up the MySQL CDC connector to run SQL queries against MySQL
 
 | Datasource |                                                                  Supported versions                                                                  |          Driver          |               Url                |                                Maven                                 |
 |------------|------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------|----------------------------------|----------------------------------------------------------------------|
-| MySQL      | <li> [MySQL](https://dev.mysql.com/doc): 5.5, 5.6, 5.7, 8.0.x </li><li> [RDS MySQL](https://www.alibabacloud.com/help/en/rds/apsaradb-rds-for-mysql/): 5.6, 5.7, 8.0.x </li> | com.mysql.cj.jdbc.Driver | jdbc:mysql://localhost:3306/test | https://mvnrepository.com/artifact/mysql/mysql-connector-java/8.0.28 |
+| MySQL      | <li> [MySQL](https://dev.mysql.com/doc): 5.5, 5.6, 5.7, 8.0.x, 8.4.x, 9.0.x </li><li> [RDS MySQL](https://www.alibabacloud.com/help/en/rds/apsaradb-rds-for-mysql/): 5.6, 5.7, 8.0.x </li> | com.mysql.cj.jdbc.Driver | jdbc:mysql://localhost:3306/test | https://mvnrepository.com/artifact/mysql/mysql-connector-java/8.0.28 |
 
 ## Using Dependency
 
@@ -92,7 +92,9 @@ mysql> show variables where variable_name in ('log_bin', 'binlog_format', 'binlo
 # Server ID is required, but this will vary on production systems
 server-id         = 223344
 log_bin           = mysql-bin
-expire_logs_days  = 10
+# MySQL 8.4 and 9.0 (10 days)
+binlog_expire_logs_seconds = 864000
+# For MySQL 5.x, use expire_logs_days = 10 instead.
 binlog_format     = row
 # mysql 5.6+ requires binlog_row_image to be set to FULL
 binlog_row_image  = FULL
@@ -152,7 +154,6 @@ show variables where variable_name in ('log_bin', 'binlog_format', 'binlog_row_i
      
 ```
 
-
 ### Notes
 
 #### Setting up MySQL session timeouts
@@ -165,8 +166,13 @@ When an initial consistent snapshot is made for large databases, your establishe
 
 ## Data Type Mapping
 
+> `VECTOR` (MySQL 9.0.x) is delivered as `BYTES` holding the stored value: little-endian 4-byte floats, 4 bytes per dimension. It is not converted to a SeaTunnel float vector type.
+
+> Connector/J 8.0.28 can read `VECTOR` snapshots only with text results. Leave `database.useCursorFetch` and `database.useServerPrepStmts` disabled in the `debezium` block. Cursor fetching enables server preparation, whose binary results this driver cannot decode for MySQL type 242. The snapshot connection does not inherit query parameters from the source JDBC URL.
+
 |                                        Mysql Data Type                                         | SeaTunnel Data Type |
 |------------------------------------------------------------------------------------------------|---------------------|
+| VECTOR | BYTES |
 | BIT(1)<br/>TINYINT(1)                                                                          | BOOLEAN             |
 | TINYINT                                                                                        | TINYINT             |
 | TINYINT UNSIGNED<br/>SMALLINT                                                                  | SMALLINT            |

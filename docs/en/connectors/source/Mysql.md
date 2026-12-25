@@ -48,8 +48,11 @@ Read external data source data through JDBC.
 
 ## Data Type Mapping
 
+> MySQL 9.0.x catalog discovery maps `VECTOR` to `BYTES`, with one little-endian four-byte float per dimension. This mapping requires a recognized MySQL 9.0.x server version. For Connector/J 8.0.28, use text results by setting `useCursorFetch=false&useServerPrepStmts=false` in the JDBC URL. Cursor fetching enables server preparation, whose binary results this driver cannot decode for MySQL type 242.
+
 |                                        Mysql Data Type                                        |                                                                 SeaTunnel Data Type                                                                |
 |-----------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------|
+| VECTOR | BYTES |
 | BIT(1)<br/>TINYINT(1)                                                                         | BOOLEAN                                                                                                                                            |
 | TINYINT                                                                                       | BYTE                                                                                                                                               |
 | TINYINT UNSIGNED<br/>SMALLINT                                                                 | SMALLINT                                                                                                                                           |

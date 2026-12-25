@@ -48,8 +48,11 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 
 ## 数据类型映射
 
+> MySQL 9.0.x 元数据发现将 `VECTOR` 映射为 `BYTES`，每个维度占 4 字节，按小端序存储浮点数。此映射要求识别出 MySQL 9.0.x 服务端版本。使用 Connector/J 8.0.28 时，请在 JDBC URL 中设置 `useCursorFetch=false&useServerPrepStmts=false` 以使用文本结果协议。开启游标读取会启用服务端预编译，该驱动无法解码 MySQL 类型 242 的二进制结果。
+
 | Mysql 数据类型                                                                                  |                                                                 SeaTunnel 数据类型                                                             |
 |---------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------|
+| VECTOR | BYTES |
 | BIT(1)<br/>TINYINT(1)                                                                       | BOOLEAN                                                                                                                                         |
 | TINYINT                                                                                     | BYTE                                                                                                                                            |
 | TINYINT UNSIGNED<br/>SMALLINT                                                               | SMALLINT                                                                                                                                        |
@@ -116,7 +119,6 @@ int_type_narrowing = false
 | MySQL      | SeaTunnel |
 |------------|-----------|
 | TINYINT(1) | TINYINT   |
-
 
 ## 并行读取器
 

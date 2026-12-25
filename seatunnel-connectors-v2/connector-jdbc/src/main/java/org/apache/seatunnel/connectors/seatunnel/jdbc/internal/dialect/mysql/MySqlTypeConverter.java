@@ -105,6 +105,16 @@ public class MySqlTypeConverter implements TypeConverter<BasicTypeDefine<MysqlTy
     public static final String MYSQL_BINARY = "BINARY";
     public static final String MYSQL_VARBINARY = "VARBINARY";
     public static final String MYSQL_GEOMETRY = "GEOMETRY";
+    /**
+     * MySQL 9.0 VECTOR stores little-endian four-byte floating entries. The connector exposes the
+     * stored bytes without introducing a separate floating-vector row type.
+     */
+    public static final String MYSQL_VECTOR = "VECTOR";
+    /**
+     * Default number of floating entries when a VECTOR column declares no dimension. Catalog byte
+     * widths multiply this dimension by the four bytes stored for each entry.
+     */
+    public static final long MYSQL_VECTOR_DEFAULT_DIMENSION = 2048L;
 
     /**
      * Suffix that turns the name of a numeric type into the name of its {@code UNSIGNED} variant,
@@ -351,6 +361,20 @@ public class MySqlTypeConverter implements TypeConverter<BasicTypeDefine<MysqlTy
             case MYSQL_VARBINARY:
                 if (typeDefine.getLength() == null || typeDefine.getLength() <= 0) {
                     builder.columnLength(1L);
+                } else {
+                    builder.columnLength(typeDefine.getLength());
+                }
+                builder.dataType(PrimitiveByteArrayType.INSTANCE);
+                break;
+            case MYSQL_VECTOR:
+                // MySQL-compatible servers also expose VECTOR, with different wire formats.
+                // Only a MySQL 9 catalog or the MySQL CDC VECTOR parser selects this version.
+                if (version != MySqlVersion.V_9_0) {
+                    throw CommonError.convertToSeaTunnelTypeError(
+                            DatabaseIdentifier.MYSQL, mysqlDataType, typeDefine.getName());
+                }
+                if (typeDefine.getLength() == null || typeDefine.getLength() <= 0) {
+                    builder.columnLength(MYSQL_VECTOR_DEFAULT_DIMENSION * Float.BYTES);
                 } else {
                     builder.columnLength(typeDefine.getLength());
                 }
