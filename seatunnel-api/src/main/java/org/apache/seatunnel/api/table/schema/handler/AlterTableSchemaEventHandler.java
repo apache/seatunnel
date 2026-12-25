@@ -20,7 +20,10 @@ package org.apache.seatunnel.api.table.schema.handler;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.api.table.catalog.Column;
+import org.apache.seatunnel.api.table.catalog.ConstraintKey;
+import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.catalog.VectorIndex;
 import org.apache.seatunnel.api.table.schema.event.AlterColumnCommentEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableChangeColumnEvent;
@@ -228,11 +231,59 @@ public class AlterTableSchemaEventHandler implements TableSchemaChangeEventHandl
         } else {
             originColumns.set(columnIndex, column);
         }
+        String oldName = schema.getColumns().get(columnIndex).getName();
+        String newName = column.getName();
+        PrimaryKey primaryKey = schema.getPrimaryKey();
+        if (!oldName.equals(newName) && PrimaryKey.isPrimaryKeyField(primaryKey, oldName)) {
+            // The resulting schema is also stored in CDC checkpoints and restored without
+            // replaying this rename event.
+            primaryKey =
+                    PrimaryKey.of(
+                            primaryKey.getPrimaryKey(),
+                            primaryKey.getColumnNames().stream()
+                                    .map(name -> oldName.equals(name) ? newName : name)
+                                    .collect(Collectors.toList()),
+                            primaryKey.getEnableAutoId());
+        }
         return TableSchema.builder()
                 .columns(originColumns)
-                .primaryKey(schema.getPrimaryKey())
-                .constraintKey(schema.getConstraintKeys())
+                .primaryKey(primaryKey)
+                .constraintKey(
+                        oldName.equals(newName)
+                                ? schema.getConstraintKeys()
+                                : renameConstraintColumns(
+                                        schema.getConstraintKeys(), oldName, newName))
                 .build();
+    }
+
+    private List<ConstraintKey> renameConstraintColumns(
+            List<ConstraintKey> keys, String oldName, String newName) {
+        return keys.stream()
+                .map(
+                        key ->
+                                ConstraintKey.of(
+                                        key.getConstraintType(),
+                                        key.getConstraintName(),
+                                        key.getColumnNames().stream()
+                                                .map(
+                                                        column ->
+                                                                renameConstraintColumn(
+                                                                        column, oldName, newName))
+                                                .collect(Collectors.toList())))
+                .collect(Collectors.toList());
+    }
+
+    private ConstraintKey.ConstraintKeyColumn renameConstraintColumn(
+            ConstraintKey.ConstraintKeyColumn column, String oldName, String newName) {
+        if (!oldName.equals(column.getColumnName())) {
+            return column;
+        }
+        if (column instanceof VectorIndex) {
+            VectorIndex vector = (VectorIndex) column;
+            return new VectorIndex(
+                    vector.getIndexName(), newName, vector.getIndexType(), vector.getMetricType());
+        }
+        return ConstraintKey.ConstraintKeyColumn.of(newName, column.getSortType());
     }
 
     private TableSchema applyColumnComment(

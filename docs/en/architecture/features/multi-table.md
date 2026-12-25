@@ -218,7 +218,7 @@ public class MultiTableSinkWriter
             if (object != null) {
                 // Clear the sign bit rather than using Math.abs: Math.abs(Integer.MIN_VALUE)
                 // returns Integer.MIN_VALUE unchanged, which would yield a negative index.
-                index = (object.hashCode() & Integer.MAX_VALUE) % blockingQueues.size();
+                index = HashUtils.bucketIndex(routingKeyHash(object), blockingQueues.size());
             }
             offerRowElement(index, element);
         }
@@ -309,10 +309,12 @@ Both strategies select a queue index in `[0, blockingQueues.size())`. See
 `MultiTableSinkWriter.write(SeaTunnelRow)` for the full branch structure.
 
 **Hash-based (primary key available)** — the same key always reaches the same queue,
-which is what preserves ordering for that key:
+which preserves ordering for that key. For a non-null key, `routingKeyHash` uses
+`Arrays.hashCode` for a `byte[]` and `hashCode()` for other types. A null key goes to queue
+zero. After a schema change, routing uses the column index reported by the updated writer:
 
 ```java
-int index = (object.hashCode() & Integer.MAX_VALUE) % blockingQueues.size();
+int index = HashUtils.bucketIndex(routingKeyHash(object), blockingQueues.size());
 ```
 
 :::note
