@@ -37,6 +37,7 @@ import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.DockerImageName;
 import org.testcontainers.utility.MountableFile;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -56,8 +57,10 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
@@ -102,6 +105,8 @@ class AmazonKinesisIT extends TestSuiteBase {
     private GenericContainer<?> provider;
     private PostgreSQLContainer<?> postgres;
     private SeaTunnelContainer engine;
+    // Each initial submission has a unique job id. Restores use a separate CLI path.
+    private final Set<String> exitedClients = ConcurrentHashMap.newKeySet();
 
     @BeforeAll
     void start() throws Exception {
@@ -156,6 +161,25 @@ class AmazonKinesisIT extends TestSuiteBase {
                                 + "-Djavax.net.ssl.trustStorePassword="
                                 + CERT_PASSWORD
                                 + " -Dlog4j2.configurationFile=/tmp/kinesis-fixture-log4j2.properties";
+                    }
+
+                    /**
+                     * Record the actual CLI exit before SeaTunnelContainer audits server threads.
+                     * The outer executeJob future includes both steps.
+                     */
+                    @Override
+                    protected Container.ExecResult executeJob(
+                            GenericContainer<?> container,
+                            String config,
+                            String job,
+                            List<String> variables)
+                            throws IOException, InterruptedException {
+                        Container.ExecResult result =
+                                super.executeJob(container, config, job, variables);
+                        if (job != null) {
+                            exitedClients.add(job);
+                        }
+                        return result;
                     }
 
                     @Override
@@ -319,16 +343,8 @@ class AmazonKinesisIT extends TestSuiteBase {
                             () ->
                                     filter(calls(), "GetRecords").stream()
                                             .anyMatch(n -> n.path("held").asBoolean()));
-            cancel(heldJob, held);
-            await().atMost(10, TimeUnit.SECONDS)
-                    .until(
-                            () ->
-                                    filter(calls(), "GetRecords").stream()
-                                            .anyMatch(
-                                                    n ->
-                                                            n.has("closed_after")
-                                                                    && !n.path("released")
-                                                                            .asBoolean()));
+            assertEquals(0, engine.cancelJob(heldJob).getExitCode());
+            awaitHeldReadTermination(heldJob, "CANCELED", held);
             assertEquals(1, filter(calls(), "GetRecords").size());
             assertTrue(rows().isEmpty());
         } finally {
@@ -724,18 +740,7 @@ class AmazonKinesisIT extends TestSuiteBase {
             await().atMost(30, TimeUnit.SECONDS)
                     .until(() -> engine.getCompletedCheckpointCount(job) > baseline);
             assertEquals(0, engine.savepointJob(job).getExitCode());
-            assertEquals(0, running.get(40, TimeUnit.SECONDS).getExitCode());
-            assertFalse(
-                    filter(calls(), "GetRecords").stream()
-                            .anyMatch(n -> n.path("released").asBoolean()));
-            await().atMost(15, TimeUnit.SECONDS)
-                    .until(
-                            () ->
-                                    filter(calls(), "GetRecords").stream()
-                                            .anyMatch(
-                                                    n ->
-                                                            n.path("held").asBoolean()
-                                                                    && n.has("closed_after")));
+            awaitHeldReadTermination(job, "SAVEPOINT_DONE", running);
             control("/release");
             CompletableFuture<Container.ExecResult> restored = submit(conf, job, args, true);
             await().atMost(55, TimeUnit.SECONDS)
@@ -764,6 +769,37 @@ class AmazonKinesisIT extends TestSuiteBase {
         } finally {
             cleanup(job);
         }
+    }
+
+    /**
+     * The provider must observe cancellation before its 60-second request deadline and before the
+     * fixture permits any response. A successful command alone cannot establish either.
+     */
+    private void awaitHeldReadTermination(
+            String job, String terminalState, CompletableFuture<Container.ExecResult> submission)
+            throws Exception {
+        await().atMost(10, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            List<JsonNode> reads = filter(calls(), "GetRecords");
+                            assertFalse(
+                                    reads.stream().anyMatch(n -> n.path("released").asBoolean()));
+                            JsonNode held = reads.get(reads.size() - 1);
+                            assertTrue(held.path("held").asBoolean());
+                            assertTrue(
+                                    held.has("closed_after")
+                                            && held.path("closed_after").asDouble() < 60,
+                                    "Held GetRecords socket was not aborted by " + terminalState);
+                        });
+        // Keep the socket observation and actual CLI exit within the original 40-second window.
+        await().atMost(30, TimeUnit.SECONDS)
+                .until(
+                        () ->
+                                terminalState.equals(engine.getJobStatus(job))
+                                        && (exitedClients.contains(job) || submission.isDone()));
+        // Preserve the container's full 120-second thread audit and propagate its leak report.
+        assertEquals(0, submission.get(150, TimeUnit.SECONDS).getExitCode());
+        assertTrue(exitedClients.remove(job), "Submission CLI did not exit");
     }
 
     private void assertAfterBothParents(List<JsonNode> calls) {
