@@ -119,6 +119,7 @@ public class RestConstant {
     public static final String REST_URL_LOGGERS = "/loggers";
     public static final String REST_URL_METRICS = "/metrics";
     public static final String REST_URL_OPEN_METRICS = "/openmetrics";
+    public static final String REST_URL_TRACE_CAPTURE = "/trace/capture";
     public static final String REST_URL_TRACE_TASK_MAPPING = "/trace/task-mapping";
     public static final String REST_URL_OPTION_RULES = "/option-rules";
     public static final String REST_URL_CHECKPOINT_OVERVIEW = "/jobs/checkpoints";

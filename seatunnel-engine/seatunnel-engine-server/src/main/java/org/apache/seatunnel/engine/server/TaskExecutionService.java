@@ -51,16 +51,19 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupUtils;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TaskTracker;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.operation.TraceCaptureOperation.Command;
 import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.NotifyTaskStatusOperation;
 import org.apache.seatunnel.engine.server.task.operation.ReportMetricsOperation;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.ReportMetricsOperationStats;
+import org.apache.seatunnel.engine.server.trace.StainTraceCapture;
 
 import org.apache.commons.collections4.CollectionUtils;
 
 import com.hazelcast.instance.impl.NodeState;
+import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.internal.metrics.DynamicMetricsProvider;
 import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.MetricsCollectionContext;
@@ -239,6 +242,12 @@ public class TaskExecutionService implements DynamicMetricsProvider {
 
     /** Scheduled executor for periodic tasks like metrics backup. */
     private final ScheduledExecutorService scheduledExecutorService;
+
+    /** Serializes local task attachment with the last accepted control for each live job. */
+    private final Object traceCaptureLock = new Object();
+
+    /** A stop must also fence operations on workers that have not yet received the start. */
+    private final Map<Long, TraceControl> traceControls = new HashMap<>();
 
     /** Client for managing connector packages on the server. */
     private final ScheduledThreadPoolExecutor timerFlushWorker;
@@ -899,6 +908,112 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      */
     public void notifyCleanTaskGroupContext(TaskGroupLocation taskGroupLocation) {
         finishedExecutionContexts.remove(taskGroupLocation);
+    }
+
+    /**
+     * A worker keeps the last control for the longest legal capture window. Version order is
+     * independent of clock differences between the members receiving the HTTP requests.
+     */
+    private static final class TraceControl {
+        private final long version;
+        private final long receivedAt;
+
+        private TraceControl(long version, long receivedAt) {
+            this.version = version;
+            this.receivedAt = receivedAt;
+        }
+    }
+
+    // Called under traceCaptureLock. STOP wins ties and fences earlier starts even if this
+    // worker is between deployments. Reads never change the worker's accepted version.
+    private boolean acceptTraceControl(
+            long jobId, Command command, long version, long start, long now) {
+        long cutoff = now - TimeUnit.MINUTES.toMillis(5);
+        traceControls.values().removeIf(control -> control.receivedAt <= cutoff);
+        TraceControl previous = traceControls.get(jobId);
+        if ((command == Command.START && start <= cutoff)
+                || (previous != null
+                        && (version < previous.version
+                                || (version == previous.version && command == Command.START)))) {
+            return false;
+        }
+        traceControls.put(jobId, new TraceControl(version, now));
+        return true;
+    }
+
+    /**
+     * Apply the ordered command and attach a bounded capture to all live tasks on this worker.
+     * Convert elapsed transport time once so row timestamps, deadlines and expiry use local time.
+     */
+    public String traceCapture(long jobId, Command command, long issuedAt, long version) {
+        StainTraceCapture capture;
+        synchronized (traceCaptureLock) {
+            long now = System.currentTimeMillis();
+            long start =
+                    now - Math.max(0L, nodeEngine.getClusterService().getClusterTime() - issuedAt);
+            boolean accepted =
+                    command == Command.READ
+                            || acceptTraceControl(jobId, command, version, start, now);
+            List<SeaTunnelTask> tasks = new ArrayList<>();
+            executionContexts.forEach(
+                    (location, context) -> {
+                        if (location.getJobId() == jobId) {
+                            for (Task task : context.getTaskGroup().getTasks()) {
+                                if (task instanceof SeaTunnelTask) {
+                                    tasks.add((SeaTunnelTask) task);
+                                }
+                            }
+                        }
+                    });
+            if (tasks.isEmpty()) {
+                return null;
+            }
+            capture = null;
+            for (SeaTunnelTask task : tasks) {
+                capture = task.getTraceCapture();
+                if (capture != null) {
+                    break;
+                }
+            }
+            if (!accepted) {
+                return capture == null
+                        ? new JsonObject().add("status", "IDLE").toString()
+                        : capture.snapshot(now, false).toString();
+            }
+            if (command == Command.START && (capture == null || !capture.active(now))) {
+                try {
+                    StainTraceCapture next =
+                            seaTunnelConfig.getEngineConfig().isStainTraceEnabled()
+                                    ? StainTraceCapture.create(tasks.get(0).getEnvOptions(), start)
+                                    : null;
+                    if (next == null) {
+                        return new JsonObject().add("status", "DISABLED").toString();
+                    }
+                    next.scheduleExpiry(scheduledExecutorService);
+                    if (capture != null) {
+                        capture.clear();
+                    }
+                    capture = next;
+                } catch (IllegalArgumentException invalid) {
+                    return new JsonObject().add("status", "INVALID_CONFIG").toString();
+                }
+            }
+            if (capture == null) {
+                return new JsonObject().add("status", "IDLE").toString();
+            }
+            if (command == Command.START) {
+                // A repeated start also covers tasks deployed since the first request.
+                for (SeaTunnelTask task : tasks) {
+                    task.setTraceCapture(capture);
+                }
+            } else if (command == Command.STOP) {
+                capture.stop();
+            }
+            if (command != Command.READ) {
+                return capture.snapshot(System.currentTimeMillis(), false).toString();
+            }
+        }
+        return capture.snapshot(System.currentTimeMillis(), true).toString();
     }
 
     @Override

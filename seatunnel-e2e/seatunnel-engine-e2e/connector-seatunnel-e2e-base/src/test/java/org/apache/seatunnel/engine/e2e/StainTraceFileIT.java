@@ -27,10 +27,14 @@ import org.apache.seatunnel.engine.client.job.JobClient;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.operation.TraceCaptureOperation;
+import org.apache.seatunnel.engine.server.operation.TraceCaptureOperation.Command;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
@@ -38,20 +42,29 @@ import org.junit.jupiter.api.Test;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
+import com.hazelcast.internal.json.Json;
+import com.hazelcast.internal.json.JsonArray;
+import com.hazelcast.internal.json.JsonObject;
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -171,6 +184,160 @@ public class StainTraceFileIT {
     private static final int PIPELINE_ID = 1;
 
     private static final int SLOT_NUM = 8;
+
+    /** Force capture operations through the wire serializer to a separate worker. */
+    @Test
+    public void testOnDemandCaptureAcrossMembers() throws Exception {
+        Path traceRoot = Files.createTempDirectory("seatunnel-trace-capture-");
+        String previousConfig = installSeaTunnelConfig(traceRoot, true, 1);
+        HazelcastInstanceImpl master = null;
+        HazelcastInstanceImpl worker = null;
+        SeaTunnelClient engineClient = null;
+        ClientJobProxy traceJob = null;
+        ClientJobProxy plainJob = null;
+        try {
+            SeaTunnelConfig config = newSeaTunnelConfig("StainTraceFileIT_capture");
+            HttpConfig http = config.getEngineConfig().getHttpConfig();
+            http.setEnabled(true);
+            http.setEnableDynamicPort(true);
+            http.setEnableBasicAuth(true);
+            http.setBasicAuthUsername("capture");
+            http.setBasicAuthPassword(UUID.randomUUID().toString());
+            SeaTunnelConfig workerConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
+            workerConfig
+                    .getHazelcastConfig()
+                    .setClusterName(config.getHazelcastConfig().getClusterName());
+            master = SeaTunnelServerStarter.createMasterHazelcastInstance(config);
+            worker = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerConfig);
+            engineClient = new SeaTunnelClient(newClientConfig(config));
+            Common.setDeployMode(DeployMode.CLIENT);
+            JobConfig captureJob = new JobConfig();
+            captureJob.setName("capture-enabled");
+            ClientJobExecutionEnvironment environment =
+                    engineClient.createExecutionContext(
+                            TestUtils.getResource(TRACE_JOB_CONF), captureJob, config);
+            long traceJobId = Long.parseLong(captureJob.getJobContext().getJobId());
+            SeaTunnelServer workerServer =
+                    worker.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            // Different HTTP members must agree on order even when their timestamps tie or skew.
+            long earlyStart = TraceCaptureOperation.nextControlVersion(master);
+            long emptyStop = TraceCaptureOperation.nextControlVersion(worker);
+            Assertions.assertTrue(emptyStop > earlyStart);
+            long issuedAt = worker.getCluster().getClusterTime();
+            Assertions.assertNull(
+                    workerServer
+                            .getTaskExecutionService()
+                            .traceCapture(traceJobId, Command.STOP, issuedAt, emptyStop));
+            traceJob = submit(environment);
+            awaitJobStatus(traceJob, JobStatus.RUNNING, "capture job");
+            awaitSinkWrites(engineClient.createJobClient(), traceJobId, "capture job");
+            SeaTunnelServer server =
+                    master.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            String base =
+                    "http://127.0.0.1:"
+                            + server.getHttpPort()
+                            + http.getContextPath()
+                            + "/trace/capture/";
+            String url = base + traceJobId;
+            Assertions.assertEquals(
+                    "IDLE", requestCapture(url, http, null).getString("status", ""));
+            HttpURLConnection anonymous = (HttpURLConnection) new URL(url).openConnection();
+            try {
+                anonymous.setConnectTimeout(5000);
+                anonymous.setReadTimeout(5000);
+                Assertions.assertEquals(401, anonymous.getResponseCode());
+            } finally {
+                anonymous.disconnect();
+            }
+            // The worker had no tasks at STOP. A delayed START with a newer clock reading,
+            // or a duplicate at the same version, must not attach to the newly deployed tasks.
+            workerServer
+                    .getTaskExecutionService()
+                    .traceCapture(traceJobId, Command.START, issuedAt + 1, earlyStart);
+            workerServer
+                    .getTaskExecutionService()
+                    .traceCapture(traceJobId, Command.START, issuedAt, emptyStop);
+            Assertions.assertEquals(
+                    "IDLE", requestCapture(url, http, null).getString("status", ""));
+
+            long delayedStart = master.getCluster().getClusterTime() - 1;
+            long delayedVersion = TraceCaptureOperation.nextControlVersion(worker);
+            Assertions.assertEquals(
+                    "IDLE", requestCapture(url, http, "stop").getString("status", ""));
+            workerServer
+                    .getTaskExecutionService()
+                    .traceCapture(traceJobId, Command.START, delayedStart, delayedVersion);
+            Assertions.assertEquals(
+                    "IDLE", requestCapture(url, http, null).getString("status", ""));
+
+            JsonObject started = requestCapture(url, http, "start");
+            Assertions.assertEquals("ACTIVE", started.getString("status", ""));
+            Assertions.assertEquals(
+                    started.get("startTime"), requestCapture(url, http, "start").get("startTime"));
+            Awaitility.await()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                JsonArray rows =
+                                        requestCapture(url, http, null).get("samples").asArray();
+                                Set<String> sources = new HashSet<>();
+                                Set<String> sinks = new HashSet<>();
+                                for (int i = 0; i < rows.size(); i++) {
+                                    JsonObject sample = rows.get(i).asObject();
+                                    String trace = sample.getString("traceId", "");
+                                    JsonObject fields = sample.get("fields").asObject();
+                                    Assertions.assertNull(fields.get("age"));
+                                    if ("SOURCE".equals(sample.getString("stage", ""))) {
+                                        Assertions.assertEquals(
+                                                "***", fields.getString("name", ""));
+                                        Assertions.assertNotNull(fields.get("id"));
+                                        sources.add(trace);
+                                    } else if (sample.getString("stage", "")
+                                            .startsWith("SINK_IN:")) {
+                                        Assertions.assertEquals(
+                                                "***", fields.getString("name", ""));
+                                        Assertions.assertNotNull(fields.get("id"));
+                                        sinks.add(trace);
+                                    }
+                                }
+                                Assertions.assertTrue(sources.size() <= 5);
+                                Assertions.assertFalse(Collections.disjoint(sources, sinks));
+                            });
+            long beforeStop = TraceCaptureOperation.nextControlVersion(master);
+            Assertions.assertEquals(
+                    "STOPPED", requestCapture(url, http, "stop").getString("status", ""));
+            Assertions.assertEquals(
+                    "STOPPED", requestCapture(url, http, null).getString("status", ""));
+
+            workerServer
+                    .getTaskExecutionService()
+                    .traceCapture(
+                            traceJobId, Command.START, started.getLong("startTime", 0), beforeStop);
+            Assertions.assertEquals(
+                    "STOPPED", requestCapture(url, http, null).getString("status", ""));
+            JsonObject restarted = requestCapture(url, http, "start");
+            Assertions.assertEquals("ACTIVE", restarted.getString("status", ""));
+            Assertions.assertTrue(
+                    restarted.getLong("startTime", 0) > started.getLong("startTime", 0));
+            cancelWithDeadline(traceJob);
+            awaitJobStatus(traceJob, JobStatus.CANCELED, "capture job");
+            plainJob = submit(engineClient, config, PLAIN_JOB_CONF, "capture-disabled");
+            long plainJobId = plainJob.getJobId();
+            awaitJobStatus(plainJob, JobStatus.RUNNING, "plain job");
+            awaitSinkWrites(engineClient.createJobClient(), plainJobId, "plain job");
+            Assertions.assertEquals(
+                    "DISABLED",
+                    requestCapture(base + plainJobId, http, "start").getString("status", ""));
+        } finally {
+            restoreSeaTunnelConfig(previousConfig);
+            cancelQuietly(traceJob);
+            cancelQuietly(plainJob);
+            closeQuietly(engineClient);
+            shutdownQuietly(worker);
+            shutdownQuietly(master);
+            deleteRecursively(traceRoot);
+        }
+    }
 
     @Test
     public void testTraceFilesRequireEngineAndJobSwitches() throws Exception {
@@ -632,6 +799,43 @@ public class StainTraceFileIT {
         }
     }
 
+    private static JsonObject requestCapture(String url, HttpConfig config, String action)
+            throws IOException {
+        HttpURLConnection connection =
+                (HttpURLConnection)
+                        new URL(url + (action == null ? "" : "?action=" + action)).openConnection();
+        try {
+            connection.setRequestMethod(action == null ? "GET" : "POST");
+            connection.setConnectTimeout(5000);
+            connection.setReadTimeout(15000);
+            String credentials =
+                    config.getBasicAuthUsername() + ":" + config.getBasicAuthPassword();
+            connection.setRequestProperty(
+                    "Authorization",
+                    "Basic "
+                            + Base64.getEncoder()
+                                    .encodeToString(credentials.getBytes(StandardCharsets.UTF_8)));
+            Assertions.assertEquals(200, connection.getResponseCode());
+            Assertions.assertEquals("no-store", connection.getHeaderField("Cache-Control"));
+            try (BufferedReader reader =
+                    new BufferedReader(
+                            new InputStreamReader(
+                                    connection.getInputStream(), StandardCharsets.UTF_8))) {
+                JsonObject response =
+                        Json.parse(reader.lines().collect(Collectors.joining())).asObject();
+                Assertions.assertFalse(response.getBoolean("partial", true));
+                return response.get("workers")
+                        .asArray()
+                        .get(0)
+                        .asObject()
+                        .get("capture")
+                        .asObject();
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
     private static SeaTunnelConfig newSeaTunnelConfig(String clusterNameSuffix) {
         SeaTunnelConfig config = ConfigProvider.locateAndGetSeaTunnelConfig();
         config.getHazelcastConfig().setClusterName(TestUtils.getClusterName(clusterNameSuffix));
@@ -652,6 +856,11 @@ public class StainTraceFileIT {
         ClientJobExecutionEnvironment environment =
                 engineClient.createExecutionContext(
                         TestUtils.getResource(confFile), jobConfig, config);
+        return submit(environment);
+    }
+
+    private static ClientJobProxy submit(ClientJobExecutionEnvironment environment)
+            throws Exception {
         // execute() joins the master, so the submission itself gets a fixture-owned deadline.
         ExecutorService executor = controlExecutor();
         try {
