@@ -20,9 +20,10 @@ package org.apache.seatunnel.connectors.seatunnel.gong;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.Collector;
-import org.apache.seatunnel.api.source.SingleSplitReaderContext;
 import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.connectors.seatunnel.common.source.AbstractSingleSplitReader;
+import org.apache.seatunnel.connectors.seatunnel.common.source.SingleSplitReaderContext;
 import org.apache.seatunnel.connectors.seatunnel.gong.config.GongSourceParameter;
 
 import org.junit.jupiter.api.Assertions;
@@ -219,16 +220,17 @@ public class GongSourceReaderTest {
         configMap.put("from_date_time", "2026-12-01T00:00:00Z");
         configMap.put("to_date_time", "2026-12-08T00:00:00Z");
         GongSource source = new GongSource(ReadonlyConfig.fromMap(configMap));
-        SingleSplitReaderContext context =
-                (SingleSplitReaderContext)
+        SourceReader.Context readerContext =
+                (SourceReader.Context)
                         Proxy.newProxyInstance(
                                 getClass().getClassLoader(),
-                                new Class<?>[] {SingleSplitReaderContext.class},
+                                new Class<?>[] {SourceReader.Context.class},
                                 (proxy, method, args) ->
                                         "getBoundedness".equals(method.getName())
                                                 ? Boundedness.BOUNDED
                                                 : null);
-        SourceReader<SeaTunnelRow, ?> reader = source.createReader(context);
+        AbstractSingleSplitReader<SeaTunnelRow> reader =
+                source.createReader(new SingleSplitReaderContext(readerContext));
         List<String> ids = new ArrayList<>();
         Collector<SeaTunnelRow> collector =
                 new Collector<SeaTunnelRow>() {
