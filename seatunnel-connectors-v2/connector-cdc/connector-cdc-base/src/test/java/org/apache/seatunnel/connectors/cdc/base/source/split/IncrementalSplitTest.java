@@ -156,6 +156,51 @@ public class IncrementalSplitTest {
         Assertions.assertTrue(pruned.getCompletedSnapshotSplitInfos().isEmpty());
     }
 
+    @Test
+    public void testPruneAndWrapperCopyPreserveEmittedBoundariesAndPendingTimestamps() {
+        Map<TableId, String> emittedTxIds = new HashMap<>();
+        emittedTxIds.put(KEPT_TABLE, "uuid-1:10");
+        emittedTxIds.put(REMOVED_TABLE, "uuid-1:20");
+        Map<TableId, Long> pendingTimestamps = new HashMap<>();
+        pendingTimestamps.put(KEPT_TABLE, 1_700_000_000_500L);
+        pendingTimestamps.put(REMOVED_TABLE, 1_700_000_000_500L);
+        IncrementalSplit split =
+                new IncrementalSplit(
+                        "incremental-split-meta",
+                        Arrays.asList(KEPT_TABLE, REMOVED_TABLE),
+                        null,
+                        null,
+                        Collections.emptyList(),
+                        Arrays.asList(catalogTable(KEPT_TABLE), catalogTable(REMOVED_TABLE)),
+                        Collections.emptyMap(),
+                        Collections.emptyMap(),
+                        emittedTxIds,
+                        pendingTimestamps);
+
+        IncrementalSplit wrapped =
+                new IncrementalSplit(
+                        split,
+                        Arrays.asList(catalogTable(KEPT_TABLE), catalogTable(REMOVED_TABLE)),
+                        Collections.emptyMap());
+        Assertions.assertEquals(
+                new java.util.HashSet<>(Arrays.asList(KEPT_TABLE, REMOVED_TABLE)),
+                wrapped.getEmittedBoundaryTables());
+        Assertions.assertEquals(emittedTxIds, wrapped.getEmittedBoundaryTransactionIds());
+        Assertions.assertEquals(pendingTimestamps, wrapped.getPendingTableStartupTimestamps());
+
+        IncrementalSplit pruned =
+                wrapped.pruneTables(
+                        Collections.singletonList(KEPT_TABLE), DEFAULT_TABLE_ID_CONVERTER);
+        Assertions.assertEquals(
+                Collections.singleton(KEPT_TABLE), pruned.getEmittedBoundaryTables());
+        Assertions.assertEquals(
+                Collections.singletonMap(KEPT_TABLE, "uuid-1:10"),
+                pruned.getEmittedBoundaryTransactionIds());
+        Assertions.assertEquals(
+                Collections.singletonMap(KEPT_TABLE, 1_700_000_000_500L),
+                pruned.getPendingTableStartupTimestamps());
+    }
+
     @SuppressWarnings("deprecation")
     private static IncrementalSplit legacyCheckpointSplit() {
         IncrementalSplit split =

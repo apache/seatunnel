@@ -18,6 +18,8 @@
 package org.apache.seatunnel.connectors.cdc.base.source.split.state;
 
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.connectors.cdc.base.config.StartupConfig;
+import org.apache.seatunnel.connectors.cdc.base.option.StartupMode;
 import org.apache.seatunnel.connectors.cdc.base.source.event.SnapshotSplitWatermark;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
 import org.apache.seatunnel.connectors.cdc.base.source.split.CompletedSnapshotSplitInfo;
@@ -35,6 +37,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -163,6 +166,185 @@ public class IncrementalSplitStateTest {
         Assertions.assertTrue(splitState.toSourceSplit().getTableStartupOffsets().isEmpty());
     }
 
+    @Test
+    public void testCheckpointCompressesEmittedRecordBoundariesAcrossSharedOffset() {
+        TableId tableA = new TableId("db", "schema", "table_a");
+        TableId tableB = new TableId("db", "schema", "table_b");
+        Map<TableId, String> emittedTxIds = new HashMap<>();
+        emittedTxIds.put(tableA, "");
+        emittedTxIds.put(tableB, "");
+        IncrementalSplit split =
+                new IncrementalSplit(
+                        "test",
+                        Arrays.asList(tableA, tableB),
+                        new RecordBoundaryOffset(100),
+                        null,
+                        Collections.emptyList(),
+                        null,
+                        Collections.emptyMap(),
+                        Collections.singletonMap(tableA, new RecordBoundaryOffset(400)),
+                        emittedTxIds,
+                        Collections.emptyMap());
+        IncrementalSplitState splitState = new IncrementalSplitState(split);
+
+        // S (100) < C_A (400), S (100) == C_B (100): A stays in tableStartupOffsets + emitted;
+        // B is dropped from tableStartupOffsets but remains in emittedBoundaryTables.
+        IncrementalSplit cp1 = splitState.toSourceSplit();
+        Assertions.assertEquals(
+                Collections.singletonMap(tableA, new RecordBoundaryOffset(400)),
+                cp1.getTableStartupOffsets());
+        Assertions.assertEquals(
+                new java.util.HashSet<>(Arrays.asList(tableA, tableB)),
+                cp1.getEmittedBoundaryTables());
+
+        // Advance shared offset to 400 (S == C_A, S > C_B): B is dropped completely, A stays
+        // in emittedBoundaryTables without needing tableStartupOffsets.
+        splitState.setStartupOffset(new RecordBoundaryOffset(400));
+        IncrementalSplit cp2 = splitState.toSourceSplit();
+        Assertions.assertTrue(cp2.getTableStartupOffsets().isEmpty());
+        Assertions.assertEquals(Collections.singleton(tableA), cp2.getEmittedBoundaryTables());
+
+        // Advance shared offset to 450 (S > C_A): both dropped.
+        splitState.setStartupOffset(new RecordBoundaryOffset(450));
+        IncrementalSplit cp3 = splitState.toSourceSplit();
+        Assertions.assertTrue(cp3.getTableStartupOffsets().isEmpty());
+        Assertions.assertTrue(cp3.getEmittedBoundaryTables().isEmpty());
+    }
+
+    @Test
+    public void testPendingTimestampSurvivesHeartbeatAndOtherTableDmlUntilQualifyingRecord() {
+        TableId tableA = new TableId("db", "schema", "table_a");
+        TableId tableB = new TableId("db", "schema", "table_b");
+        long targetTsMs = 1_716_076_800_500L;
+        IncrementalSplit legacyMixedSplit =
+                new IncrementalSplit(
+                        "test",
+                        Arrays.asList(tableA, tableB),
+                        new TimestampPlaceholderOffset(targetTsMs / 1000L),
+                        null,
+                        Collections.emptyList(),
+                        null,
+                        Collections.emptyMap(),
+                        Collections.singletonMap(tableA, new RecordBoundaryOffset(400)));
+        StartupConfig startupConfig =
+                new StartupConfig(StartupMode.TIMESTAMP, null, null, targetTsMs);
+        IncrementalSplitState splitState =
+                new IncrementalSplitState(legacyMixedSplit, startupConfig);
+
+        Assertions.assertTrue(splitState.hasPendingTableStartupTimestamps());
+        Assertions.assertEquals(
+                Collections.singletonMap(tableB, targetTsMs),
+                splitState.toSourceSplit().getPendingTableStartupTimestamps());
+
+        // Heartbeat or A's DML advances shared offset to concrete 500; B must keep pending ts.
+        splitState.recordEmittedData(tableA, new RecordBoundaryOffset(500), targetTsMs - 1000L);
+        IncrementalSplit afterA = splitState.toSourceSplit();
+        Assertions.assertEquals(new RecordBoundaryOffset(500), afterA.getStartupOffset());
+        Assertions.assertEquals(
+                Collections.singletonMap(tableB, targetTsMs),
+                afterA.getPendingTableStartupTimestamps());
+        Assertions.assertEquals(Collections.singleton(tableA), afterA.getEmittedBoundaryTables());
+
+        // A heartbeat at 550 still preserves B's pending timestamp.
+        splitState.setStartupOffset(new RecordBoundaryOffset(550));
+        Assertions.assertEquals(
+                Collections.singletonMap(tableB, targetTsMs),
+                splitState.toSourceSplit().getPendingTableStartupTimestamps());
+
+        // A non-qualifying B record (< T) does NOT clear B's pending timestamp.
+        splitState.recordEmittedData(tableB, new RecordBoundaryOffset(560), targetTsMs - 500L);
+        Assertions.assertEquals(
+                Collections.singletonMap(tableB, targetTsMs),
+                splitState.toSourceSplit().getPendingTableStartupTimestamps());
+
+        // Once B emits a qualifying record (>= T), its pending timestamp is cleared; A also keeps
+        // its emitted boundary marker aligned with the split's latest emitted offset (600).
+        splitState.recordEmittedData(tableB, new RecordBoundaryOffset(600), targetTsMs + 500L);
+        IncrementalSplit afterB = splitState.toSourceSplit();
+        Assertions.assertTrue(afterB.getPendingTableStartupTimestamps().isEmpty());
+        Assertions.assertEquals(
+                new java.util.HashSet<>(Arrays.asList(tableA, tableB)),
+                afterB.getEmittedBoundaryTables());
+    }
+
+    @Test
+    public void testCheckpointRetainsEmittedBoundaryTxIdWhenSiblingAdvancesSplitOffset() {
+        TableId tableA = new TableId("db", "schema", "table_a");
+        TableId tableC = new TableId("db", "schema", "table_c");
+        IncrementalSplit split =
+                new IncrementalSplit(
+                        "test",
+                        Arrays.asList(tableA, tableC),
+                        new RecordBoundaryOffset(100),
+                        null,
+                        Collections.emptyList());
+        IncrementalSplitState splitState = new IncrementalSplitState(split);
+
+        splitState.recordEmittedData(tableA, new RecordBoundaryOffset(200), "tx-10", 1000L);
+        splitState.recordEmittedData(tableC, new RecordBoundaryOffset(300), "tx-11", 2000L);
+
+        IncrementalSplit checkpoint = splitState.toSourceSplit();
+        Assertions.assertEquals(new RecordBoundaryOffset(300), checkpoint.getStartupOffset());
+        Assertions.assertTrue(checkpoint.getTableStartupOffsets().isEmpty());
+        Assertions.assertEquals("tx-11", checkpoint.getEmittedBoundaryTransactionIds().get(tableA));
+        Assertions.assertEquals("tx-11", checkpoint.getEmittedBoundaryTransactionIds().get(tableC));
+    }
+
+    @Test
+    public void testCheckpointPreservesEmittedBoundaryWhenOrderingIsUnproven() {
+        TableId tableA = new TableId("db", "schema", "table_a");
+        TableId tableB = new TableId("db", "schema", "table_b");
+        Offset boundaryA = new UnprovenOrderingOffset(400);
+        IncrementalSplit split =
+                new IncrementalSplit(
+                        "test",
+                        Arrays.asList(tableA, tableB),
+                        new UnprovenOrderingOffset(100),
+                        null,
+                        Collections.emptyList(),
+                        null,
+                        Collections.emptyMap(),
+                        Collections.singletonMap(tableA, boundaryA),
+                        Collections.singletonMap(tableA, "tx-a-400"),
+                        Collections.emptyMap());
+        IncrementalSplitState splitState = new IncrementalSplitState(split);
+
+        // Even when startupOffset advances to a value that coarse compareTo orders after 400,
+        // unproven record ordering (Optional.empty()) must retain A's emitted boundary instead of
+        // silently dropping it.
+        splitState.recordEmittedData(tableB, new UnprovenOrderingOffset(500), "tx-b-500", 1000L);
+        IncrementalSplit checkpoint = splitState.toSourceSplit();
+        Assertions.assertEquals(
+                Collections.singletonMap(tableA, boundaryA), checkpoint.getTableStartupOffsets());
+        Assertions.assertEquals(
+                "tx-a-400", checkpoint.getEmittedBoundaryTransactionIds().get(tableA));
+        Assertions.assertEquals(
+                "tx-b-500", checkpoint.getEmittedBoundaryTransactionIds().get(tableB));
+    }
+
+    @Test
+    public void testPendingTimestampSupportsEpochZero() {
+        TableId tableA = new TableId("db", "schema", "table_a");
+        TableId tableB = new TableId("db", "schema", "table_b");
+        IncrementalSplit split =
+                new IncrementalSplit(
+                        "test",
+                        Arrays.asList(tableA, tableB),
+                        new TimestampPlaceholderOffset(0L),
+                        null,
+                        Collections.emptyList(),
+                        null,
+                        Collections.emptyMap(),
+                        Collections.singletonMap(tableA, new RecordBoundaryOffset(400)));
+        StartupConfig startupConfig = new StartupConfig(StartupMode.TIMESTAMP, null, null, 0L);
+        IncrementalSplitState splitState = new IncrementalSplitState(split, startupConfig);
+
+        Assertions.assertTrue(splitState.hasPendingTableStartupTimestamps());
+        Assertions.assertEquals(
+                Collections.singletonMap(tableB, 0L),
+                splitState.toSourceSplit().getPendingTableStartupTimestamps());
+    }
+
     private static IncrementalSplit createIncrementalSplit(
             Offset startupOffset, List<CompletedSnapshotSplitInfo> snapshotSplits) {
         return new IncrementalSplit(
@@ -199,6 +381,101 @@ public class IncrementalSplitStateTest {
         @Override
         public boolean equals(Object o) {
             return o instanceof TestOffset && offset == ((TestOffset) o).offset;
+        }
+    }
+
+    @ToString
+    static class RecordBoundaryOffset extends Offset {
+        private final int offset;
+
+        RecordBoundaryOffset(int offset) {
+            this.offset = offset;
+        }
+
+        @Override
+        public boolean supportsRecordBoundary() {
+            return true;
+        }
+
+        @Override
+        public Optional<Boolean> isAtOrBeforeEmittedRecord(
+                String currentRecordTxId, Offset emittedBoundary, String emittedBoundaryTxId) {
+            if (emittedBoundary instanceof RecordBoundaryOffset) {
+                return Optional.of(offset <= ((RecordBoundaryOffset) emittedBoundary).offset);
+            }
+            return Optional.empty();
+        }
+
+        @Override
+        public int compareTo(Offset o) {
+            if (o instanceof TimestampPlaceholderOffset) {
+                return 1;
+            }
+            return Integer.compare(offset, ((RecordBoundaryOffset) o).offset);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof RecordBoundaryOffset && offset == ((RecordBoundaryOffset) o).offset;
+        }
+    }
+
+    @ToString
+    static class TimestampPlaceholderOffset extends Offset {
+        private final long timestampSec;
+
+        TimestampPlaceholderOffset(long timestampSec) {
+            this.timestampSec = timestampSec;
+        }
+
+        @Override
+        public boolean isTimestampOffset() {
+            return true;
+        }
+
+        @Override
+        public int compareTo(Offset o) {
+            if (o instanceof TimestampPlaceholderOffset) {
+                return Long.compare(timestampSec, ((TimestampPlaceholderOffset) o).timestampSec);
+            }
+            return -1;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof TimestampPlaceholderOffset
+                    && timestampSec == ((TimestampPlaceholderOffset) o).timestampSec;
+        }
+    }
+
+    @ToString
+    static class UnprovenOrderingOffset extends Offset {
+        private final int offset;
+
+        UnprovenOrderingOffset(int offset) {
+            this.offset = offset;
+        }
+
+        @Override
+        public boolean supportsRecordBoundary() {
+            return true;
+        }
+
+        @Override
+        public Optional<Boolean> isAtOrBeforeEmittedRecord(
+                String currentRecordTxId, Offset emittedBoundary, String emittedBoundaryTxId) {
+            return Optional.empty();
+        }
+
+        @Override
+        public int compareTo(Offset o) {
+            return Integer.compare(offset, ((UnprovenOrderingOffset) o).offset);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof UnprovenOrderingOffset
+                    && offset == ((UnprovenOrderingOffset) o).offset;
         }
     }
 }

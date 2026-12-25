@@ -63,7 +63,11 @@ public class HybridSplitAssigner<C extends SourceConfig> implements SplitAssigne
                         remainingTables,
                         isTableIdCaseSensitive,
                         dialect),
-                new IncrementalSplitAssigner<>(context, incrementalParallelism, offsetFactory));
+                new IncrementalSplitAssigner<>(
+                        context,
+                        IncrementalSplitAssigner.resolveIncrementalParallelism(
+                                currentParallelism, incrementalParallelism),
+                        offsetFactory));
     }
 
     public HybridSplitAssigner(
@@ -78,7 +82,8 @@ public class HybridSplitAssigner<C extends SourceConfig> implements SplitAssigne
                         context, currentParallelism, checkpoint.getSnapshotPhaseState(), dialect),
                 new IncrementalSplitAssigner<>(
                         context,
-                        incrementalParallelism,
+                        IncrementalSplitAssigner.resolveIncrementalParallelism(
+                                currentParallelism, incrementalParallelism),
                         offsetFactory,
                         checkpoint.getIncrementalPhaseState()));
     }

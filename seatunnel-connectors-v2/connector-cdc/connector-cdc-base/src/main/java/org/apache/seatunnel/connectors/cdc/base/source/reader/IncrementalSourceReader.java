@@ -277,7 +277,10 @@ public class IncrementalSourceReader<T, C extends SourceConfig>
                     incrementalSplit,
                     debeziumDeserializationSchema,
                     isSchemaChangeEnabled(sourceConfig));
-            IncrementalSplitState splitState = new IncrementalSplitState(incrementalSplit);
+            IncrementalSplitState splitState =
+                    new IncrementalSplitState(
+                            incrementalSplit,
+                            sourceConfig == null ? null : sourceConfig.getStartupConfig());
             if (splitState.autoEnterPureIncrementPhaseIfAllowed()) {
                 log.info(
                         "The incremental split[{}] startup position {} is equal the maxSnapshotSplitsHighWatermark {}, auto enter pure increment phase.",
@@ -465,7 +468,10 @@ public class IncrementalSourceReader<T, C extends SourceConfig>
                 || (incrementalSplit.getCheckpointTables() != null
                         && !incrementalSplit.getCheckpointTables().isEmpty())
                 || (incrementalSplit.getHistoryTableChanges() != null
-                        && !incrementalSplit.getHistoryTableChanges().isEmpty());
+                        && !incrementalSplit.getHistoryTableChanges().isEmpty())
+                || !incrementalSplit.getTableStartupOffsets().isEmpty()
+                || !incrementalSplit.getEmittedBoundaryTransactionIds().isEmpty()
+                || !incrementalSplit.getPendingTableStartupTimestamps().isEmpty();
     }
 
     @Override

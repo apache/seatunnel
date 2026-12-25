@@ -50,8 +50,23 @@ class GtidUtilsTest {
         serverGtidSet = new GtidSet("A:1-100:102-200,B:20-200");
         restoredGtidSet = new GtidSet("A:106-150:152-200,C:1-100");
         assertEquals(
-                "A:1-100:102-200,B:20-200,C:1-100",
+                "A:1-100:102-150:152-200,B:20-200,C:1-100",
                 fixRestoredGtidSet(serverGtidSet, restoredGtidSet).toString());
+
+        // Preserve interior GTID gaps instead of filling up to the largest transaction number.
+        serverGtidSet = new GtidSet("A:1-14");
+        restoredGtidSet = new GtidSet("A:1-10:13");
+        assertEquals("A:1-10:13-13", fixRestoredGtidSet(serverGtidSet, restoredGtidSet).toString());
+
+        serverGtidSet = new GtidSet("A:1-60:1001-1020");
+        restoredGtidSet = new GtidSet("A:1-50:1001-1010");
+        assertEquals(
+                "A:1-50:1001-1010", fixRestoredGtidSet(serverGtidSet, restoredGtidSet).toString());
+
+        serverGtidSet = new GtidSet("A:1-60:1001-1020");
+        restoredGtidSet = new GtidSet("A:45-50:1001-1010");
+        assertEquals(
+                "A:1-50:1001-1010", fixRestoredGtidSet(serverGtidSet, restoredGtidSet).toString());
     }
 
     @Test

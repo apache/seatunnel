@@ -74,6 +74,24 @@ public class IncrementalSplit extends SourceSplitBase {
      */
     private final Map<TableId, Offset> tableStartupOffsets;
 
+    /**
+     * Tables whose effective recovery boundary ({@code tableStartupOffsets.get(table)} or {@link
+     * #startupOffset}) comes from an already emitted change record on a dialect that supports
+     * exclusive record positioning, mapped to the dialect transaction identifier of that record
+     * (e.g. MySQL {@code source.gtid}, or empty string when non-GTID).
+     *
+     * <p>Null for splits restored from checkpoints written before this field existed.
+     */
+    private final Map<TableId, String> emittedBoundaryTransactionIds;
+
+    /**
+     * Configured millisecond startup timestamps for tables that still require timestamp-based
+     * startup filtering when grouped into a split alongside tables restored from concrete offsets.
+     *
+     * <p>Null for splits restored from checkpoints written before this field existed.
+     */
+    private final Map<TableId, Long> pendingTableStartupTimestamps;
+
     public IncrementalSplit(
             String splitId,
             List<TableId> capturedTables,
@@ -113,7 +131,9 @@ public class IncrementalSplit extends SourceSplitBase {
                 split.getCompletedSnapshotSplitInfos(),
                 tables,
                 historyTableChanges,
-                split.getTableStartupOffsets());
+                split.getTableStartupOffsets(),
+                split.getEmittedBoundaryTransactionIds(),
+                split.getPendingTableStartupTimestamps());
     }
 
     @Deprecated
@@ -132,6 +152,8 @@ public class IncrementalSplit extends SourceSplitBase {
         this.checkpointDataType = checkpointDataType;
         this.historyTableChanges = new HashMap<>();
         this.tableStartupOffsets = new HashMap<>();
+        this.emittedBoundaryTransactionIds = new HashMap<>();
+        this.pendingTableStartupTimestamps = new HashMap<>();
     }
 
     public IncrementalSplit(
@@ -150,6 +172,8 @@ public class IncrementalSplit extends SourceSplitBase {
                 completedSnapshotSplitInfos,
                 checkpointTables,
                 historyTableChanges,
+                new HashMap<>(),
+                new HashMap<>(),
                 new HashMap<>());
     }
 
@@ -162,6 +186,30 @@ public class IncrementalSplit extends SourceSplitBase {
             List<CatalogTable> checkpointTables,
             Map<TableId, byte[]> historyTableChanges,
             Map<TableId, Offset> tableStartupOffsets) {
+        this(
+                splitId,
+                capturedTables,
+                startupOffset,
+                stopOffset,
+                completedSnapshotSplitInfos,
+                checkpointTables,
+                historyTableChanges,
+                tableStartupOffsets,
+                new HashMap<>(),
+                new HashMap<>());
+    }
+
+    public IncrementalSplit(
+            String splitId,
+            List<TableId> capturedTables,
+            Offset startupOffset,
+            Offset stopOffset,
+            List<CompletedSnapshotSplitInfo> completedSnapshotSplitInfos,
+            List<CatalogTable> checkpointTables,
+            Map<TableId, byte[]> historyTableChanges,
+            Map<TableId, Offset> tableStartupOffsets,
+            Map<TableId, String> emittedBoundaryTransactionIds,
+            Map<TableId, Long> pendingTableStartupTimestamps) {
         super(splitId);
         this.tableIds = capturedTables;
         this.startupOffset = startupOffset;
@@ -170,6 +218,14 @@ public class IncrementalSplit extends SourceSplitBase {
         this.checkpointTables = checkpointTables;
         this.historyTableChanges = historyTableChanges;
         this.tableStartupOffsets = tableStartupOffsets;
+        this.emittedBoundaryTransactionIds =
+                emittedBoundaryTransactionIds == null
+                        ? new HashMap<>()
+                        : new HashMap<>(emittedBoundaryTransactionIds);
+        this.pendingTableStartupTimestamps =
+                pendingTableStartupTimestamps == null
+                        ? new HashMap<>()
+                        : new HashMap<>(pendingTableStartupTimestamps);
     }
 
     /**
@@ -179,6 +235,22 @@ public class IncrementalSplit extends SourceSplitBase {
      */
     public Map<TableId, Offset> getTableStartupOffsets() {
         return tableStartupOffsets == null ? Collections.emptyMap() : tableStartupOffsets;
+    }
+
+    public Set<TableId> getEmittedBoundaryTables() {
+        return getEmittedBoundaryTransactionIds().keySet();
+    }
+
+    public Map<TableId, String> getEmittedBoundaryTransactionIds() {
+        return emittedBoundaryTransactionIds == null
+                ? Collections.emptyMap()
+                : emittedBoundaryTransactionIds;
+    }
+
+    public Map<TableId, Long> getPendingTableStartupTimestamps() {
+        return pendingTableStartupTimestamps == null
+                ? Collections.emptyMap()
+                : pendingTableStartupTimestamps;
     }
 
     /**
@@ -231,6 +303,14 @@ public class IncrementalSplit extends SourceSplitBase {
                 getTableStartupOffsets().entrySet().stream()
                         .filter(entry -> capturedTableSet.contains(entry.getKey()))
                         .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+        Map<TableId, String> filteredEmittedBoundaryTransactionIds =
+                getEmittedBoundaryTransactionIds().entrySet().stream()
+                        .filter(entry -> capturedTableSet.contains(entry.getKey()))
+                        .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+        Map<TableId, Long> filteredPendingTableStartupTimestamps =
+                getPendingTableStartupTimestamps().entrySet().stream()
+                        .filter(entry -> capturedTableSet.contains(entry.getKey()))
+                        .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
         IncrementalSplit prunedSplit =
                 new IncrementalSplit(
                         splitId(),
@@ -240,7 +320,9 @@ public class IncrementalSplit extends SourceSplitBase {
                         filteredCompletedSnapshotSplitInfos,
                         filteredCheckpointTables,
                         filteredHistoryTableChanges,
-                        filteredTableStartupOffsets);
+                        filteredTableStartupOffsets,
+                        filteredEmittedBoundaryTransactionIds,
+                        filteredPendingTableStartupTimestamps);
         // Keep compatibility with checkpoints created before table-level schema history.
         prunedSplit.checkpointDataType = checkpointDataType;
         return prunedSplit;

@@ -593,6 +593,46 @@ class IncrementalSourceReaderTest {
     }
 
     @Test
+    void testAddSplitsPrunesRemovedTableWhenOnlyBoundaryMapsArePresent() {
+        SourceConfig sourceConfig = incrementalSourceConfig();
+        DataSourceDialect<SourceConfig> dialect =
+                Mockito.mock(DataSourceDialect.class, Mockito.CALLS_REAL_METHODS);
+        Mockito.when(dialect.discoverDataCollections(sourceConfig))
+                .thenReturn(Collections.singletonList(KEPT_TABLE));
+        SourceReader.Context context = Mockito.mock(SourceReader.Context.class);
+        IncrementalSourceReader<Object, SourceConfig> reader =
+                createReader(dialect, sourceConfig, context);
+
+        IncrementalSplit boundaryOnlySplit =
+                new IncrementalSplit(
+                        "incremental-split-0",
+                        Arrays.asList(KEPT_TABLE, REMOVED_TABLE),
+                        new TestOffset(100),
+                        new TestOffset(500),
+                        Collections.emptyList(),
+                        Collections.emptyList(),
+                        Collections.emptyMap(),
+                        Collections.singletonMap(REMOVED_TABLE, new TestOffset(200)),
+                        Collections.singletonMap(REMOVED_TABLE, "tx-200"),
+                        Collections.singletonMap(KEPT_TABLE, 1000L));
+        try {
+            reader.addSplits(Collections.singletonList(boundaryOnlySplit));
+
+            Mockito.verify(dialect, Mockito.times(1)).discoverDataCollections(sourceConfig);
+            List<SourceSplitBase> state = reader.snapshotState(1L);
+            IncrementalSplit pruned = state.get(0).asIncrementalSplit();
+            Assertions.assertEquals(Collections.singletonList(KEPT_TABLE), pruned.getTableIds());
+            Assertions.assertTrue(pruned.getTableStartupOffsets().isEmpty());
+            Assertions.assertTrue(pruned.getEmittedBoundaryTransactionIds().isEmpty());
+            Assertions.assertEquals(
+                    Collections.singletonMap(KEPT_TABLE, 1000L),
+                    pruned.getPendingTableStartupTimestamps());
+        } finally {
+            reader.close();
+        }
+    }
+
+    @Test
     void testAckRemovesFinishedSplitsFromUnackedState() {
         SourceConfig sourceConfig = Mockito.mock(SourceConfig.class);
         DataSourceDialect<SourceConfig> dialect =

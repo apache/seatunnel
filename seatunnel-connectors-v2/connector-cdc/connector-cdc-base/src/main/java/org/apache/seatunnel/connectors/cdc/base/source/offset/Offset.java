@@ -24,6 +24,7 @@ import lombok.Getter;
 import java.io.Serializable;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * A structure describes a fine-grained offset in a change event including change log position.
@@ -82,6 +83,57 @@ public abstract class Offset implements Comparable<Offset>, Serializable {
      * @return true if this is a never-stop sentinel value, false otherwise
      */
     public boolean isNeverStop() {
+        return false;
+    }
+
+    /**
+     * Check if this offset is an unresolved timestamp-only startup placeholder that must be
+     * resolved and filtered when the log reader opens.
+     */
+    public boolean isTimestampOffset() {
+        return false;
+    }
+
+    /**
+     * Returns whether this dialect's offsets can uniquely identify a processed change record so a
+     * checkpointed record boundary can be enforced exclusively on replay.
+     */
+    public boolean supportsRecordBoundary() {
+        return false;
+    }
+
+    /**
+     * Checks whether a change record at {@code this} offset (optionally carrying a dialect-level
+     * transaction identifier {@code currentRecordTxId}, such as MySQL's {@code source.gtid}) is at
+     * or before an already-emitted record boundary {@code emittedBoundary} (with its transaction
+     * identifier {@code emittedBoundaryTxId}).
+     *
+     * <p>Returns {@code Optional.of(true)} when this record is provably at or before the emitted
+     * boundary, {@code Optional.of(false)} when it is provably after the emitted boundary, and
+     * {@code Optional.empty()} when exact ordering cannot be proven (callers must then preserve
+     * records/boundaries conservatively rather than falling back to coarse offset comparisons).
+     */
+    public Optional<Boolean> isAtOrBeforeEmittedRecord(
+            String currentRecordTxId, Offset emittedBoundary, String emittedBoundaryTxId) {
+        return Optional.empty();
+    }
+
+    /**
+     * Checks whether a change record at {@code this} offset (optionally carrying a dialect-level
+     * transaction identifier {@code currentRecordTxId}) is strictly after a snapshot watermark
+     * {@code watermark}. Returns {@code Optional.empty()} when the dialect does not provide a
+     * stronger check than {@link #isAfter(Offset)}.
+     */
+    public Optional<Boolean> isAfterWatermark(String currentRecordTxId, Offset watermark) {
+        return Optional.empty();
+    }
+
+    /**
+     * Checks whether a change record carrying {@code currentRecordTxId} is strictly before a legacy
+     * restored table boundary that lacks emitted-record transaction provenance (for example a
+     * pre-upgrade checkpoint carrying a truncated GTID prefix). Defaults to {@code false}.
+     */
+    public boolean isStrictlyBeforeLegacyBoundary(String currentRecordTxId, Offset boundary) {
         return false;
     }
 
