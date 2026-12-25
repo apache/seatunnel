@@ -136,7 +136,7 @@ If write to `csv`, `text` file type, All column will be string.
 | csv_string_quote_mode                 | enum    | no       | MINIMAL                                               | Only used when file_format is csv.                                                                                                                                              |
 | xml_root_tag                          | string  | no       | RECORDS                                               | Only used when file_format is xml, specifies the tag name of the root element within the XML file.                                                                              |
 | xml_row_tag                           | string  | no       | RECORD                                                | Only used when file_format is xml, specifies the tag name of the data rows within the XML file                                                                                  |
-| xml_use_attr_format                   | boolean | no       | -                                                     | Only used when file_format is xml, specifies Whether to process data using the tag attribute format.                                                                            |
+| xml_use_attr_format                   | boolean | conditional | -                                                  | Required when writing `xml` files. Specifies whether to process data using the tag attribute format.                                                            |
 | single_file_mode                      | boolean | no       | false                                                 | Each parallelism will only output one file. When this parameter is turned on, batch_size will not take effect. The output file name does not have a file block suffix.          |
 | create_empty_file_when_no_data        | boolean | no       | false                                                 | When there is no data synchronization upstream, the corresponding data files are still generated.                                                                               |
 | parquet_avro_write_timestamp_as_int96 | boolean | no       | false                                                 | Only used when file_format is parquet.                                                                                                                                          |
@@ -261,7 +261,7 @@ The compress codec of files and the details that supported as the following show
 - txt: `lzo` `none`
 - json: `lzo` `none`
 - csv: `lzo` `none`
-- orc: `lzo` `snappy` `lz4` `zlib` `none`
+- orc: `lzo` `snappy` `lz4` `zlib` `zstd` `none`
 - parquet: `lzo` `snappy` `lz4` `gzip` `brotli` `zstd` `none`
 
 Tips: excel type does not support any compression format
@@ -300,7 +300,7 @@ Specifies the tag name of the data rows within the XML file.
 
 ### xml_use_attr_format [boolean]
 
-Specifies Whether to process data using the tag attribute format.
+Required when writing `xml` files. Specifies whether to process data using the tag attribute format.
 
 ### parquet_avro_write_timestamp_as_int96 [boolean]
 

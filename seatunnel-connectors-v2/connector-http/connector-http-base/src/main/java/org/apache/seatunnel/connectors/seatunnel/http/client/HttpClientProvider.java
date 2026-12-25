@@ -24,6 +24,7 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.exception.ExceptionUt
 
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.connectors.seatunnel.http.config.HttpParameter;
+import org.apache.seatunnel.connectors.seatunnel.http.config.HttpSourceOptions;
 
 import org.apache.commons.collections4.MapUtils;
 import org.apache.http.HttpStatus;
@@ -268,6 +269,7 @@ public class HttpClientProvider implements AutoCloseable {
             String urlForFilename,
             java.util.function.Consumer<Object[]> chunkConsumer)
             throws Exception {
+        int bufferSize = HttpSourceOptions.validateBinaryChunkSize(chunkSize);
         HttpRequestBase request =
                 buildRequest(url, method, headers, params, body, keepParamsAsForm);
         try (CloseableHttpResponse response = retryWithException(request)) {
@@ -294,7 +296,7 @@ public class HttpClientProvider implements AutoCloseable {
                             contentDisposition, urlForFilename);
 
             try (java.io.InputStream in = response.getEntity().getContent()) {
-                byte[] buffer = new byte[(int) chunkSize];
+                byte[] buffer = new byte[bufferSize];
                 long partIndex = 0;
                 int bytesRead;
                 while ((bytesRead = in.read(buffer)) > 0) {
