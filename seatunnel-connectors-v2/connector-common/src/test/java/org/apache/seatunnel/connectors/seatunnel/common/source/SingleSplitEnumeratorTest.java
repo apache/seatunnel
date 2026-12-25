@@ -48,10 +48,12 @@ public class SingleSplitEnumeratorTest {
 
     private static final int READER = 0;
     private static final int OTHER_READER = 1;
+    private static final int LATE_READER = 2;
 
     private final Set<Integer> readers = new ConcurrentSkipListSet<>();
     private final List<Integer> assignedReaders = new CopyOnWriteArrayList<>();
     private final List<SingleSplit> assignedSplits = new CopyOnWriteArrayList<>();
+    private final List<Integer> noMoreSplitsReaders = new CopyOnWriteArrayList<>();
     private volatile Runnable duringFirstAssignment = () -> {};
     private SingleSplitEnumerator enumerator;
 
@@ -72,31 +74,73 @@ public class SingleSplitEnumeratorTest {
                         })
                 .when(context)
                 .assignSplit(Mockito.anyInt(), Mockito.any(SingleSplit.class));
+        Mockito.doAnswer(
+                        invocation -> {
+                            noMoreSplitsReaders.add(invocation.getArgument(0));
+                            return null;
+                        })
+                .when(context)
+                .signalNoMoreSplits(Mockito.anyInt());
         enumerator = new SingleSplitEnumerator(context);
     }
 
     @Test
     public void testFirstAssignmentWhenTheReaderRegistersBeforeRun() throws Exception {
         registerReader(READER);
+        Assertions.assertEquals(Collections.emptyList(), noMoreSplitsReaders);
         enumerator.run();
         assertAssignments(READER);
+        Assertions.assertEquals(Collections.singletonList(READER), noMoreSplitsReaders);
 
         enumerator.run();
         registerReader(READER);
         assertAssignments(READER);
+        Assertions.assertEquals(Collections.singletonList(READER), noMoreSplitsReaders);
     }
 
     @Test
     public void testFirstAssignmentWhenRunBeforeTheReaderRegisters() throws Exception {
         enumerator.run();
         assertAssignments();
+        Assertions.assertEquals(Collections.emptyList(), noMoreSplitsReaders);
 
         registerReader(READER);
         assertAssignments(READER);
+        Assertions.assertEquals(Collections.singletonList(READER), noMoreSplitsReaders);
 
         enumerator.run();
         registerReader(READER);
         assertAssignments(READER);
+        Assertions.assertEquals(Collections.singletonList(READER), noMoreSplitsReaders);
+    }
+
+    @Test
+    public void testSignalNoMoreSplitsForMultipleLateAndRestartedReaders() throws Exception {
+        registerReader(READER);
+        registerReader(OTHER_READER);
+        Assertions.assertEquals(Collections.emptyList(), noMoreSplitsReaders);
+
+        enumerator.run();
+        assertAssignments(READER);
+        Assertions.assertEquals(Arrays.asList(READER, OTHER_READER), noMoreSplitsReaders);
+
+        registerReader(LATE_READER);
+        Assertions.assertEquals(
+                Arrays.asList(READER, OTHER_READER, LATE_READER), noMoreSplitsReaders);
+
+        // Post-checkpoint failover where reader restores its split from reader state (empty list).
+        restartReader(Collections.emptyList());
+        Assertions.assertEquals(
+                Arrays.asList(READER, OTHER_READER, LATE_READER, READER), noMoreSplitsReaders);
+
+        // Pre-checkpoint failover where the split is handed back and reassigned to OTHER_READER.
+        SingleSplit split = assignedSplits.get(0);
+        readers.remove(READER);
+        enumerator.addSplitsBack(Collections.singletonList(split), READER);
+        assertAssignments(READER, OTHER_READER);
+        Assertions.assertEquals(
+                Arrays.asList(READER, OTHER_READER, LATE_READER, READER, OTHER_READER, LATE_READER),
+                noMoreSplitsReaders);
     }
 
     @Test

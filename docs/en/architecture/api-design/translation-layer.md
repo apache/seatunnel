@@ -446,15 +446,25 @@ The snippets in this section follow the Spark 2.4 DataSourceV2 adapters in
 equivalents are `SeaTunnelSparkSource` (`TableProvider`), `SeaTunnelScan`, `SeaTunnelBatch`,
 `SeaTunnelBatchInputPartition` and `SeaTunnelBatchPartitionReader`.
 
-Splits are not enumerated on the driver. `planInputPartitions()` creates one virtual partition per
-subtask (or a single partition for sources that implement `SupportCoordinate`), and each partition
-runs the SeaTunnel enumerator and reader inside its executor task.
+For bounded sources that do not implement `SupportCoordinate`, `planInputPartitions()` enumerates
+splits once per plan on the Spark driver through `SparkDriverSplitEnumerator` (and caches the
+completed plan). When the enumerator signals `NoMoreSplits` for all subtasks during planning, only
+subtasks with non-empty split assignments produce `InputPartition`s—so the partition count can be
+smaller than `parallelism`, or even `0` for an empty source—and each executor reads its serialized
+assignment directly via `AssignedSplitsSource` without opening an enumerator. Because split
+discovery runs on the driver during query planning, the Spark driver must have the network
+connectivity and credentials required to access the external metadata or storage system.
+
+Sources that implement `SupportCoordinate` still use a single coordinated partition, while unbounded
+sources and bounded sources that withhold `NoMoreSplits` for asynchronous/periodic discovery fall
+back to one virtual partition per subtask running `ParallelSource` on the executors.
 
 ```java
 public class BatchSourceReader implements DataSourceReader {
 
     private final SeaTunnelSource<SeaTunnelRow, ?, ?> source;
     private final Integer parallelism;
+    private List<InputPartition<InternalRow>> plannedPartitions;
     // jobId, envOptions and multiTableManager fields omitted
 
     @Override
@@ -464,23 +474,49 @@ public class BatchSourceReader implements DataSourceReader {
     }
 
     @Override
-    public List<InputPartition<InternalRow>> planInputPartitions() {
-        List<InputPartition<InternalRow>> virtualPartitions;
+    public synchronized List<InputPartition<InternalRow>> planInputPartitions() {
+        if (plannedPartitions != null) {
+            return plannedPartitions;
+        }
         if (source instanceof SupportCoordinate) {
             // One partition runs one enumerator and all readers
-            virtualPartitions = new ArrayList<>(1);
+            List<InputPartition<InternalRow>> virtualPartitions = new ArrayList<>(1);
             virtualPartitions.add(
                 new BatchPartition(source, parallelism, jobId, 0, envOptions, multiTableManager));
-        } else {
-            // One partition per subtask; each one runs its own enumerator and reader
-            virtualPartitions = new ArrayList<>(parallelism);
-            for (int subtaskId = 0; subtaskId < parallelism; subtaskId++) {
-                virtualPartitions.add(
-                    new BatchPartition(
-                        source, parallelism, jobId, subtaskId, envOptions, multiTableManager));
+            plannedPartitions = virtualPartitions;
+            return plannedPartitions;
+        }
+        if (SparkDriverSplitEnumerator.supportsDriverSideEnumeration(source)) {
+            Optional<List<SparkDriverSplitEnumerator.AssignedSplitPartition>> assignedPartitions =
+                SparkDriverSplitEnumerator.enumerate(source, parallelism, jobId);
+            if (assignedPartitions.isPresent()) {
+                // Only subtasks with assigned splits produce input partitions
+                List<InputPartition<InternalRow>> virtualPartitions = new ArrayList<>();
+                for (SparkDriverSplitEnumerator.AssignedSplitPartition assigned :
+                    assignedPartitions.get()) {
+                    virtualPartitions.add(
+                        new BatchPartition(
+                            source,
+                            parallelism,
+                            jobId,
+                            assigned.getSubtaskId(),
+                            envOptions,
+                            multiTableManager,
+                            assigned.getSerializedSplits()));
+                }
+                plannedPartitions = virtualPartitions;
+                return plannedPartitions;
             }
         }
-        return virtualPartitions;
+        // Fallback: one virtual partition per subtask running its own enumerator and reader
+        List<InputPartition<InternalRow>> virtualPartitions = new ArrayList<>(parallelism);
+        for (int subtaskId = 0; subtaskId < parallelism; subtaskId++) {
+            virtualPartitions.add(
+                new BatchPartition(
+                    source, parallelism, jobId, subtaskId, envOptions, multiTableManager));
+        }
+        plannedPartitions = virtualPartitions;
+        return plannedPartitions;
     }
 }
 ```
@@ -492,18 +528,25 @@ public class BatchPartition implements InputPartition<InternalRow> {
 
     private final SeaTunnelSource<SeaTunnelRow, ?, ?> source;
     private final Integer subtaskId;
+    private final List<byte[]> assignedSplits;
     // parallelism, jobId, envOptions and multiTableManager fields omitted
 
     @Override
     public InputPartitionReader<InternalRow> createPartitionReader() {
-        // ParallelBatchPartitionReader drives a ParallelSource (local enumerator + reader for this
-        // subtask); CoordinatedBatchPartitionReader drives a CoordinatedSource
+        // ParallelBatchPartitionReader drives AssignedSplitsSource when assignedSplits is non-null,
+        // or ParallelSource on fallback; CoordinatedBatchPartitionReader drives CoordinatedSource
         ParallelBatchPartitionReader partitionReader =
             source instanceof SupportCoordinate
                 ? new CoordinatedBatchPartitionReader(
                     source, parallelism, jobId, subtaskId, envOptions, multiTableManager)
                 : new ParallelBatchPartitionReader(
-                    source, parallelism, jobId, subtaskId, envOptions, multiTableManager);
+                    source,
+                    parallelism,
+                    jobId,
+                    subtaskId,
+                    envOptions,
+                    multiTableManager,
+                    assignedSplits);
 
         // Wrap in Spark adapter
         return new SeaTunnelInputPartitionReader(partitionReader);

@@ -25,6 +25,7 @@ import org.apache.seatunnel.translation.source.BaseSourceFunction;
 import org.apache.seatunnel.translation.source.ParallelSource;
 import org.apache.seatunnel.translation.spark.execution.MultiTableManager;
 import org.apache.seatunnel.translation.spark.serialization.InternalRowCollector;
+import org.apache.seatunnel.translation.spark.source.AssignedSplitsSource;
 import org.apache.seatunnel.translation.util.ThreadPoolExecutorFactory;
 
 import org.apache.spark.sql.catalyst.InternalRow;
@@ -61,6 +62,8 @@ public class ParallelBatchPartitionReader {
 
     protected final MultiTableManager multiTableManager;
 
+    private final List<byte[]> assignedSplits;
+
     public ParallelBatchPartitionReader(
             SeaTunnelSource<SeaTunnelRow, ?, ?> source,
             Integer parallelism,
@@ -68,10 +71,22 @@ public class ParallelBatchPartitionReader {
             Integer subtaskId,
             Map<String, String> envOptions,
             MultiTableManager multiTableManager) {
+        this(source, parallelism, jobId, subtaskId, envOptions, multiTableManager, null);
+    }
+
+    public ParallelBatchPartitionReader(
+            SeaTunnelSource<SeaTunnelRow, ?, ?> source,
+            Integer parallelism,
+            String jobId,
+            Integer subtaskId,
+            Map<String, String> envOptions,
+            MultiTableManager multiTableManager,
+            List<byte[]> assignedSplits) {
         this.source = source;
         this.parallelism = parallelism;
         this.jobId = jobId;
         this.subtaskId = subtaskId;
+        this.assignedSplits = assignedSplits;
         this.executorService =
                 ThreadPoolExecutorFactory.createScheduledThreadPoolExecutor(
                         1, getEnumeratorThreadName());
@@ -81,6 +96,9 @@ public class ParallelBatchPartitionReader {
     }
 
     protected String getEnumeratorThreadName() {
+        if (assignedSplits != null) {
+            return String.format("assigned-splits-reader-executor-%s", subtaskId);
+        }
         return String.format("parallel-split-enumerator-executor-%s", subtaskId);
     }
 
@@ -104,9 +122,12 @@ public class ParallelBatchPartitionReader {
         this.internalSource = createInternalSource();
         try {
             this.internalSource.open();
-        } catch (Exception e) {
+        } catch (Throwable t) {
             running = false;
-            throw new RuntimeException("Failed to open internal source.", e);
+            if (t instanceof Error) {
+                throw (Error) t;
+            }
+            throw new RuntimeException("Failed to open internal source.", t);
         }
 
         this.internalRowCollector =
@@ -116,9 +137,10 @@ public class ParallelBatchPartitionReader {
                 () -> {
                     try {
                         internalSource.run(internalRowCollector);
-                    } catch (Exception e) {
-                        handover.reportError(e);
-                        log.error("BatchPartitionReader execute failed.", e);
+                    } catch (Throwable t) {
+                        handover.reportError(t);
+                        log.error("BatchPartitionReader execute failed.", t);
+                    } finally {
                         running = false;
                     }
                 });
@@ -126,6 +148,10 @@ public class ParallelBatchPartitionReader {
     }
 
     protected BaseSourceFunction<SeaTunnelRow> createInternalSource() {
+        if (assignedSplits != null) {
+            return new AssignedSplitsSource<>(
+                    source, assignedSplits, jobId, subtaskId, () -> running = false);
+        }
         return new InternalParallelSource<>(source, null, parallelism, jobId, subtaskId);
     }
 
