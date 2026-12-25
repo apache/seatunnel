@@ -20,6 +20,12 @@ package org.apache.seatunnel.api.source;
 /** Optional dimension-reader contract used only by engine-native dynamic lookup jobs. */
 public interface DynamicLookupBootstrapReader {
 
+    /**
+     * Enables dimension-only checks before the reader is opened, including after restore. Ordinary
+     * CDC readers must retain their native changelog semantics.
+     */
+    void prepareDynamicLookupDimension();
+
     /** Ordered record inserted before a dimension barrier after all bootstrap rows are emitted. */
     enum Status {
         COMPLETE

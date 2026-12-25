@@ -256,6 +256,14 @@ public class IncrementalSourceReader<T, C extends SourceConfig>
         }
     }
 
+    @Override
+    public void prepareDynamicLookupDimension() {
+        checkState(
+                recordEmitter instanceof IncrementalSourceRecordEmitter,
+                "Dynamic lookup requires a CDC emitter that rejects primary key changes");
+        ((IncrementalSourceRecordEmitter<?>) recordEmitter).enableDimensionKeyCheck();
+    }
+
     /** The enumerator assigns the incremental split only after all snapshot splits finish. */
     @Override
     public boolean isDynamicLookupBootstrapComplete() {

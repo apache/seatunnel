@@ -369,8 +369,9 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
 
     /**
      * Exercises the actual Kafka/CDC lookup topology: blocked bootstrap, engine crash before the
-     * anchor, restart, steady-state enrichment and checkpoint restore. The database lock makes the
-     * pre-anchor crash deterministic instead of racing a small snapshot.
+     * anchor, restart, steady-state enrichment, checkpoint restore and same-job savepoint restore.
+     * The database lock makes the pre-anchor crash deterministic instead of racing a small
+     * snapshot.
      */
     @TestTemplate
     public void testDynamicLookupBootstrapFailureAndCheckpointRestore(TestContainer container)
@@ -516,10 +517,63 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
                                 Arrays.asList(3, "Alice"),
                                 Arrays.asList(4, "Bob")));
                 Assertions.assertEquals("RUNNING", container.getJobStatus(restoreJob));
-            } finally {
+
+                // A manual savepoint resumes the same job ID. A fact written while the job is
+                // stopped must join against the restored dimension without replaying orders 1-4.
+                Assertions.assertEquals(0, container.savepointJob(restoreJob).getExitCode());
+                awaitJobStatus(container, Long.parseLong(restoreJob), "SAVEPOINT_DONE");
+                Assertions.assertEquals(0, restored.get(2, TimeUnit.MINUTES).getExitCode());
+                produceLookupFact(kafka, 5, 1);
+                restored =
+                        CompletableFuture.supplyAsync(
+                                () -> {
+                                    try {
+                                        return container.restoreJob(config, restoreJob);
+                                    } catch (Exception e) {
+                                        throw new RuntimeException(e);
+                                    }
+                                });
+                awaitLookupJobRunning(container, restoreJob, restored);
+                awaitLookupRows(
+                        Arrays.asList(
+                                Arrays.asList(1, "Alice"),
+                                Arrays.asList(2, "Bob"),
+                                Arrays.asList(3, "Alice"),
+                                Arrays.asList(4, "Bob"),
+                                Arrays.asList(5, "Alice")));
+                Assertions.assertEquals("RUNNING", container.getJobStatus(restoreJob));
+                awaitCompletedCheckpointCountAtLeast(
+                        container,
+                        Long.parseLong(restoreJob),
+                        container.getCompletedCheckpointCount(restoreJob) + 2);
                 container.stopJob(restoreJob);
                 awaitJobStatus(container, Long.parseLong(restoreJob), "CANCELED");
                 Assertions.assertEquals(0, restored.get(2, TimeUnit.MINUTES).getExitCode());
+            } finally {
+                if ("RUNNING".equals(container.getJobStatus(restoreJob))) {
+                    container.stopJob(restoreJob);
+                }
+            }
+
+            // Exercise a real binlog key change after restore. Debezium emits a DELETE and
+            // CREATE instead of the update pair checked by the lookup operator.
+            String keyChangeJob = String.valueOf(JobIdGenerator.newJobId());
+            CompletableFuture<Container.ExecResult> keyChange =
+                    runLookupJob(container, config, keyChangeJob, restoreJob);
+            try {
+                awaitLookupJobRunning(container, keyChangeJob, keyChange);
+                executeSql("UPDATE mysql_cdc.lookup_dimension SET id = 11 WHERE id = 1");
+                awaitJobStatus(container, Long.parseLong(keyChangeJob), "FAILED");
+                Container.ExecResult result = keyChange.get(2, TimeUnit.MINUTES);
+                Assertions.assertNotEquals(0, result.getExitCode());
+                String logs = result.getStdout() + result.getStderr() + container.getServerLogs();
+                Assertions.assertTrue(
+                        logs.contains(
+                                "Dynamic lookup dimension does not support primary key changes"));
+            } finally {
+                if ("RUNNING".equals(container.getJobStatus(keyChangeJob))) {
+                    container.stopJob(keyChangeJob);
+                }
             }
         }
     }

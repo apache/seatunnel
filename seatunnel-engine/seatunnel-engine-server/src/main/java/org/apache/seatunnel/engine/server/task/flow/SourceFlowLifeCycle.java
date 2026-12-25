@@ -238,11 +238,13 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         this.sourceReadNs = metricsContext.counter(SOURCE_READ_NANOS + "#" + sourceAction.getId());
         this.sourceIdleNs = metricsContext.counter(SOURCE_IDLE_NANOS + "#" + sourceAction.getId());
         this.reader = sourceAction.getSource().createReader(context);
-        if (sourceConfig.isDynamicLookupDimension()
-                && !(reader instanceof DynamicLookupBootstrapReader)) {
-            throw new TaskRuntimeException(
-                    "Dynamic lookup dimension source requires DynamicLookupBootstrapReader: "
-                            + sourceAction.getName());
+        if (sourceConfig.isDynamicLookupDimension()) {
+            if (!(reader instanceof DynamicLookupBootstrapReader)) {
+                throw new TaskRuntimeException(
+                        "Dynamic lookup dimension source requires DynamicLookupBootstrapReader: "
+                                + sourceAction.getName());
+            }
+            ((DynamicLookupBootstrapReader) reader).prepareDynamicLookupDimension();
         }
         if (sourceConfig.isDynamicLookupFactGate()) {
             if (!(reader instanceof FactSourceGateCapability)) {
