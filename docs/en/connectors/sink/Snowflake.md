@@ -55,7 +55,9 @@ Write data to Snowflake through JDBC. The sink supports batch and streaming jobs
 | BINARY<br/>VARBINARY                                                        | BYTES               |
 | GEOGRAPHY<br/>GEOMETRY                                                      | STRING              |
 
-When SeaTunnel generates the insert statement, JSON fields are wrapped with `PARSE_JSON` so their JSON structure is stored in Snowflake `VARIANT`. Snowflake does not allow `PARSE_JSON` inside a `VALUES` clause, so for a schema with JSON fields SeaTunnel generates the `INSERT INTO ... SELECT` form. For a user-defined `query`, SeaTunnel cannot rewrite the statement, so wrap each JSON placeholder with `PARSE_JSON(?)` yourself, using the `INSERT INTO ... SELECT` form, for example `INSERT INTO t (id, payload) SELECT ?, PARSE_JSON(?)`. The check only looks for `PARSE_JSON` anywhere in the query; it does not verify that every JSON placeholder is wrapped. If the sink schema contains JSON fields and the custom `query` does not reference `PARSE_JSON`, the sink fails when it is created (at job submission) with a message naming the JSON fields, instead of storing escaped strings in the `VARIANT` column.
+SeaTunnel wraps JSON parameters in `PARSE_JSON` for generated INSERT and UPDATE statements. An INSERT with JSON fields uses `INSERT INTO ... SELECT` because Snowflake disallows this expression in VALUES.
+
+A custom `query` controls the destination of each JSON text parameter. Use a plain `?` for a `VARCHAR` column. For each `VARIANT` column that should store structured JSON, use `PARSE_JSON(?)`. For example, `INSERT INTO t (raw, doc) SELECT ?, PARSE_JSON(?)` stores the first field as text and parses the second. SeaTunnel does not infer destination types or validate conversions in custom SQL.
 
 When the sink creates a table, a SeaTunnel `DECIMAL(p, s)` column with `p > 38` is reduced to precision 38, with the scale reduced by the same overflow. SeaTunnel `BYTES` columns are created as Snowflake `GEOMETRY`.
 

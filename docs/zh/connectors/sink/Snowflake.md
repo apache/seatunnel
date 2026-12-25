@@ -55,7 +55,9 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | BINARY<br/>VARBINARY                                                        | BYTES              |
 | GEOGRAPHY<br/>GEOMETRY                                                      | STRING             |
 
-SeaTunnel 自动生成插入语句时，会使用 `PARSE_JSON` 包装 JSON 字段，使其 JSON 结构存入 Snowflake `VARIANT`。Snowflake 不允许在 `VALUES` 子句中使用 `PARSE_JSON`，因此当 Schema 包含 JSON 字段时，SeaTunnel 会生成 `INSERT INTO ... SELECT` 形式的语句。使用自定义 `query` 时，SeaTunnel 无法改写该语句，需要自行用 `PARSE_JSON(?)` 包装每个 JSON 占位符，并使用 `INSERT INTO ... SELECT` 形式，例如 `INSERT INTO t (id, payload) SELECT ?, PARSE_JSON(?)`。该检查只判断 query 中是否出现 `PARSE_JSON`，不会校验每个 JSON 占位符是否都已包装。如果 Sink Schema 包含 JSON 字段且自定义 `query` 中没有出现 `PARSE_JSON`，Sink 会在创建时（作业提交阶段）失败并在报错信息中列出 JSON 字段，而不是把转义后的字符串写入 `VARIANT` 列。
+SeaTunnel 自动生成 INSERT 和 UPDATE 时会用 `PARSE_JSON` 包装 JSON 参数。包含 JSON 的 INSERT 使用 `INSERT INTO ... SELECT`，因为 Snowflake 的 VALUES 子句不支持该表达式。
+
+使用自定义 `query` 时，SeaTunnel 按原语句绑定 JSON 文本。写入 `VARCHAR` 可直接使用 `?`。写入 `VARIANT` 时，请对每个需要保留 JSON 结构的占位符使用 `PARSE_JSON(?)`。例如，`INSERT INTO t (raw, doc) SELECT ?, PARSE_JSON(?)` 将第一列保存为文本，第二列保存为原生 JSON。SeaTunnel 不推断自定义 SQL 的目标列类型，也不检查这些转换。
 
 当 Sink 自动建表时，`p > 38` 的 SeaTunnel `DECIMAL(p, s)` 列会被收缩为精度 38，小数位按超出量同步缩减。SeaTunnel `BYTES` 列会建为 Snowflake `GEOMETRY`。
 
