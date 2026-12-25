@@ -50,7 +50,8 @@ rejects non-HTTPS URLs. Use the base URL issued for your company.
 Max retries on HTTP 429 and 5xx (and, in the base client, IOExceptions).
 Backoff doubles from `retry_backoff_multiplier_ms` up to `retry_backoff_max_ms`.
 `Retry-After` is not honored. Every wire attempt, including cursor pages, status retries and automatic transport retries inside the HTTP client
-and retries, is paced to at most 3 requests per second.
+and retries, is paced to at most 3 requests per second per loaded Gong reader class (shared classloader). It does not
+coordinate across separate workers, processes, or classloaders, so it is not a process-global or distributed guarantee.
 
 ## Output columns
 
