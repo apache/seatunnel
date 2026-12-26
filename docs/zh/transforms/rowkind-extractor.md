@@ -43,7 +43,7 @@ RowKindExtractor 转换插件用于将 CDC（Change Data Capture）数据流改�
 | custom_field_name | string | 否      | row_kind      | 新增字段的名称，用于存储原始的 RowKind 信息 |
 | transform_type    | enum   | 否      | SHORT         | RowKind 的输出格式，可选值：SHORT（短格式）或 FULL（完整格式） |
 | table_match_regex | string | 否      | `.*`          | 与上游表路径进行匹配的正则表达式，转换级别规则只应用于匹配的表。 |
-| table_transform   | array  | 否      | -             | 针对单表的规则，参见 [多表转换](transform-multi-table.md)。 |
+| table_transform   | array  | 否      | []            | 针对单表的规则，参见 [多表转换](transform-multi-table.md)。 |
 | rule_match_mode   | string | 否      | `FIRST_MATCH` | 当多个 `table_transform` 条目的 `table_path` 相同时，决定它们的匹配方式。 |
 
 ### custom_field_name [string]
@@ -102,7 +102,7 @@ transform_type = FULL  # 使用完整格式
 
 使用默认配置，将 CDC 数据转换为 Append-Only 模式，RowKind 以短格式保存。
 
-```yaml
+```hocon
 env {
   parallelism = 1
   job.mode = "STREAMING"
@@ -158,7 +158,7 @@ sink {
 
 使用完整格式输出 RowKind，并自定义字段名称。
 
-```yaml
+```hocon
 env {
   parallelism = 1
   job.mode = "STREAMING"
@@ -217,7 +217,7 @@ sink {
 
 使用 FakeSource 生成测试数据，演示各种 RowKind 的转换效果。
 
-```yaml
+```hocon
 env {
   parallelism = 1
   job.mode = "BATCH"

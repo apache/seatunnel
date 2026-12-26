@@ -19,7 +19,6 @@ package org.apache.seatunnel.benchmark;
 
 import org.apache.seatunnel.benchmark.cdc.IncrementalSourceRecordEmitterFixture;
 
-import org.openjdk.jmh.Main;
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.Fork;
 import org.openjdk.jmh.annotations.Level;
@@ -29,8 +28,14 @@ import org.openjdk.jmh.annotations.Param;
 import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.TearDown;
 import org.openjdk.jmh.annotations.Threads;
+import org.openjdk.jmh.runner.Runner;
+import org.openjdk.jmh.runner.RunnerException;
+import org.openjdk.jmh.runner.options.CommandLineOptionException;
+import org.openjdk.jmh.runner.options.CommandLineOptions;
+import org.openjdk.jmh.runner.options.Options;
+import org.openjdk.jmh.runner.options.OptionsBuilder;
+import org.openjdk.jmh.runner.options.VerboseMode;
 
-import java.io.IOException;
 import java.util.concurrent.TimeUnit;
 
 /** Measures the incremental CDC stream filter and record emitter with prepared events. */
@@ -59,11 +64,15 @@ public class IncrementalSourceRecordEmitterBenchmark extends BenchmarkBase {
 
     private IncrementalSourceRecordEmitterFixture fixture;
 
-    public static void main(String[] args) throws IOException {
-        String[] options = new String[args.length + 1];
-        options[0] = IncrementalSourceRecordEmitterBenchmark.class.getCanonicalName();
-        System.arraycopy(args, 0, options, 1, args.length);
-        Main.main(options);
+    public static void main(String[] args) throws RunnerException, CommandLineOptionException {
+        Options options =
+                new OptionsBuilder()
+                        .parent(new CommandLineOptions(args))
+                        .verbosity(VerboseMode.NORMAL)
+                        .include(IncrementalSourceRecordEmitterBenchmark.class.getCanonicalName())
+                        .build();
+
+        new Runner(options).run();
     }
 
     @Setup(Level.Trial)
@@ -79,9 +88,17 @@ public class IncrementalSourceRecordEmitterBenchmark extends BenchmarkBase {
         return fixture.filterAndEmit();
     }
 
+    @Benchmark
+    @OutputTimeUnit(TimeUnit.SECONDS)
+    @OperationsPerInvocation(IncrementalSourceRecordEmitterFixture.BATCH_EVENTS)
+    public int filterOnly() {
+        return fixture.filterBatch();
+    }
+
     @TearDown(Level.Iteration)
     public void verifyIteration() {
         fixture.verifyBatch();
+        fixture.verifyFilterOnlyBatch();
     }
 
     @TearDown(Level.Trial)
