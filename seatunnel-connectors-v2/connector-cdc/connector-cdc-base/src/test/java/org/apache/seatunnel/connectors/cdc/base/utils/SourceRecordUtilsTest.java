@@ -338,4 +338,84 @@ public class SourceRecordUtilsTest {
         Assertions.assertEquals(TablePath.of("inventory", null, "products"), tablePath);
         Assertions.assertEquals(new TableId("inventory", null, "products"), tableId);
     }
+
+    // -----------------------------------------------------------------------
+    // splitKeyRangeContains
+    // -----------------------------------------------------------------------
+
+    @Test
+    public void testSplitKeyRangeContainsForAllRange() {
+        Assertions.assertTrue(
+                SourceRecordUtils.splitKeyRangeContains(new Object[] {5L}, null, null));
+    }
+
+    @Test
+    public void testSplitKeyRangeContainsForFirstSplit() {
+        Assertions.assertTrue(
+                SourceRecordUtils.splitKeyRangeContains(
+                        new Object[] {5L}, null, new Object[] {10L}));
+        Assertions.assertFalse(
+                SourceRecordUtils.splitKeyRangeContains(
+                        new Object[] {10L}, null, new Object[] {10L}));
+        Assertions.assertFalse(
+                SourceRecordUtils.splitKeyRangeContains(
+                        new Object[] {11L}, null, new Object[] {10L}));
+    }
+
+    @Test
+    public void testSplitKeyRangeContainsForLastSplit() {
+        Assertions.assertTrue(
+                SourceRecordUtils.splitKeyRangeContains(
+                        new Object[] {10L}, new Object[] {10L}, null));
+        Assertions.assertTrue(
+                SourceRecordUtils.splitKeyRangeContains(
+                        new Object[] {11L}, new Object[] {10L}, null));
+        Assertions.assertFalse(
+                SourceRecordUtils.splitKeyRangeContains(
+                        new Object[] {9L}, new Object[] {10L}, null));
+    }
+
+    @Test
+    public void testSplitKeyRangeContainsForMiddleSplit() {
+        Assertions.assertTrue(
+                SourceRecordUtils.splitKeyRangeContains(
+                        new Object[] {10L}, new Object[] {10L}, new Object[] {20L}));
+        Assertions.assertFalse(
+                SourceRecordUtils.splitKeyRangeContains(
+                        new Object[] {20L}, new Object[] {10L}, new Object[] {20L}));
+        Assertions.assertFalse(
+                SourceRecordUtils.splitKeyRangeContains(
+                        new Object[] {9L}, new Object[] {10L}, new Object[] {20L}));
+        Assertions.assertFalse(
+                SourceRecordUtils.splitKeyRangeContains(
+                        new Object[] {21L}, new Object[] {10L}, new Object[] {20L}));
+    }
+
+    @Test
+    public void testSplitKeyRangeContainsForCompositeKey() {
+        Assertions.assertTrue(
+                SourceRecordUtils.splitKeyRangeContains(
+                        new Object[] {1L, "b"}, new Object[] {1L, "a"}, new Object[] {1L, "c"}));
+        Assertions.assertFalse(
+                SourceRecordUtils.splitKeyRangeContains(
+                        new Object[] {1L, "c"}, new Object[] {1L, "a"}, new Object[] {1L, "c"}));
+    }
+
+    @Test
+    public void testGetSplitKeyWithAdjustedFieldName() {
+        Schema keySchema = SchemaBuilder.struct().field("id", Schema.INT64_SCHEMA).build();
+        Struct key = new Struct(keySchema).put("id", 42L);
+        SourceRecord record =
+                new SourceRecord(
+                        Collections.emptyMap(),
+                        Collections.emptyMap(),
+                        "inventory.orders",
+                        keySchema,
+                        key,
+                        null,
+                        null);
+
+        Assertions.assertArrayEquals(
+                new Object[] {42L}, SourceRecordUtils.getSplitKey(record, "id"));
+    }
 }
