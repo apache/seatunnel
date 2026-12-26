@@ -72,6 +72,7 @@ connector-graphql
 connector-hive
 connector-http-base
 connector-mem0
+connector-astra
 connector-http-aws-cloudtrail
 connector-http-asana
 connector-http-datadog
