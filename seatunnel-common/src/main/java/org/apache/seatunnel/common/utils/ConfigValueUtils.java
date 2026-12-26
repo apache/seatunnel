@@ -166,27 +166,12 @@ public class ConfigValueUtils {
         return sb.toString();
     }
 
-    private static char prevNonWhitespace(String s, int index) {
-        for (int i = index - 1; i >= 0; i--) {
-            if (!Character.isWhitespace(s.charAt(i))) return s.charAt(i);
-        }
-        return '\0';
-    }
-
-    private static char nextNonWhitespace(String s, int index) {
-        for (int i = index + 1; i < s.length(); i++) {
-            if (!Character.isWhitespace(s.charAt(i))) return s.charAt(i);
-        }
-        return '\0';
-    }
-
     public static String probeJson(String input, List<int[]> placeholders) {
         StringBuilder sb = new StringBuilder(input);
         for (int k = placeholders.size() - 1; k >= 0; k--) { // 后向替换，索引不偏移
             int start = placeholders.get(k)[0];
             int end = placeholders.get(k)[1];
 
-            // 吸收后缀：直到 , } ] : { [ 空白 或下一个 "${"
             int extEnd = end;
             int j = end + 1;
             while (j < input.length()) {
