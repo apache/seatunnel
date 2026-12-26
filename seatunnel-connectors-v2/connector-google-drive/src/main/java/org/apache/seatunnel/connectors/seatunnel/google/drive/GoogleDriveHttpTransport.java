@@ -40,6 +40,7 @@ import static org.apache.seatunnel.connectors.seatunnel.google.drive.GoogleDrive
  */
 class GoogleDriveHttpTransport implements Closeable {
     private static final int BUFFER_SIZE = 8192;
+    static final int MAX_ERROR_BODY_BYTES = 64 * 1024;
 
     private final CloseableHttpClient client;
     private final ScheduledThreadPoolExecutor deadlines;
@@ -78,10 +79,13 @@ class GoogleDriveHttpTransport implements Closeable {
     }
 
     /**
-     * Executes a single GET and buffers at most {@code maxBytes} of the response body. Known
-     * Content-Length above the limit fails before reading; streamed bytes are counted on every
-     * read. A body shorter than its declared Content-Length is reported as a transport failure so
-     * the caller can retry the same request from scratch.
+     * Executes a single GET and buffers at most {@code maxBytes} of a successful (HTTP 200)
+     * response body. Known Content-Length above the limit fails before reading; streamed bytes are
+     * counted on every read. Non-200 error bodies are bounded separately by {@link
+     * #MAX_ERROR_BODY_BYTES} so an error status and its Retry-After hint still reach the reader
+     * even when the configured file size limit is smaller than the error payload. A successful body
+     * shorter than its declared Content-Length is reported as a transport failure so the caller can
+     * retry the same request from scratch.
      */
     Response get(String url, String token, long maxBytes) throws IOException {
         checkActive();
@@ -109,7 +113,7 @@ class GoogleDriveHttpTransport implements Closeable {
                 byte[] body;
                 if (entity == null) {
                     body = new byte[0];
-                } else {
+                } else if (status == 200) {
                     if (contentLength > maxBytes) {
                         request.abort();
                         throw new SizeLimitException();
@@ -122,6 +126,10 @@ class GoogleDriveHttpTransport implements Closeable {
                     }
                     if (contentLength >= 0 && body.length < contentLength) {
                         throw new IOException("truncated response body");
+                    }
+                } else {
+                    try (InputStream input = entity.getContent()) {
+                        body = readUpTo(input, MAX_ERROR_BODY_BYTES);
                     }
                 }
                 checkActive();
@@ -160,6 +168,22 @@ class GoogleDriveHttpTransport implements Closeable {
         while ((count = input.read(buffer)) != -1) {
             if (count > limit - total) {
                 throw new SizeLimitException();
+            }
+            output.write(buffer, 0, count);
+            total += count;
+        }
+        return output.toByteArray();
+    }
+
+    static byte[] readUpTo(InputStream input, int limit) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream(Math.min(BUFFER_SIZE, limit));
+        byte[] buffer = new byte[BUFFER_SIZE];
+        int total = 0;
+        int count;
+        while (total < limit) {
+            count = input.read(buffer, 0, Math.min(buffer.length, limit - total));
+            if (count == -1) {
+                break;
             }
             output.write(buffer, 0, count);
             total += count;

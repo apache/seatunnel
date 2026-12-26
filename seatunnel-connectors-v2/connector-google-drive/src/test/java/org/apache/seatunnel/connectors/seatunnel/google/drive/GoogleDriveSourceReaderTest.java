@@ -29,7 +29,12 @@ import org.apache.seatunnel.connectors.seatunnel.google.drive.GoogleDriveHttpTra
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+
 import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -38,6 +43,7 @@ import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Reader-level offline tests driven by a scripted Drive HTTP boundary. */
 class GoogleDriveSourceReaderTest {
@@ -639,6 +645,76 @@ class GoogleDriveSourceReaderTest {
         Assertions.assertEquals(3, transport.requests.size());
     }
 
+    @Test
+    void retriesRateLimitedErrorBodyLargerThanFileLimit() throws Exception {
+        byte[] fileBytes = new byte[24];
+        for (int i = 0; i < fileBytes.length; i++) {
+            fileBytes[i] = (byte) ('a' + i);
+        }
+        StringBuilder padding = new StringBuilder();
+        for (int i = 0; i < 200; i++) {
+            padding.append('x');
+        }
+        byte[] errorBody =
+                ("{\"error\":{\"code\":429,\"message\":\"" + padding + "\"}}")
+                        .getBytes(StandardCharsets.UTF_8);
+        Assertions.assertTrue(errorBody.length > 24);
+        AtomicInteger downloadHits = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext(
+                "/drive/v3/files",
+                exchange -> {
+                    try {
+                        String path = exchange.getRequestURI().getPath();
+                        if (path.endsWith("/root-folder")) {
+                            respond(exchange, 200, rootMetadata(), null);
+                        } else if ("/drive/v3/files".equals(path)) {
+                            respond(exchange, 200, page(null, pdf()), null);
+                        } else if (path.endsWith("/file-pdf")) {
+                            if (downloadHits.incrementAndGet() == 1) {
+                                respond(exchange, 429, errorBody, "0");
+                            } else {
+                                respond(exchange, 200, fileBytes, null);
+                            }
+                        } else {
+                            respond(exchange, 404, new byte[0], null);
+                        }
+                    } finally {
+                        exchange.close();
+                    }
+                });
+        server.start();
+        String origin = "http://127.0.0.1:" + server.getAddress().getPort();
+        List<SeaTunnelRow> rows = new ArrayList<>();
+        try (GoogleDriveHttpTransport transport = new GoogleDriveHttpTransport();
+                GoogleDriveSourceReader reader =
+                        new GoogleDriveSourceReader(
+                                config(true, 24, 2, origin),
+                                new RecordingContext(),
+                                transport,
+                                new FixedTokens())) {
+            reader.open();
+            reader.internalPollNext(collector(rows));
+        } finally {
+            server.stop(0);
+        }
+        Assertions.assertEquals(2, downloadHits.get());
+        Assertions.assertEquals(1, rows.size());
+        Assertions.assertArrayEquals(fileBytes, (byte[]) rows.get(0).getField(7));
+    }
+
+    private static void respond(HttpExchange exchange, int status, byte[] body, String retryAfter)
+            throws IOException {
+        exchange.getResponseHeaders().set("Content-Type", "application/json");
+        if (retryAfter != null) {
+            exchange.getResponseHeaders().set("Retry-After", retryAfter);
+        }
+        exchange.sendResponseHeaders(status, body.length);
+        try (OutputStream output = exchange.getResponseBody()) {
+            output.write(body);
+        }
+    }
+
     private void assertRootFailure(ScriptedTransport transport, String expected) throws Exception {
         GoogleDriveSourceReader reader =
                 reader(config(false, 1_000_000, 2), new RecordingContext(), transport);
@@ -668,12 +744,17 @@ class GoogleDriveSourceReaderTest {
     }
 
     static GoogleDriveConfig config(boolean includeContent, int maxFileSize, int pageSize) {
+        return config(includeContent, maxFileSize, pageSize, "http://fixture.test:8080");
+    }
+
+    static GoogleDriveConfig config(
+            boolean includeContent, int maxFileSize, int pageSize, String endpoint) {
         Map<String, Object> options = new LinkedHashMap<>();
         options.put("folder_id", "root-folder");
         options.put("include_content", includeContent);
         options.put("max_file_size_bytes", maxFileSize);
         options.put("page_size", pageSize);
-        options.put("api_endpoint", "http://fixture.test:8080");
+        options.put("api_endpoint", endpoint);
         return new GoogleDriveConfig(ReadonlyConfig.fromMap(options));
     }
 

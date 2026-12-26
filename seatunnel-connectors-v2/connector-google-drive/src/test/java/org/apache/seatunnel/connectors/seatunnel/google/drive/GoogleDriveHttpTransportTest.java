@@ -138,4 +138,53 @@ class GoogleDriveHttpTransportTest {
             server.stop(0);
         }
     }
+
+    @Test
+    void returnsErrorBodyAndRetryAfterEvenWhenFileLimitIsTiny() throws Exception {
+        StringBuilder padding = new StringBuilder();
+        for (int i = 0; i < 200; i++) {
+            padding.append('x');
+        }
+        byte[] errorBody =
+                ("{\"error\":{\"code\":429,\"message\":\"" + padding + "\"}}")
+                        .getBytes(StandardCharsets.UTF_8);
+        byte[] fileBody = new byte[24];
+        java.util.concurrent.atomic.AtomicInteger hits =
+                new java.util.concurrent.atomic.AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext(
+                "/download",
+                exchange -> {
+                    try {
+                        if (hits.incrementAndGet() == 1) {
+                            exchange.getResponseHeaders().set("Retry-After", "0");
+                            exchange.getResponseHeaders().set("Content-Type", "application/json");
+                            exchange.sendResponseHeaders(429, errorBody.length);
+                            try (OutputStream output = exchange.getResponseBody()) {
+                                output.write(errorBody);
+                            }
+                        } else {
+                            exchange.sendResponseHeaders(200, fileBody.length);
+                            try (OutputStream output = exchange.getResponseBody()) {
+                                output.write(fileBody);
+                            }
+                        }
+                    } finally {
+                        exchange.close();
+                    }
+                });
+        server.start();
+        String origin = "http://127.0.0.1:" + server.getAddress().getPort();
+        try (GoogleDriveHttpTransport transport = new GoogleDriveHttpTransport()) {
+            Response first = transport.get(origin + "/download", "token", 24);
+            Assertions.assertEquals(429, first.status);
+            Assertions.assertEquals("0", first.retryAfter);
+            Assertions.assertArrayEquals(errorBody, first.body);
+            Response second = transport.get(origin + "/download", "token", 24);
+            Assertions.assertEquals(200, second.status);
+            Assertions.assertArrayEquals(fileBody, second.body);
+        } finally {
+            server.stop(0);
+        }
+    }
 }
