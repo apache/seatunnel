@@ -53,6 +53,7 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 /** The context for fetch task that fetching data of snapshot split from JDBC data source. */
@@ -65,6 +66,12 @@ public abstract class JdbcSourceFetchTaskContext implements FetchTask.Context {
     protected final ConnectTableChangeSerializer tableChangeSerializer =
             new ConnectTableChangeSerializer();
     protected final JsonConverter jsonConverter;
+
+    /**
+     * Split key metadata resolved per table. The metadata only depends on the table schema, so the
+     * entry is reused until the schema registry hands out a different {@link Table} instance.
+     */
+    private final Map<TableId, SplitKeyMetadata> splitKeyMetadataCache = new ConcurrentHashMap<>();
 
     public JdbcSourceFetchTaskContext(
             JdbcSourceConfig sourceConfig, JdbcDataSourceDialect dataSourceDialect) {
@@ -95,10 +102,46 @@ public abstract class JdbcSourceFetchTaskContext implements FetchTask.Context {
         if (splitStart == null && splitEnd == null) {
             return true;
         }
-        SeaTunnelRowType splitKeyType =
-                getSplitType(getDatabaseSchema().tableFor(getTableId(record)));
-        Object[] key = SourceRecordUtils.getSplitKey(splitKeyType, record, getSchemaNameAdjuster());
+        TableId tableId = getTableId(record);
+        SplitKeyMetadata metadata =
+                splitKeyMetadata(tableId, getDatabaseSchema().tableFor(tableId));
+        Object[] key = SourceRecordUtils.getSplitKey(record, metadata.adjustedFieldName);
         return SourceRecordUtils.splitKeyRangeContains(key, splitStart, splitEnd);
+    }
+
+    /**
+     * Resolves the split key type and the adjusted split key field name of a table.
+     *
+     * <p>While a table switches from snapshot to incremental reading, every change record is
+     * checked against the ranges of its finished snapshot splits. Resolving the split key per
+     * record rebuilds the {@link SeaTunnelRowType} from the table, collects the primary key columns
+     * through a stream and runs a regular expression on the field name, so the result is cached per
+     * table. The cached entry is only valid for the schema snapshot it was built from: Debezium
+     * replaces the {@link Table} instance as a whole when a schema change is applied, which makes
+     * the identity check below a cheap invalidation.
+     */
+    private SplitKeyMetadata splitKeyMetadata(TableId tableId, Table table) {
+        SplitKeyMetadata cached = splitKeyMetadataCache.get(tableId);
+        if (cached != null && cached.table == table) {
+            return cached;
+        }
+        SeaTunnelRowType splitKeyType = getSplitType(table);
+        SplitKeyMetadata resolved =
+                new SplitKeyMetadata(
+                        table, getSchemaNameAdjuster().adjust(splitKeyType.getFieldNames()[0]));
+        splitKeyMetadataCache.put(tableId, resolved);
+        return resolved;
+    }
+
+    /** Immutable split key metadata of one table schema snapshot. */
+    private static final class SplitKeyMetadata {
+        private final Table table;
+        private final String adjustedFieldName;
+
+        private SplitKeyMetadata(Table table, String adjustedFieldName) {
+            this.table = table;
+            this.adjustedFieldName = adjustedFieldName;
+        }
     }
 
     @Override
