@@ -99,23 +99,52 @@ class FlinkGlobalCommitterTest {
     }
 
     @Test
-    void testMixedAggregateOrdersRecoveryBeforeLiveAndReusedLiveAggregateFailsClosed()
-            throws Exception {
+    void testMixedAggregateKeepsWriterRecoverySeparateFromLiveCommit() throws Exception {
         SinkAggregatedCommitter<String, String> delegate = mock(SinkAggregatedCommitter.class);
+        when(delegate.combine(org.mockito.ArgumentMatchers.anyList()))
+                .thenAnswer(
+                        invocation -> String.join("|", invocation.<List<String>>getArgument(0)));
         FlinkGlobalCommitter<String, String> committer = new FlinkGlobalCommitter<>(delegate);
-        CommitWrapper<String> restored = new CommitWrapper<>("restored");
-        restored.markRecovered();
+        CommitWrapper<String> first = new CommitWrapper<>("prepared");
+        CommitWrapper<String> second = new CommitWrapper<>("already-committed");
+        first.markRecovered();
+        second.markRecovered();
         CommitWrapper<String> live = new CommitWrapper<>("live");
-        when(delegate.combine(java.util.Arrays.asList("restored", "live"))).thenReturn("mixed");
-        String mixed = committer.combine(java.util.Arrays.asList(live, restored));
+        String mixed = committer.combine(java.util.Arrays.asList(first, live, second));
         committer.commit(Collections.singletonList(mixed));
-        verify(delegate).restoreCommit(Collections.singletonList("mixed"));
-        String reused = new String("combined");
-        when(delegate.combine(org.mockito.ArgumentMatchers.anyList())).thenReturn(reused);
-        committer.combine(Collections.singletonList(restored));
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(delegate);
+        order.verify(delegate)
+                .restoreCommit(java.util.Arrays.asList("prepared", "already-committed"));
+        order.verify(delegate).commit(Collections.singletonList("live"));
+        committer.close();
+    }
+
+    @Test
+    void testRecombinedRecoveryRetriesEachWriterAndDoesNotCommitLiveOnFailure() throws Exception {
+        SinkAggregatedCommitter<String, String> delegate = mock(SinkAggregatedCommitter.class);
+        when(delegate.combine(org.mockito.ArgumentMatchers.anyList()))
+                .thenAnswer(
+                        invocation -> String.join("|", invocation.<List<String>>getArgument(0)));
+        FlinkGlobalCommitter<String, String> committer = new FlinkGlobalCommitter<>(delegate);
+        CommitWrapper<String> first = new CommitWrapper<>("first");
+        CommitWrapper<String> second = new CommitWrapper<>("second");
+        first.markRecovered();
+        second.markRecovered();
+        List<CommitWrapper<String>> writers =
+                java.util.Arrays.asList(first, second, new CommitWrapper<>("live"));
+        when(delegate.restoreCommit(java.util.Arrays.asList("first", "second")))
+                .thenReturn(Collections.singletonList("second"), Collections.emptyList());
+        String failed = committer.combine(writers);
         Assertions.assertThrows(
                 java.io.IOException.class,
-                () -> committer.combine(Collections.singletonList(live)));
+                () -> committer.commit(Collections.singletonList(failed)));
+        org.mockito.Mockito.verify(delegate, org.mockito.Mockito.never())
+                .commit(org.mockito.ArgumentMatchers.anyList());
+        String recombined = committer.combine(writers);
+        committer.commit(Collections.singletonList(recombined));
+        verify(delegate, org.mockito.Mockito.times(2))
+                .restoreCommit(java.util.Arrays.asList("first", "second"));
+        verify(delegate).commit(Collections.singletonList("live"));
         committer.close();
     }
 
