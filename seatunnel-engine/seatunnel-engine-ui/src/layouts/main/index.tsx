@@ -34,7 +34,8 @@ const Main = defineComponent({
       () => {
         showSide.value = route?.meta?.showSide as boolean
         menuKey.value = route.meta.activeSide as string
-        routeKey.value = route.fullPath
+        // Monitoring filters are URL state over one snapshot; changing them must not remount it.
+        routeKey.value = route.meta.preserveOnQueryChange ? route.path : route.fullPath
       },
       {
         immediate: true,

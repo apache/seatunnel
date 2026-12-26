@@ -123,8 +123,8 @@ db.grantRolesToUser("<USER_NAME>", ["<ROLE_NAME>"])
 | password                           | String  | 否   | -       | 连接 MongoDB 时使用的密码。仅在 MongoDB 开启认证时需要。                                                                    |
 | database                           | List    | 是   | -       | 要监听的数据库名称，支持正则表达式，例如 `["inventory"]` 或 `["db.*"]`。                                                    |
 | collection                         | List    | 是   | -       | 要监听的集合名称，建议使用完整的 `database.collection` 格式，例如 `["inventory.products", "inventory.orders"]`，支持正则表达式。 |
-| schema                             | Config  | 否   | -       | 单集合的 Schema 配置，包含字段名、字段类型和可选主键。更多详情请参考 [Schema 特性](../../introduction/concepts/schema-feature.md)。 |
-| tables_configs                     | List    | 否   | -       | 多集合的 Schema 配置列表，每个元素包含一个 `schema` 块。`tables_configs` 的数量和顺序必须与 `collection` 列表一致。           |
+| schema                             | Config  | 条件必填（`schema` 与 `tables_configs` 二选一）   | -       | 单集合的 Schema 配置，包含字段名、字段类型和可选主键。更多详情请参考 [Schema 特性](../../introduction/concepts/schema-feature.md)。 |
+| tables_configs                     | List    | 条件必填（`schema` 与 `tables_configs` 二选一）   | -       | 多集合的 Schema 配置列表，每个元素包含一个 `schema` 块。`tables_configs` 的数量和顺序必须与 `collection` 列表一致。           |
 | connection.options                 | String  | 否   | -       | 使用 `&` 分隔的 MongoDB 连接参数，例如 `replicaSet=test&connectTimeoutMS=300000`。                                           |
 | batch.size                         | Integer | 否   | 1024    | 读取快照数据时的游标批大小。                                                                                                |
 | poll.max.batch.size                | Integer | 否   | 1024    | 轮询新数据时，单个批次中包含的变更流文档最大数量。                                                                          |
@@ -217,7 +217,7 @@ source {
 > 1.如果集合更改速度较慢，强烈建议为heartbeat.interval.ms参数设置一个大于0的适当值。当我们从检查点或保存点恢复Seatunnel作业时，心跳事件可以向前推resumeToken以避免其过期。<br/>
 > 2.MongoDB对单个文档的限制为16MB。变更文档包含其他信息，因此即使原始文档不超过15MB，变更文档也可能超过16MB的限制，从而导致变更流操作终止。<br/>
 > 3.建议使用不可变分片键。在MongoDB中，分片键允许在启用事务后进行修改，但更改分片键可能会导致频繁的分片迁移，从而导致额外的性能开销。此外，修改分片键也可能导致更新查找功能失效，从而导致CDC（变更数据捕获）场景中的结果不一致。<br/>
-> 4. `schema` 和 `tables_configs` 互斥。单集合使用 `schema`，多集合使用 `tables_configs`。
+> 4. `schema` 和 `tables_configs` 互斥，且必须二选一。单集合使用 `schema`，多集合使用 `tables_configs`。两者都未配置时，作业提交阶段会因选项校验失败而报错。
 
 ## 更新数据的流
 
@@ -588,15 +588,17 @@ sink {
 
 ## CDC 元数据字段
 
-MongoDB CDC 会提供以下元数据字段，可配合 `Metadata` 转换使用：
+MongoDB CDC 会提供以下元数据字段，可配合 `Metadata` 转换使用。
+
+字段名称区分大小写，必须与下表完全一致（例如写成 `Database` 而不是 `database`），否则作业会报“找不到元数据字段”的错误：
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| database | STRING | 源数据库名称。 |
-| table | STRING | 源集合名称。 |
-| rowKind | STRING | 变更类型，例如 insert、update 或 delete。 |
-| ts_ms | LONG | 源事件时间，单位为毫秒。 |
-| delay | LONG | 事件时间和处理时间之间的延迟，单位为毫秒。 |
+| Database | STRING | 源数据库名称。 |
+| Table | STRING | 源集合名称。 |
+| RowKind | STRING | 变更类型，输出为 RowKind 短代码：`+I`（插入）、`+U`（更新后）、`-D`（删除）。 |
+| EventTime | LONG | 连接器读取并处理该事件的时间，单位为毫秒。 |
+| Delay | LONG | 源事件时间与连接器读取时间之间的延迟，单位为毫秒。 |
 
 示例：
 
