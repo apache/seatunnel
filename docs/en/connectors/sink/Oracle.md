@@ -53,8 +53,9 @@ semantics (using XA transaction guarantee).
 |--------------------------------------------------------------------------------------|---------------------|
 | INTEGER                                                                              | DECIMAL(38,0)       |
 | FLOAT                                                                                | DECIMAL(38, 18)     |
-| NUMBER(precision <= 9, scale == 0)                                                   | INT                 |
-| NUMBER(9 < precision <= 18, scale == 0)                                              | BIGINT              |
+| NUMBER(precision == 1, scale == 0)                                                   | BOOLEAN when `decimal_type_narrowing` is `true` (default); otherwise `DECIMAL(1, 0)` |
+| NUMBER(2 <= precision <= 9, scale == 0)                                              | INT when `decimal_type_narrowing` is `true` (default); otherwise `DECIMAL(precision, 0)` |
+| NUMBER(9 < precision <= 18, scale == 0)                                              | BIGINT when `decimal_type_narrowing` is `true` (default); otherwise `DECIMAL(precision, 0)` |
 | NUMBER(18 < precision < 38, scale == 0)                                              | DECIMAL(precision, 0) |
 | NUMBER(precision >= 38, scale == 0)                                                  | DECIMAL(38, 0)      |
 | NUMBER(scale > 0)                                                                    | DECIMAL(precision, min(scale, 18)) |
@@ -90,6 +91,7 @@ semantics (using XA transaction guarantee).
 | transaction_timeout_sec                   | Int     | No       | -1                           | The timeout after the transaction is opened, the default is -1 (never timeout). Note that setting the timeout may affect<br/>exactly-once semantics                                                                                            |
 | auto_commit                               | Boolean | No       | true                         | Automatic transaction commit is enabled by default. Oracle sink uses manual commit internally even when this is `true`, so failed batches stay atomic and preserve the original data error.                                                     |
 | properties                                | Map     | No       | -                            | Additional connection configuration parameters,when properties and URL have the same parameters, the priority is determined by the <br/>specific implementation of the driver. For example, in MySQL, properties take precedence over the URL. |
+| handle_blob_as_string                     | Boolean | No       | false                        | If true, the Oracle catalog reads BLOB columns as STRING instead of BYTES when mapping table metadata. This option does not override the target column type chosen when generating a CREATE TABLE statement. Only supported for Oracle.       |
 | common-options                            |         | No       | -                            | Sink plugin common parameters, please refer to [Sink Common Options](../common-options/sink-common-options.md) for details                                                                                                                                    |
 | schema_save_mode                          | Enum    | No       | CREATE_SCHEMA_WHEN_NOT_EXIST | Before the synchronous task is turned on, different treatment schemes are selected for the existing surface structure of the target side.                                                                                                      |
 | data_save_mode                            | Enum    | No       | APPEND_DATA                  | Before the synchronous task is turned on, different processing schemes are selected for data existing data on the target side.                                                                                                                 |

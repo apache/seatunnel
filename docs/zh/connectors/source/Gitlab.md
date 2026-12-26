@@ -260,11 +260,6 @@ source {
     }
     format = "json"
     content_field = "$.[*]"
-    json_field = {
-      id = "$.id"
-      name = "$.name"
-      visibility = "$.visibility"
-    }
     schema = {
       fields {
         id = int
@@ -275,6 +270,10 @@ source {
   }
 }
 ```
+
+> 注意：配置了 `content_field` 时 `json_field` 会被忽略——读取器先应用 `content_field`，
+> 再用 `schema` 解析选中的片段。请只配置 `content_field` 或 `json_field` 中的一个。上面的示例
+> 保留 `content_field`，因为项目列表本身就是顶层数组。
 
 ## 变更日志
 

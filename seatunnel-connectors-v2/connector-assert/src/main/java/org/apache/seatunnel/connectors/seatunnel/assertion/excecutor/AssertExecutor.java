@@ -381,6 +381,9 @@ public class AssertExecutor {
         }
 
         SeaTunnelRow row = (SeaTunnelRow) value;
+        if (row.getArity() != rowType.getTotalFields()) {
+            return false;
+        }
         Object[] fields = row.getFields();
         for (int idx = 0; idx < fields.length; idx++) {
             Object fieldVal = fields[idx];
