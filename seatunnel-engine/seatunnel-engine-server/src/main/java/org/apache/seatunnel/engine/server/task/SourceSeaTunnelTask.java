@@ -137,10 +137,6 @@ public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunne
         ReadonlyConfig timerOptions = TimerFlushOptions.fromJobEnv(envOption);
         long flushIntervalMs = timerOptions.get(SINK_FLUSH_INTERVAL);
         TimerFlushWindow window = TimerFlushWindow.fromConfig(timerOptions);
-        if (window != null && flushIntervalMs <= 0) {
-            LOGGER.warning(
-                    "sink.flush.window is configured, but sink.flush.interval is nonpositive or unset. Timer flush is disabled.");
-        }
         if (flushIntervalMs > 0 && flushIntervalMs < 100) {
             LOGGER.warning(
                     String.format(

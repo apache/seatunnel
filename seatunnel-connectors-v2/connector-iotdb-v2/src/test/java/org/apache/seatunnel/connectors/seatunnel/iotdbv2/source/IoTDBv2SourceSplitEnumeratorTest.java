@@ -47,6 +47,36 @@ public class IoTDBv2SourceSplitEnumeratorTest {
     private static final String SQL = "select s from root.test";
 
     @Test
+    public void shouldKeepFailedAssignmentPendingWithoutSignalingCompletion() throws Exception {
+        IllegalStateException failure = new IllegalStateException("Split delivery failed");
+        TestingContext context =
+                new TestingContext(2) {
+                    @Override
+                    public void assignSplit(int reader, List<IoTDBv2SourceSplit> splits) {
+                        if (reader == 1) {
+                            throw failure;
+                        }
+                        super.assignSplit(reader, splits);
+                    }
+                };
+        IoTDBv2SourceSplitEnumerator enumerator =
+                new IoTDBv2SourceSplitEnumerator(context, partitionConfig(1, 8, 2));
+
+        Assertions.assertSame(
+                failure, Assertions.assertThrows(IllegalStateException.class, enumerator::run));
+        Assertions.assertTrue(context.finishedReaders.isEmpty());
+        Assertions.assertEquals(1, context.getAssignedSplitCount(0));
+        IoTDBv2SourceState state = enumerator.snapshotState(1L);
+        Assertions.assertEquals(Collections.singleton(1), state.getPendingSplit().keySet());
+        Assertions.assertEquals(1, state.getPendingSplit().get(1).size());
+
+        TestingContext restored = new TestingContext(2);
+        new IoTDBv2SourceSplitEnumerator(restored, partitionConfig(1, 8, 2), state).run();
+        Assertions.assertEquals(state.getPendingSplit(), restored.assignments);
+        Assertions.assertEquals(restored.registeredReaders(), restored.finishedReaders);
+    }
+
+    @Test
     public void shouldCoverSingleTableTimeRangeExactlyOnce() {
         assertPartitionQueries(
                 1,
@@ -189,6 +219,7 @@ public class IoTDBv2SourceSplitEnumeratorTest {
             implements SourceSplitEnumerator.Context<IoTDBv2SourceSplit> {
         private final int parallelism;
         private final Set<Integer> readers;
+        private final Set<Integer> finishedReaders = new LinkedHashSet<>();
         private final Map<Integer, List<IoTDBv2SourceSplit>> assignments = new HashMap<>();
 
         private TestingContext(int parallelism) {
@@ -215,7 +246,9 @@ public class IoTDBv2SourceSplitEnumeratorTest {
         }
 
         @Override
-        public void signalNoMoreSplits(int subtask) {}
+        public void signalNoMoreSplits(int subtask) {
+            finishedReaders.add(subtask);
+        }
 
         @Override
         public void sendEventToSourceReader(int subtaskId, SourceEvent event) {}

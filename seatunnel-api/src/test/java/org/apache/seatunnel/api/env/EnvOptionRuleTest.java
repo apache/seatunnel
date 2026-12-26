@@ -35,6 +35,24 @@ import java.util.Map;
 
 public class EnvOptionRuleTest {
     @Test
+    void flatWindowRequiresBothBoundsEvenWithoutParentMap() {
+        ReadonlyConfig env =
+                ReadonlyConfig.fromMap(
+                        Map.of(
+                                "job.mode",
+                                "STREAMING",
+                                "sink.flush.window.start",
+                                "23:00",
+                                "sink.flush.window.timezone",
+                                "UTC"));
+        OptionValidationException error =
+                Assertions.assertThrows(
+                        OptionValidationException.class,
+                        () -> ConfigValidator.of(env).validate(new EnvOptionRule().optionRule()));
+        Assertions.assertTrue(error.getMessage().contains("sink.flush.window.end"));
+    }
+
+    @Test
     public void testGetEnvOptionRules() throws Exception {
         OptionRule envOptionRules = new EnvOptionRule().optionRule();
         Assertions.assertNotNull(envOptionRules);

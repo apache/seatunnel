@@ -25,7 +25,6 @@ import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
 import org.apache.seatunnel.api.event.EventHandler;
 import org.apache.seatunnel.api.event.EventProcessor;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
-import org.apache.seatunnel.api.options.JobEnvironmentConfig;
 import org.apache.seatunnel.api.tracing.MDCExecutorService;
 import org.apache.seatunnel.api.tracing.MDCTracer;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
@@ -1442,12 +1441,9 @@ public class CoordinatorService {
                     try {
                         JobImmutableInformation submittedJobImmutableInformation =
                                 deserializeJobImmutableInformation(jobImmutableInformation);
-                        validateJobSubmission(submittedJobImmutableInformation, jobId);
+                        validateCheckpointRestoreSourceJobIsTerminal(
+                                submittedJobImmutableInformation, jobId);
                         if (isStartWithSavePoint) {
-                            if (submittedJobImmutableInformation == null) {
-                                throw new JobException(
-                                        "Missing restore information for job " + jobId);
-                            }
                             cleanupPendingPipelineCleanupForRestore(jobId);
                         }
                         JobCleanupRecord pendingCleanupRecord =
@@ -1505,11 +1501,6 @@ public class CoordinatorService {
                         String errorMsg = ExceptionUtils.getMessage(e);
                         logger.severe(String.format("submit job %s error %s ", jobId, errorMsg));
                         jobSubmitFuture.completeExceptionally(new JobException(errorMsg));
-                        // A rejected submission owns no state. Cleanup could remove a concurrent
-                        // job.
-                        if (jobMaster == null) {
-                            return;
-                        }
                     }
                     if (!jobSubmitFuture.isCompletedExceptionally()) {
                         jobMaster.getPhysicalPlan().updateJobState(JobStatus.PENDING);
@@ -1529,16 +1520,8 @@ public class CoordinatorService {
         return new PassiveCompletableFuture<>(jobSubmitFuture);
     }
 
-    private void validateJobSubmission(
+    private void validateCheckpointRestoreSourceJobIsTerminal(
             JobImmutableInformation jobImmutableInformation, long destinationJobId) {
-        if (jobImmutableInformation != null) {
-            JobConfig config = jobImmutableInformation.getJobConfig();
-            if (config == null || config.getEnvOptions() == null) {
-                throw new JobException(
-                        "Could not validate environment settings for job " + destinationJobId);
-            }
-            JobEnvironmentConfig.validateSubmission(config.getEnvOptions());
-        }
         CheckpointRestoreValidator.validate(
                 jobImmutableInformation, destinationJobId, this::resolveSourceJobStatusForRestore);
     }

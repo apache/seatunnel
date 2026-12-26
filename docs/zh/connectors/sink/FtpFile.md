@@ -75,7 +75,7 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 | csv_string_quote_mode                 | enum    | 否    | MINIMAL                                    | 仅在 `file_format` 为 `csv` 时使用。                                             |
 | xml_root_tag                          | string  | 否    | RECORDS                                    | 仅在 `file_format` 为 `xml` 时使用。                                             |
 | xml_row_tag                           | string  | 否    | RECORD                                     | 仅在 `file_format` 为 `xml` 时使用。                                             |
-| xml_use_attr_format                   | boolean | 否    | -                                          | 仅在 `file_format` 为 `xml` 时使用。                                             |
+| xml_use_attr_format | boolean | 条件必填 | - | 仅在 `file_format` 为 `xml` 时使用。写入 `xml` 文件时必填。 |
 | single_file_mode                      | boolean | 否    | false                                      | 每个并行处理只会输出一个文件。当此参数开启时，`batch_size` 将不会生效。输出文件名不会有文件分块后缀。                 |
 | create_empty_file_when_no_data        | boolean | 否    | false                                      | 当上游没有数据同步时，仍然会生成相应的数据文件。                                                  |
 | parquet_avro_write_timestamp_as_int96 | boolean | 否    | false                                      | 仅在 `file_format` 为 `parquet` 时使用。                                         |
@@ -255,6 +255,8 @@ Sink 插件的通用参数，请参考[Sink通用选项](../common-options/sink-
 
 当文件格式为CSV时，CSV的字符串引号模式： 
 
+ARRAY、MAP 和 ROW 列的值包含字段分隔符、引号或换行符时，在 `ALL` 和 `MINIMAL` 模式下会加引号。
+
 - ALL（全部）：所有字符串字段都将被加上引号。 
 - MINIMAL（最少）：仅对包含特殊字符（如字段分隔符、引号字符或行分隔字符串中的任何字符）的字段加上引号。
 - NONE（无）：从不对字段加引号。当数据中出现分隔符时，打印程序会在其前面加上转义字符。如果未设置转义字符，格式验证将抛出异常。 
@@ -269,7 +271,7 @@ Sink 插件的通用参数，请参考[Sink通用选项](../common-options/sink-
 
 ### xml_use_attr_format [boolean]
 
-指定是否使用标签属性格式来处理数据。 
+指定是否使用标签属性格式来处理数据。写入 `xml` 文件时必填。
 
 ### parquet_avro_write_timestamp_as_int96 [boolean]
 

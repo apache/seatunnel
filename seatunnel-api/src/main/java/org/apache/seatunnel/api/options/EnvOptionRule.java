@@ -58,10 +58,16 @@ public class EnvOptionRule implements Factory {
                         MultiTableCommonOptions.MULTI_TABLE_FAILURE_POLICY,
                         EnvCommonOptions.CUSTOM_PARAMETERS,
                         EnvCommonOptions.NODE_TAG_FILTER,
-                        SINK_FLUSH_INTERVAL,
+                        SINK_FLUSH_INTERVAL)
+                .optional(
                         EnvCommonOptions.SINK_FLUSH_WINDOW_START,
+                        FlushWindowValidator.field(EnvCommonOptions.SINK_FLUSH_WINDOW_START))
+                .optional(
                         EnvCommonOptions.SINK_FLUSH_WINDOW_END,
-                        EnvCommonOptions.SINK_FLUSH_WINDOW_TIMEZONE)
+                        FlushWindowValidator.field(EnvCommonOptions.SINK_FLUSH_WINDOW_END))
+                .optional(
+                        EnvCommonOptions.SINK_FLUSH_WINDOW_TIMEZONE,
+                        FlushWindowValidator.field(EnvCommonOptions.SINK_FLUSH_WINDOW_TIMEZONE))
                 .optional(SINK_FLUSH_WINDOW, flushWindowCondition())
                 .build();
     }

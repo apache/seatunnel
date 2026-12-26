@@ -17,8 +17,11 @@
 
 package org.apache.seatunnel.api.signal;
 
+import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.configuration.util.Condition;
 import org.apache.seatunnel.api.configuration.util.ConditionExtension;
+import org.apache.seatunnel.api.configuration.util.Conditions;
 import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 
 import java.time.LocalTime;
@@ -41,6 +44,26 @@ public final class FlushWindowValidator implements ConditionExtension<Map<String
             DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
                     .withResolverStyle(ResolverStyle.STRICT);
     private static final Set<String> ZONE_IDS = ZoneId.getAvailableZoneIds();
+
+    /** Flat JSON keys do not necessarily have a parent map in the static validation view. */
+    public static Condition<String> field(Option<String> option) {
+        return Conditions.extension(
+                option,
+                new ConditionExtension<String>() {
+                    @Override
+                    public String description() {
+                        return "requires a complete daily window";
+                    }
+
+                    @Override
+                    public boolean evaluate(ReadonlyConfig config, String value) {
+                        if (!config.getOptional(SINK_FLUSH_WINDOW).isPresent()) {
+                            TimerFlushOptions.validateTimerOptions(config.getSourceMap());
+                        }
+                        return true;
+                    }
+                });
+    }
 
     @Override
     public String description() {

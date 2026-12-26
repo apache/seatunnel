@@ -78,6 +78,14 @@ public class SeaTunnelConfValidateCommandTest {
         ConfigCheckException error =
                 Assertions.assertThrows(ConfigCheckException.class, command::execute);
         Assertions.assertTrue(error.getMessage().contains("sink.flush.window.end"));
+        String nullWindow =
+                config.replace(
+                        "window { start = \"23:00\", end = \"06:00\", timezone = \"UTC\" }",
+                        "window = null");
+        Files.write(job, nullWindow.getBytes(StandardCharsets.UTF_8));
+        ConfigCheckException malformed =
+                Assertions.assertThrows(ConfigCheckException.class, command::execute);
+        Assertions.assertTrue(malformed.getMessage().contains("sink.flush.window"));
     }
 
     @Test
