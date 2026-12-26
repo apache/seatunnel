@@ -4,6 +4,15 @@
 
 ## dev
 
+### MySQL-CDC：包含运行期新表的 checkpoint 不支持降级
+
+- **影响范围**：设置 `scan.binlog.newly-added-table.enabled = true`，并在任务启动后接纳新建表的
+  MySQL-CDC 任务（例如 JDBC Sink 配置 `table = "${database_name}_${table_name}"`）。
+- **行为变化**：`MultiTableState` checkpoint 现在还会保存运行期接纳表的元数据及 writer state。旧格式
+  checkpoint 仍可恢复，运行期表列表为空。已包含运行期表的 checkpoint 不能由未实现该能力的版本恢复。
+- **迁移方式**：保持该选项关闭（默认值）的任务不受影响。开启前应保留升级前的 checkpoint 或 savepoint，
+  并保证 binlog 保留时间足以在回退时从该位置重放。详见 [MySQL CDC](../../connectors/source/MySQL-CDC.md)。
+
 ### IoTDB 与 IoTDBv2：`zone_id` 应用于时间戳转换
 
 - **行为变更**：显式配置的 Sink `zone_id` 现在既设置 IoTDB 客户端会话时区，也决定如何将 SeaTunnel `TIMESTAMP`（`LocalDateTime`）转换为纪元毫秒值。此前，即使客户端配置了其他时区，转换也始终使用 UTC。影响范围包括两个连接器的时间戳键，以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。两个 Source 现在都支持可选的 `zone_id`，按该时区将纪元毫秒值转换为 `TIMESTAMP`，并设置客户端会话时区。
