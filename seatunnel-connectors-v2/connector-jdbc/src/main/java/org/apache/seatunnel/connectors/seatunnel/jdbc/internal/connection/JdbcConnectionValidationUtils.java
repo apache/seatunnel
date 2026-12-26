@@ -34,6 +34,12 @@ public final class JdbcConnectionValidationUtils {
     /** Validation query used when the Xugu driver cannot answer Connection.isValid(timeout). */
     public static final String XUGU_VALIDATION_QUERY = "SELECT 1 FROM DUAL";
 
+    /** jTDS JDBC driver class name (Sybase ASE / SQL Server). */
+    public static final String JTDS_DRIVER = "net.sourceforge.jtds.jdbc.Driver";
+
+    /** Validation query used when the JDBC 3 jTDS driver cannot answer Connection.isValid(). */
+    public static final String JTDS_VALIDATION_QUERY = "SELECT 1";
+
     private JdbcConnectionValidationUtils() {}
 
     /**
@@ -71,6 +77,10 @@ public final class JdbcConnectionValidationUtils {
         String url = jdbcConfig.getUrl();
         if (XUGU_DRIVER.equals(driverName) || (url != null && url.startsWith("jdbc:xugu:"))) {
             return Optional.of(XUGU_VALIDATION_QUERY);
+        }
+        // jTDS is a JDBC 3 driver: Connection.isValid() throws AbstractMethodError
+        if (JTDS_DRIVER.equals(driverName) || (url != null && url.startsWith("jdbc:jtds:"))) {
+            return Optional.of(JTDS_VALIDATION_QUERY);
         }
 
         return Optional.empty();
