@@ -176,7 +176,14 @@ The fact source must declare `FACT_SOURCE_GATE_V1`. The first implementation wir
 for Kafka. While the gate is closed, Kafka splits are staged and snapshotted through the native
 fact gate state envelope instead of being routed back through the enumerator restore path. After the
 durable anchor checkpoint completes, the engine sends an open command and staged splits are
-activated exactly once.
+activated exactly once. During recovery the reader reports its restored assignments before
+partition discovery. The enumerator only assigns new partitions; it does not reapply the Kafka
+startup mode to offsets held by the gate.
+
+The dimension table must declare a primary key. List every primary-key column exactly once in
+`dimension.key`, with no other columns. Each position pairs with the same position in `fact.key`;
+the catalog's primary-key order is not required. A partial key could let a CDC update or delete
+affect another row's lookup entry.
 
 The dimension source must declare ordered bootstrap and update-pair capabilities. CDC incremental
 sources declare:

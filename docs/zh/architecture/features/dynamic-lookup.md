@@ -169,7 +169,12 @@ checkpoint 才使用 versioned completed-checkpoint envelope；没有 envelope �
 fact source 必须声明 `FACT_SOURCE_GATE_V1`。首个实现为 Kafka 接入了该能力。gate 关闭期间，
 Kafka splits 会被暂存，并通过 fact gate state envelope 参与 snapshot，不再在恢复时回流到
 enumerator restore 路径。durable anchor checkpoint 完成后，engine 发送 open command，暂存
-splits 只会被激活一次。
+splits 只会被激活一次。恢复时，reader 在分区发现前上报已恢复的分区。enumerator 只分配新分区，
+不会根据 Kafka 启动模式重新设置 gate 已保存的偏移量。
+
+维表必须声明主键。`dimension.key` 必须且只能包含全部主键列，每列恰好出现一次。各列按配置顺序
+与 `fact.key` 逐一对应，无需与表中主键列的声明顺序一致。只使用部分主键可能导致一行的 CDC
+更新或删除影响另一行的查询结果。
 
 dimension source 必须声明 ordered bootstrap 与 update-pair 能力。CDC incremental source 声明：
 

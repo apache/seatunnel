@@ -54,6 +54,7 @@ import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
@@ -143,7 +144,8 @@ public class MultipleTableJobConfigParser {
             Options.key("key")
                     .listType()
                     .noDefaultValue()
-                    .withDescription("Required ordered key fields on this lookup input.");
+                    .withDescription(
+                            "Ordered join fields. The dimension side must contain the complete primary key exactly once.");
     private static final Option<String> LOOKUP_FACT_CHANGELOG =
             Options.key("changelog-mode")
                     .stringType()
@@ -1360,6 +1362,26 @@ public class MultipleTableJobConfigParser {
                                 + " is "
                                 + dimensionColumn.getDataType());
             }
+        }
+        // One lookup entry represents one CDC row. A partial or non-key index would let an
+        // update or delete for one row overwrite or remove a different row's value.
+        PrimaryKey primaryKey = dimensionCatalogTable.getTableSchema().getPrimaryKey();
+        List<String> columns = primaryKey == null ? null : primaryKey.getColumnNames();
+        Set<String> configured = new HashSet<>(dimensionKeys);
+        if (columns == null
+                || columns.isEmpty()
+                || configured.size() != dimensionKeys.size()
+                || configured.size() != columns.size()
+                || !configured.equals(new HashSet<>(columns))) {
+            throw new JobDefineCheckException(
+                    "Dynamic lookup '"
+                            + namedConfig.name
+                            + "' requires dimension.key to match the complete primary key of "
+                            + dimensionCatalogTable.getTablePath().getFullName()
+                            + " exactly once; declared primary key: "
+                            + columns
+                            + ", configured: "
+                            + dimensionKeys);
         }
     }
 

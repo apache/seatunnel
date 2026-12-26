@@ -39,6 +39,7 @@ import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
@@ -629,6 +630,60 @@ public class MultipleTableJobConfigParserTest {
     }
 
     @Test
+    public void testDynamicLookupRequiresCompleteDimensionPrimaryKey() {
+        Common.setDeployMode(DeployMode.CLIENT);
+        List<String> composite = Arrays.asList("dimension_id", "region_id");
+        assertInvalidLookupKey(Collections.emptyList(), "dimension_id");
+        assertInvalidLookupKey(Collections.singletonList("region_id"), "dimension_id");
+        assertInvalidLookupKey(composite, "dimension_id");
+        assertInvalidLookupKey(composite, "dimension_id", "dimension_id");
+        assertInvalidLookupKey(
+                Collections.singletonList("dimension_id"), "dimension_id", "region_id");
+
+        // Matching uses the configured fact/dimension pairs, not the catalog's PK order.
+        Assertions.assertDoesNotThrow(
+                () -> {
+                    parseLookupKeys(composite, "region_id", "dimension_id");
+                });
+    }
+
+    private static void assertInvalidLookupKey(List<String> primaryKey, String... dimensionKeys) {
+        JobDefineCheckException error =
+                Assertions.assertThrows(
+                        JobDefineCheckException.class,
+                        () -> parseLookupKeys(primaryKey, dimensionKeys));
+        Assertions.assertTrue(
+                error.getMessage().contains("complete primary key"), error.getMessage());
+    }
+
+    private static void parseLookupKeys(List<String> primaryKey, String... dimensionKeys) {
+        dynamicLookupParser(
+                        dynamicLookupConfig(
+                                dimensionKeys.length == 1
+                                        ? list("fact_id")
+                                        : list("fact_id", "tenant_id"),
+                                list(dimensionKeys),
+                                list("FACT_SOURCE_GATE_V1"),
+                                list("ORDERED_BOOTSTRAP_V1"),
+                                "LEFT",
+                                list("fact.fact_id"),
+                                "512mb",
+                                "512mb"),
+                        catalogTable(
+                                "fact_table",
+                                column("fact_id", BasicType.INT_TYPE, false),
+                                column("tenant_id", BasicType.INT_TYPE, false)),
+                        Collections.singleton("FACT_SOURCE_GATE_V1"),
+                        catalogTable(
+                                "dimension_table",
+                                primaryKey,
+                                column("dimension_id", BasicType.INT_TYPE, false),
+                                column("region_id", BasicType.INT_TYPE, false)),
+                        Collections.singleton("ORDERED_BOOTSTRAP_V1"))
+                .parse(null);
+    }
+
+    @Test
     public void testDynamicLookupLeftJoinMakesDimensionProjectionNullable() {
         Common.setDeployMode(DeployMode.CLIENT);
         ImmutablePair<List<Action>, Set<URL>> parsed =
@@ -649,6 +704,7 @@ public class MultipleTableJobConfigParserTest {
                                 Collections.singleton("FACT_SOURCE_GATE_V1"),
                                 catalogTable(
                                         "dimension_table",
+                                        Collections.singletonList("dimension_id"),
                                         column("dimension_id", BasicType.INT_TYPE, false),
                                         column("dimension_name", BasicType.STRING_TYPE, false)),
                                 Collections.singleton("ORDERED_BOOTSTRAP_V1"))
@@ -888,6 +944,8 @@ public class MultipleTableJobConfigParserTest {
                                                     Collections.singleton("FACT_SOURCE_GATE_V1"),
                                                     catalogTable(
                                                             "dimension_table",
+                                                            Collections.singletonList(
+                                                                    "dimension_id"),
                                                             column(
                                                                     "dimension_id",
                                                                     BasicType.INT_TYPE,
@@ -929,6 +987,7 @@ public class MultipleTableJobConfigParserTest {
         CatalogTable dimensionTable =
                 catalogTable(
                         "dimension_table",
+                        Collections.singletonList("dimension_id"),
                         column("dimension_id", BasicType.INT_TYPE, false),
                         column("dimension_name", BasicType.STRING_TYPE, false));
         Map<String, JobPipelineCheckpointData.ActionState> taskStates = new HashMap<>();
@@ -1317,10 +1376,19 @@ public class MultipleTableJobConfigParserTest {
     }
 
     private static CatalogTable catalogTable(String tableName, PhysicalColumn... columns) {
+        return catalogTable(tableName, Collections.emptyList(), columns);
+    }
+
+    private static CatalogTable catalogTable(
+            String tableName, List<String> primaryKey, PhysicalColumn... columns) {
+        TableSchema.Builder schema = TableSchema.builder().columns(Arrays.asList(columns));
+        if (!primaryKey.isEmpty()) {
+            schema.primaryKey(PrimaryKey.of("pk", primaryKey));
+        }
         return CatalogTable.of(
                 TableIdentifier.of(
                         "test_catalog", TablePath.of("test_db", "test_schema", tableName)),
-                TableSchema.builder().columns(Arrays.asList(columns)).build(),
+                schema.build(),
                 Collections.emptyMap(),
                 Collections.emptyList(),
                 "");
