@@ -50,13 +50,13 @@ import org.apache.seatunnel.format.avro.AvroSerializationSchema;
 import org.apache.seatunnel.format.protobuf.ProtobufDeserializationSchema;
 import org.apache.seatunnel.format.text.TextSerializationSchema;
 
-import org.apache.avro.io.DecoderFactory;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.ListConsumerGroupOffsetsOptions;
 import org.apache.kafka.clients.admin.NewPartitions;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.admin.TopicDescription;
+import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
@@ -125,6 +125,7 @@ import java.util.stream.Stream;
 
 import static java.util.concurrent.TimeUnit.MINUTES;
 import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.apache.avro.io.DecoderFactory.get;
 import static org.testcontainers.shaded.org.awaitility.Awaitility.given;
 
 @Slf4j
@@ -1613,7 +1614,7 @@ public class KafkaIT extends AbstractKafkaIT {
                         topic,
                         value -> {
                             try {
-                                var decoder = DecoderFactory.get().binaryDecoder(value, null);
+                                var decoder = get().binaryDecoder(value, null);
                                 Assertions.assertEquals(1, decoder.readIndex());
                                 long positive = decoder.readLong();
                                 Assertions.assertEquals(1, decoder.readIndex());
@@ -3097,26 +3098,43 @@ public class KafkaIT extends AbstractKafkaIT {
     }
 
     private List<SeaTunnelRow> getKafkaSTRow(String topicName, ConsumerRecordConverter converter) {
-        List<SeaTunnelRow> data = new ArrayList<>();
         try (KafkaConsumer<byte[], byte[]> consumer =
                 new KafkaConsumer<>(kafkaByteConsumerConfig())) {
-            consumer.subscribe(Arrays.asList(topicName));
-            Map<TopicPartition, Long> offsets =
-                    consumer.endOffsets(Arrays.asList(new TopicPartition(topicName, 0)));
-            Long endOffset = offsets.entrySet().iterator().next().getValue();
-            Long lastProcessedOffset = -1L;
-
-            do {
-                ConsumerRecords<byte[], byte[]> records = consumer.poll(Duration.ofMillis(100));
-                for (ConsumerRecord<byte[], byte[]> record : records) {
-                    if (lastProcessedOffset < record.offset()) {
-                        data.add(converter.convert(record.value()));
-                    }
-                    lastProcessedOffset = record.offset();
-                }
-            } while (lastProcessedOffset < endOffset - 1);
+            consumer.subscribe(Collections.singletonList(topicName));
+            return pollKafkaRows(consumer, topicName, converter, Duration.ofMinutes(1));
         }
-        return data;
+    }
+
+    /** Read through the captured end offset, failing with the last observed offset on a stall. */
+    static List<SeaTunnelRow> pollKafkaRows(
+            Consumer<byte[], byte[]> consumer,
+            String topicName,
+            ConsumerRecordConverter converter,
+            Duration timeout) {
+        TopicPartition partition = new TopicPartition(topicName, 0);
+        long endOffset = consumer.endOffsets(Collections.singletonList(partition)).get(partition);
+        long lastProcessedOffset = -1L;
+        List<SeaTunnelRow> data = new ArrayList<>();
+        long started = System.nanoTime();
+        do {
+            ConsumerRecords<byte[], byte[]> records = consumer.poll(Duration.ofMillis(100));
+            for (ConsumerRecord<byte[], byte[]> record : records) {
+                if (lastProcessedOffset < record.offset()) {
+                    data.add(converter.convert(record.value()));
+                }
+                lastProcessedOffset = record.offset();
+            }
+            if (lastProcessedOffset >= endOffset - 1) {
+                return data;
+            }
+        } while (System.nanoTime() - started < timeout.toNanos());
+        return Assertions.fail(
+                "Timed out reading "
+                        + partition
+                        + ", last offset "
+                        + lastProcessedOffset
+                        + ", end offset "
+                        + endOffset);
     }
 
     interface ProducerRecordConverter {
