@@ -17,16 +17,13 @@
 
 package org.apache.seatunnel.engine.server.task;
 
-import org.apache.seatunnel.api.cdc.CdcEnumeratorProgressReport;
-import org.apache.seatunnel.api.cdc.CdcProgressProvider;
-import org.apache.seatunnel.api.cdc.CdcProgressValue;
-import org.apache.seatunnel.api.cdc.CdcSnapshotAssignmentStatus;
 import org.apache.seatunnel.api.serialization.DefaultSerializer;
+import org.apache.seatunnel.api.source.MetricValue;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
-import org.apache.seatunnel.api.source.SupportCdcProgress;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
@@ -69,25 +66,18 @@ public class SourceSplitEnumeratorTaskTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void testCdcProviderPublishedOnlyAfterEnumeratorOpen(boolean restore) throws Exception {
-        SeaTunnelSource source =
-                Mockito.mock(
-                        SeaTunnelSource.class,
-                        Mockito.withSettings().extraInterfaces(SupportCdcProgress.class));
-        SourceSplitEnumerator enumerator =
-                Mockito.mock(
-                        SourceSplitEnumerator.class,
-                        Mockito.withSettings().extraInterfaces(CdcProgressProvider.class));
-        CdcEnumeratorProgressReport report =
-                new CdcEnumeratorProgressReport(
-                        "test",
-                        CdcSnapshotAssignmentStatus.ASSIGNING,
-                        CdcProgressValue.exact(1),
-                        CdcProgressValue.exact(0),
-                        CdcProgressValue.exact(1),
-                        CdcProgressValue.exact(0),
-                        CdcProgressValue.exact(0),
-                        Collections.emptyList());
-        Mockito.doReturn(report).when((CdcProgressProvider<?>) enumerator).getCdcProgress();
+        SeaTunnelSource source = Mockito.mock(SeaTunnelSource.class);
+        SourceSplitEnumerator enumerator = Mockito.mock(SourceSplitEnumerator.class);
+        SourceEnumeratorMetrics report =
+                new SourceEnumeratorMetrics(
+                        "ASSIGNING",
+                        MetricValue.exact(0),
+                        MetricValue.exact(1),
+                        MetricValue.exact(1),
+                        MetricValue.exact(0),
+                        MetricValue.exact(0),
+                        java.util.Collections.singletonMap("connector", "test"));
+        Mockito.doReturn(report).when(enumerator).getEnumeratorMetrics();
         DefaultSerializer<Serializable> serializer = new DefaultSerializer<>();
         Mockito.when(source.getEnumeratorStateSerializer()).thenReturn(serializer);
         Mockito.when(source.createEnumerator(Mockito.any())).thenReturn(enumerator);
@@ -139,14 +129,8 @@ public class SourceSplitEnumeratorTaskTest {
 
     @Test
     void testFailedEnumeratorOpenDoesNotPublishCdcProvider() throws Exception {
-        SeaTunnelSource source =
-                Mockito.mock(
-                        SeaTunnelSource.class,
-                        Mockito.withSettings().extraInterfaces(SupportCdcProgress.class));
-        SourceSplitEnumerator enumerator =
-                Mockito.mock(
-                        SourceSplitEnumerator.class,
-                        Mockito.withSettings().extraInterfaces(CdcProgressProvider.class));
+        SeaTunnelSource source = Mockito.mock(SeaTunnelSource.class);
+        SourceSplitEnumerator enumerator = Mockito.mock(SourceSplitEnumerator.class);
         Mockito.when(source.createEnumerator(Mockito.any())).thenReturn(enumerator);
         IllegalStateException failure = new IllegalStateException("open failed");
         Mockito.doThrow(failure).when(enumerator).open();
@@ -162,7 +146,7 @@ public class SourceSplitEnumeratorTaskTest {
                             IllegalStateException.class,
                             () -> task.restoreState(Collections.emptyList())));
             Assertions.assertNull(task.getCdcProgressReport());
-            Mockito.verify((CdcProgressProvider<?>) enumerator, Mockito.never()).getCdcProgress();
+            Mockito.verify(enumerator, Mockito.never()).getEnumeratorMetrics();
         } finally {
             task.close();
         }
@@ -177,7 +161,7 @@ public class SourceSplitEnumeratorTaskTest {
                 newEnumeratorTask(
                         new SourceAction<>(
                                 1, "plain", source, new HashSet<>(), Collections.emptySet()));
-        Assertions.assertFalse(task.supportsCdcProgress());
+        Assertions.assertTrue(task.supportsCdcProgress());
         task.init();
         try {
             task.restoreState(Collections.emptyList());

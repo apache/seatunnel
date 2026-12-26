@@ -17,11 +17,10 @@
 
 package org.apache.seatunnel.engine.server;
 
-import org.apache.seatunnel.api.cdc.CdcEnumeratorProgressReport;
-import org.apache.seatunnel.api.cdc.CdcProgressValue;
-import org.apache.seatunnel.api.cdc.CdcSnapshotAssignmentStatus;
 import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.api.event.EventProcessor;
+import org.apache.seatunnel.api.source.MetricValue;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
@@ -1350,17 +1349,16 @@ public class CoordinatorServiceTest {
 
     private CdcProgressReportBatch createEnumeratorProgressBatch() {
         TaskGroupLocation taskGroupLocation = new TaskGroupLocation(1L, 1, 2L);
-        CdcEnumeratorProgressReport report =
-                new CdcEnumeratorProgressReport(
-                        "MySQL-CDC",
-                        CdcSnapshotAssignmentStatus.ASSIGNING,
-                        CdcProgressValue.exact(1),
-                        CdcProgressValue.exact(0),
-                        CdcProgressValue.exact(1),
-                        CdcProgressValue.exact(0),
-                        CdcProgressValue.exact(0),
-                        Collections.emptyList());
-        CdcProgressEnvelope<CdcEnumeratorProgressReport> envelope =
+        SourceEnumeratorMetrics report =
+                new SourceEnumeratorMetrics(
+                        "ASSIGNING",
+                        MetricValue.exact(0),
+                        MetricValue.exact(1),
+                        MetricValue.exact(1),
+                        MetricValue.exact(0),
+                        MetricValue.exact(0),
+                        java.util.Collections.singletonMap("connector", "MySQL-CDC"));
+        CdcProgressEnvelope<SourceEnumeratorMetrics> envelope =
                 new CdcProgressEnvelope<>(
                         CdcProgressOwner.ENUMERATOR,
                         new TaskLocation(taskGroupLocation, 0L, 0),

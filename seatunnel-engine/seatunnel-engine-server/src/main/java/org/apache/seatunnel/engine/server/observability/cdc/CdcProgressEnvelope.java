@@ -17,15 +17,14 @@
 
 package org.apache.seatunnel.engine.server.observability.cdc;
 
-import org.apache.seatunnel.api.cdc.CdcEnumeratorProgressReport;
-import org.apache.seatunnel.api.cdc.CdcProgressReport;
-import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
+import org.apache.seatunnel.api.source.SourceReaderMetrics;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 
 import java.util.Objects;
 
 /** Engine identity and ordering metadata for one connector-owned CDC progress report. */
-public final class CdcProgressEnvelope<R extends CdcProgressReport> {
+public final class CdcProgressEnvelope<R> {
 
     private final CdcProgressOwner owner;
     private final TaskLocation taskLocation;
@@ -58,11 +57,11 @@ public final class CdcProgressEnvelope<R extends CdcProgressReport> {
         validateOwner(owner, report);
     }
 
-    private static void validateOwner(CdcProgressOwner owner, CdcProgressReport report) {
+    private static void validateOwner(CdcProgressOwner owner, Object report) {
         boolean valid =
                 owner == CdcProgressOwner.READER
-                        ? report instanceof CdcReaderProgressReport
-                        : report instanceof CdcEnumeratorProgressReport;
+                        ? report instanceof SourceReaderMetrics
+                        : report instanceof SourceEnumeratorMetrics;
         if (!valid) {
             throw new IllegalArgumentException(
                     "CDC progress owner "

@@ -17,15 +17,13 @@
 
 package org.apache.seatunnel.engine.server.task.flow;
 
-import org.apache.seatunnel.api.cdc.CdcProgressProvider;
-import org.apache.seatunnel.api.cdc.CdcProgressReport;
-import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
 import org.apache.seatunnel.api.common.metrics.Counter;
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.event.EventListener;
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceReader;
+import org.apache.seatunnel.api.source.SourceReaderMetrics;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.source.event.ReaderCloseEvent;
 import org.apache.seatunnel.api.source.event.ReaderOpenEvent;
@@ -139,14 +137,8 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
 
     private transient volatile ScheduledFuture<?> flushFuture;
 
-    public CdcReaderProgressReport getCdcReaderProgress() {
-        if (reader instanceof CdcProgressProvider) {
-            CdcProgressReport report = ((CdcProgressProvider<?>) reader).getCdcProgress();
-            return report instanceof CdcReaderProgressReport
-                    ? (CdcReaderProgressReport) report
-                    : null;
-        }
-        return null;
+    public SourceReaderMetrics getCdcReaderProgress() {
+        return reader == null ? null : reader.getReaderMetrics();
     }
 
     public long getSourceVertexId() {

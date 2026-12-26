@@ -19,7 +19,6 @@ package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
-import org.apache.seatunnel.api.cdc.CdcProgressReport;
 import org.apache.seatunnel.api.common.metrics.MetricTags;
 import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.api.tracing.MDCExecutorService;
@@ -1130,12 +1129,12 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             long executionAttemptId,
             long observedAt,
             List<CdcProgressEnvelope<?>> reports) {
-        CdcProgressReport report = source.getCdcProgressReport();
+        Object report = source.getCdcProgressReport();
         if (report == null) {
             return;
         }
         reports.add(
-                new CdcProgressEnvelope<CdcProgressReport>(
+                new CdcProgressEnvelope<Object>(
                         source.getCdcProgressOwner(),
                         source.getTaskLocation(),
                         source.getCdcProgressSourceVertexId(),

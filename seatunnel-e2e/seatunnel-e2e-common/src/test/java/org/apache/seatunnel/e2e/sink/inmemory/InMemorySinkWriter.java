@@ -30,11 +30,19 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 public class InMemorySinkWriter
         implements SinkWriter<SeaTunnelRow, InMemoryCommitInfo, InMemoryState>,
                 SupportMultiTableSinkWriter<InMemoryConnection> {
+
+    /**
+     * System property that turns off the {@code checkpoint_sleep} of writers in this JVM while it
+     * is {@code true}, so a test with an in-process server can let a slow sink recover.
+     */
+    public static final String SKIP_CHECKPOINT_SLEEP =
+            "seatunnel.test.inmemory.skip-checkpoint-sleep";
 
     private static final List<String> events = new ArrayList<>();
     private static final List<InMemoryMultiTableResourceManager> resourceManagers =
@@ -54,7 +62,9 @@ public class InMemorySinkWriter
                             while (true) {
                                 try {
                                     Thread.sleep(1000);
-                                    System.out.println(classLoader);
+                                    // Hold the class loader without printing it: tests in the
+                                    // same JVM that capture System.out would read the line.
+                                    Objects.requireNonNull(classLoader);
                                 } catch (InterruptedException e) {
                                     e.printStackTrace();
                                 }
@@ -174,7 +184,8 @@ public class InMemorySinkWriter
                 Thread.sleep(4000L);
                 throw new IOException("write failed");
             }
-            if (config.get(InMemorySinkFactory.CHECKPOINT_SLEEP)) {
+            if (config.get(InMemorySinkFactory.CHECKPOINT_SLEEP)
+                    && !Boolean.getBoolean(SKIP_CHECKPOINT_SLEEP)) {
                 Thread.sleep(5000L);
             }
         } catch (InterruptedException e) {

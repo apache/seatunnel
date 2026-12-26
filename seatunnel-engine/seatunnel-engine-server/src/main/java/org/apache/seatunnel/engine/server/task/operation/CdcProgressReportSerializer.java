@@ -17,15 +17,12 @@
 
 package org.apache.seatunnel.engine.server.task.operation;
 
-import org.apache.seatunnel.api.cdc.CdcEnumeratorProgressReport;
-import org.apache.seatunnel.api.cdc.CdcProgressAccuracy;
-import org.apache.seatunnel.api.cdc.CdcProgressLifecycle;
-import org.apache.seatunnel.api.cdc.CdcProgressPosition;
-import org.apache.seatunnel.api.cdc.CdcProgressReport;
-import org.apache.seatunnel.api.cdc.CdcProgressValue;
-import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
-import org.apache.seatunnel.api.cdc.CdcSnapshotAssignmentStatus;
-import org.apache.seatunnel.api.cdc.CdcSnapshotSplitProgress;
+import org.apache.seatunnel.api.source.MetricAccuracy;
+import org.apache.seatunnel.api.source.MetricValue;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
+import org.apache.seatunnel.api.source.SourcePosition;
+import org.apache.seatunnel.api.source.SourceReaderMetrics;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.observability.cdc.CdcProgressEnvelope;
 import org.apache.seatunnel.engine.server.observability.cdc.CdcProgressOwner;
@@ -34,235 +31,204 @@ import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
-/** Explicit codec for CDC report payloads; task identities retain the engine's existing codec. */
+/** Bounded codec for source metrics and their task identities. */
 final class CdcProgressReportSerializer {
 
     // Transport bounds apply to optional diagnostics, not to source/checkpoint state.
     static final int MAX_BATCH_ENTRIES = 100_000;
-    static final int MAX_POSITION_FIELDS = 1_024;
+    private static final int MAX_FIELDS = 32;
+    private static final int MAX_COORDINATE_LENGTH = 65536;
 
     private CdcProgressReportSerializer() {}
 
+    static void writeGroup(ObjectDataOutput out, TaskGroupLocation group) throws IOException {
+        out.writeLong(group.getJobId());
+        out.writeInt(group.getPipelineId());
+        out.writeLong(group.getTaskGroupId());
+    }
+
+    static TaskGroupLocation readGroup(ObjectDataInput in) throws IOException {
+        return new TaskGroupLocation(in.readLong(), in.readInt(), in.readLong());
+    }
+
     static void writeEnvelope(ObjectDataOutput out, CdcProgressEnvelope<?> envelope)
             throws IOException {
-        out.writeString(envelope.getOwner().name());
-        out.writeObject(envelope.getTaskLocation());
+        writeText(out, envelope.getOwner().name(), 32);
+        TaskLocation task = envelope.getTaskLocation();
+        writeGroup(out, task.getTaskGroupLocation());
+        out.writeLong(task.getTaskID());
+        out.writeInt(task.getTaskIndex());
         out.writeLong(envelope.getSourceVertexId());
         out.writeLong(envelope.getExecutionAttemptId());
         out.writeLong(envelope.getReportSequence());
         out.writeLong(envelope.getObservedAt());
         if (envelope.getOwner() == CdcProgressOwner.READER) {
-            writeReaderReport(out, (CdcReaderProgressReport) envelope.getReport());
+            SourceReaderMetrics reader = (SourceReaderMetrics) envelope.getReport();
+            writeText(out, reader.getPhase(), 64);
+            out.writeBoolean(reader.getActiveSplitId() != null);
+            if (reader.getActiveSplitId() != null) {
+                writeText(out, reader.getActiveSplitId(), 1024);
+            }
+            MetricValue<SourcePosition> position = reader.getPosition();
+            // Keep other reports and the reader phase when a native position exceeds the wire
+            // limit.
+            if (position.isPresent()
+                    && position.getValue().getCoordinates().values().stream()
+                            .anyMatch(value -> value.length() > MAX_COORDINATE_LENGTH)) {
+                position = MetricValue.unavailable();
+            }
+            writeText(out, position.getAccuracy().name(), 32);
+            if (position.isPresent()) {
+                SourcePosition value = position.getValue();
+                writeText(out, value.getFamily(), 256);
+                out.writeInt(value.getSchemaVersion());
+                writeMap(out, value.getCoordinates(), MAX_COORDINATE_LENGTH);
+            }
+            out.writeLong(reader.getLastPositionChangeAt());
+            out.writeBoolean(reader.getLastSourceEventAt() != null);
+            if (reader.getLastSourceEventAt() != null) {
+                out.writeLong(reader.getLastSourceEventAt());
+            }
+            writeMap(out, reader.getDetails(), 256);
         } else {
-            writeEnumeratorReport(out, (CdcEnumeratorProgressReport) envelope.getReport());
+            SourceEnumeratorMetrics enumerator = (SourceEnumeratorMetrics) envelope.getReport();
+            writeText(out, enumerator.getPhase(), 64);
+            writeCount(out, enumerator.getPendingSplitCount());
+            writeCount(out, enumerator.getAssignedSplitCount());
+            writeCount(out, enumerator.getInFlightSplitCount());
+            writeCount(out, enumerator.getCompletedSplitCount());
+            writeCount(out, enumerator.getUnsplitUnitCount());
+            writeMap(out, enumerator.getDetails(), 256);
         }
     }
 
-    static CdcProgressEnvelope<? extends CdcProgressReport> readEnvelope(ObjectDataInput in)
-            throws IOException {
-        CdcProgressOwner owner = readOwner(in);
-        TaskLocation taskLocation = in.readObject(TaskLocation.class);
-        long sourceVertexId = in.readLong();
-        long executionAttemptId = in.readLong();
-        long reportSequence = in.readLong();
+    static CdcProgressEnvelope<?> readEnvelope(ObjectDataInput in) throws IOException {
+        CdcProgressOwner owner = readEnum(in, CdcProgressOwner.class);
+        TaskGroupLocation group = readGroup(in);
+        long taskId = in.readLong();
+        TaskLocation task = new TaskLocation(group, 0, in.readInt());
+        task.setTaskID(taskId);
+        long vertex = in.readLong();
+        long attempt = in.readLong();
+        long sequence = in.readLong();
         long observedAt = in.readLong();
-        CdcProgressReport report =
-                owner == CdcProgressOwner.READER ? readReaderReport(in) : readEnumeratorReport(in);
-        return new CdcProgressEnvelope<>(
-                owner,
-                taskLocation,
-                sourceVertexId,
-                executionAttemptId,
-                reportSequence,
-                observedAt,
-                report);
+        try {
+            Object report = owner == CdcProgressOwner.READER ? readReader(in) : readEnumerator(in);
+            return new CdcProgressEnvelope<>(
+                    owner, task, vertex, attempt, sequence, observedAt, report);
+        } catch (IllegalArgumentException invalid) {
+            throw new IOException("Invalid source progress report", invalid);
+        }
     }
 
-    private static void writeReaderReport(ObjectDataOutput out, CdcReaderProgressReport report)
-            throws IOException {
-        out.writeString(report.getConnectorType());
-        writeLifecycle(out, report.getLifecycle());
-        out.writeString(report.getActiveSplitId());
-        writePositionValue(out, report.getCurrentConsumedPosition());
-        out.writeLong(report.getLastPositionChangeAt());
-        writeNullableLong(out, report.getLastSourceEventAt());
-    }
-
-    private static CdcReaderProgressReport readReaderReport(ObjectDataInput in) throws IOException {
-        return new CdcReaderProgressReport(
-                in.readString(),
-                readLifecycle(in),
-                in.readString(),
-                readPositionValue(in),
+    private static SourceReaderMetrics readReader(ObjectDataInput in) throws IOException {
+        String phase = readText(in, 64);
+        String split = in.readBoolean() ? readText(in, 1024) : null;
+        MetricAccuracy accuracy = readEnum(in, MetricAccuracy.class);
+        SourcePosition position =
+                present(accuracy)
+                        ? new SourcePosition(
+                                readText(in, 256), in.readInt(), readMap(in, MAX_COORDINATE_LENGTH))
+                        : null;
+        return new SourceReaderMetrics(
+                phase,
+                split,
+                value(accuracy, position),
                 in.readLong(),
-                readNullableLong(in));
+                in.readBoolean() ? in.readLong() : null,
+                readMap(in, 256));
     }
 
-    private static void writeEnumeratorReport(
-            ObjectDataOutput out, CdcEnumeratorProgressReport report) throws IOException {
-        out.writeString(report.getConnectorType());
-        out.writeString(report.getSnapshotAssignmentStatus().name());
-        writeIntegerValue(out, report.getAssignedSplitCount());
-        writeIntegerValue(out, report.getCompletedSplitCount());
-        writeIntegerValue(out, report.getRunningSplitCount());
-        writeIntegerValue(out, report.getPreparedRemainingSplitCount());
-        writeIntegerValue(out, report.getRemainingUnchunkedTableCount());
-        out.writeBoolean(report.isActiveSplitsTruncated());
-        out.writeInt(report.getActiveSplits().size());
-        for (CdcSnapshotSplitProgress splitProgress : report.getActiveSplits()) {
-            out.writeString(splitProgress.getSplitId());
-            out.writeString(splitProgress.getTablePath());
-            writePositionValue(out, splitProgress.getLowWatermark());
-            writePositionValue(out, splitProgress.getHighWatermark());
+    private static SourceEnumeratorMetrics readEnumerator(ObjectDataInput in) throws IOException {
+        return new SourceEnumeratorMetrics(
+                readText(in, 64),
+                readCount(in),
+                readCount(in),
+                readCount(in),
+                readCount(in),
+                readCount(in),
+                readMap(in, 256));
+    }
+
+    private static void writeCount(ObjectDataOutput out, MetricValue<Integer> count)
+            throws IOException {
+        writeText(out, count.getAccuracy().name(), 32);
+        if (count.isPresent()) {
+            out.writeInt(count.getValue());
         }
     }
 
-    private static CdcEnumeratorProgressReport readEnumeratorReport(ObjectDataInput in)
-            throws IOException {
-        String connectorType = in.readString();
-        CdcSnapshotAssignmentStatus assignmentStatus =
-                readEnum(in, CdcSnapshotAssignmentStatus.class);
-        CdcProgressValue<Integer> assignedSplitCount = readIntegerValue(in);
-        CdcProgressValue<Integer> completedSplitCount = readIntegerValue(in);
-        CdcProgressValue<Integer> runningSplitCount = readIntegerValue(in);
-        CdcProgressValue<Integer> preparedRemainingSplitCount = readIntegerValue(in);
-        CdcProgressValue<Integer> remainingUnchunkedTableCount = readIntegerValue(in);
-        boolean activeSplitsTruncated = in.readBoolean();
-        int activeSplitCount =
-                readSize(in, "active split", CdcEnumeratorProgressReport.MAX_ACTIVE_SPLITS);
-        List<CdcSnapshotSplitProgress> activeSplits = new ArrayList<>(activeSplitCount);
-        for (int i = 0; i < activeSplitCount; i++) {
-            activeSplits.add(
-                    new CdcSnapshotSplitProgress(
-                            in.readString(),
-                            in.readString(),
-                            readPositionValue(in),
-                            readPositionValue(in)));
-        }
-        return new CdcEnumeratorProgressReport(
-                connectorType,
-                assignmentStatus,
-                assignedSplitCount,
-                completedSplitCount,
-                runningSplitCount,
-                preparedRemainingSplitCount,
-                remainingUnchunkedTableCount,
-                activeSplits,
-                activeSplitsTruncated);
+    private static MetricValue<Integer> readCount(ObjectDataInput in) throws IOException {
+        MetricAccuracy accuracy = readEnum(in, MetricAccuracy.class);
+        return value(accuracy, present(accuracy) ? in.readInt() : null);
     }
 
-    private static void writePositionValue(
-            ObjectDataOutput out, CdcProgressValue<CdcProgressPosition> progressValue)
+    private static boolean present(MetricAccuracy accuracy) {
+        return accuracy == MetricAccuracy.EXACT || accuracy == MetricAccuracy.BEST_EFFORT;
+    }
+
+    private static <T> MetricValue<T> value(MetricAccuracy accuracy, T value) throws IOException {
+        switch (accuracy) {
+            case EXACT:
+                return MetricValue.exact(value);
+            case BEST_EFFORT:
+                return MetricValue.bestEffort(value);
+            case UNAVAILABLE:
+                return MetricValue.unavailable();
+            case UNSUPPORTED:
+                return MetricValue.unsupported();
+            default:
+                throw new IOException("Invalid metric accuracy");
+        }
+    }
+
+    private static void writeMap(ObjectDataOutput out, Map<String, String> values, int limit)
             throws IOException {
-        writeAccuracy(out, progressValue.getAccuracy());
-        if (isSupported(progressValue.getAccuracy())) {
-            CdcProgressPosition position = progressValue.getValue();
-            validateSize(position.getValues().size(), "position field", MAX_POSITION_FIELDS);
-            out.writeString(position.getType());
-            out.writeInt(position.getSchemaVersion());
-            out.writeInt(position.getValues().size());
-            for (Map.Entry<String, String> entry : position.getValues().entrySet()) {
-                out.writeString(entry.getKey());
-                out.writeString(entry.getValue());
+        validateSize(values.size(), "field", MAX_FIELDS);
+        out.writeInt(values.size());
+        for (Map.Entry<String, String> entry : values.entrySet()) {
+            writeText(out, entry.getKey(), 256);
+            writeText(out, entry.getValue(), limit);
+        }
+    }
+
+    private static Map<String, String> readMap(ObjectDataInput in, int limit) throws IOException {
+        int size = readSize(in, "field", MAX_FIELDS);
+        Map<String, String> values = new LinkedHashMap<>();
+        for (int i = 0; i < size; i++) {
+            if (values.put(readText(in, 256), readText(in, limit)) != null) {
+                throw new IOException("Duplicate source progress field");
             }
         }
+        return values;
     }
 
-    private static CdcProgressValue<CdcProgressPosition> readPositionValue(ObjectDataInput in)
+    // Lengths use the same UTF-16 units as the source contract. Validate before allocating.
+    private static void writeText(ObjectDataOutput out, String text, int maximum)
             throws IOException {
-        CdcProgressAccuracy accuracy = readAccuracy(in);
-        if (!isSupported(accuracy)) {
-            return emptyValue(accuracy);
+        validateSize(text.length(), "character", maximum);
+        out.writeInt(text.length());
+        out.writeChars(text);
+    }
+
+    private static String readText(ObjectDataInput in, int maximum) throws IOException {
+        int size = readSize(in, "character", maximum);
+        char[] text = new char[size];
+        for (int i = 0; i < size; i++) {
+            text[i] = in.readChar();
         }
-        String type = in.readString();
-        int schemaVersion = in.readInt();
-        int valueCount = readSize(in, "position field", MAX_POSITION_FIELDS);
-        Map<String, String> values = new LinkedHashMap<>(valueCount);
-        for (int i = 0; i < valueCount; i++) {
-            values.put(in.readString(), in.readString());
-        }
-        return supportedValue(accuracy, new CdcProgressPosition(type, schemaVersion, values));
-    }
-
-    private static void writeIntegerValue(
-            ObjectDataOutput out, CdcProgressValue<Integer> progressValue) throws IOException {
-        writeAccuracy(out, progressValue.getAccuracy());
-        if (isSupported(progressValue.getAccuracy())) {
-            out.writeInt(progressValue.getValue());
-        }
-    }
-
-    private static CdcProgressValue<Integer> readIntegerValue(ObjectDataInput in)
-            throws IOException {
-        CdcProgressAccuracy accuracy = readAccuracy(in);
-        if (!isSupported(accuracy)) {
-            return emptyValue(accuracy);
-        }
-        return supportedValue(accuracy, in.readInt());
-    }
-
-    private static void writeLifecycle(ObjectDataOutput out, CdcProgressLifecycle lifecycle)
-            throws IOException {
-        out.writeString(lifecycle.name());
-    }
-
-    private static CdcProgressLifecycle readLifecycle(ObjectDataInput in) throws IOException {
-        return readEnum(in, CdcProgressLifecycle.class);
-    }
-
-    private static void writeAccuracy(ObjectDataOutput out, CdcProgressAccuracy accuracy)
-            throws IOException {
-        out.writeString(accuracy.name());
-    }
-
-    private static CdcProgressAccuracy readAccuracy(ObjectDataInput in) throws IOException {
-        return readEnum(in, CdcProgressAccuracy.class);
-    }
-
-    private static boolean isSupported(CdcProgressAccuracy accuracy) {
-        return accuracy == CdcProgressAccuracy.EXACT || accuracy == CdcProgressAccuracy.BEST_EFFORT;
-    }
-
-    private static <T> CdcProgressValue<T> supportedValue(CdcProgressAccuracy accuracy, T value) {
-        if (accuracy == CdcProgressAccuracy.EXACT) {
-            return CdcProgressValue.exact(value);
-        }
-        return CdcProgressValue.bestEffort(value);
-    }
-
-    private static <T> CdcProgressValue<T> emptyValue(CdcProgressAccuracy accuracy) {
-        if (accuracy == CdcProgressAccuracy.UNSUPPORTED) {
-            return CdcProgressValue.unsupported();
-        }
-        return CdcProgressValue.unavailable();
-    }
-
-    private static void writeNullableLong(ObjectDataOutput out, Long value) throws IOException {
-        out.writeBoolean(value != null);
-        if (value != null) {
-            out.writeLong(value);
-        }
-    }
-
-    private static Long readNullableLong(ObjectDataInput in) throws IOException {
-        return in.readBoolean() ? in.readLong() : null;
-    }
-
-    private static CdcProgressOwner readOwner(ObjectDataInput in) throws IOException {
-        return readEnum(in, CdcProgressOwner.class);
+        return new String(text);
     }
 
     private static <E extends Enum<E>> E readEnum(ObjectDataInput in, Class<E> type)
             throws IOException {
-        String value = in.readString();
+        String name = readText(in, 32);
         try {
-            return Enum.valueOf(type, value);
-        } catch (IllegalArgumentException | NullPointerException e) {
+            return Enum.valueOf(type, name);
+        } catch (IllegalArgumentException invalid) {
             throw new IOException("Invalid CDC progress " + type.getSimpleName());
         }
     }

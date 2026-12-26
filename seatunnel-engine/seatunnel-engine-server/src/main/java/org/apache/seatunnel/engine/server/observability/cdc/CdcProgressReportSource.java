@@ -17,7 +17,6 @@
 
 package org.apache.seatunnel.engine.server.observability.cdc;
 
-import org.apache.seatunnel.api.cdc.CdcProgressReport;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 
 /**
@@ -27,9 +26,9 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
  * attempt. Report collection must be non-blocking and thread-safe. The runtime adds attempt-local
  * ordering and removes reports when the owning pipeline is cleaned up.
  */
-public interface CdcProgressReportSource<R extends CdcProgressReport> {
+public interface CdcProgressReportSource<R> {
 
-    /** Whether the source opted into progress reporting in its serialized plan. */
+    /** Whether this task can be sampled. A source may return no metrics. */
     default boolean supportsCdcProgress() {
         return false;
     }

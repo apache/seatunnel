@@ -17,14 +17,11 @@
 
 package org.apache.seatunnel.engine.server.task.operation;
 
-import org.apache.seatunnel.api.cdc.CdcEnumeratorProgressReport;
-import org.apache.seatunnel.api.cdc.CdcProgressAccuracy;
-import org.apache.seatunnel.api.cdc.CdcProgressLifecycle;
-import org.apache.seatunnel.api.cdc.CdcProgressPosition;
-import org.apache.seatunnel.api.cdc.CdcProgressValue;
-import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
-import org.apache.seatunnel.api.cdc.CdcSnapshotAssignmentStatus;
-import org.apache.seatunnel.api.cdc.CdcSnapshotSplitProgress;
+import org.apache.seatunnel.api.source.MetricAccuracy;
+import org.apache.seatunnel.api.source.MetricValue;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
+import org.apache.seatunnel.api.source.SourcePosition;
+import org.apache.seatunnel.api.source.SourceReaderMetrics;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -71,231 +68,156 @@ class ReportCdcProgressOperationSerializationTest {
     }
 
     @Test
-    void testReportsArePreservedAfterSerialization() {
-        TaskLocation location = new TaskLocation(new TaskGroupLocation(1L, 2, 3L), 4L, 0);
-        CdcProgressPosition position =
-                new CdcProgressPosition(
-                        "MYSQL_BINLOG", 1, Collections.singletonMap("file", "mysql-bin.000001"));
-        CdcProgressEnvelope<CdcReaderProgressReport> reader =
-                new CdcProgressEnvelope<>(
-                        CdcProgressOwner.READER,
-                        location,
-                        5L,
-                        6L,
-                        7L,
-                        8L,
-                        new CdcReaderProgressReport(
-                                "MySQL-CDC",
-                                CdcProgressLifecycle.INCREMENTAL,
-                                "incremental-split",
-                                CdcProgressValue.exact(position),
-                                9L,
-                                10L));
-        CdcProgressEnvelope<CdcEnumeratorProgressReport> enumerator =
-                new CdcProgressEnvelope<>(
-                        CdcProgressOwner.ENUMERATOR,
-                        location,
-                        5L,
-                        6L,
-                        7L,
-                        8L,
-                        new CdcEnumeratorProgressReport(
-                                "MySQL-CDC",
-                                CdcSnapshotAssignmentStatus.ASSIGNING,
-                                CdcProgressValue.exact(1),
-                                CdcProgressValue.exact(0),
-                                CdcProgressValue.exact(1),
-                                CdcProgressValue.exact(0),
-                                CdcProgressValue.exact(0),
-                                Collections.singletonList(
-                                        new CdcSnapshotSplitProgress(
-                                                "snapshot-split-1",
-                                                "inventory.orders",
-                                                CdcProgressValue.exact(position),
-                                                CdcProgressValue.unavailable())),
-                                true));
-        ReportCdcProgressOperation original =
-                new ReportCdcProgressOperation(Arrays.asList(reader, enumerator));
-
-        Data data = serializationService.toData(original);
-        ReportCdcProgressOperation restored = serializationService.toObject(data);
-
-        List<?> reports = reports(restored);
-        Assertions.assertEquals(2, reports.size());
-        CdcProgressEnvelope<?> restoredReader = (CdcProgressEnvelope<?>) reports.get(0);
-        Assertions.assertEquals(CdcProgressOwner.READER, restoredReader.getOwner());
-        Assertions.assertEquals(7L, restoredReader.getReportSequence());
-        CdcReaderProgressReport restoredReaderReport =
-                (CdcReaderProgressReport) restoredReader.getReport();
-        Assertions.assertEquals(
-                "mysql-bin.000001",
-                restoredReaderReport
-                        .getCurrentConsumedPosition()
-                        .getValue()
-                        .getValues()
-                        .get("file"));
-        Assertions.assertEquals(10L, restoredReaderReport.getLastSourceEventAt());
-        CdcProgressEnvelope<?> restoredEnumerator = (CdcProgressEnvelope<?>) reports.get(1);
-        Assertions.assertEquals(CdcProgressOwner.ENUMERATOR, restoredEnumerator.getOwner());
-        Assertions.assertEquals(5L, restoredEnumerator.getSourceVertexId());
-        Assertions.assertEquals(7L, restoredEnumerator.getReportSequence());
-        Assertions.assertEquals(
-                "snapshot-split-1",
-                ((CdcEnumeratorProgressReport) restoredEnumerator.getReport())
-                        .getActiveSplits()
-                        .get(0)
-                        .getSplitId());
-        Assertions.assertEquals(
-                "MYSQL_BINLOG",
-                ((CdcEnumeratorProgressReport) restoredEnumerator.getReport())
-                        .getActiveSplits()
-                        .get(0)
-                        .getLowWatermark()
-                        .getValue()
-                        .getType());
-        Assertions.assertTrue(
-                ((CdcEnumeratorProgressReport) restoredEnumerator.getReport())
-                        .isActiveSplitsTruncated());
-
-        CdcProgressReportBatch batch =
-                new CdcProgressReportBatch(Arrays.asList(reader, enumerator));
-        CdcProgressReportBatch restoredBatch =
-                serializationService.toObject(serializationService.toData(batch));
-        Assertions.assertEquals(2, restoredBatch.getReports().size());
-        Assertions.assertEquals(
-                CdcProgressOwner.ENUMERATOR, restoredBatch.getReports().get(1).getOwner());
-    }
-
-    @Test
-    void testReaderNamedWireFixtureAndWriterOutput() throws IOException {
-        BufferObjectDataOutput fixture = serializationService.createObjectDataOutput();
-        writeNamedFixtureHeader(fixture, "READER");
-        fixture.writeString("MySQL-CDC");
-        fixture.writeString("INCREMENTAL");
-        fixture.writeString("incremental-split");
-        fixture.writeString("BEST_EFFORT");
-        fixture.writeString("MYSQL_BINLOG");
-        fixture.writeInt(1);
-        fixture.writeInt(1);
-        fixture.writeString("file");
-        fixture.writeString("mysql-bin.000001");
-        fixture.writeLong(9L);
-        fixture.writeBoolean(false);
-
-        BufferObjectDataInput input =
-                serializationService.createObjectDataInput(fixture.toByteArray());
-        CdcProgressEnvelope<?> envelope = CdcProgressReportSerializer.readEnvelope(input);
-        Assertions.assertEquals(CdcProgressOwner.READER, envelope.getOwner());
-        CdcReaderProgressReport report = (CdcReaderProgressReport) envelope.getReport();
-        Assertions.assertEquals(CdcProgressLifecycle.INCREMENTAL, report.getLifecycle());
-        Assertions.assertEquals(
-                CdcProgressAccuracy.BEST_EFFORT, report.getCurrentConsumedPosition().getAccuracy());
-        Assertions.assertEquals(
-                "mysql-bin.000001",
-                report.getCurrentConsumedPosition().getValue().getValues().get("file"));
-        Assertions.assertEquals(fixture.toByteArray().length, input.position());
-
-        BufferObjectDataOutput actual = serializationService.createObjectDataOutput();
-        CdcProgressReportSerializer.writeEnvelope(
-                actual,
-                readerEnvelope(
-                        CdcProgressLifecycle.INCREMENTAL, value(CdcProgressAccuracy.BEST_EFFORT)));
-        Assertions.assertArrayEquals(fixture.toByteArray(), actual.toByteArray());
-    }
-
-    @Test
-    void testEnumeratorNamedWireFixtureAndWriterOutput() throws IOException {
-        BufferObjectDataOutput fixture = serializationService.createObjectDataOutput();
-        writeNamedFixtureHeader(fixture, "ENUMERATOR");
-        fixture.writeString("MySQL-CDC");
-        fixture.writeString("ASSIGNING");
-        for (int i = 0; i < 5; i++) {
-            fixture.writeString("EXACT");
-            fixture.writeInt(0);
-        }
-        fixture.writeBoolean(false);
-        fixture.writeInt(0);
-
-        BufferObjectDataInput input =
-                serializationService.createObjectDataInput(fixture.toByteArray());
-        CdcProgressEnvelope<?> envelope = CdcProgressReportSerializer.readEnvelope(input);
-        Assertions.assertEquals(CdcProgressOwner.ENUMERATOR, envelope.getOwner());
-        CdcEnumeratorProgressReport report = (CdcEnumeratorProgressReport) envelope.getReport();
-        Assertions.assertEquals(
-                CdcSnapshotAssignmentStatus.ASSIGNING, report.getSnapshotAssignmentStatus());
-        Assertions.assertEquals(
-                CdcProgressAccuracy.EXACT, report.getAssignedSplitCount().getAccuracy());
-        Assertions.assertEquals(0, report.getAssignedSplitCount().getValue());
-        Assertions.assertTrue(report.getActiveSplits().isEmpty());
-        Assertions.assertEquals(fixture.toByteArray().length, input.position());
-
-        BufferObjectDataOutput actual = serializationService.createObjectDataOutput();
-        CdcProgressReportSerializer.writeEnvelope(
-                actual, enumeratorEnvelope(CdcSnapshotAssignmentStatus.ASSIGNING));
-        Assertions.assertArrayEquals(fixture.toByteArray(), actual.toByteArray());
-    }
-
-    private void writeNamedFixtureHeader(BufferObjectDataOutput output, String owner)
-            throws IOException {
-        // Literal names above pin the wire contract independently of both production codec halves.
-        output.writeString(owner);
-        output.writeObject(taskLocation());
-        output.writeLong(5L);
-        output.writeLong(6L);
-        output.writeLong(7L);
-        output.writeLong(8L);
-    }
-
-    @Test
-    void testEveryProgressOwnerRoundTripsByName() {
-        for (CdcProgressOwner owner : CdcProgressOwner.values()) {
-            CdcProgressEnvelope<?> restored =
+    void readerFieldsAndAccuracySurviveTransport() {
+        for (MetricAccuracy accuracy : MetricAccuracy.values()) {
+            SourcePosition position =
+                    new SourcePosition(
+                            "MYSQL_BINLOG", 1, Collections.singletonMap("file", "binlog.000001"));
+            MetricValue<SourcePosition> value;
+            switch (accuracy) {
+                case EXACT:
+                    value = MetricValue.exact(position);
+                    break;
+                case BEST_EFFORT:
+                    value = MetricValue.bestEffort(position);
+                    break;
+                case UNAVAILABLE:
+                    value = MetricValue.unavailable();
+                    break;
+                case UNSUPPORTED:
+                    value = MetricValue.unsupported();
+                    break;
+                default:
+                    throw new AssertionError(accuracy);
+            }
+            SourceReaderMetrics metrics =
+                    new SourceReaderMetrics(
+                            "CATCH_UP",
+                            "split-甲",
+                            value,
+                            123L,
+                            90L,
+                            Collections.singletonMap("connector", "MySQL-CDC"));
+            CdcProgressEnvelope<?> result =
                     roundTrip(
-                            owner == CdcProgressOwner.READER
-                                    ? readerEnvelope(
-                                            CdcProgressLifecycle.INCREMENTAL,
-                                            CdcProgressValue.unavailable())
-                                    : enumeratorEnvelope(CdcSnapshotAssignmentStatus.ASSIGNING));
-
-            Assertions.assertEquals(owner, restored.getOwner());
+                            new CdcProgressEnvelope<>(
+                                    CdcProgressOwner.READER,
+                                    taskLocation(),
+                                    5L,
+                                    6L,
+                                    7L,
+                                    8L,
+                                    metrics));
+            Assertions.assertEquals(CdcProgressOwner.READER, result.getOwner());
+            Assertions.assertEquals(taskLocation(), result.getTaskLocation());
+            Assertions.assertEquals(5L, result.getSourceVertexId());
+            Assertions.assertEquals(6L, result.getExecutionAttemptId());
+            Assertions.assertEquals(7L, result.getReportSequence());
+            Assertions.assertEquals(8L, result.getObservedAt());
+            SourceReaderMetrics restored = (SourceReaderMetrics) result.getReport();
+            Assertions.assertEquals(metrics.getPhase(), restored.getPhase());
+            Assertions.assertEquals(metrics.getActiveSplitId(), restored.getActiveSplitId());
+            Assertions.assertEquals(value, restored.getPosition());
+            Assertions.assertEquals(123L, restored.getLastPositionChangeAt());
+            Assertions.assertEquals(90L, restored.getLastSourceEventAt());
+            Assertions.assertEquals(metrics.getDetails(), restored.getDetails());
         }
     }
 
     @Test
-    void testEveryProgressLifecycleRoundTripsByName() {
-        for (CdcProgressLifecycle lifecycle : CdcProgressLifecycle.values()) {
-            CdcReaderProgressReport restored =
-                    (CdcReaderProgressReport)
-                            roundTrip(readerEnvelope(lifecycle, CdcProgressValue.unavailable()))
-                                    .getReport();
-
-            Assertions.assertEquals(lifecycle, restored.getLifecycle());
-        }
+    void enumeratorCountsPreserveOrderAndQuality() {
+        SourceEnumeratorMetrics metrics =
+                new SourceEnumeratorMetrics(
+                        "ASSIGNING",
+                        MetricValue.exact(7),
+                        MetricValue.exact(5),
+                        MetricValue.exact(3),
+                        MetricValue.exact(2),
+                        MetricValue.bestEffort(1),
+                        Collections.emptyMap());
+        CdcProgressEnvelope<?> result =
+                roundTrip(
+                        new CdcProgressEnvelope<>(
+                                CdcProgressOwner.ENUMERATOR,
+                                taskLocation(),
+                                5L,
+                                6L,
+                                7L,
+                                8L,
+                                metrics));
+        SourceEnumeratorMetrics restored = (SourceEnumeratorMetrics) result.getReport();
+        Assertions.assertEquals(metrics.getPhase(), restored.getPhase());
+        Assertions.assertEquals(metrics.getAssignedSplitCount(), restored.getAssignedSplitCount());
+        Assertions.assertEquals(metrics.getPendingSplitCount(), restored.getPendingSplitCount());
+        Assertions.assertEquals(metrics.getInFlightSplitCount(), restored.getInFlightSplitCount());
+        Assertions.assertEquals(
+                metrics.getCompletedSplitCount(), restored.getCompletedSplitCount());
+        Assertions.assertEquals(metrics.getUnsplitUnitCount(), restored.getUnsplitUnitCount());
     }
 
     @Test
-    void testEveryProgressAccuracyRoundTripsByName() {
-        for (CdcProgressAccuracy accuracy : CdcProgressAccuracy.values()) {
-            CdcReaderProgressReport restored =
-                    (CdcReaderProgressReport)
-                            roundTrip(
-                                            readerEnvelope(
-                                                    CdcProgressLifecycle.INCREMENTAL,
-                                                    value(accuracy)))
-                                    .getReport();
-
-            Assertions.assertEquals(accuracy, restored.getCurrentConsumedPosition().getAccuracy());
+    void rejectsUnknownOwnerAndOversizedFieldsBeforeAllocation() throws IOException {
+        for (int length : new int[] {-1, 1, 33, Integer.MAX_VALUE}) {
+            BufferObjectDataOutput output = serializationService.createObjectDataOutput();
+            output.writeInt(length);
+            output.writeChar('x');
+            BufferObjectDataInput input =
+                    serializationService.createObjectDataInput(output.toByteArray());
+            Assertions.assertThrows(
+                    IOException.class, () -> CdcProgressReportSerializer.readEnvelope(input));
         }
-    }
-
-    @Test
-    void testEverySnapshotAssignmentStatusRoundTripsByName() {
-        for (CdcSnapshotAssignmentStatus status : CdcSnapshotAssignmentStatus.values()) {
-            CdcEnumeratorProgressReport restored =
-                    (CdcEnumeratorProgressReport) roundTrip(enumeratorEnvelope(status)).getReport();
-
-            Assertions.assertEquals(status, restored.getSnapshotAssignmentStatus());
-        }
+        SourceReaderMetrics oversized =
+                new SourceReaderMetrics(
+                        "READING",
+                        "split",
+                        MetricValue.exact(
+                                new SourcePosition(
+                                        "TEST",
+                                        1,
+                                        Collections.singletonMap("offset", "x".repeat(65537)))),
+                        1L,
+                        null,
+                        Collections.emptyMap());
+        SourceReaderMetrics other =
+                new SourceReaderMetrics(
+                        "READING",
+                        "other",
+                        MetricValue.exact(
+                                new SourcePosition(
+                                        "TEST", 1, Collections.singletonMap("offset", "123"))),
+                        1L,
+                        null,
+                        Collections.emptyMap());
+        ReportCdcProgressOperation batch =
+                new ReportCdcProgressOperation(
+                        Arrays.asList(
+                                new CdcProgressEnvelope<>(
+                                        CdcProgressOwner.READER,
+                                        taskLocation(),
+                                        1,
+                                        2,
+                                        3,
+                                        4,
+                                        oversized),
+                                new CdcProgressEnvelope<>(
+                                        CdcProgressOwner.READER,
+                                        taskLocation(),
+                                        2,
+                                        2,
+                                        3,
+                                        4,
+                                        other)));
+        ReportCdcProgressOperation restored =
+                serializationService.toObject(serializationService.toData(batch));
+        List<?> decoded = reports(restored);
+        Assertions.assertEquals(2, decoded.size());
+        SourceReaderMetrics first =
+                (SourceReaderMetrics) ((CdcProgressEnvelope<?>) decoded.get(0)).getReport();
+        SourceReaderMetrics second =
+                (SourceReaderMetrics) ((CdcProgressEnvelope<?>) decoded.get(1)).getReport();
+        Assertions.assertEquals(MetricAccuracy.UNAVAILABLE, first.getPosition().getAccuracy());
+        Assertions.assertEquals("READING", first.getPhase());
+        Assertions.assertEquals(other.getPosition(), second.getPosition());
     }
 
     @Test
@@ -350,15 +272,15 @@ class ReportCdcProgressOperationSerializationTest {
     }
 
     @Test
-    void testEnumeratorCollectionRequestRejectsWrongLocationType() throws IOException {
+    void testEnumeratorCollectionRequestRejectsTruncatedGroup() throws IOException {
         BufferObjectDataOutput output = serializationService.createObjectDataOutput();
         output.writeInt(1);
-        output.writeObject("not a task group location");
+        output.writeLong(1L);
         BufferObjectDataInput input =
                 serializationService.createObjectDataInput(output.toByteArray());
 
         Assertions.assertThrows(
-                ClassCastException.class,
+                IOException.class,
                 () -> new CollectCdcEnumeratorProgressOperation().readInternal(input));
     }
 
@@ -375,148 +297,6 @@ class ReportCdcProgressOperationSerializationTest {
                         () -> CdcProgressReportSerializer.readSize(input, "report"));
 
         Assertions.assertEquals("Invalid CDC progress report count: -1", exception.getMessage());
-    }
-
-    @Test
-    void testRejectsUnknownReportOwner() throws IOException {
-        BufferObjectDataOutput output = serializationService.createObjectDataOutput();
-        output.writeString("UNKNOWN");
-        BufferObjectDataInput input =
-                serializationService.createObjectDataInput(output.toByteArray());
-
-        IOException exception =
-                Assertions.assertThrows(
-                        IOException.class, () -> CdcProgressReportSerializer.readEnvelope(input));
-
-        Assertions.assertEquals("Invalid CDC progress CdcProgressOwner", exception.getMessage());
-    }
-
-    @Test
-    void testRejectsUnknownAndNullPayloadEnums() throws IOException {
-        for (String invalid : new String[] {"untrusted-value", null}) {
-            for (int field = 0; field < 3; field++) {
-                BufferObjectDataOutput output = serializationService.createObjectDataOutput();
-                writeEnvelopeHeader(
-                        output, field == 2 ? CdcProgressOwner.ENUMERATOR : CdcProgressOwner.READER);
-                output.writeString("test");
-                if (field == 1) {
-                    output.writeString("INCREMENTAL");
-                    output.writeString("split");
-                }
-                output.writeString(invalid);
-                BufferObjectDataInput input =
-                        serializationService.createObjectDataInput(output.toByteArray());
-                IOException error =
-                        Assertions.assertThrows(
-                                IOException.class,
-                                () -> CdcProgressReportSerializer.readEnvelope(input));
-                Assertions.assertTrue(error.getMessage().startsWith("Invalid CDC progress Cdc"));
-                Assertions.assertFalse(error.getMessage().contains("untrusted-value"));
-            }
-        }
-    }
-
-    @Test
-    void testRejectsOversizedCountsBeforeAllocatingPayloads() throws IOException {
-        BufferObjectDataOutput output = serializationService.createObjectDataOutput();
-        output.writeInt(Integer.MAX_VALUE);
-        BufferObjectDataInput batch =
-                serializationService.createObjectDataInput(output.toByteArray());
-        Assertions.assertThrows(
-                IOException.class, () -> new CdcProgressReportBatch().readData(batch));
-
-        output = serializationService.createObjectDataOutput();
-        writeEnvelopeHeader(output, CdcProgressOwner.ENUMERATOR);
-        output.writeString("test");
-        output.writeString("ASSIGNING");
-        for (int i = 0; i < 5; i++) {
-            output.writeString("UNSUPPORTED");
-        }
-        output.writeBoolean(false);
-        output.writeInt(CdcEnumeratorProgressReport.MAX_ACTIVE_SPLITS + 1);
-        BufferObjectDataInput splits =
-                serializationService.createObjectDataInput(output.toByteArray());
-        IOException splitError =
-                Assertions.assertThrows(
-                        IOException.class, () -> CdcProgressReportSerializer.readEnvelope(splits));
-        Assertions.assertTrue(splitError.getMessage().contains("active split count"));
-
-        output = serializationService.createObjectDataOutput();
-        writeEnvelopeHeader(output, CdcProgressOwner.READER);
-        output.writeString("test");
-        output.writeString("INCREMENTAL");
-        output.writeString("split");
-        output.writeString("EXACT");
-        output.writeString("offset");
-        output.writeInt(1);
-        output.writeInt(CdcProgressReportSerializer.MAX_POSITION_FIELDS + 1);
-        BufferObjectDataInput position =
-                serializationService.createObjectDataInput(output.toByteArray());
-        IOException positionError =
-                Assertions.assertThrows(
-                        IOException.class,
-                        () -> CdcProgressReportSerializer.readEnvelope(position));
-        Assertions.assertTrue(positionError.getMessage().contains("position field count"));
-    }
-
-    private void writeEnvelopeHeader(BufferObjectDataOutput output, CdcProgressOwner owner)
-            throws IOException {
-        output.writeString(owner.name());
-        output.writeObject(taskLocation());
-        for (int i = 0; i < 4; i++) {
-            output.writeLong(1L);
-        }
-    }
-
-    private CdcProgressEnvelope<CdcReaderProgressReport> readerEnvelope(
-            CdcProgressLifecycle lifecycle, CdcProgressValue<CdcProgressPosition> currentPosition) {
-        return new CdcProgressEnvelope<>(
-                CdcProgressOwner.READER,
-                taskLocation(),
-                5L,
-                6L,
-                7L,
-                8L,
-                new CdcReaderProgressReport(
-                        "MySQL-CDC", lifecycle, "incremental-split", currentPosition, 9L, null));
-    }
-
-    private CdcProgressEnvelope<CdcEnumeratorProgressReport> enumeratorEnvelope(
-            CdcSnapshotAssignmentStatus status) {
-        return new CdcProgressEnvelope<>(
-                CdcProgressOwner.ENUMERATOR,
-                taskLocation(),
-                5L,
-                6L,
-                7L,
-                8L,
-                new CdcEnumeratorProgressReport(
-                        "MySQL-CDC",
-                        status,
-                        CdcProgressValue.exact(0),
-                        CdcProgressValue.exact(0),
-                        CdcProgressValue.exact(0),
-                        CdcProgressValue.exact(0),
-                        CdcProgressValue.exact(0),
-                        Collections.emptyList()));
-    }
-
-    private CdcProgressValue<CdcProgressPosition> value(CdcProgressAccuracy accuracy) {
-        CdcProgressPosition position =
-                new CdcProgressPosition(
-                        "MYSQL_BINLOG", 1, Collections.singletonMap("file", "mysql-bin.000001"));
-        switch (accuracy) {
-            case EXACT:
-                return CdcProgressValue.exact(position);
-            case BEST_EFFORT:
-                return CdcProgressValue.bestEffort(position);
-            case UNSUPPORTED:
-                return CdcProgressValue.unsupported();
-            case UNAVAILABLE:
-                return CdcProgressValue.unavailable();
-            default:
-                throw new AssertionError("Unhandled accuracy: " + accuracy);
-        }
     }
 
     private CdcProgressEnvelope<?> roundTrip(CdcProgressEnvelope<?> envelope) {

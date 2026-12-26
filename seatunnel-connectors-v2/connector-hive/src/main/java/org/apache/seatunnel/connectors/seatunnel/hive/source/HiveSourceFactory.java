@@ -25,6 +25,7 @@ import org.apache.seatunnel.api.table.connector.TableSource;
 import org.apache.seatunnel.api.table.factory.Factory;
 import org.apache.seatunnel.api.table.factory.TableSourceFactory;
 import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
+import org.apache.seatunnel.connectors.seatunnel.file.config.FileBaseSourceOptions;
 import org.apache.seatunnel.connectors.seatunnel.hive.config.HiveConstants;
 import org.apache.seatunnel.connectors.seatunnel.hive.config.HiveSourceOptions;
 
@@ -59,6 +60,8 @@ public class HiveSourceFactory implements TableSourceFactory {
                 .optional(HiveSourceOptions.REMOTE_USER)
                 .optional(HiveSourceOptions.HADOOP_CONF)
                 .optional(HiveSourceOptions.HADOOP_CONF_PATH)
+                .optional(FileBaseSourceOptions.ENABLE_FILE_SPLIT)
+                .optional(FileBaseSourceOptions.FILE_SPLIT_SIZE)
                 .build();
     }
 

@@ -19,16 +19,13 @@ package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
-import org.apache.seatunnel.api.cdc.CdcEnumeratorProgressReport;
-import org.apache.seatunnel.api.cdc.CdcProgressLifecycle;
-import org.apache.seatunnel.api.cdc.CdcProgressProvider;
-import org.apache.seatunnel.api.cdc.CdcProgressValue;
-import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
-import org.apache.seatunnel.api.cdc.CdcSnapshotAssignmentStatus;
 import org.apache.seatunnel.api.serialization.DefaultSerializer;
 import org.apache.seatunnel.api.source.Boundedness;
+import org.apache.seatunnel.api.source.MetricValue;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
 import org.apache.seatunnel.api.source.SourceReader;
+import org.apache.seatunnel.api.source.SourceReaderMetrics;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
@@ -153,22 +150,17 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     void testRealSourceTaskCdcProviderThroughInitRestoreAndOpen(boolean restore, boolean cdc)
             throws Exception {
         SeaTunnelSource source = Mockito.mock(SeaTunnelSource.class);
-        SourceReader reader =
-                cdc
-                        ? Mockito.mock(
-                                SourceReader.class,
-                                Mockito.withSettings().extraInterfaces(CdcProgressProvider.class))
-                        : Mockito.mock(SourceReader.class);
-        CdcReaderProgressReport report =
-                new CdcReaderProgressReport(
-                        "test",
-                        CdcProgressLifecycle.SNAPSHOT,
+        SourceReader reader = Mockito.mock(SourceReader.class);
+        SourceReaderMetrics report =
+                new SourceReaderMetrics(
+                        "SNAPSHOT",
                         "snapshot-1",
-                        CdcProgressValue.unavailable(),
+                        MetricValue.unavailable(),
                         1L,
-                        null);
+                        null,
+                        java.util.Collections.singletonMap("connector", "test"));
         if (cdc) {
-            Mockito.doReturn(report).when((CdcProgressProvider<?>) reader).getCdcProgress();
+            Mockito.doReturn(report).when(reader).getReaderMetrics();
         }
         Mockito.when(source.getBoundedness()).thenReturn(Boundedness.BOUNDED);
         DefaultSerializer<SourceSplit> splitSerializer = new DefaultSerializer<>();
@@ -474,7 +466,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     }
 
     private static final class TestEnumeratorProgressTask
-            implements Task, CdcProgressReportSource<CdcEnumeratorProgressReport> {
+            implements Task, CdcProgressReportSource<SourceEnumeratorMetrics> {
 
         private static final long serialVersionUID = 1L;
 
@@ -506,16 +498,15 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         }
 
         @Override
-        public CdcEnumeratorProgressReport getCdcProgressReport() {
-            return new CdcEnumeratorProgressReport(
-                    "Test-CDC",
-                    CdcSnapshotAssignmentStatus.ASSIGNING,
-                    CdcProgressValue.exact(1),
-                    CdcProgressValue.exact(0),
-                    CdcProgressValue.exact(1),
-                    CdcProgressValue.exact(0),
-                    CdcProgressValue.exact(0),
-                    Collections.emptyList());
+        public SourceEnumeratorMetrics getCdcProgressReport() {
+            return new SourceEnumeratorMetrics(
+                    "ASSIGNING",
+                    MetricValue.exact(0),
+                    MetricValue.exact(1),
+                    MetricValue.exact(1),
+                    MetricValue.exact(0),
+                    MetricValue.exact(0),
+                    java.util.Collections.singletonMap("connector", "Test-CDC"));
         }
 
         @Override

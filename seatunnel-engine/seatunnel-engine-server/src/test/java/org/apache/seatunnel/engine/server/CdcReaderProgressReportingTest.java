@@ -16,9 +16,8 @@
  */
 package org.apache.seatunnel.engine.server;
 
-import org.apache.seatunnel.api.cdc.CdcProgressLifecycle;
-import org.apache.seatunnel.api.cdc.CdcProgressValue;
-import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
+import org.apache.seatunnel.api.source.MetricValue;
+import org.apache.seatunnel.api.source.SourceReaderMetrics;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -76,14 +75,14 @@ class CdcReaderProgressReportingTest {
                 .thenReturn(new TaskLocation(new TaskGroupLocation(1L, 2, 3L), 4L, 0));
         Mockito.when(healthy.getCdcProgressSourceVertexId()).thenReturn(5L);
         Mockito.when(healthy.nextCdcProgressSequence()).thenReturn(1L);
-        CdcReaderProgressReport report =
-                new CdcReaderProgressReport(
-                        "test",
-                        CdcProgressLifecycle.INCREMENTAL,
+        SourceReaderMetrics report =
+                new SourceReaderMetrics(
+                        "INCREMENTAL",
                         "split",
-                        CdcProgressValue.unavailable(),
+                        MetricValue.unavailable(),
                         0L,
-                        null);
+                        null,
+                        java.util.Collections.singletonMap("connector", "test"));
         Mockito.when(healthy.getCdcProgressReport()).thenReturn(report);
         List<CdcProgressEnvelope<?>> reports = new ArrayList<>();
         List<Exception> failures = new ArrayList<>();
