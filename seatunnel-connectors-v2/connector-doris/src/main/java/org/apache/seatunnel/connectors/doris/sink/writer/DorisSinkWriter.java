@@ -229,7 +229,9 @@ public class DorisSinkWriter
         dorisStreamLoad.writeRecord(serialize);
         if (!dorisSinkConfig.getEnable2PC()
                 && dorisStreamLoad.getRecordCount() >= dorisSinkConfig.getBatchSize()) {
-            flush();
+            if (!dorisStreamLoad.enqueueFixedBatch()) {
+                flush();
+            }
             startLoad(labelGenerator.generateLabel(lastCheckpointId));
         }
     }
@@ -302,6 +304,14 @@ public class DorisSinkWriter
     @Override
     public List<DorisSinkState> snapshotState(long checkpointId) {
         checkState(dorisStreamLoad != null);
+        // Some non-2PC engine adapters may snapshot without calling prepareCommit first.
+        if (dorisStreamLoad.hasActiveCsvPipeline()) {
+            try {
+                flush();
+            } catch (IOException e) {
+                throw new DorisConnectorException(DorisConnectorErrorCode.STREAM_LOAD_FAILED, e);
+            }
+        }
         startLoad(labelGenerator.generateLabel(checkpointId + 1));
         this.lastCheckpointId = checkpointId;
         return Collections.singletonList(new DorisSinkState(labelPrefix, lastCheckpointId));
@@ -328,13 +338,20 @@ public class DorisSinkWriter
     }
 
     /**
-     * Flushes non-2PC data before closing the scheduler and owned stream-load handles. Existing
-     * exception propagation and cleanup order are retained for both routed and direct-to-BE loads.
+     * Flushes non-2PC data before closing the scheduler and owned stream-load handles. A failed
+     * pipelined upload still releases its handles and propagates the flush error.
      */
     @Override
     public void close() throws IOException {
         if (!dorisSinkConfig.getEnable2PC()) {
-            flush();
+            try {
+                flush();
+            } catch (IOException | RuntimeException e) {
+                if (dorisStreamLoad != null && dorisStreamLoad.isCsvBatchPipelineEnabled()) {
+                    cleanupStreamLoads(dorisStreamLoad, controlStreamLoad);
+                }
+                throw e;
+            }
         }
         if (scheduledExecutorService != null) {
             scheduledExecutorService.shutdownNow();
@@ -442,7 +459,7 @@ public class DorisSinkWriter
         } catch (RuntimeException e) {
             this.dorisStreamLoad = null;
             this.controlStreamLoad = null;
-            cleanupInitializedStreamLoads(initializedDorisStreamLoad, initializedControlStreamLoad);
+            cleanupStreamLoads(initializedDorisStreamLoad, initializedControlStreamLoad);
             throw e;
         }
     }
@@ -608,7 +625,7 @@ public class DorisSinkWriter
                 "No Doris stream load node initialized.");
     }
 
-    private void cleanupInitializedStreamLoads(
+    private void cleanupStreamLoads(
             DorisStreamLoad dataStreamLoad, DorisStreamLoad cleanupControlStreamLoad) {
         closeStreamLoadQuietly(dataStreamLoad, "data stream load");
         if (cleanupControlStreamLoad != dataStreamLoad) {
@@ -624,10 +641,7 @@ public class DorisSinkWriter
         try {
             streamLoad.close();
         } catch (IOException closeException) {
-            log.warn(
-                    "Failed to close {} during initialization cleanup.",
-                    streamLoadName,
-                    closeException);
+            log.warn("Failed to close {} during cleanup.", streamLoadName, closeException);
         }
     }
 
