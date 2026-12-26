@@ -53,6 +53,11 @@ public class PendingCheckpoint implements Checkpoint {
 
     private final Set<Long> notYetAcknowledgedTasks;
 
+    /**
+     * Idle tasks that acknowledged this checkpoint while preparing to close. They are still live
+     * for this barrier's completion notification and are only promoted to coordinator-wide closed
+     * membership after notification succeeds.
+     */
     private final Set<TaskLocation> closingIdleTasks = ConcurrentHashMap.newKeySet();
 
     private final Map<Long, TaskStatistics> taskStatistics;
