@@ -374,8 +374,10 @@ public class PendingJobsRestIT {
      *       both describe pool B even though the queued job filters on pool A;
      *   <li>the per-job and cluster halves of every response agree with each other, so neither half
      *       can be served from a snapshot built under a different filter;
-     *   <li>the queued job's own {@code tagFilter} is echoed back as configured, and an
-     *       unsatisfiable filter reports an empty pool rather than inventing capacity.
+     *   <li>{@code tagFilter} echoes the filter the <em>request</em> carried — empty when there was
+     *       none — rather than the job's own {@code env.tag_filter}, which this endpoint never
+     *       reports; and an unsatisfiable filter reports an empty pool rather than inventing
+     *       capacity.
      * </ul>
      *
      * <p>{@code FakeSource -> Console} is only a fixture that keeps a tagged pool busy; no
@@ -411,10 +413,11 @@ public class PendingJobsRestIT {
                             intValue(diagnostic.get("checkCount")) >= 1,
                             "The scheduler must have checked the queued job at least once: "
                                     + diagnostic);
-                    Assertions.assertEquals(
-                            Collections.singletonMap(POOL_TAG_KEY, "a"),
-                            diagnostic.get("tagFilter"),
-                            "The job's configured tag filter must be echoed back: " + diagnostic);
+                    // tagFilter echoes the filter this request asked for, not the job's own
+                    // env.tag_filter -- an unfiltered request therefore reports an empty one.
+                    Assertions.assertTrue(
+                            ((Map<?, ?>) diagnostic.get("tagFilter")).isEmpty(),
+                            "An unfiltered request must echo an empty tag filter: " + diagnostic);
                     // The unfiltered view is the whole cluster: both holders really hold slots.
                     assertPoolSnapshot(pending, 3, 3 * SLOTS_PER_WORKER, null);
                     Assertions.assertEquals(
@@ -427,18 +430,30 @@ public class PendingJobsRestIT {
         // Scoped to the queued job's own pool: one worker, two slots, and only that pool's holder.
         JsonPath poolA = fetchPendingJobs(poolQuery(waiterId, "a"));
         assertPoolSnapshot(poolA, 1, SLOTS_PER_WORKER, "a");
+        Map<String, Object> scopedToA = diagnosticOf(poolA, waiterId);
+        Assertions.assertEquals(
+                Collections.singletonMap(POOL_TAG_KEY, "a"),
+                scopedToA.get("tagFilter"),
+                "The request's own filter must be echoed back: " + scopedToA);
         Assertions.assertEquals(
                 Collections.singletonList(holderAId),
-                sorted(toLongs(diagnosticOf(poolA, waiterId).get("blockingJobIds"))),
+                sorted(toLongs(scopedToA.get("blockingJobIds"))),
                 "A request scoped to pool a must name only the holder in pool a: "
                         + poolA.prettify());
 
         // Scoped to the other pool: the same scoping, driven by the request and not by the job.
         JsonPath poolB = fetchPendingJobs(poolQuery(waiterId, "b"));
         assertPoolSnapshot(poolB, 1, SLOTS_PER_WORKER, "b");
+        Map<String, Object> scopedToB = diagnosticOf(poolB, waiterId);
+        Assertions.assertEquals(
+                Collections.singletonMap(POOL_TAG_KEY, "b"),
+                scopedToB.get("tagFilter"),
+                "The request's own filter must be echoed back, even for a pool the job does not"
+                        + " filter on: "
+                        + scopedToB);
         Assertions.assertEquals(
                 Collections.singletonList(holderBId),
-                sorted(toLongs(diagnosticOf(poolB, waiterId).get("blockingJobIds"))),
+                sorted(toLongs(scopedToB.get("blockingJobIds"))),
                 "A request scoped to pool b must name only the holder in pool b: "
                         + poolB.prettify());
 
