@@ -32,7 +32,6 @@ import org.apache.seatunnel.connectors.cdc.base.config.StartupConfig;
 import org.apache.seatunnel.connectors.cdc.base.config.StopConfig;
 import org.apache.seatunnel.connectors.cdc.base.dialect.DataSourceDialect;
 import org.apache.seatunnel.connectors.cdc.base.option.SourceOptions;
-import org.apache.seatunnel.connectors.cdc.base.option.StartupMode;
 import org.apache.seatunnel.connectors.cdc.base.option.StopMode;
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.HybridPendingSplitsState;
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.IncrementalPhaseState;
@@ -165,8 +164,7 @@ public class MySqlIncrementalSourceStartupConfigTest {
         Assertions.assertTrue(
                 json.getMessage().contains("requires the default SeaTunnel row format"));
         options.remove(SourceOptions.FORMAT.key());
-        options.put(
-                MySqlIncrementalSourceOptions.STARTUP_MODE.key(), StartupMode.SNAPSHOT_ONLY.name());
+        options.put(MySqlIncrementalSourceOptions.STARTUP_MODE.key(), "snapshot-only");
         OptionValidationException snapshot =
                 Assertions.assertThrows(
                         OptionValidationException.class,
