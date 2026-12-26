@@ -21,6 +21,7 @@ import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
+import org.apache.seatunnel.engine.client.job.JobClient;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
@@ -39,6 +40,8 @@ import org.junit.jupiter.api.Test;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
+import com.hazelcast.internal.json.Json;
+import com.hazelcast.internal.json.JsonObject;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Collections;
@@ -161,6 +164,7 @@ public class PendingJobWorkerJoinAdmissionIT {
             ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
             clientConfig.setClusterName(TestUtils.getClusterName(testClusterName));
             engineClient = new SeaTunnelClient(clientConfig);
+            JobClient jobClient = engineClient.createJobClient();
 
             ClientJobProxy queuedProxy =
                     engineClient
@@ -170,6 +174,7 @@ public class PendingJobWorkerJoinAdmissionIT {
             long jobId = queuedProxy.getJobId();
 
             // Submission must succeed and queue the job even though no worker can provide a slot.
+            awaitJobDetail(clientCalls, jobClient, jobId, JobStatus.PENDING);
             awaitJobStatus(clientCalls, queuedProxy, JobStatus.PENDING);
             JobMaster queuedJobMaster = awaitJobMaster(masterNode, jobId);
             awaitPendingQueueContains(masterNode, jobId);
@@ -186,6 +191,7 @@ public class PendingJobWorkerJoinAdmissionIT {
             awaitClusterSize(masterNode, 2);
             awaitWorkerCount(masterNode, 1);
 
+            awaitJobDetail(clientCalls, jobClient, jobId, JobStatus.RUNNING);
             awaitJobStatus(clientCalls, queuedProxy, JobStatus.RUNNING);
             Assertions.assertSame(
                     queuedJobMaster,
@@ -200,6 +206,7 @@ public class PendingJobWorkerJoinAdmissionIT {
             // The admitted job must be a fully operable job: cancel it and wait for the terminal
             // cleanup that removes its job master.
             cancelJobWithinDeadline(clientCalls, queuedProxy);
+            awaitJobDetail(clientCalls, jobClient, jobId, JobStatus.CANCELED);
             awaitJobStatus(clientCalls, queuedProxy, JobStatus.CANCELED);
             awaitJobMasterRemoved(masterNode, jobId);
 
@@ -280,6 +287,26 @@ public class PendingJobWorkerJoinAdmissionIT {
                     "The queued job must stay in the pending queue while the cluster has no worker");
             Thread.sleep(200L);
         }
+    }
+
+    /** Poll through admission and cleanup. Fail immediately on RPC errors. */
+    private static void awaitJobDetail(
+            ExecutorService clientCalls, JobClient client, long jobId, JobStatus expected) {
+        Awaitility.await()
+                .atMost(JOB_STATUS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(200, TimeUnit.MILLISECONDS)
+                .until(
+                        () -> {
+                            String response =
+                                    callWithinDeadline(
+                                            clientCalls,
+                                            "details of job " + jobId,
+                                            CLIENT_CALL_TIMEOUT_SECONDS,
+                                            () -> client.getJobDetailStatus(jobId));
+                            JsonObject detail = Json.parse(response).asObject();
+                            Assertions.assertEquals(jobId, detail.getLong("jobId", -1L), response);
+                            return expected.name().equals(detail.getString("jobStatus", null));
+                        });
     }
 
     private static void awaitJobStatus(
