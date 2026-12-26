@@ -131,7 +131,7 @@ Properties passed through to the Paimon catalog when creating a new database (`C
 
 SeaTunnel does not restrict keys to an allowlist: any valid key-value pair is forwarded directly to the underlying Paimon catalog (for example `comment`, `owner`, `location`, `table-default.*`, or custom Hive Metastore `DBPROPERTIES`). Blank keys, keys with leading/trailing whitespace, null values, and a blank `owner` value are rejected during configuration validation. In HOCON configuration, wrap keys containing `.` in double quotes (for example `"table-default.file.format" = "parquet"`).
 
-When `catalog_type` is `hive` and `owner` is not explicitly configured in `paimon.database.props`, SeaTunnel automatically populates `owner` from `hadoop_user_name` in the loaded Hadoop configuration (`paimon.hadoop.conf`, `paimon.hadoop.conf-path`, or `hdfs_site_path`) if non-blank. An explicit `owner` in `paimon.database.props` takes precedence over `hadoop_user_name`.
+When `paimon.database.props` is omitted or empty, SeaTunnel preserves the existing two-argument `Catalog#createDatabase(name, ignoreIfExists)` call and relies on the catalog's default database metadata (including Hive Metastore default ownership). To set a database owner explicitly on Hive or other catalogs, configure `owner` inside `paimon.database.props`.
 
 > **Note**
 >

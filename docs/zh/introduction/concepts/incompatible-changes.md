@@ -4,10 +4,6 @@
 
 ## dev
 
-### Paimon sink：Hive Catalog 配置 Hadoop 用户名时建库默认写入 `owner`
-
-当 `catalog_type = "hive"` 且配置了 Hadoop 用户名（通过 `paimon.hadoop.conf.HADOOP_USER_NAME` / `hadoop.user.name` 或 `paimon.hadoop.conf-path`）时，即使未配置 `paimon.database.props`，通过 SaveMode 新建 Paimon 数据库时也会将该 Hadoop 用户名作为 `owner` 属性，并调用 Paimon 的三参数 `createDatabase(name, ignoreIfExists, properties)` 重载。此前未配置 `paimon.database.props` 时会调用两参数重载并使用 Hive Metastore 默认 owner。已存在的数据库及非 Hive Catalog 不受影响。如需显式指定数据库 owner，可配置 `paimon.database.props = { owner = "<owner>" }`；如需沿用 Metastore 默认 owner，请移除显式 Hadoop 用户名覆盖配置。
-
 ### Paimon source：稳定的分片标识
 
 Paimon source 改用已有生成 ID，而非底层 Paimon split 的字符串表示来分配 reader。

@@ -76,7 +76,8 @@ public class PaimonCatalogDatabasePropsTest {
     }
 
     @Test
-    public void createDatabaseOnHiveCatalogMergesHadoopUserNameWhenOwnerAbsent() throws Exception {
+    public void createDatabaseOnHiveCatalogDoesNotInjectHadoopUserNameWhenOwnerAbsent()
+            throws Exception {
         Map<String, String> dbProps = new LinkedHashMap<>();
         dbProps.put(Catalog.COMMENT_PROP, "Orders database");
         dbProps.put("custom.key", "custom_value");
@@ -92,36 +93,47 @@ public class PaimonCatalogDatabasePropsTest {
 
         catalog.createDatabase(TablePath.of("orders_db", "orders"), true);
 
-        Map<String, String> expected = new LinkedHashMap<>(dbProps);
-        expected.put(Catalog.OWNER_PROP, "alice");
-        verify(delegate).createDatabase("orders_db", true, expected);
+        verify(delegate).createDatabase("orders_db", true, dbProps);
         verifyNoMoreInteractions(delegate);
     }
 
     @Test
-    public void createDatabaseOnHiveCatalogReadsOwnerFromHadoopConfPath(@TempDir Path tempDir)
-            throws Exception {
+    public void createDatabaseOnHiveCatalogPreservesTwoArgOverloadWhenPropsOmitted(
+            @TempDir Path tempDir) throws Exception {
         String coreSiteXml =
                 "<configuration><property><name>hadoop_user_name</name><value>bob</value></property></configuration>";
         Files.write(tempDir.resolve("core-site.xml"), coreSiteXml.getBytes(StandardCharsets.UTF_8));
 
-        Map<String, Object> properties = hiveBaseProps();
-        properties.put("paimon.hadoop.conf-path", tempDir.toString());
+        Map<String, Object> confPathProps = hiveBaseProps();
+        confPathProps.put("paimon.hadoop.conf-path", tempDir.toString());
 
-        PaimonCatalog catalog = new PaimonCatalog(CATALOG_NAME, ReadonlyConfig.fromMap(properties));
-        Catalog delegate = mock(Catalog.class);
-        injectDelegateCatalog(catalog, delegate);
+        PaimonCatalog confPathCatalog =
+                new PaimonCatalog(CATALOG_NAME, ReadonlyConfig.fromMap(confPathProps));
+        Catalog confPathDelegate = mock(Catalog.class);
+        injectDelegateCatalog(confPathCatalog, confPathDelegate);
 
-        catalog.createDatabase(TablePath.of("orders_db", "orders"), false);
+        confPathCatalog.createDatabase(TablePath.of("orders_db", "orders"), false);
 
-        verify(delegate)
-                .createDatabase(
-                        "orders_db", false, Collections.singletonMap(Catalog.OWNER_PROP, "bob"));
-        verifyNoMoreInteractions(delegate);
+        verify(confPathDelegate).createDatabase("orders_db", false);
+        verifyNoMoreInteractions(confPathDelegate);
+
+        Map<String, Object> inlineHadoopUserProps = hiveBaseProps();
+        inlineHadoopUserProps.put(
+                "paimon.hadoop.conf", Collections.singletonMap("hadoop_user_name", "alice"));
+
+        PaimonCatalog inlineCatalog =
+                new PaimonCatalog(CATALOG_NAME, ReadonlyConfig.fromMap(inlineHadoopUserProps));
+        Catalog inlineDelegate = mock(Catalog.class);
+        injectDelegateCatalog(inlineCatalog, inlineDelegate);
+
+        inlineCatalog.createDatabase(TablePath.of("orders_db", "orders"), true);
+
+        verify(inlineDelegate).createDatabase("orders_db", true);
+        verifyNoMoreInteractions(inlineDelegate);
     }
 
     @Test
-    public void explicitOwnerInDatabasePropsTakesPrecedenceOverHadoopUserName() throws Exception {
+    public void explicitOwnerInDatabasePropsIsPassedThroughOnHiveCatalog() throws Exception {
         Map<String, String> dbProps = new LinkedHashMap<>();
         dbProps.put(Catalog.OWNER_PROP, "explicit_owner");
         dbProps.put(Catalog.COMMENT_PROP, "db comment");

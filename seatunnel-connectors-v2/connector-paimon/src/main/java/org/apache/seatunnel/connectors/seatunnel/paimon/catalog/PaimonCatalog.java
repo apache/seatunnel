@@ -17,8 +17,6 @@
 
 package org.apache.seatunnel.connectors.seatunnel.paimon.catalog;
 
-import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
-
 import org.apache.seatunnel.api.common.SeaTunnelAPIErrorCode;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.table.catalog.Catalog;
@@ -58,7 +56,6 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.Closeable;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -215,7 +212,6 @@ public class PaimonCatalog implements Catalog, PaimonTable {
     public void createDatabase(TablePath tablePath, boolean ignoreIfExists)
             throws DatabaseAlreadyExistException, CatalogException {
         try {
-            Map<String, String> databaseProps = buildDatabaseProperties();
             if (!databaseProps.isEmpty()) {
                 catalog.createDatabase(tablePath.getDatabaseName(), ignoreIfExists, databaseProps);
             } else {
@@ -224,26 +220,6 @@ public class PaimonCatalog implements Catalog, PaimonTable {
         } catch (org.apache.paimon.catalog.Catalog.DatabaseAlreadyExistException e) {
             throw new DatabaseAlreadyExistException(this.catalogName, tablePath.getDatabaseName());
         }
-    }
-
-    /**
-     * Builds the database properties passed to Paimon when SaveMode creates a new database.
-     *
-     * <p>For Hive catalogs, if {@code owner} is not explicitly set in {@code paimon.database.props}
-     * (including when {@code paimon.database.props} is omitted), this intentionally falls back to
-     * the configured Hadoop username so newly created Hive databases record the configured Hadoop
-     * user as owner instead of leaving the metastore owner unset.
-     */
-    private Map<String, String> buildDatabaseProperties() {
-        Map<String, String> props = new LinkedHashMap<>(this.databaseProps);
-        if (readonlyConfig.get(PaimonBaseOptions.CATALOG_TYPE) == PaimonCatalogEnum.HIVE
-                && !props.containsKey(org.apache.paimon.catalog.Catalog.OWNER_PROP)) {
-            String hadoopUserName = paimonCatalogLoader.getHadoopUserName();
-            if (StringUtils.isNotBlank(hadoopUserName)) {
-                props.put(org.apache.paimon.catalog.Catalog.OWNER_PROP, hadoopUserName.trim());
-            }
-        }
-        return props;
     }
 
     @Override
