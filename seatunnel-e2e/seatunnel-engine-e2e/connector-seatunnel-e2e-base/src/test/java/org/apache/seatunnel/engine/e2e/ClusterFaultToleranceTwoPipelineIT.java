@@ -29,6 +29,7 @@ import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
+import org.apache.seatunnel.engine.e2e.siblingrestore.RetryableFailureGate;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
@@ -51,7 +52,11 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkArgument;
@@ -73,6 +78,15 @@ public class ClusterFaultToleranceTwoPipelineIT {
      */
     public static final String ONE_PIPELINE_PERMANENTLY_FAILED_TEMPLATE_FILE_NAME =
             "cluster_batch_one_pipeline_permanently_failed_template.conf";
+
+    /**
+     * Two independent pipelines: table_healthy is an ordinary bounded FakeSource -> LocalFile
+     * pipeline, table_flaky's test-only sink blocks on its first row until the test has observed
+     * table_healthy FINISHED and then throws exactly once. Used by {@link
+     * #testRecoverablePipelineFailureRestoresOnlyThatPipeline()}.
+     */
+    public static final String ONE_PIPELINE_RETRYABLE_FAILED_TEMPLATE_FILE_NAME =
+            "cluster_batch_one_pipeline_retryable_failed_template.conf";
 
     public static final String DYNAMIC_TEST_CASE_NAME = "dynamic_test_case_name";
 
@@ -972,6 +986,255 @@ public class ClusterFaultToleranceTwoPipelineIT {
                 node.shutdown();
             }
         }
+    }
+
+    /**
+     * Contract: a pipeline whose task fails at runtime while its restore budget is not exhausted
+     * must be restored in isolation.
+     *
+     * <p>{@code SubPlan#stateProcess} restores a FAILED pipeline in place when {@code
+     * SubPlan#checkNeedRestore} accepts it, so the pipeline future is never completed and {@code
+     * PhysicalPlan#addPipelineEndCallback} never observes the failure. Two things must therefore
+     * hold while that restore happens:
+     *
+     * <ul>
+     *   <li>The job must stay RUNNING and must never be reported as {@code FAILING}/{@code FAILED}.
+     *       Reporting one would defeat {@code job.retry.times} for the pipeline that still has
+     *       budget left and would make the engine cancel every healthy pipeline of the job.
+     *   <li>An already FINISHED sibling pipeline must stay FINISHED, must not be redeployed and
+     *       must have a restore count of zero. Redeploying a finished batch sibling replays its
+     *       output and makes the job's committed data depend on an unrelated failure.
+     * </ul>
+     *
+     * <p>The fixture makes the ordering deterministic instead of timing-based: table_healthy is an
+     * ordinary bounded FakeSource -> LocalFile pipeline that finishes within a couple of seconds,
+     * while table_flaky's test-only sink parks on its first row until this test has observed
+     * table_healthy FINISHED and only then throws once. The restored attempt of table_flaky runs
+     * like a normal sink, so the job must end FINISHED with exactly one restore attempt on that
+     * pipeline and exactly the healthy pipeline's original row count on disk.
+     *
+     * <p>The restore-related tests of this class only restore pipelines after a worker or the
+     * master is lost, and {@link #testOneUnrecoverablePipelineForceCancelsHealthySiblingPipeline()}
+     * documents the opposite path where the budget is exhausted and every pipeline is cancelled. No
+     * existing test injects a single recoverable task failure, so neither the job-level
+     * stay-RUNNING contract nor the leave-the-finished-sibling-alone contract is checked anywhere.
+     */
+    @Test
+    public void testRecoverablePipelineFailureRestoresOnlyThatPipeline() throws Exception {
+        String testCaseName = "testRecoverablePipelineFailureRestoresOnlyThatPipeline";
+        String testClusterName = "ClusterFaultToleranceTwoPipelineIT_" + testCaseName;
+        long healthyRowNumber = 1000;
+        int parallelism = 1;
+        long expectedHealthyRows = healthyRowNumber * parallelism;
+
+        HazelcastInstanceImpl node = null;
+        SeaTunnelClient engineClient = null;
+        ScheduledExecutorService statusSampler = null;
+        RetryableFailureGate.reset();
+
+        SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
+        seaTunnelConfig
+                .getHazelcastConfig()
+                .setClusterName(TestUtils.getClusterName(testClusterName));
+        seaTunnelConfig.getEngineConfig().getHttpConfig().setEnabled(false);
+
+        try {
+            node = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
+            Common.setDeployMode(DeployMode.CLIENT);
+            ImmutablePair<String, String> testResources =
+                    createTestResources(
+                            testCaseName,
+                            JobMode.BATCH,
+                            healthyRowNumber,
+                            parallelism,
+                            ONE_PIPELINE_RETRYABLE_FAILED_TEMPLATE_FILE_NAME);
+            JobConfig jobConfig = new JobConfig();
+            jobConfig.setName(testCaseName);
+
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(testClusterName));
+            engineClient = new SeaTunnelClient(clientConfig);
+            ClientJobExecutionEnvironment jobExecutionEnv =
+                    engineClient.createExecutionContext(
+                            testResources.getRight(), jobConfig, seaTunnelConfig);
+            ClientJobProxy clientJobProxy = jobExecutionEnv.execute();
+            long jobId = clientJobProxy.getJobId();
+
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            JobStatus.RUNNING, clientJobProxy.getJobStatus()));
+
+            // Sample the job-level status for the whole test. A recoverable pipeline failure must
+            // never surface as a job failure, and sampling catches a transient FAILING as well as a
+            // terminal FAILED.
+            Set<JobStatus> observedJobStatuses = ConcurrentHashMap.newKeySet();
+            statusSampler =
+                    Executors.newSingleThreadScheduledExecutor(
+                            runnable -> {
+                                Thread thread = new Thread(runnable, "job-status-sampler");
+                                thread.setDaemon(true);
+                                return thread;
+                            });
+            statusSampler.scheduleAtFixedRate(
+                    () -> {
+                        try {
+                            observedJobStatuses.add(clientJobProxy.getJobStatus());
+                        } catch (Throwable ignored) {
+                            // The client may briefly fail to reach the master; the contract is
+                            // about statuses that are actually reported, not about transport
+                            // glitches.
+                        }
+                    },
+                    0,
+                    100,
+                    TimeUnit.MILLISECONDS);
+
+            PhysicalPlan physicalPlan = awaitPhysicalPlan(node, jobId);
+            List<SubPlan> pipelines = physicalPlan.getPipelineList();
+            Assertions.assertEquals(2, pipelines.size(), "Job should have exactly two pipelines");
+
+            SubPlan healthyPipeline = awaitPipelineFinished(pipelines);
+            SubPlan flakyPipeline =
+                    pipelines.get(0) == healthyPipeline ? pipelines.get(1) : pipelines.get(0);
+            Assertions.assertFalse(
+                    flakyPipeline.getPipelineState().isEndState(),
+                    "The flaky pipeline must still be running when the healthy one finishes, but was "
+                            + flakyPipeline.getPipelineState());
+            Assertions.assertEquals(
+                    0,
+                    healthyPipeline.getPipelineRestoreNum(),
+                    "The healthy pipeline must not have been restored");
+            Assertions.assertEquals(
+                    JobStatus.RUNNING,
+                    clientJobProxy.getJobStatus(),
+                    "One finished pipeline must not end the job while its sibling still runs");
+            Assertions.assertEquals(
+                    expectedHealthyRows,
+                    FileUtils.getFileLineNumberFromDir(testResources.getLeft()),
+                    "The healthy pipeline must have committed its full output before the failure");
+
+            CompletableFuture<JobStatus> jobCompleteFuture =
+                    CompletableFuture.supplyAsync(clientJobProxy::waitForJobComplete);
+
+            // The sink's first row is parked on this permit; opening it is what injects the single
+            // recoverable failure, after the sibling is provably finished.
+            RetryableFailureGate.permitFailure();
+            Awaitility.await()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .pollInterval(100, TimeUnit.MILLISECONDS)
+                    .until(RetryableFailureGate::isFailureThrown);
+
+            // The engine must restore the failed pipeline in place: one restore attempt, the
+            // sibling untouched, and the job still RUNNING (never FAILING/FAILED).
+            Awaitility.await()
+                    .atMost(120, TimeUnit.SECONDS)
+                    .pollInterval(200, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertTrue(
+                                        flakyPipeline.getPipelineRestoreNum() >= 1,
+                                        "The failed pipeline was not restored: state="
+                                                + flakyPipeline.getPipelineState()
+                                                + ", restoreNum="
+                                                + flakyPipeline.getPipelineRestoreNum());
+                                Assertions.assertEquals(
+                                        PipelineStatus.FINISHED,
+                                        healthyPipeline.getPipelineState(),
+                                        "The finished sibling must not be redeployed or cancelled");
+                                Assertions.assertEquals(
+                                        0,
+                                        healthyPipeline.getPipelineRestoreNum(),
+                                        "The finished sibling must not be restored");
+                                JobStatus jobStatus = clientJobProxy.getJobStatus();
+                                Assertions.assertTrue(
+                                        jobStatus == JobStatus.RUNNING
+                                                || jobStatus == JobStatus.FINISHED,
+                                        "A recoverable pipeline failure must not fail the job, but "
+                                                + "the job was reported as "
+                                                + jobStatus);
+                            });
+
+            Assertions.assertEquals(
+                    JobStatus.FINISHED,
+                    jobCompleteFuture.get(180, TimeUnit.SECONDS),
+                    "The job must finish after the restored pipeline completes");
+            Assertions.assertEquals(PipelineStatus.FINISHED, healthyPipeline.getPipelineState());
+            Assertions.assertEquals(
+                    0,
+                    healthyPipeline.getPipelineRestoreNum(),
+                    "The finished sibling must never be restored");
+            Assertions.assertEquals(PipelineStatus.FINISHED, flakyPipeline.getPipelineState());
+            Assertions.assertEquals(
+                    1,
+                    flakyPipeline.getPipelineRestoreNum(),
+                    "The injected failure must consume exactly one restore attempt");
+            Assertions.assertEquals(
+                    expectedHealthyRows,
+                    FileUtils.getFileLineNumberFromDir(testResources.getLeft()),
+                    "Replaying the finished sibling would change its committed row count");
+
+            for (JobStatus status : observedJobStatuses) {
+                Assertions.assertFalse(
+                        status == JobStatus.FAILING
+                                || status == JobStatus.FAILED
+                                || status == JobStatus.CANCELED
+                                || status == JobStatus.SAVEPOINT_DONE,
+                        "The job-level status must never report a failure or a stop for a "
+                                + "recoverable pipeline failure, but "
+                                + status
+                                + " was observed");
+            }
+            Assertions.assertTrue(
+                    observedJobStatuses.contains(JobStatus.RUNNING),
+                    "The sampler must have observed the job RUNNING; observed="
+                            + observedJobStatuses);
+        } finally {
+            if (statusSampler != null) {
+                statusSampler.shutdownNow();
+            }
+            if (engineClient != null) {
+                engineClient.close();
+            }
+
+            if (node != null) {
+                node.shutdown();
+            }
+        }
+    }
+
+    /** Waits for the first pipeline of the job to reach FINISHED and returns it. */
+    private static SubPlan awaitPipelineFinished(List<SubPlan> pipelines)
+            throws InterruptedException {
+        for (int attempt = 0; attempt < 600; attempt++) {
+            for (SubPlan pipeline : pipelines) {
+                if (PipelineStatus.FINISHED == pipeline.getPipelineState()) {
+                    return pipeline;
+                }
+            }
+            Thread.sleep(200);
+        }
+        StringBuilder states = new StringBuilder();
+        for (SubPlan pipeline : pipelines) {
+            states.append(pipeline.getPipelineState()).append(' ');
+        }
+        throw new AssertionError(
+                "No pipeline finished within 120s, current pipeline states: " + states);
+    }
+
+    /** Waits until the running job master exposes its physical plan. */
+    private static PhysicalPlan awaitPhysicalPlan(HazelcastInstanceImpl node, long jobId)
+            throws InterruptedException {
+        for (int attempt = 0; attempt < 300; attempt++) {
+            PhysicalPlan plan = getPhysicalPlan(node, jobId);
+            if (plan != null) {
+                return plan;
+            }
+            Thread.sleep(100);
+        }
+        throw new AssertionError("Physical plan was never reachable for job " + jobId);
     }
 
     /**
