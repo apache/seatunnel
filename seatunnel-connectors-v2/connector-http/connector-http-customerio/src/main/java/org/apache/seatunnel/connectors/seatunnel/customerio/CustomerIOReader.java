@@ -316,7 +316,7 @@ final class CustomerIOReader implements SourceReader<SeaTunnelRow, Split> {
         }
         synchronized (progress) {
             if (cursor != null || splits.size() != 1) {
-                throw CustomerIOSourceConfig.invalid("expected one report split");
+                throw CustomerIOTransport.invalid("expected one report split");
             }
             validate(config, splits.get(0));
             cursor = splits.get(0);

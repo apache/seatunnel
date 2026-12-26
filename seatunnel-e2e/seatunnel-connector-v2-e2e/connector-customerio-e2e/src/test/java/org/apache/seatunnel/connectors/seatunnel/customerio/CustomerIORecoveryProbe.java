@@ -77,6 +77,14 @@ public final class CustomerIORecoveryProbe {
         Split saved;
         try (CustomerIOReader reader = opened(config, new Context())) {
             require(reader.snapshotState(0).isEmpty(), "an unassigned reader has no state");
+            try {
+                reader.addSplits(List.of(initial(config), initial(config)));
+                throw new AssertionError("multiple report splits must be rejected");
+            } catch (IllegalArgumentException expected) {
+                require(
+                        expected.getMessage().contains("expected one report split"),
+                        "split count error");
+            }
             reader.addSplits(List.of(initial(config)));
             long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
             while (before.values.size() < 32 && until - System.nanoTime() > 0) {
