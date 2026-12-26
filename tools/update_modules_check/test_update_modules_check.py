@@ -68,7 +68,8 @@ class ConnectorItShardingTest(unittest.TestCase):
         self.assertIn(
             "it-modules: ${{ steps.it-modules.outputs.modules || '[]' }}", workflow
         )
-        self.assertIn("needs.changes.outputs.ut-modules != '[]'", workflow)
+        self.assertIn("(steps.ut-modules.outputs.modules || '[]') != '[]'", workflow)
+        self.assertIn("if: needs.changes.outputs.run-unit-tests == 'true'", workflow)
         self.assertIn("needs.changes.outputs.it-modules != '[]'", workflow)
 
     def test_every_module_is_assigned_once(self) -> None:
@@ -371,7 +372,9 @@ class ConnectorItShardingTest(unittest.TestCase):
     def workflow_pl_modules(self):
         modules = set()
         for pl in re.findall(
-            r"-pl\s+(:[A-Za-z0-9._-]+(?:,:[A-Za-z0-9._-]+)*)", self.workflow_text()
+            r"(?:-pl\s+|^\s+modules: ')(:[A-Za-z0-9._-]+(?:,:[A-Za-z0-9._-]+)*)",
+            self.workflow_text(),
+            re.MULTILINE,
         ):
             modules.update(module.lstrip(":") for module in pl.split(",") if module)
         return modules

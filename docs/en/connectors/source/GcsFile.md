@@ -83,9 +83,12 @@ The explicit `service_account_key_file` option takes precedence over the corresp
 | null_format | string | no | - | Text representation of null values. |
 | binary_chunk_size | int | no | 1024 | Only used when file_format_type is binary. The chunk size (in bytes) for reading binary files. Larger values may improve performance for large files but use more memory. |
 | binary_complete_file_mode | boolean | no | false | Only used when file_format_type is binary. Whether to read the complete file as a single chunk instead of splitting into chunks. |
+| markdown_rag_metadata_enabled | boolean | no | false | Whether to append RAG-oriented metadata columns when reading markdown files. Only valid when file_format_type is `markdown`. |
+| pdf_rag_metadata_enabled | boolean | no | false | Whether to append RAG-oriented metadata columns when reading PDF files. Only valid when file_format_type is `pdf`. |
 | quote_char | string | no | `"` | CSV quote character. |
 | escape_char | string | no | - | CSV escape character. |
 | sheet_name | string | no | - | Excel worksheet to read. |
+| excel_use_header_line | boolean | no | false | Use the first Excel row as column headers for name-based mapping. Only used when file_format_type is excel. |
 | excel_engine | string | no | `POI` | Excel reader: `POI` or `EasyExcel`. |
 | poi_excel_max_file_size | long | no | `52428800` | Maximum Excel file size in bytes for the POI engine. |
 | xml_row_tag | string | conditional | - | XML element representing one row. |
