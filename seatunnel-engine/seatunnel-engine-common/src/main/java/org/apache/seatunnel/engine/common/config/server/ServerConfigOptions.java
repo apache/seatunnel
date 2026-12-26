@@ -542,6 +542,29 @@ public class ServerConfigOptions {
         // The options for coordinator service end
         /////////////////////////////////////////////////
 
+        /////////////////////////////////////////////////
+        // The options for parallelism infer start
+        public static final Option<Boolean> PARALLELISM_INFER_ENABLED =
+                Options.key("enabled")
+                        .booleanType()
+                        .defaultValue(false)
+                        .withDescription("Whether to enable automatic parallelism inference.");
+
+        public static final Option<Integer> PARALLELISM_INFER_MAX_PARALLELISM =
+                Options.key("max-parallelism")
+                        .intType()
+                        .defaultValue(64)
+                        .withDescription(
+                                "The maximum parallelism for operators when using automatic parallelism inference.");
+
+        public static final Option<ParallelismInferConfig> PARALLELISM_INFER =
+                Options.key("parallelism-infer")
+                        .type(new TypeReference<ParallelismInferConfig>() {})
+                        .defaultValue(new ParallelismInferConfig())
+                        .withDescription("The parallelism infer configuration.");
+        // The options for parallelism infer end
+        /////////////////////////////////////////////////
+
     }
 
     /** The options for worker. */

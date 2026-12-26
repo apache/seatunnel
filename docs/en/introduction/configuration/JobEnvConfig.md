@@ -95,6 +95,18 @@ Values below 100ms are not recommended — excessive signals consume pipeline qu
 
 A map of worker tags that restricts which Zeta workers the job's tasks can be scheduled on, for example `tag_filter = { region = "us-west", env = "prod" }`. A worker matches only when, for every configured key, its registered tag attribute exists and has exactly the same value. When no worker matches, resource application fails with `NoEnoughResourceException`. Unset (default) means every registered worker is eligible. Only works in the Zeta engine. See [Resource Isolation](../../engines/zeta/resource-isolation.md) for how to tag workers and combine this option with the cluster tag strategy.
 
+### parallelism.infer.enabled
+
+Whether to enable automatic parallelism inference for sources that implement `SupportParallelismInfer` (for example, `Kafka` infers parallelism from the total partition count of its configured topics). Only works in the Zeta engine.
+
+If configured, this job-level option overrides the cluster default `seatunnel.engine.parallelism-infer.enabled` (default `false`) in `seatunnel.yaml`. Explicit `parallelism` configured on a source or in `env` always takes precedence over inferred parallelism, and dry-run sample mode always keeps parallelism at `1`. Downstream transforms (without explicit `parallelism`) and sinks inherit the inferred source parallelism.
+
+### parallelism.infer.max-parallelism
+
+The upper bound for automatically inferred parallelism in the Zeta engine. Must be greater than `0`.
+
+If configured, this job-level option overrides the cluster default `seatunnel.engine.parallelism-infer.max-parallelism` (default `64`) in `seatunnel.yaml`. When a source infers parallelism `N`, the effective parallelism is `min(N, max-parallelism)`.
+
 ## Flink Engine Parameter
 
 Here are some SeaTunnel parameter names corresponding to the names in Flink, not all of them. Please refer to the official [Flink Documentation](https://flink.apache.org/).

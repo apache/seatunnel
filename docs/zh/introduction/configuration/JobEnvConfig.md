@@ -99,6 +99,18 @@
 
 以 Map 形式配置 worker 标签，限制作业的任务只能调度到匹配的 Zeta worker 上，例如 `tag_filter = { region = "us-west", env = "prod" }`。只有当 worker 注册的标签属性对每一个配置的 key 都存在且值完全相等时才算匹配；如果没有任何 worker 匹配，资源申请会抛出 `NoEnoughResourceException`。不配置（默认）表示所有已注册 worker 均可参与调度。仅适用于 Zeta 引擎。如何为 worker 打标签以及与集群标签策略配合使用，详见 [Resource Isolation](../../engines/zeta/resource-isolation.md)。
 
+### parallelism.infer.enabled
+
+是否为实现了 `SupportParallelismInfer` 的 Source（例如 `Kafka` 按订阅 topic 总分区数推导）开启自动并行度推导。仅适用于 Zeta 引擎。
+
+配置后将覆盖 `seatunnel.yaml` 中的集群级默认值 `seatunnel.engine.parallelism-infer.enabled`（默认 `false`）。Source 自身显式配置的 `parallelism` 与 `env.parallelism` 优先级始终高于自动推导；dry-run 采样模式固定使用并行度 `1`。下游未显式设置 `parallelism` 的 Transform 与 Sink 会继承推导出的 Source 并行度。
+
+### parallelism.infer.max-parallelism
+
+Zeta 引擎自动并行度推导的上限，必须大于 `0`。
+
+配置后将覆盖 `seatunnel.yaml` 中的集群级默认值 `seatunnel.engine.parallelism-infer.max-parallelism`（默认 `64`）。当 Source 推导出并行度 `N` 时，实际生效并行度为 `min(N, max-parallelism)`。
+
 ## Flink 引擎参数
 
 这里列出了一些与 Flink 中名称相对应的 SeaTunnel 参数名称，并非全部，更多内容请参考官方 [Flink Documentation](https://flink.apache.org/) for more.

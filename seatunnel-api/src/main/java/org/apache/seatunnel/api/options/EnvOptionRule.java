@@ -50,7 +50,9 @@ public class EnvOptionRule implements Factory {
                         MultiTableCommonOptions.MULTI_TABLE_FAILURE_POLICY,
                         EnvCommonOptions.CUSTOM_PARAMETERS,
                         EnvCommonOptions.NODE_TAG_FILTER,
-                        EnvCommonOptions.SINK_FLUSH_INTERVAL)
+                        EnvCommonOptions.SINK_FLUSH_INTERVAL,
+                        EnvCommonOptions.PARALLELISM_INFER_ENABLED,
+                        EnvCommonOptions.PARALLELISM_INFER_MAX_PARALLELISM)
                 .build();
     }
 }

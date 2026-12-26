@@ -151,4 +151,20 @@ public class EnvCommonOptions {
                     .noDefaultValue()
                     .withDescription(
                             "The http path of the metadata lake, for example: http://localhost:8090/api/metalakes/laowang_test/catalogs/");
+
+    public static Option<Boolean> PARALLELISM_INFER_ENABLED =
+            Options.key("parallelism.infer.enabled")
+                    .booleanType()
+                    .noDefaultValue()
+                    .withDescription(
+                            "Whether to enable automatic parallelism inference for supported sources in Zeta. "
+                                    + "If configured, this job-level option overrides the cluster default.");
+
+    public static Option<Integer> PARALLELISM_INFER_MAX_PARALLELISM =
+            Options.key("parallelism.infer.max-parallelism")
+                    .intType()
+                    .noDefaultValue()
+                    .withDescription(
+                            "The maximum parallelism allowed when automatic parallelism inference is enabled in Zeta. "
+                                    + "Must be greater than 0. If configured, this job-level option overrides the cluster default.");
 }
