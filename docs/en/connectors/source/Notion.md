@@ -11,7 +11,7 @@ The Notion source connector reads data from the Notion API. It is based on the H
 ## Key Features
 
 - [x] [batch](../../introduction/concepts/connector-v2-features.md)
-- [ ] [stream](../../introduction/concepts/connector-v2-features.md)
+- [x] [stream](../../introduction/concepts/connector-v2-features.md)
 - [ ] [exactly-once](../../introduction/concepts/connector-v2-features.md)
 - [ ] [column projection](../../introduction/concepts/connector-v2-features.md)
 - [ ] [parallelism](../../introduction/concepts/connector-v2-features.md)
@@ -34,7 +34,7 @@ The Notion source connector reads data from the Notion API. It is based on the H
 | content_field               | String  | No       | -       | JSONPath used to select a nested part of the response before parsing it with `schema`. |
 | json_field                  | Config  | No       | -       | Field-level JSONPath mapping. Use it with `schema` when output fields come from different JSON paths. |
 | pageing                     | Config  | No       | -       | HTTP pagination settings inherited from the HTTP source connector. Not applied on the current Notion reader path: automatic cursor or page-number pagination does not run, and only the first page of the response is read. If you need more pages, handle paging (for example the `start_cursor` parameter) outside the connector. |
-| poll_interval_millis        | Int     | No       | -       | Request interval in milliseconds when the source is used in streaming mode. Notion source currently supports batch mode only. |
+| poll_interval_millis        | Int     | No       | -       | Request interval in milliseconds for streaming jobs. In batch jobs the connector reads once and finishes. |
 | retry                       | Int     | No       | -       | Maximum retry times when the HTTP request fails with an `IOException`. |
 | retry_backoff_multiplier_ms | Int     | No       | 100     | Retry backoff multiplier in milliseconds. |
 | retry_backoff_max_ms        | Int     | No       | 10000   | Maximum retry backoff in milliseconds. |
@@ -66,7 +66,9 @@ The Notion source connector reads data from the Notion API. It is based on the H
   path: even when the response contains a `next_cursor`, only the first page is read. If you need
   more pages, handle paging yourself (for example one job per cursor) or use the HTTP source
   connector, whose reader applies the `pageing` settings.
-- The Notion source supports batch mode only. `poll_interval_millis` is exposed for HTTP-base compatibility but does not enable streaming behavior.
+- Streaming jobs are supported: like the base HTTP source, the connector keeps polling the
+  configured URL every `poll_interval_millis`. Pagination is still not applied on the Notion
+  reader path, so each poll reads only the first page of the response.
 
 ## Task Examples
 

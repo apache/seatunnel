@@ -101,8 +101,11 @@ class Provider(BaseHTTPRequestHandler):
             self.reply(200, {})
             return
         if path.path.startswith("/sink/"):
+            if not isinstance(body, list) or len(body) != 1 or not isinstance(body[0], dict):
+                self.reply(400, {"error": "expected exactly one row per request"})
+                return
             with LOCK:
-                state_for(path.path.split("/")[-1])["rows"].append(body)
+                state_for(path.path.split("/")[-1])["rows"].append(body[0])
             self.reply(200, {})
             return
         if path.path.startswith("/trap/"):
