@@ -217,6 +217,8 @@ show variables where variable_name in ('log_bin', 'binlog_format', 'binlog_row_i
 | inverse-sampling.rate                     | Integer  | 否    | 1000    | 采样分片策略中使用的采样率的倒数. 例如, 如果该值设置为 1000, 则表示在采样过程中应用了 1/1000 的采样率. 此选项在控制采样的粒度方面提供了灵活性, 从而影响最终的分片数量. 在处理非常大的数据集时非常有用, 因为此时更倾向于使用较低的采样率. 默认值为 1000.                                                                                                |
 | split.allow-sampling                      | Boolean  | 否    | true    | 是否允许基于采样的分片策略。当设置为 false 时，无论预估分片数是否超过阈值，系统都将回退到非均匀分片方式（迭代查询方式）。默认值为 true。 |
 | enable_concurrent_read                    | Boolean  | 否    | true    | 是否在快照阶段启用基于分片的并发读取。当设置为 false 时，source 会跳过分片分析，并以单个 split 读取整张表，适合没有索引的表。默认值为 true。 |
+| snapshot.replay-from-start                | Boolean  | 否    | false   | 初始快照和同一作业计划内的自动重试共用一个 binlog 重放起点。 |
+| snapshot.replay-start-offset              | String   | 否    | -       | 跨提交复用的 binlog 文件名和位置，例如 `mysql-bin.000005:157`。要求 `snapshot.replay-from-start = true`。 |
 | exactly_once                              | Boolean  | 否    | false   | 启用精确一次语义。当 `startup.mode` 为 `initial` 或 `snapshot-only` 时，还会在快照阶段额外启用有界的 low-to-high-watermark binlog 回填。                                                                                                                                                                             |
 | format                                    | Enum     | 否    | DEFAULT | MySQL CDC 的可选输出格式, 有效的枚举值为 `DEFAULT`、`COMPATIBLE_DEBEZIUM_JSON`.                                                                                                                                                                             |
 | schema-changes.enabled                    | Boolean  | 否    | false   | 模式演进默认是禁用的. 当前支持的变更类型：`add column`、`drop column`、`rename column`、`modify column`（类型变更），以及表注释和列注释变更。`schema-changes.include`/`exclude` 中只能选择列级别的变更类型。                                                                                                                                                            |
@@ -244,6 +246,27 @@ int_type_narrowing = false
 | MySQL      | SeaTunnel |
 |------------|-----------|
 | TINYINT(1) | TINYINT   |
+
+### 快照重试期间重放变更
+
+对于支持按主键幂等写入并能处理删除事件的目标端，可配置 `snapshot.replay-from-start = true`。该选项要求 `startup.mode = "initial"`、`stop.mode = "never"`、`exactly_once = false` 和 `schema-changes.enabled = false`。
+
+非事务目标端可能在首个 Checkpoint 完成前已提交部分数据。如果重试重新读取表之前源端删除了某行，新快照中就没有该主键。默认情况下，各快照分片重新获取低水位，随后读取的 binlog 可能跳过这条删除事件。
+
+仅开启重放时，连接器在构建作业计划时记录一次当前 binlog 位点。重新提交作业或在快照阶段从 Savepoint 恢复时，如果重新构建 Source，就可能选到更晚的位点，跳过之前的删除事件。
+
+要覆盖这两种情况，请在**首次快照开始前**通过 `SHOW MASTER STATUS`（MySQL 8.0）或 `SHOW BINARY LOG STATUS`（8.4）记录当前文件名和位置。首次提交时配置以下两项，重试、重新提交和从 Savepoint 恢复时保持相同的值。请将示例替换为实际位点。
+
+```hocon
+snapshot.replay-from-start = true
+snapshot.replay-start-offset = "mysql-bin.000005:157"
+```
+
+连接器仍会执行全量快照，随后从指定位点重放变更。已进入增量阶段的作业恢复时仍使用保存的增量位点。无状态提交无法自动推断之前作业的起点。Source 初始化日志会记录所选的重放起点。
+
+请使用同一条 binlog 历史中的有效事件边界，保留所需文件直到重放完成，包括重试期间。期间避免执行 DDL、重置日志或切换到不同的 binlog 历史。文件位点不支持基于 GTID 的主备切换。文件缺失或位点无效可能导致作业失败。起点选得太晚可能遗留数据。
+
+即使首次运行成功，部分变更也可能重复写入。该选项不保证精确一次投递，不适用于仅追加或非幂等目标端。重放起点之前已有的差异需要单独对账处理。
 
 ## 任务示例
 

@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.connectors.cdc.base.config.StartupConfig;
 import org.apache.seatunnel.connectors.cdc.base.option.SourceOptions;
+import org.apache.seatunnel.connectors.cdc.base.option.StartupMode;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.OffsetFactory;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.config.MySqlIncrementalSourceOptions;
@@ -33,6 +34,7 @@ import io.debezium.config.Configuration;
 import io.debezium.connector.mysql.MySqlConnectorConfig;
 import io.debezium.connector.mysql.MySqlOffsetContext;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -40,6 +42,83 @@ import java.util.Map;
 public class MySqlIncrementalSourceStartupConfigTest {
 
     private static final String GTID_SET = "3E11FA47-71CA-11E1-9E33-C80AA9429562:1-10";
+
+    @Test
+    public void testSnapshotReplayRequiresInitialAtLeastOnceStreaming() {
+        String key = MySqlSnapshotReplaySourceOptions.REPLAY_FROM_START.key();
+        Assertions.assertFalse(config().get(MySqlSnapshotReplaySourceOptions.REPLAY_FROM_START));
+        Map<String, Object> options = requiredOptions();
+        options.put(key, true);
+        ReadonlyConfig initial = ReadonlyConfig.fromMap(options);
+        Assertions.assertTrue(MySqlSnapshotReplaySource.enabled(initial));
+        MySqlIncrementalSourceFactory factory = new MySqlIncrementalSourceFactory();
+        ConfigValidator.of(initial).validate(factory.optionRule());
+        ConfigValidator.validateUnknownKeys(initial, factory.optionRule(), "MySQL-CDC");
+        Assertions.assertFalse(MySqlSnapshotReplaySource.enabled(config()));
+        Assertions.assertFalse(MySqlSnapshotReplaySource.enabled(config(key, false)));
+        Assertions.assertEquals(
+                StartupMode.INITIAL,
+                MySqlIncrementalSource.createStartupConfig(initial).getStartupMode());
+
+        for (ReadonlyConfig invalid :
+                Arrays.asList(
+                        config(key, true, "startup.mode", "latest"),
+                        config(key, true, "startup.mode", "snapshot-only"),
+                        config(key, true, "stop.mode", "latest"),
+                        config(key, true, "exactly_once", true),
+                        config(key, true, "schema-changes.enabled", true))) {
+            IllegalArgumentException error =
+                    Assertions.assertThrows(
+                            IllegalArgumentException.class,
+                            () -> MySqlSnapshotReplaySource.enabled(invalid));
+            Assertions.assertTrue(error.getMessage().contains(key));
+        }
+    }
+
+    @Test
+    public void testReplayStartAcrossSourceRebuilds() {
+        String key = MySqlSnapshotReplaySourceOptions.REPLAY_START_OFFSET.key();
+        BinlogOffset current = new BinlogOffset("mysql-bin.000002", 1220);
+        Assertions.assertSame(current, MySqlSnapshotReplaySource.replayStart(config(), current));
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> MySqlSnapshotReplaySource.enabled(config(key, "mysql-bin.000002:157")));
+        Map<String, Object> options = requiredOptions();
+        options.put(MySqlSnapshotReplaySourceOptions.REPLAY_FROM_START.key(), true);
+        options.put(key, "mysql-bin.000002:157");
+        ReadonlyConfig pinned = ReadonlyConfig.fromMap(options);
+        ConfigValidator.validateUnknownKeys(
+                pinned, new MySqlIncrementalSourceFactory().optionRule(), "MySQL-CDC");
+        Assertions.assertTrue(MySqlSnapshotReplaySource.enabled(pinned));
+        for (BinlogOffset latest :
+                Arrays.asList(current, new BinlogOffset("mysql-bin.000003", 4))) {
+            BinlogOffset start = MySqlSnapshotReplaySource.replayStart(pinned, latest);
+            Assertions.assertEquals("mysql-bin.000002", start.getFilename());
+            Assertions.assertEquals(157L, start.getPosition());
+        }
+        // MySQL continues numbering beyond six digits.
+        Assertions.assertEquals(
+                "mysql-bin.999999",
+                MySqlSnapshotReplaySource.replayStart(
+                                config(key, "mysql-bin.999999:4"),
+                                new BinlogOffset("mysql-bin.1000000", 4))
+                        .getFilename());
+        for (String value :
+                Arrays.asList(
+                        "",
+                        ":4",
+                        "mysql-bin.000002",
+                        "mysql-bin.000002:3",
+                        "mysql-bin.000002:1221",
+                        "mysql-bin.000003:4",
+                        "other-bin.000001:157",
+                        "mysql-bin.000002:4:5",
+                        "mysql-bin.000002:9223372036854775808")) {
+            Assertions.assertThrows(
+                    IllegalArgumentException.class,
+                    () -> MySqlSnapshotReplaySource.replayStart(config(key, value), current));
+        }
+    }
 
     @Test
     public void testOptionRuleAcceptsGtidSpecificStartup() {
