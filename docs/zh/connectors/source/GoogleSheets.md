@@ -48,7 +48,7 @@ Google Sheets API 不会返回单元格本身的数据类型 —— 每个单元
 | service_account_key    | string | 是   | -      | Google Cloud 服务账号凭据，必须使用 Base64 编码后的 JSON 字符串。                             |
 | sheet_id               | string | 是   | -      | Google 表格的 id，即表格 URL 中 `/d/` 与 `/edit` 之间的长字符串。                             |
 | sheet_name             | string | 是   | -      | 要读取的工作表（标签页）名称，例如 `Sheet1`。                                                  |
-| range                  | string | 是   | -      | 要读取的 A1 表示法范围，例如 `A1:C3` 或 `Sheet1!A1:D100`。                                    |
+| range                  | string | 是   | -      | 要读取的 A1 表示法范围，例如 `A1:C3`。范围中不要包含工作表名称，工作表由 `sheet_name` 指定。   |
 | schema                 | config | 否   | -      | 上游数据的字段定义，详见 [Schema 特性](../../introduction/concepts/schema-feature.md)。       |
 
 ### service_account_key [string]
@@ -66,7 +66,8 @@ Google Cloud 服务账号密钥 JSON 文件经过 Base64 编码后的内容。�
 
 ### range [string]
 
-要读取的 A1 表示法范围，例如 `A1:C3` 用于读取固定区域，或 `Sheet1!A:D` 用于读取整列。
+要读取的 A1 表示法范围，例如 `A1:C3` 用于读取固定区域，或 `A:D` 用于读取整列。范围中不要包含工作表名称：
+连接器最终读取的范围固定为 `<sheet_name>!<range>`，写成 `Sheet1!A:D` 这样带工作表名称的范围会生成非法请求。
 
 ### schema [config]
 
