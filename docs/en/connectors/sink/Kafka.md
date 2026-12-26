@@ -384,11 +384,10 @@ The input parameter requirements are as follows:
   "key": "dGVzdF9ieXRlc19kYXRh",
   "partition": 3,
   "timestamp": 1672531200000,
-  "timestampType": "CREATE_TIME",
   "value": "dGVzdF9ieXRlc19kYXRh"
 }
 ```
-Note：key/value is of type byte[].
+Note: key/value is of type byte[]. The sink NATIVE schema uses only `headers`, `key`, `partition`, `timestamp` and `value`; `timestampType` is produced by the source side and is not part of the sink input.
 
 ### Streaming EXACTLY_ONCE With Checkpoints
 
@@ -470,7 +469,7 @@ In production, we recommend creating topics explicitly in advance to control par
 
 ### What happens if `partition_key_fields` is not configured?
 
-If `partition_key_fields` is not set, SeaTunnel sends records with a **null** Kafka message key. Kafka then distributes records across partitions using its default round-robin strategy.
+If `partition_key_fields` is not set, SeaTunnel sends records with a **null** Kafka message key. Kafka then distributes records across partitions using its default partitioning strategy (a sticky partitioner for null-key records, not strict round-robin).
 
 This is suitable for load distribution but does **not** preserve ordering for records with the same business key. If you need records with the same business key to land in the same partition, configure `partition_key_fields` with the relevant field names.
 
