@@ -202,17 +202,19 @@ public class ModelInvocationRuntime {
         boolean canRetry =
                 invocationException.isRetryable() && attempt < options.getRetryMaxAttempts();
         Long retryAfterMs = invocationException.getRetryAfterMs();
-        if (canRetry
-                && retryAfterMs != null
-                && options.getRetryMaxBackoffMs() > 0
-                && retryAfterMs > options.getRetryMaxBackoffMs()) {
+        // Zero keeps the local backoff fixed. Provider hints still need a finite limit.
+        long providerLimitMs =
+                options.getRetryMaxBackoffMs() > 0
+                        ? options.getRetryMaxBackoffMs()
+                        : ModelInvocationOptions.DEFAULT_RETRY_MAX_BACKOFF_MS;
+        if (canRetry && retryAfterMs != null && retryAfterMs > providerLimitMs) {
             canRetry = false;
             log.warn(
-                    "Model retry stopped: provider={}, model={}, retryAfterMs={}, maxBackoffMs={}",
+                    "Model retry stopped: provider={}, model={}, retryAfterMs={}, providerLimitMs={}",
                     context.getProvider(),
                     context.getModel(),
                     retryAfterMs,
-                    options.getRetryMaxBackoffMs());
+                    providerLimitMs);
         }
         logInvocationFailure(
                 context, invocationException, canRetry, System.currentTimeMillis() - start);
@@ -292,7 +294,7 @@ public class ModelInvocationRuntime {
     /**
      * Chooses the delay before a retry; {@code attempt} is the positive, one-based retry number. A
      * positive local cap bounds the multiplied backoff (with overflow saturation); a zero cap keeps
-     * the legacy fixed backoff. A server hint is a minimum and may exceed the local cap.
+     * the legacy fixed backoff. The caller checks the provider limit before passing a hint.
      */
     long retryDelayMs(int attempt, Long retryAfterMs) {
         long backoff = options.getRetryBackoffMs();

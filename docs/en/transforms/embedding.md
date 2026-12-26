@@ -34,7 +34,7 @@ different API endpoints.
 | rule_match_mode                | enum   | no       | `FIRST_MATCH` | How multiple `table_transform` entries with the same `table_path` are evaluated.                                                                                         |
 | model_retry_max_attempts       | int    | no       | 1             | Maximum attempts for one remote model request. The default value `1` keeps the previous no-retry behavior.                                                              |
 | model_retry_backoff_ms         | long   | no       | 1000          | Initial backoff in milliseconds before retrying a remote model request.                                                                                                  |
-| model_retry_max_backoff_ms     | long   | no       | 10000         | Maximum local backoff and accepted provider retry delay in milliseconds. A valid `Retry-After` above a positive limit stops the request without retrying; `0` disables this limit. |
+| model_retry_max_backoff_ms     | long   | no       | 10000         | Maximum local backoff and accepted `Retry-After` delay in milliseconds. With `0`, local backoff stays fixed and the provider limit is 10000 ms. |
 | model_request_timeout_ms       | int    | no       | 20000         | Request timeout in milliseconds for remote model calls.                                                                                                                  |
 
 ## Precision Support
@@ -86,15 +86,14 @@ in embedding invocation responses honor the provider's `Retry-After` response he
 HTTP-date values (for example, `Wed, 21 Oct 2015 07:28:00 GMT`) are supported. A past HTTP-date adds
 no provider delay. Missing or malformed headers fall back to the configured local backoff.
 
-Before another attempt, SeaTunnel waits for the longer of the local backoff and the valid provider
-delay. If the provider delay exceeds a positive `model_retry_max_backoff_ms`, the current invocation
-fails without another attempt: SeaTunnel does not shorten the provider's cooldown to fit the limit.
-For example, `Retry-After: 30` with the default `model_retry_max_backoff_ms = 10000` stops the
-invocation even when attempts remain. Raise the limit to at least `30000` to allow that delay, or set
-`model_retry_max_backoff_ms = 0` to accept an unbounded provider delay. With `0`, the local backoff
-remains `model_retry_backoff_ms`; it does not increase between attempts. Attempt limits still apply,
-and `model_retry_max_attempts = 1` still means no retry, regardless of the header.
-Keep a positive limit to bound the time a provider can block the transform thread.
+Before another attempt, SeaTunnel waits for the longer of the local backoff and the provider delay.
+If the provider delay exceeds `model_retry_max_backoff_ms`, the invocation fails without retrying early.
+With `model_retry_max_backoff_ms = 0`, the local backoff stays fixed at `model_retry_backoff_ms`
+and each provider delay is limited to the default of 10000 ms. A delay of exactly 10000 ms is accepted.
+
+For example, `Retry-After: 30` stops the invocation with either the default limit or a zero setting.
+To allow that delay, set `model_retry_max_backoff_ms` to at least `30000`. A positive setting also
+enables increasing local backoff. With `model_retry_max_attempts = 1`, no retry occurs.
 
 This header handling applies only to these HTTP adapters, not to SDK-managed calls such as `AMAZON`
 Bedrock. It does not enable retries for non-retryable errors or change the AWS SDK retry policy.

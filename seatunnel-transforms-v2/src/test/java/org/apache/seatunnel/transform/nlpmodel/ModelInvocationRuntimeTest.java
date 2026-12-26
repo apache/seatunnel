@@ -95,6 +95,37 @@ public class ModelInvocationRuntimeTest {
         runtime = new ModelInvocationRuntime(new ModelInvocationOptions(3, 100L, 0L, 20000));
         Assertions.assertEquals(100L, runtime.retryDelayMs(2, null));
         Assertions.assertEquals(1000L, runtime.retryDelayMs(2, 1000L));
+        Assertions.assertEquals(10000L, runtime.retryDelayMs(2, 10000L));
+        runtime = new ModelInvocationRuntime(new ModelInvocationOptions(3, 12000L, 0L, 20000));
+        Assertions.assertEquals(12000L, runtime.retryDelayMs(2, 1000L));
+    }
+
+    @Test
+    void zeroMaxBackoffUsesDefaultLimitForProviderDelays() throws IOException {
+        ModelInvocationRuntime runtime =
+                new ModelInvocationRuntime(new ModelInvocationOptions(3, 100L, 0L, 20000)) {
+                    @Override
+                    long retryDelayMs(int attempt, Long retryAfterMs) {
+                        // Exercise the retry decision without sleeping for the provider delay.
+                        return 0L;
+                    }
+                };
+        CountingVectorAdapter atLimit = new CountingVectorAdapter(httpFailure(429, "10"));
+        runtime.invoke(new Object[] {"chunk"}, atLimit);
+        Assertions.assertEquals(2, atLimit.getAttempts());
+
+        for (String header :
+                new String[] {"11", "9223372036854776", "Thu, 01 Jan 2099 00:00:00 GMT"}) {
+            ModelInvocationException failure = httpFailure(429, header);
+            CountingVectorAdapter adapter = new CountingVectorAdapter(failure);
+            Assertions.assertSame(
+                    failure,
+                    Assertions.assertThrows(
+                            ModelInvocationException.class,
+                            () -> runtime.invoke(new Object[] {"chunk"}, adapter),
+                            header));
+            Assertions.assertEquals(1, adapter.getAttempts(), header);
+        }
     }
 
     @Test
@@ -140,7 +171,7 @@ public class ModelInvocationRuntimeTest {
         AtomicBoolean interrupted = new AtomicBoolean();
         AtomicReference<Throwable> failure = new AtomicReference<>();
         CountingVectorAdapter adapter =
-                new CountingVectorAdapter(httpFailure(429, "3600")) {
+                new CountingVectorAdapter(httpFailure(429, "10")) {
                     @Override
                     public List<List<Float>> invoke(Object[] inputs, ModelInvocationContext context)
                             throws IOException {

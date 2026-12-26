@@ -155,12 +155,12 @@ for connector requirements and the restrictions on shared physical destinations.
 - **Affected jobs**: `Embedding` transforms using `OPENAI`, `DOUBAO`, `QIANFAN`, `ZHIPU`, or `CUSTOM`
   with `model_retry_max_attempts > 1` and a retryable HTTP embedding invocation response carrying a valid `Retry-After` header.
 - **Behavior change**: SeaTunnel now waits for the longer of local backoff and the provider delay
-  (integer seconds or HTTP-date). If the provider delay exceeds a positive `model_retry_max_backoff_ms`,
-  the invocation fails without retrying, rather than retrying before the provider permits it.
+  (integer seconds or HTTP-date). A delay above the configured limit stops the invocation without another attempt.
   Missing or malformed headers retain the local backoff behavior.
-- **Migration**: allow for longer waits when retries are enabled. Raise `model_retry_max_backoff_ms`
-  to accommodate the provider's delay, or set it to `0` to remove the limit. With `0`, local backoff
-  remains `model_retry_backoff_ms`. No option names or defaults change; the default single attempt
+- **Migration**: With `model_retry_max_backoff_ms = 0`, local backoff stays fixed at `model_retry_backoff_ms`.
+  Provider delays up to 10000 ms are accepted. To accept longer delays, set a positive
+  `model_retry_max_backoff_ms` at least as large as the delay. This also enables increasing local backoff.
+  No option names or defaults change. The default single attempt
   and SDK-managed `AMAZON` Bedrock HTTP retries are unchanged. Qianfan constructor-time OAuth token
   acquisition does not gain retries.
 

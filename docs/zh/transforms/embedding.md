@@ -32,7 +32,7 @@ Embedding 转换插件利用 embedding 模型将文本和多模态数据转换�
 | rule_match_mode                | enum   | 否    | `FIRST_MATCH` | 多个 `table_transform` 条目命中同一 `table_path` 时的评估方式。         |
 | model_retry_max_attempts       | int    | 否    | 1      | 单个远程模型请求的最大尝试次数。默认值 `1` 表示保持原有不自动重试行为。                         |
 | model_retry_backoff_ms         | long   | 否    | 1000   | 远程模型请求重试前的初始退避时间，单位毫秒。                                          |
-| model_retry_max_backoff_ms     | long   | 否    | 10000  | 本地退避和可接受的提供商重试延迟上限，单位毫秒。有效的 `Retry-After` 超过正数上限时不再重试，当前调用失败；`0` 表示不限制。 |
+| model_retry_max_backoff_ms     | long   | 否    | 10000  | 本地退避和可接受的 `Retry-After` 延迟上限，单位毫秒。设为 `0` 时，本地退避时间固定，提供商延迟上限为 10000 毫秒。 |
 | model_request_timeout_ms       | int    | 否    | 20000  | 远程模型调用的请求超时时间，单位毫秒。                                             |
 
 ## 精度支持
@@ -77,13 +77,14 @@ Embedding provider 通过通用模型调用运行时执行远程调用。Provide
 （例如 `Wed, 21 Oct 2015 07:28:00 GMT`）。已过期的 HTTP-date 不增加提供商等待时间。
 响应头缺失或格式不合法时，回退到配置的本地退避策略。
 
-下一次尝试前，SeaTunnel 等待本地退避时间与有效的提供商延迟中的较大值。如果提供商延迟超过正数的
-`model_retry_max_backoff_ms`，即使还有剩余尝试次数，当前调用也会失败，不会将提供商的冷却时间截短后提前重试。
-例如，默认 `model_retry_max_backoff_ms = 10000` 时，`Retry-After: 30` 会终止当前调用。
-若要允许该延迟，请将上限提高到至少 `30000`，或设置 `model_retry_max_backoff_ms = 0`，不限制提供商延迟。
-设置为 `0` 时，本地退避时间仍为 `model_retry_backoff_ms`，不会随尝试次数增加。
-尝试次数上限仍然生效；无论响应头如何，`model_retry_max_attempts = 1` 仍然表示不重试。
-建议保留正数上限，避免提供商返回过长的等待时间而长时间阻塞转换线程。
+下一次尝试前，SeaTunnel 等待本地退避时间与提供商延迟中的较大值。
+如果提供商延迟超过 `model_retry_max_backoff_ms`，当前调用会失败，不会提前重试。
+设置 `model_retry_max_backoff_ms = 0` 时，本地退避时间固定为 `model_retry_backoff_ms`，
+每次提供商延迟的上限仍为默认的 10000 毫秒。延迟恰好为 10000 毫秒时可以重试。
+
+例如，使用默认上限或将上限设为零时，`Retry-After: 30` 都会终止当前调用。
+若要允许该延迟，请将 `model_retry_max_backoff_ms` 设为至少 `30000`。设置正数上限还会启用递增的本地退避。
+设置 `model_retry_max_attempts = 1` 时不会重试。
 
 此响应头处理仅适用于上述 HTTP 适配器，不适用于 `AMAZON` Bedrock 等由 SDK 管理的调用。
 它不会使不可重试的错误变为可重试，也不会改变 AWS SDK 的重试策略。

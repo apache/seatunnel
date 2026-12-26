@@ -105,7 +105,10 @@ public class ModelTransformConfig implements Serializable {
                     .defaultValue(ModelInvocationOptions.DEFAULT_RETRY_MAX_BACKOFF_MS)
                     .withDescription(
                             "The maximum backoff in milliseconds before retrying a remote model request. "
-                                    + "HTTP embedding requests stop if Retry-After exceeds a positive maximum; zero disables the cap.");
+                                    + "HTTP embedding requests stop if Retry-After exceeds this limit. "
+                                    + "Zero keeps local backoff fixed and uses the default limit of "
+                                    + ModelInvocationOptions.DEFAULT_RETRY_MAX_BACKOFF_MS
+                                    + " ms for Retry-After.");
 
     public static final Option<Integer> MODEL_REQUEST_TIMEOUT_MS =
             Options.key("model_request_timeout_ms")
