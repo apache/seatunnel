@@ -14,7 +14,7 @@ SQL transform use memory SQL engine, we can via SQL functions and ability of SQL
 |-------------------|--------|----------|---------------|
 | plugin_input | `list<string>` | no       | -             |
 | plugin_output | string | no       | -             |
-| query             | string | yes      | -             |
+| query             | string | conditionally yes | -             |
 | engine            | string | no       | ZETA          |
 | table_match_regex | string | no       | `.*`          |
 | table_transform   | array  | no       | `[]`          |
@@ -40,12 +40,22 @@ The upstream plugin identifier(s). The query SQL must reference the input table 
 
 The query SQL, it's a simple SQL supported base function and criteria filter operation. But the complex SQL unsupported yet, include: multi source table/rows JOIN and AGGREGATE operation and the like.
 
+Required in normal single-table use. When you configure multi-table `table_transform` rules instead, the transform-level `query` is not required — each `table_transform` entry must contain its own `query`.
+
 the query expression can be `select [table_name.]column_a` to query the column that named `column_a`. and the table name is optional.  
 or `select c_row.c_inner_row.column_b` to query the inline struct column that named `column_b` within `c_row` column and `c_inner_row` column. **In this query expression, can't have table name.**
 
 ### engine [string]
 
 The SQL engine used by this transform. Supported values are `ZETA` and `INTERNAL`. If this option is not configured, `ZETA` is used.
+
+## NULL in conditions
+
+A comparison with NULL is unknown, as in standard SQL. `WHERE` drops the row, and `CASE WHEN`, `IF` and `MULTI_IF` treat the condition as not met.
+
+- `status <> 'deleted'` does not keep rows where `status` is NULL. To keep them, use `status <> 'deleted' OR status IS NULL`.
+- `IN` and `NOT IN` do not keep rows where the left side is NULL.
+- `NOT IN` keeps no rows when the list contains NULL. `IN` still keeps rows that match another item in the list.
 
 ## Numeric comparisons
 
