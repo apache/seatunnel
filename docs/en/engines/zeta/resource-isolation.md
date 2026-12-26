@@ -15,7 +15,7 @@ SeaTunnel can add `tag` to each worker node, when you submit job you can use `ta
       cluster-name: seatunnel
       network:
         rest-api:
-          enabled: true
+          enabled: false
           endpoint-groups:
             CLUSTER_WRITE:
               enabled: true
