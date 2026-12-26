@@ -17,7 +17,6 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager.opeartion;
 
-import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
@@ -53,11 +52,12 @@ public class ReleaseSlotOperation extends TracingOperation implements Identified
             server.getSlotService().releaseSlot(jobID, slotProfile);
         } catch (WrongTargetSlotException ignore) {
             log.warn(
-                    "wrong target release operation with job {} and slot profile {}, exception: {}",
+                    "wrong target release operation with job {} and slot profile {}",
                     jobID,
-                    slotProfile,
-                    ExceptionUtils.getMessage(ignore));
+                    slotProfile);
         }
+        // Older masters pass this response directly to heartbeat. New masters ignore it and
+        // request a fresh snapshot once all releases on the worker have completed.
         result = server.getSlotService().getWorkerProfile();
     }
 

@@ -30,6 +30,13 @@ import java.io.IOException;
 
 public class WorkerHeartbeatOperation extends Operation implements IdentifiedDataSerializable {
 
+    /**
+     * Codec capability advertised in the response to a legacy heartbeat. A legacy master returns no
+     * response, so a new worker keeps using the legacy format until a master advertises this
+     * version.
+     */
+    public static final int SUPPORTED_PROFILE_VERSION = 1;
+
     private WorkerProfile workerProfile;
 
     public WorkerHeartbeatOperation() {}
@@ -52,6 +59,11 @@ public class WorkerHeartbeatOperation extends Operation implements IdentifiedDat
     @Override
     protected void readInternal(ObjectDataInput in) throws IOException {
         workerProfile = in.readObject();
+    }
+
+    @Override
+    public Object getResponse() {
+        return SUPPORTED_PROFILE_VERSION;
     }
 
     @Override

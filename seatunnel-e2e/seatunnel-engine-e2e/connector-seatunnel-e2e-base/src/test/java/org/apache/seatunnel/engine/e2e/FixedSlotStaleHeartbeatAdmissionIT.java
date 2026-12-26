@@ -66,31 +66,31 @@ import java.util.concurrent.TimeoutException;
  *
  * <p><b>The contract.</b> A job that owns all fixed slots of a REJECT cluster is cancelled and the
  * worker actually hands every slot back. The master then receives a heartbeat carrying the
- * pre-release snapshot, with every slot still assigned to the previous job. The next job needs the
- * entire pool. Even though the cached snapshot offers no free slot, the master must obtain the live
- * worker profile, reserve and assign the five free slots to the new job, and drive it to RUNNING.
- * Every slot must belong to the new job on both the master and the worker, the five request-slot
- * calls must not include a no-slot answer, and cancelling the new job must return the complete pool
- * for reuse.
+ * pre-release snapshot, with every slot still assigned to the previous job and an older profile
+ * version. The master must ignore that snapshot, keep the refreshed cache showing the whole pool
+ * free, reserve and assign the five free slots to the next job, and drive it to RUNNING. Every slot
+ * must belong to the new job on both the master and the worker, the five request-slot calls must
+ * not include a no-slot answer, and cancelling the new job must return the complete pool for reuse.
  *
  * <p><b>Why this is a boundary with real regression risk.</b> Worker heartbeats and release
- * responses race while {@code WorkerProfile} carries no version. A late heartbeat that was produced
- * before a release can overwrite the master's fresher cache, making a completely idle fixed pool
- * look full. If resource pre-check trusts that snapshot, it sends no slot request at all, the retry
- * loop immediately exhausts its budget against the same cached view, and the next job is rejected
- * without ever reaching RUNNING (its slot requests end with {@code NoEnoughResourceException}). The
- * worker is healthy and the job never starts, so no slot-accounting or job-state assertion on the
- * previous job can see the failure.
+ * responses race. A late heartbeat that was produced before a release used to overwrite the
+ * master's fresher cache, making a completely idle fixed pool look full. If resource pre-check
+ * trusts that snapshot, it sends no slot request at all, the retry loop immediately exhausts its
+ * budget against the same cached view, and the next job is rejected without ever reaching RUNNING
+ * (its slot requests end with {@code NoEnoughResourceException}). The worker is healthy and the job
+ * never starts, so no slot-accounting or job-state assertion on the previous job can see the
+ * failure. Rejecting the older profile version in the heartbeat path prevents that stale view from
+ * being installed in the first place.
  *
  * <p><b>Why the existing coverage does not reach it.</b> {@code FixedSlotCapacityAccountingIT}
  * leaves a fresh heartbeat after every release; {@code ConcurrentJobAdmissionIT} races two
  * submissions whose cached pool is fresh; {@code HeterogeneousFixedSlotCapacityIT} reads live
  * profiles and slot-request counters on another placement contract, without a delayed heartbeat;
  * and {@code ResourceRequestHandlerTest} exercises the refresh and reservation branches with a
- * unit-test resource manager. No E2E replays the stale pre-release heartbeat and requires the
- * following job to be admitted from the live fixed pool. The stale-snapshot failure was reported in
- * <a href="https://github.com/apache/seatunnel/issues/13349">#13349</a> and fixed, with only unit
- * coverage, in <a href="https://github.com/apache/seatunnel/pull/13381">#13381</a>.
+ * unit-test resource manager. This E2E replays the stale pre-release heartbeat and requires the
+ * following job to be admitted from the refreshed fixed pool. The stale-snapshot failure was
+ * reported in <a href="https://github.com/apache/seatunnel/issues/13349">#13349</a> and fixed, with
+ * only unit coverage, in <a href="https://github.com/apache/seatunnel/pull/13381">#13381</a>.
  *
  * <p>FakeSource -> Console is only the fixture that makes the job request all five fixed slots and
  * stay alive. Every assertion is about the resource manager, slot ownership, admission and job
@@ -196,34 +196,24 @@ public class FixedSlotStaleHeartbeatAdmissionIT {
             stopWorkerHeartbeat(finalNode);
 
             // (3) Replay the heartbeat produced before the release. This is the production entry
-            // point used by worker heartbeats and slot-operation responses; the worker's own state
-            // below proves that the stale view is not the truth.
+            // point used by worker heartbeats and slot-operation responses; the older profile
+            // version must not overwrite the fresher cache from the completed release.
             resourceManager.heartbeat(staleProfile);
-            assertPoolOwnedBy(
+            assertPoolFree(
                     resourceManager.getRegisterWorker().get(workerAddress),
-                    holderJobId,
-                    "the stale master snapshot");
-            Assertions.assertEquals(
-                    0,
-                    resourceManager
-                            .getRegisterWorker()
-                            .get(workerAddress)
-                            .getUnassignedSlots()
-                            .length,
-                    "The cached master view must hide all released slots");
+                    "the master snapshot after the stale heartbeat");
             Assertions.assertEquals(
                     FIXED_SLOT_NUM,
                     liveWorkerProfile(finalNode).getUnassignedSlots().length,
                     "The live worker must still advertise the whole released pool");
             RequestSlotOperationStats statsBefore = resourceManager.getRequestSlotOperationStats();
 
-            // Reapply immediately before submission so no unrelated periodic heartbeat can erase
-            // the deliberately delayed snapshot before pre-check reads it.
+            // Reapply immediately before submission to verify that the stale version is still
+            // rejected when admission performs its pre-check.
             resourceManager.heartbeat(staleProfile);
-            assertPoolOwnedBy(
+            assertPoolFree(
                     resourceManager.getRegisterWorker().get(workerAddress),
-                    holderJobId,
-                    "the stale master snapshot immediately before admission");
+                    "the master snapshot immediately before admission");
             nextJob =
                     callWithinDeadline(
                             clientCalls,
@@ -237,9 +227,8 @@ public class FixedSlotStaleHeartbeatAdmissionIT {
                                             CONF_FILE));
             long nextJobId = nextJob.getJobId();
 
-            // (4) Current dev must refresh from the live worker and admit the next job instead of
-            // failing fast on the stale pre-check. The reservation path must also avoid a spurious
-            // no-slot request while assigning exactly the five slots.
+            // (4) The refreshed master view must admit the next job without a spurious no-slot
+            // request and assign exactly the five slots.
             awaitJobRunning(clientCalls, nextJob);
             awaitLivePoolOwnedBy(finalNode, nextJobId);
             awaitCachedPoolOwnedBy(finalNode, workerAddress, nextJobId);
@@ -251,7 +240,7 @@ public class FixedSlotStaleHeartbeatAdmissionIT {
             Assertions.assertEquals(
                     FIXED_SLOT_NUM,
                     statsAfter.getSuccessCount() - statsBefore.getSuccessCount(),
-                    "The next job must assign all five slots after refreshing the stale cache");
+                    "The next job must assign all five slots after rejecting the stale snapshot");
             Assertions.assertEquals(
                     statsBefore.getNoSlotCount(),
                     statsAfter.getNoSlotCount(),

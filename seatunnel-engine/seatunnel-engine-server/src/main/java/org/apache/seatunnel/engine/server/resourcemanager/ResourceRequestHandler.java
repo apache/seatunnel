@@ -41,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -276,9 +277,27 @@ public class ResourceRequestHandler {
         }
         for (Address address : new ArrayList<>(registerWorker.keySet())) {
             WorkerProfile fresh = resourceManager.syncLiveWorkerProfile(address);
-            if (fresh != null) {
-                registerWorker.put(address, fresh);
+            if (registerWorker == resourceManager.getRegisterWorker()) {
+                // syncLiveWorkerProfile already publishes through the version-aware registry
+                // update. Writing the raw RPC response here would bypass that ordering rule.
+                continue;
             }
+            WorkerProfile canonical = resourceManager.getRegisterWorker().get(address);
+            WorkerProfile candidate = canonical != null ? canonical : fresh;
+            if (candidate == null) {
+                registerWorker.remove(address);
+                continue;
+            }
+            if (canonical == null && !resourceManager.isWorkerMember(address)) {
+                // The filtered view must not keep a worker that has left the cluster. Tests and
+                // callers that supply an isolated map can still use the returned fresh snapshot.
+                registerWorker.remove(address);
+                continue;
+            }
+            registerWorker.computeIfPresent(
+                    address,
+                    (key, current) ->
+                            AbstractResourceManager.selectNewerWorkerProfile(current, candidate));
         }
     }
 
@@ -342,6 +361,9 @@ public class ResourceRequestHandler {
             WorkerProfile workerProfile,
             FixedSlotReservations.FixedSlotReservation reservation) {
         long invocationStartNanos = System.nanoTime();
+        UUID observedMemberUuid = resourceManager.currentMemberUuid(workerProfile.getAddress());
+        String observedMemberIdentity =
+                observedMemberUuid == null ? null : observedMemberUuid.toString();
         AtomicBoolean reservationReleased = new AtomicBoolean(false);
         Runnable releaseReservation =
                 () -> {
@@ -380,8 +402,14 @@ public class ResourceRequestHandler {
                                         }
                                         // Apply the worker snapshot before dropping the lease so a
                                         // concurrent handler observes the assignment first.
-                                        resourceManager.heartbeat(
-                                                slotAndWorkerProfile.getWorkerProfile());
+                                        WorkerProfile responseProfile =
+                                                slotAndWorkerProfile.getWorkerProfile();
+                                        if (responseProfile != null
+                                                && responseProfile.getProfileMemberUuid() == null) {
+                                            responseProfile.setProfileMemberUuid(
+                                                    observedMemberIdentity);
+                                        }
+                                        resourceManager.heartbeat(responseProfile);
                                     }
                                 } finally {
                                     releaseReservation.run();

@@ -27,6 +27,7 @@ import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 import lombok.Data;
+import lombok.EqualsAndHashCode;
 
 import java.io.IOException;
 import java.util.Map;
@@ -52,6 +53,40 @@ public class WorkerProfile implements IdentifiedDataSerializable {
     private Map<String, String> attributes;
 
     private SystemLoadInfo systemLoadInfo;
+
+    /**
+     * Monotonic revision of the slot snapshot, assigned by the worker when the snapshot is built.
+     *
+     * <p>Snapshots travel through several independent paths (periodic heartbeat, slot request
+     * response, explicit sync after release), so their arrival order at the master can differ from
+     * the order in which the worker captured them. The master compares this revision with the one
+     * it already has and ignores an older snapshot instead of letting it regress the cached slot
+     * view. The revision is carried by {@code VersionedWorkerProfile} only for peers that support
+     * the versioned protocol; it is deliberately not part of this legacy wire payload, so older
+     * readers and writers keep the exact pre-existing layout.
+     */
+    @EqualsAndHashCode.Exclude private transient long profileVersion;
+
+    /**
+     * Identity of the worker slot-service incarnation that produced this snapshot.
+     *
+     * <p>A restarted worker starts a new incarnation and may reset its revision. Like {@link
+     * #profileVersion}, this metadata belongs only to the versioned protocol envelope and is not
+     * serialized in the legacy {@code WorkerProfile} payload.
+     */
+    @EqualsAndHashCode.Exclude private transient String profileIncarnation;
+
+    /**
+     * Cluster member identity (Hazelcast member UUID) that produced this snapshot.
+     *
+     * <p>A restarted worker gets a new member UUID while reusing the same address. A snapshot
+     * captured from the retired member can then arrive after the replacement has published its own
+     * snapshot. The master checks this identity against the member currently known at the address
+     * before accepting a snapshot, so a delayed reply from a retired member cannot overwrite the
+     * replacement's capacity view. Like {@link #profileVersion}, this metadata is carried by the
+     * versioned protocol envelope and is not serialized in the legacy payload.
+     */
+    @EqualsAndHashCode.Exclude private transient String profileMemberUuid;
 
     public WorkerProfile(Address address) {
         this.address = address;

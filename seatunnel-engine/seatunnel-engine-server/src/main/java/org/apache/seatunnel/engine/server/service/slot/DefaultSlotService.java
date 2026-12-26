@@ -21,15 +21,19 @@ import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.VersionedWorkerHeartbeatOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.WorkerHeartbeatOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.VersionedWorkerProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
+import com.hazelcast.cluster.Address;
+import com.hazelcast.cluster.Member;
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -50,6 +54,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** The slot service of seatunnel server, used for manage slot in worker. */
@@ -74,6 +79,9 @@ public class DefaultSlotService implements SlotService {
     private final TaskExecutionService taskExecutionService;
     private ConcurrentMap<Integer, SlotContext> contexts;
     private String slotServiceSequence;
+    private final AtomicLong workerProfileVersion = new AtomicLong();
+    private final WorkerProfileHeartbeatNegotiator heartbeatNegotiator =
+            new WorkerProfileHeartbeatNegotiator();
 
     private volatile CentralProcessor processor;
     private volatile long[] previousCpuTicks;
@@ -143,7 +151,31 @@ public class DefaultSlotService implements SlotService {
                         Optional.ofNullable(systemLoadInfo)
                                 .ifPresent(workerProfile::setSystemLoadInfo);
 
-                        sendToMaster(new WorkerHeartbeatOperation(workerProfile)).join();
+                        Address masterAddress = nodeEngine.getMasterAddress();
+                        Member master =
+                                masterAddress == null
+                                        ? null
+                                        : nodeEngine.getClusterService().getMember(masterAddress);
+                        UUID masterUuid = master == null ? null : master.getUuid();
+                        if (heartbeatNegotiator.useVersionedProfile(masterAddress, masterUuid)) {
+                            try {
+                                sendToMaster(
+                                                new VersionedWorkerHeartbeatOperation(
+                                                        VersionedWorkerProfile.from(workerProfile)))
+                                        .join();
+                            } catch (Exception e) {
+                                heartbeatNegotiator.onVersionedHeartbeatFailure();
+                                throw e;
+                            }
+                        } else {
+                            Object response =
+                                    sendToMaster(new WorkerHeartbeatOperation(workerProfile))
+                                            .join();
+                            // The legacy heartbeat is never changed; a new master advertises its
+                            // codec in the response, while an old master returns no response.
+                            heartbeatNegotiator.onLegacyHeartbeatResponse(
+                                    response, masterAddress, masterUuid);
+                        }
                     } catch (Exception e) {
                         LOGGER.warning(
                                 "failed send heartbeat to resource manager, will retry later. this address: "
@@ -311,6 +343,9 @@ public class DefaultSlotService implements SlotService {
         workerProfile.setUnassignedResource(unassignedResource.get());
         workerProfile.setAttributes(nodeEngine.getLocalMember().getAttributes());
         workerProfile.setDynamicSlot(config.isDynamicSlot());
+        workerProfile.setProfileVersion(workerProfileVersion.incrementAndGet());
+        workerProfile.setProfileIncarnation(slotServiceSequence);
+        workerProfile.setProfileMemberUuid(nodeEngine.getLocalMember().getUuid().toString());
         return workerProfile;
     }
 

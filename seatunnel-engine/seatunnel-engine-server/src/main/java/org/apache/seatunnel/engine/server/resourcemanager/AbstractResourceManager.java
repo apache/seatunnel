@@ -27,8 +27,10 @@ import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.Sy
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ReleaseSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ResetResourceOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerProfileOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.VersionedSyncWorkerProfileOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.VersionedWorkerProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOperationStats;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
@@ -43,14 +45,18 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -125,28 +131,37 @@ public abstract class AbstractResourceManager implements ResourceManager {
      */
     protected void syncExistingWorkerProfiles() {
         log.info("Synchronizing existing worker profiles");
+        List<Member> aliveMembers = new ArrayList<>(nodeEngine.getClusterService().getMembers());
         List<Address> aliveNode =
-                nodeEngine.getClusterService().getMembers().stream()
-                        .map(Member::getAddress)
-                        .collect(Collectors.toList());
+                aliveMembers.stream().map(Member::getAddress).collect(Collectors.toList());
         log.info("init live nodes: {}", aliveNode);
         List<CompletableFuture<Void>> futures =
-                aliveNode.stream()
+                aliveMembers.stream()
                         .map(
-                                node ->
-                                        sendToMember(new SyncWorkerProfileOperation(), node)
-                                                .thenAccept(
-                                                        p -> {
-                                                            if (p != null) {
-                                                                registerWorker.put(
-                                                                        node, (WorkerProfile) p);
-                                                                log.info(
-                                                                        "received new worker register: "
-                                                                                + ((WorkerProfile)
-                                                                                                p)
-                                                                                        .getAddress());
+                                member -> {
+                                    Address node = member.getAddress();
+                                    UUID memberUuid = member.getUuid();
+                                    return sendToMember(new SyncWorkerProfileOperation(), node)
+                                            .thenAccept(
+                                                    p -> {
+                                                        if (p != null) {
+                                                            WorkerProfile profile =
+                                                                    (WorkerProfile) p;
+                                                            if (profile.getProfileMemberUuid()
+                                                                    == null) {
+                                                                profile.setProfileMemberUuid(
+                                                                        memberUuid == null
+                                                                                ? null
+                                                                                : memberUuid
+                                                                                        .toString());
                                                             }
-                                                        }))
+                                                            applyWorkerProfile(profile, false);
+                                                            log.info(
+                                                                    "received new worker register: "
+                                                                            + profile.getAddress());
+                                                        }
+                                                    });
+                                })
                         .collect(Collectors.toList());
         futures.forEach(CompletableFuture::join);
 
@@ -210,16 +225,75 @@ public abstract class AbstractResourceManager implements ResourceManager {
             return null;
         }
         try {
-            WorkerProfile profile =
-                    (WorkerProfile) sendToMember(new SyncWorkerProfileOperation(), worker).join();
-            if (profile != null) {
-                heartbeat(profile);
-            }
-            return profile;
+            VersionedWorkerProfile snapshot = fetchWorkerProfileSnapshot(worker).join();
+            return snapshot == null ? null : applyWorkerProfile(snapshot.asWorkerProfile());
         } catch (Exception e) {
             log.warn("Failed to sync live worker profile from {}: {}", worker, e.getMessage());
             return null;
         }
+    }
+
+    /**
+     * Fetches a worker snapshot using the versioned protocol when the worker supports it.
+     *
+     * <p>Older workers reject the new operation type. That failure (or a missing response) falls
+     * back to the unchanged legacy operation, whose profile keeps the legacy wire layout.
+     */
+    private CompletableFuture<VersionedWorkerProfile> fetchWorkerProfileSnapshot(Address worker) {
+        CompletableFuture<VersionedWorkerProfile> result = new CompletableFuture<>();
+        UUID observedMemberUuid = currentMemberUuid(worker);
+        String observedMemberIdentity =
+                observedMemberUuid == null ? null : observedMemberUuid.toString();
+        CompletableFuture<Object> versionedRequest;
+        try {
+            versionedRequest = sendToMember(new VersionedSyncWorkerProfileOperation(), worker);
+        } catch (Throwable startError) {
+            fetchLegacyWorkerProfileSnapshot(worker, result, observedMemberIdentity);
+            return result;
+        }
+        versionedRequest.whenComplete(
+                (response, error) -> {
+                    if (error == null && response instanceof VersionedWorkerProfile) {
+                        VersionedWorkerProfile snapshot = (VersionedWorkerProfile) response;
+                        snapshot.bindMemberUuidIfAbsent(observedMemberIdentity);
+                        result.complete(snapshot);
+                        return;
+                    }
+                    if (error != null) {
+                        log.debug(
+                                "Versioned worker profile sync is unavailable at {}: {}",
+                                worker,
+                                error.getMessage());
+                    }
+                    fetchLegacyWorkerProfileSnapshot(worker, result, observedMemberIdentity);
+                });
+        return result;
+    }
+
+    private void fetchLegacyWorkerProfileSnapshot(
+            Address worker,
+            CompletableFuture<VersionedWorkerProfile> result,
+            String observedMemberIdentity) {
+        CompletableFuture<Object> legacyRequest;
+        try {
+            legacyRequest = sendToMember(new SyncWorkerProfileOperation(), worker);
+        } catch (Throwable startError) {
+            result.completeExceptionally(startError);
+            return;
+        }
+        legacyRequest.whenComplete(
+                (response, error) -> {
+                    if (error != null) {
+                        result.completeExceptionally(error);
+                    } else if (response == null) {
+                        result.complete(null);
+                    } else {
+                        VersionedWorkerProfile snapshot =
+                                VersionedWorkerProfile.from((WorkerProfile) response);
+                        snapshot.bindMemberUuidIfAbsent(observedMemberIdentity);
+                        result.complete(snapshot);
+                    }
+                });
     }
 
     @Override
@@ -355,27 +429,148 @@ public abstract class AbstractResourceManager implements ResourceManager {
     public CompletableFuture<Void> releaseResources(long jobId, List<SlotProfile> profiles) {
         CompletableFuture<Void> completableFuture = new CompletableFuture<>();
         List<CompletableFuture<Void>> futures = new ArrayList<>();
+        // Track the live workers whose slot releases completed successfully. Their
+        // post-release profile sync must still run when a different worker's release
+        // fails, so the master keeps an accurate free-slot view of the healthy
+        // workers while the original release error stays the propagated failure.
+        Set<Address> releasedWorkers = ConcurrentHashMap.newKeySet();
         for (SlotProfile profile : profiles) {
-            futures.add(releaseResource(jobId, profile));
+            futures.add(
+                    releaseResource(jobId, profile, false)
+                            .whenComplete(
+                                    (unused, error) -> {
+                                        if (error == null
+                                                && nodeEngine
+                                                                .getClusterService()
+                                                                .getMember(profile.getWorker())
+                                                        != null) {
+                                            releasedWorkers.add(profile.getWorker());
+                                        }
+                                    }));
         }
         CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]))
                 .whenComplete(
                         (r, e) -> {
-                            if (e != null) {
-                                completableFuture.completeExceptionally(e);
-                            } else {
-                                completableFuture.complete(null);
-                            }
+                            refreshWorkerProfiles(releasedWorkers)
+                                    .whenComplete(
+                                            (unused, refreshError) -> {
+                                                if (e != null) {
+                                                    completableFuture.completeExceptionally(e);
+                                                } else if (refreshError != null) {
+                                                    completableFuture.completeExceptionally(
+                                                            refreshError);
+                                                } else {
+                                                    completableFuture.complete(null);
+                                                }
+                                            });
                         });
         return completableFuture;
     }
 
+    /**
+     * Refreshes the master-side worker profile cache for the given workers.
+     *
+     * <p>This is invoked from the resource-release critical path AFTER the slot release future has
+     * already completed on the worker side. We deduplicate by worker so a batch release that
+     * targets several slots on the same worker only triggers one profile sync, and we apply the
+     * refreshed profile to {@code registerWorker} via {@link #heartbeat(WorkerProfile)}.
+     *
+     * <p>Note: refresh failures are intentionally propagated to the caller. The slot itself has
+     * already been released, so the master cache will be temporarily stale; surfacing the failure
+     * lets the outer release future fail loudly rather than silently diverging from the worker
+     * state until the next heartbeat corrects it.
+     *
+     * <p>The returned future is composed with the profile application: application is chained on
+     * each worker's own refresh future, and the aggregate of those application futures settles the
+     * returned future. A synchronous dispatch failure, a failed refresh or an exception thrown
+     * while applying a refreshed profile (for example {@link #heartbeat(WorkerProfile)} joining a
+     * reset of a worker that was just removed from the cluster) completes the returned future
+     * exceptionally instead of leaving it pending forever, while the workers whose refresh and
+     * application succeed still have their fresh profiles applied - one worker's failure must not
+     * discard another worker's already-returned snapshot.
+     */
+    private CompletableFuture<Void> refreshWorkerProfiles(Collection<Address> workers) {
+        CompletableFuture<Void> result = new CompletableFuture<>();
+        if (workers.isEmpty()) {
+            result.complete(null);
+            return result;
+        }
+
+        // Profile application is composed on each worker's own refresh future instead of one
+        // shared stage, so a failed refresh - or an exception thrown while applying one
+        // worker's profile - cannot suppress the application of the other workers' fresh
+        // profiles. The aggregate below still fails when any worker failed, so the release
+        // caller keeps the loud-failure contract.
+        List<CompletableFuture<Void>> applications = new ArrayList<>(workers.size());
+        for (Address worker : workers) {
+            applications.add(
+                    fetchWorkerProfileSnapshot(worker)
+                            .thenAccept(
+                                    snapshot -> {
+                                        if (snapshot != null) {
+                                            WorkerProfile workerProfile =
+                                                    snapshot.asWorkerProfile();
+                                            if (workerProfile != null) {
+                                                applyWorkerProfile(workerProfile);
+                                            }
+                                        }
+                                    }));
+        }
+        CompletableFuture.allOf(applications.toArray(new CompletableFuture[0]))
+                .whenComplete(
+                        (unused, error) -> {
+                            if (error != null) {
+                                result.completeExceptionally(error);
+                            } else {
+                                result.complete(null);
+                            }
+                        });
+        return result;
+    }
+
     @Override
     public CompletableFuture<Void> releaseResource(long jobId, SlotProfile profile) {
+        return releaseResource(jobId, profile, true);
+    }
+
+    /**
+     * Releases a single slot on its owning worker.
+     *
+     * <p>The {@code refreshWorkerProfile} flag controls whether the master-side worker profile
+     * cache is refreshed by this call. The single-slot entry point passes {@code true} so the
+     * profile sync runs immediately after the slot release completes; the batch path {@link
+     * #releaseResources(long, List)} passes {@code false} and refreshes each involved worker once
+     * after all releases finish, instead of syncing per slot. When refreshing, a profile-sync
+     * failure is propagated to the returned future even though the slot itself has already been
+     * released (see {@link #refreshWorkerProfiles(Collection)}).
+     */
+    private CompletableFuture<Void> releaseResource(
+            long jobId, SlotProfile profile, boolean refreshWorkerProfile) {
         if (nodeEngine.getClusterService().getMember(profile.getWorker()) != null) {
-            CompletableFuture<WorkerProfile> future =
+            CompletableFuture<Object> releaseFuture =
                     sendToMember(new ReleaseSlotOperation(jobId, profile), profile.getWorker());
-            return future.thenAccept(this::heartbeat);
+            CompletableFuture<Void> result = new CompletableFuture<>();
+            releaseFuture.whenComplete(
+                    (unused, error) -> {
+                        if (error != null) {
+                            result.completeExceptionally(error);
+                            return;
+                        }
+                        if (!refreshWorkerProfile) {
+                            result.complete(null);
+                            return;
+                        }
+                        refreshWorkerProfiles(Collections.singleton(profile.getWorker()))
+                                .whenComplete(
+                                        (refreshUnused, refreshError) -> {
+                                            if (refreshError != null) {
+                                                result.completeExceptionally(refreshError);
+                                            } else {
+                                                result.complete(null);
+                                            }
+                                        });
+                    });
+            return result;
         } else {
             return CompletableFuture.completedFuture(null);
         }
@@ -408,15 +603,144 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public void heartbeat(WorkerProfile workerProfile) {
-        if (!registerWorker.containsKey(workerProfile.getAddress())) {
-            log.info("received new worker register: " + workerProfile.getAddress());
-            sendToMember(new ResetResourceOperation(), workerProfile.getAddress()).join();
-        } else {
-            log.debug("received worker heartbeat from: " + workerProfile.getAddress());
-        }
-        registerWorker.put(workerProfile.getAddress(), workerProfile);
+        applyWorkerProfile(workerProfile);
+    }
 
-        this.updateWorkerLoad(workerProfile);
+    private WorkerProfile applyWorkerProfile(WorkerProfile workerProfile) {
+        return applyWorkerProfile(workerProfile, true);
+    }
+
+    private WorkerProfile applyWorkerProfile(
+            WorkerProfile workerProfile, boolean initializeMissingWorker) {
+        if (workerProfile == null) {
+            return null;
+        }
+        Address workerAddress = workerProfile.getAddress();
+        // A worker restart at the same address yields a new cluster member UUID. Snapshots
+        // already in flight from the retired member must not overwrite the replacement's
+        // capacity view, so reject any snapshot whose member identity is no longer the member
+        // currently known at the address.
+        if (isSnapshotFromRetiredMember(workerProfile, currentMemberUuid(workerAddress))) {
+            log.info(
+                    "ignoring worker profile from a retired member at {} (member uuid {})",
+                    workerAddress,
+                    workerProfile.getProfileMemberUuid());
+            return registerWorker.get(workerAddress);
+        }
+        if (!registerWorker.containsKey(workerAddress)) {
+            if (initializeMissingWorker) {
+                log.info("received new worker register: " + workerAddress);
+                sendToMember(new ResetResourceOperation(), workerAddress).join();
+            } else {
+                log.info("registered existing worker at master startup: " + workerAddress);
+            }
+        } else {
+            log.debug("received worker heartbeat from: " + workerAddress);
+        }
+
+        // The same slot snapshot reaches the master through several independent paths (periodic
+        // heartbeat, slot request response, explicit sync after release), so responses can arrive
+        // in an order different from the order in which the worker built them. Apply only a
+        // snapshot that is not older than the one already cached for this worker.
+        AtomicBoolean applied = new AtomicBoolean();
+        AtomicReference<WorkerProfile> accepted = new AtomicReference<>();
+        registerWorker.compute(
+                workerAddress,
+                (address, current) -> {
+                    // Re-check under the registry lock because the member can be replaced while
+                    // this snapshot is waiting to be applied.
+                    if (isSnapshotFromRetiredMember(workerProfile, currentMemberUuid(address))) {
+                        accepted.set(current);
+                        return current;
+                    }
+                    if (current != null
+                            && selectNewerWorkerProfile(current, workerProfile) == current) {
+                        accepted.set(current);
+                        if (workerProfile.getProfileVersion() > 0
+                                || current.getProfileVersion() > 0) {
+                            log.debug(
+                                    "ignoring stale worker profile {} (current version {}, incoming version {})",
+                                    address,
+                                    current.getProfileVersion(),
+                                    workerProfile.getProfileVersion());
+                        }
+                        return current;
+                    }
+                    applied.set(true);
+                    accepted.set(workerProfile);
+                    return workerProfile;
+                });
+
+        if (applied.get()) {
+            this.updateWorkerLoad(workerProfile);
+        }
+        return accepted.get();
+    }
+
+    /**
+     * Returns the UUID of the cluster member currently registered at the address, or {@code null}
+     * when the member is gone or cluster membership is unavailable (for example in a unit test).
+     */
+    UUID currentMemberUuid(Address address) {
+        if (nodeEngine == null) {
+            return null;
+        }
+        Member member = nodeEngine.getClusterService().getMember(address);
+        return member == null ? null : member.getUuid();
+    }
+
+    /**
+     * Whether the snapshot was produced by a member that is no longer the one known at the address.
+     * A snapshot without member metadata (legacy wire or an unbound fixture) keeps the legacy
+     * behavior; ordering then relies on the profile revision and incarnation only.
+     */
+    static boolean isSnapshotFromRetiredMember(WorkerProfile snapshot, UUID activeMemberUuid) {
+        String snapshotMemberUuid = snapshot.getProfileMemberUuid();
+        if (snapshotMemberUuid == null) {
+            return false;
+        }
+        return activeMemberUuid == null || !snapshotMemberUuid.equals(activeMemberUuid.toString());
+    }
+
+    /**
+     * Chooses the newest snapshot using its worker-assigned revision. Legacy unversioned snapshots
+     * remain acceptable until a versioned snapshot is seen, but cannot overwrite a known newer
+     * revision. A different worker incarnation resets the revision sequence.
+     */
+    static WorkerProfile selectNewerWorkerProfile(WorkerProfile current, WorkerProfile incoming) {
+        if (current == null) {
+            return incoming;
+        }
+        if (incoming == null) {
+            return current;
+        }
+        String currentIncarnation = current.getProfileIncarnation();
+        String incomingIncarnation = incoming.getProfileIncarnation();
+        if (currentIncarnation != null
+                && incomingIncarnation != null
+                && !currentIncarnation.equals(incomingIncarnation)) {
+            return incoming;
+        }
+        if (currentIncarnation != null && incomingIncarnation == null) {
+            return current;
+        }
+        if (currentIncarnation == null && incomingIncarnation != null) {
+            return incoming;
+        }
+        long currentVersion = current.getProfileVersion();
+        long incomingVersion = incoming.getProfileVersion();
+        if (currentVersion > 0 && incomingVersion <= 0) {
+            return current;
+        }
+        if (currentVersion > 0 && incomingVersion > 0 && incomingVersion < currentVersion) {
+            return current;
+        }
+        return incoming;
+    }
+
+    /** Returns whether the worker is still a cluster member, or membership is unavailable. */
+    boolean isWorkerMember(Address worker) {
+        return nodeEngine == null || nodeEngine.getClusterService().getMember(worker) != null;
     }
 
     /** Update worker load info. */
