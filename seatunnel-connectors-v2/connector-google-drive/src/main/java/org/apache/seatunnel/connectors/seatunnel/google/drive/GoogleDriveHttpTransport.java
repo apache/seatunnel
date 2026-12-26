@@ -1,0 +1,198 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.connectors.seatunnel.google.drive;
+
+import org.apache.http.HttpEntity;
+import org.apache.http.client.config.RequestConfig;
+import org.apache.http.client.methods.CloseableHttpResponse;
+import org.apache.http.client.methods.HttpGet;
+import org.apache.http.impl.client.CloseableHttpClient;
+import org.apache.http.impl.client.HttpClients;
+
+import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+
+import static org.apache.seatunnel.connectors.seatunnel.google.drive.GoogleDriveErrors.failure;
+
+/**
+ * One bounded HTTP GET path for Drive API calls. Redirects, cookies, compression and implicit
+ * client retries are disabled; the reader owns retry decisions and deadline-aware waiting.
+ */
+class GoogleDriveHttpTransport implements Closeable {
+    private static final int BUFFER_SIZE = 8192;
+
+    private final CloseableHttpClient client;
+    private final ScheduledThreadPoolExecutor deadlines;
+    private final int timeoutMillis;
+    private volatile boolean closed;
+    private volatile HttpGet active;
+
+    GoogleDriveHttpTransport() {
+        this(GoogleDriveConfig.REQUEST_TIMEOUT_MILLIS);
+    }
+
+    GoogleDriveHttpTransport(int timeoutMillis) {
+        this.timeoutMillis = timeoutMillis;
+        this.client =
+                HttpClients.custom()
+                        .disableAutomaticRetries()
+                        .disableRedirectHandling()
+                        .disableCookieManagement()
+                        .disableContentCompression()
+                        .build();
+        this.deadlines =
+                new ScheduledThreadPoolExecutor(
+                        1,
+                        task -> {
+                            Thread thread = new Thread(task, "google-drive-request-deadline");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        this.deadlines.setRemoveOnCancelPolicy(true);
+    }
+
+    void checkActive() throws IOException {
+        if (closed || Thread.currentThread().isInterrupted()) {
+            throw failure("request cancelled");
+        }
+    }
+
+    /**
+     * Executes a single GET and buffers at most {@code maxBytes} of the response body. Known
+     * Content-Length above the limit fails before reading; streamed bytes are counted on every
+     * read. A body shorter than its declared Content-Length is reported as a transport failure so
+     * the caller can retry the same request from scratch.
+     */
+    Response get(String url, String token, long maxBytes) throws IOException {
+        checkActive();
+        HttpGet request = new HttpGet(url);
+        active = request;
+        ScheduledFuture<?> abort = null;
+        try {
+            checkActive();
+            request.setConfig(
+                    RequestConfig.custom()
+                            .setConnectTimeout(timeoutMillis)
+                            .setConnectionRequestTimeout(timeoutMillis)
+                            .setSocketTimeout(timeoutMillis)
+                            .setRedirectsEnabled(false)
+                            .build());
+            request.setHeader("Accept-Encoding", "identity");
+            if (token != null) {
+                request.setHeader("Authorization", "Bearer " + token);
+            }
+            abort = deadlines.schedule(request::abort, timeoutMillis, TimeUnit.MILLISECONDS);
+            try (CloseableHttpResponse response = client.execute(request)) {
+                int status = response.getStatusLine().getStatusCode();
+                HttpEntity entity = response.getEntity();
+                long contentLength = entity == null ? 0 : entity.getContentLength();
+                byte[] body;
+                if (entity == null) {
+                    body = new byte[0];
+                } else {
+                    if (contentLength > maxBytes) {
+                        request.abort();
+                        throw new SizeLimitException();
+                    }
+                    try (InputStream input = entity.getContent()) {
+                        body = readBounded(input, maxBytes);
+                    } catch (SizeLimitException e) {
+                        request.abort();
+                        throw e;
+                    }
+                    if (contentLength >= 0 && body.length < contentLength) {
+                        throw new IOException("truncated response body");
+                    }
+                }
+                checkActive();
+                if (request.isAborted()) {
+                    throw failure("HTTP request timed out");
+                }
+                String retryAfter =
+                        response.getFirstHeader("Retry-After") == null
+                                ? null
+                                : response.getFirstHeader("Retry-After").getValue();
+                return new Response(status, body, retryAfter);
+            }
+        } catch (SizeLimitException e) {
+            throw e;
+        } catch (IOException | RuntimeException e) {
+            checkActive();
+            throw failure(
+                    request.isAborted()
+                            ? "HTTP request timed out"
+                            : "HTTP transport request failed");
+        } finally {
+            if (abort != null) {
+                abort.cancel(false);
+            }
+            request.abort();
+            active = null;
+        }
+    }
+
+    static byte[] readBounded(InputStream input, long limit) throws IOException {
+        ByteArrayOutputStream output =
+                new ByteArrayOutputStream((int) Math.min(BUFFER_SIZE, Math.max(1L, limit)));
+        byte[] buffer = new byte[BUFFER_SIZE];
+        long total = 0;
+        int count;
+        while ((count = input.read(buffer)) != -1) {
+            if (count > limit - total) {
+                throw new SizeLimitException();
+            }
+            output.write(buffer, 0, count);
+            total += count;
+        }
+        return output.toByteArray();
+    }
+
+    @Override
+    public void close() throws IOException {
+        closed = true;
+        HttpGet request = active;
+        if (request != null) {
+            request.abort();
+        }
+        deadlines.shutdownNow();
+        client.close();
+    }
+
+    static final class Response {
+        final int status;
+        final byte[] body;
+        final String retryAfter;
+
+        Response(int status, byte[] body, String retryAfter) {
+            this.status = status;
+            this.body = body;
+            this.retryAfter = retryAfter;
+        }
+    }
+
+    static final class SizeLimitException extends IOException {
+        SizeLimitException() {
+            super("GoogleDrive: response size limit exceeded");
+        }
+    }
+}
