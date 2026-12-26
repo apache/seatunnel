@@ -21,15 +21,15 @@ import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.AbstractTask;
-import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 
 import lombok.NoArgsConstructor;
 
 @NoArgsConstructor
-public class NotifyTaskStartOperation extends TaskOperation {
+public class NotifyTaskStartOperation extends DeploymentCheckpointOperation {
 
     public NotifyTaskStartOperation(TaskLocation taskLocation) {
         super(taskLocation);
@@ -42,7 +42,9 @@ public class NotifyTaskStartOperation extends TaskOperation {
 
     @Override
     public int getClassId() {
-        return CheckpointDataSerializerHook.NOTIFY_TASK_START_OPERATOR;
+        return wireType(
+                CheckpointDataSerializerHook.NOTIFY_TASK_START_OPERATOR,
+                CheckpointDataSerializerHook.FENCED_NOTIFY_TASK_START_OPERATOR);
     }
 
     @Override
@@ -50,7 +52,12 @@ public class NotifyTaskStartOperation extends TaskOperation {
         SeaTunnelServer server = getService();
         RetryUtils.retryWithException(
                 () -> {
-                    AbstractTask task = server.getTaskExecutionService().getTask(taskLocation);
+                    TaskGroupContext context =
+                            checkExecution(
+                                    server.getTaskExecutionService()
+                                            .getActiveExecutionContext(
+                                                    taskLocation.getTaskGroupLocation()));
+                    AbstractTask task = context.getTaskGroup().getTask(taskLocation.getTaskID());
                     task.startCall();
                     return null;
                 },

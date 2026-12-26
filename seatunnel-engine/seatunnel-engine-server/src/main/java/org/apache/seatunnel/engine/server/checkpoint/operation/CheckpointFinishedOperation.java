@@ -27,7 +27,6 @@ import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
-import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
@@ -38,7 +37,7 @@ import java.io.IOException;
 
 @Getter
 @NoArgsConstructor
-public class CheckpointFinishedOperation extends TaskOperation {
+public class CheckpointFinishedOperation extends DeploymentCheckpointOperation {
 
     private long checkpointId;
 
@@ -58,7 +57,9 @@ public class CheckpointFinishedOperation extends TaskOperation {
 
     @Override
     public int getClassId() {
-        return CheckpointDataSerializerHook.CHECKPOINT_FINISHED_OPERATOR;
+        return wireType(
+                CheckpointDataSerializerHook.CHECKPOINT_FINISHED_OPERATOR,
+                CheckpointDataSerializerHook.FENCED_CHECKPOINT_FINISHED_OPERATOR);
     }
 
     @Override
@@ -82,19 +83,24 @@ public class CheckpointFinishedOperation extends TaskOperation {
                 () -> {
                     try {
                         TaskGroupContext groupContext =
-                                server.getTaskExecutionService()
-                                        .getExecutionContext(taskLocation.getTaskGroupLocation());
+                                checkExecution(
+                                        server.getTaskExecutionService()
+                                                .getExecutionContext(
+                                                        taskLocation.getTaskGroupLocation()));
                         Task task = groupContext.getTaskGroup().getTask(taskLocation.getTaskID());
                         ClassLoader classLoader = Thread.currentThread().getContextClassLoader();
                         Thread.currentThread()
                                 .setContextClassLoader(
                                         groupContext.getClassLoader(taskLocation.getTaskID()));
-                        if (successful) {
-                            task.notifyCheckpointComplete(checkpointId);
-                        } else {
-                            task.notifyCheckpointAborted(checkpointId);
+                        try {
+                            if (successful) {
+                                task.notifyCheckpointComplete(checkpointId);
+                            } else {
+                                task.notifyCheckpointAborted(checkpointId);
+                            }
+                        } finally {
+                            Thread.currentThread().setContextClassLoader(classLoader);
                         }
-                        Thread.currentThread().setContextClassLoader(classLoader);
                     } catch (Exception e) {
                         throw new SeaTunnelEngineException(ExceptionUtils.getMessage(e));
                     }
