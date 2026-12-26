@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.connectors.seatunnel.paimon.catalog;
 
+import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
+
 import org.apache.seatunnel.api.common.SeaTunnelAPIErrorCode;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.table.catalog.Catalog;
@@ -35,6 +37,7 @@ import org.apache.seatunnel.common.constants.PluginType;
 import org.apache.seatunnel.connectors.seatunnel.paimon.config.PaimonBaseOptions;
 import org.apache.seatunnel.connectors.seatunnel.paimon.config.PaimonConfig;
 import org.apache.seatunnel.connectors.seatunnel.paimon.config.PaimonSinkConfig;
+import org.apache.seatunnel.connectors.seatunnel.paimon.config.PaimonSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.paimon.exception.PaimonConnectorErrorCode;
 import org.apache.seatunnel.connectors.seatunnel.paimon.exception.PaimonConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.paimon.sink.PaimonSink;
@@ -55,6 +58,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.Closeable;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -76,6 +80,8 @@ public class PaimonCatalog implements Catalog, PaimonTable {
         this.readonlyConfig = readonlyConfig;
         this.catalogName = catalogName;
         this.paimonCatalogLoader = new PaimonCatalogLoader(new PaimonConfig(readonlyConfig));
+        PaimonSinkConfig.validateDatabaseProps(
+                readonlyConfig.get(PaimonSinkOptions.DATABASE_PROPS));
     }
 
     @Override
@@ -207,10 +213,30 @@ public class PaimonCatalog implements Catalog, PaimonTable {
     public void createDatabase(TablePath tablePath, boolean ignoreIfExists)
             throws DatabaseAlreadyExistException, CatalogException {
         try {
-            catalog.createDatabase(tablePath.getDatabaseName(), ignoreIfExists);
+            Map<String, String> databaseProps = buildDatabaseProperties();
+            if (!databaseProps.isEmpty()) {
+                catalog.createDatabase(tablePath.getDatabaseName(), ignoreIfExists, databaseProps);
+            } else {
+                catalog.createDatabase(tablePath.getDatabaseName(), ignoreIfExists);
+            }
         } catch (org.apache.paimon.catalog.Catalog.DatabaseAlreadyExistException e) {
             throw new DatabaseAlreadyExistException(this.catalogName, tablePath.getDatabaseName());
         }
+    }
+
+    private Map<String, String> buildDatabaseProperties() {
+        Map<String, String> props =
+                new LinkedHashMap<>(
+                        PaimonSinkConfig.validateDatabaseProps(
+                                readonlyConfig.get(PaimonSinkOptions.DATABASE_PROPS)));
+        if (readonlyConfig.get(PaimonBaseOptions.CATALOG_TYPE) == PaimonCatalogEnum.HIVE
+                && !props.containsKey(org.apache.paimon.catalog.Catalog.OWNER_PROP)) {
+            String hadoopUserName = paimonCatalogLoader.getHadoopUserName();
+            if (StringUtils.isNotBlank(hadoopUserName)) {
+                props.put(org.apache.paimon.catalog.Catalog.OWNER_PROP, hadoopUserName.trim());
+            }
+        }
+        return props;
     }
 
     @Override

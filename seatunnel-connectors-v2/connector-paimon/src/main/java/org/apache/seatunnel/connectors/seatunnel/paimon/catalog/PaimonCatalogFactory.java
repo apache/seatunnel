@@ -71,6 +71,7 @@ public class PaimonCatalogFactory implements CatalogFactory {
                         PaimonSinkOptions.PRIMARY_KEYS,
                         PaimonSinkOptions.PARTITION_KEYS,
                         PaimonSinkOptions.WRITE_PROPS,
+                        PaimonSinkOptions.DATABASE_PROPS,
                         PaimonSinkOptions.BRANCH)
                 .optional(
                         SinkConnectorCommonOptions.TABLE_OPTIONS,

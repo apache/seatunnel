@@ -82,6 +82,10 @@ public class PaimonCatalogLoader implements Serializable {
         this.restOptions = new HashMap<>(paimonConfig.getRestOptions());
     }
 
+    String getHadoopUserName() {
+        return paimonHadoopConfiguration.get(HADOOP_USER_NAME);
+    }
+
     public Catalog loadCatalog() {
         // When using the seatunnel engine, set the current class loader to prevent loading failures
         Thread.currentThread().setContextClassLoader(PaimonCatalogLoader.class.getClassLoader());
