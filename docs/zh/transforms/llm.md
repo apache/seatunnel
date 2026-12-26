@@ -18,7 +18,7 @@ LLM 转换插件利用大型语言模型（LLM）的能力处理数据，将输�
 | inference_columns      | list   | no       |             |
 | model                  | string | yes      |             |
 | api_key                    | string | 条件必填（OPENAI、DOUBAO、MICROSOFT 时必填） |             |
-| api_path               | string | no       |             |
+| api_path               | string | no       | 提供商相关，见下方说明 |
 | process_batch_size     | int    | no       | 1           |
 | custom_config          | map    | 条件必填（CUSTOM 时必填） |             |
 | custom_response_parse  | string | no       |             |
@@ -127,6 +127,13 @@ CUSTOM 请求的连接超时和套接字读取超时均为 20 秒，单行请求
 ### api_path
 
 用于模型提供者的 API 路径。在大多数情况下，您不需要更改此配置。如果使用 API 代理的服务，您可能需要将其配置为代理的 API 地址。
+
+未配置时会使用各提供商内置的默认路径，例如 OPENAI
+`https://api.openai.com/v1/chat/completions`、DOUBAO
+`https://ark.cn-beijing.volces.com/api/v3/chat/completions`、KIMIAI
+`https://api.moonshot.cn/v1/chat/completions`、DEEPSEEK `https://api.deepseek.com/chat/completions`、
+ZHIPU `https://open.bigmodel.cn/api/paas/v4/chat/completions`。在 LLM 转换支持的提供商中，
+MICROSOFT 和 CUSTOM 没有内置默认值，需要配置该选项（MICROSOFT 必须配置，见上方提示）。
 
 ### process_batch_size
 
