@@ -517,7 +517,8 @@ public class RealtimeMetricsService {
         }
 
         private long deltaSumVertex(long nowMs, long vertexId, String metricName, JobAgg jobAgg) {
-            Map<SubtaskKey, Long> samples = jobAgg.vertexAgg(metricName).subtaskValues(vertexId);
+            Map<SubtaskKey, SubtaskSample> samples =
+                    jobAgg.vertexAgg(metricName).subtaskValues(vertexId);
             if (samples.isEmpty()) {
                 return 0L;
             }
@@ -525,21 +526,22 @@ public class RealtimeMetricsService {
                     vertexBaselines.computeIfAbsent(
                             new VertexMetricKey(metricName, vertexId), k -> new HashMap<>());
             long totalDelta = 0L;
-            for (Map.Entry<SubtaskKey, Long> entry : samples.entrySet()) {
+            for (Map.Entry<SubtaskKey, SubtaskSample> entry : samples.entrySet()) {
                 SubtaskKey subtask = entry.getKey();
-                long currentValue = entry.getValue();
+                SubtaskSample sample = entry.getValue();
                 SubtaskBaseline previous = baselines.get(subtask);
-                if (previous == null) {
-                    // First sample for this subtask establishes its baseline without emitting a
-                    // delta.
-                    baselines.put(subtask, new SubtaskBaseline(currentValue, nowMs));
+                if (previous == null || !previous.executionId.equals(sample.executionId)) {
+                    // First sample for this subtask or a new execution attempt replaces any prior
+                    // baseline without emitting a delta.
+                    baselines.put(
+                            subtask, new SubtaskBaseline(sample.executionId, sample.value, nowMs));
                 } else {
-                    if (currentValue >= previous.value) {
-                        totalDelta += currentValue - previous.value;
+                    if (sample.value >= previous.value) {
+                        totalDelta += sample.value - previous.value;
                     }
-                    // Counter rollback (currentValue < previous.value) yields 0 delta and resets
+                    // Counter rollback (sample.value < previous.value) yields 0 delta and resets
                     // the baseline to the new counter reading.
-                    previous.value = currentValue;
+                    previous.value = sample.value;
                     previous.lastSeenMs = nowMs;
                 }
             }
@@ -955,11 +957,23 @@ public class RealtimeMetricsService {
         }
     }
 
+    private static final class SubtaskSample {
+        private final String executionId;
+        private final long value;
+
+        private SubtaskSample(String executionId, long value) {
+            this.executionId = executionId;
+            this.value = value;
+        }
+    }
+
     private static final class SubtaskBaseline {
+        private String executionId;
         private long value;
         private long lastSeenMs;
 
-        private SubtaskBaseline(long value, long lastSeenMs) {
+        private SubtaskBaseline(String executionId, long value, long lastSeenMs) {
+            this.executionId = executionId;
             this.value = value;
             this.lastSeenMs = lastSeenMs;
         }
@@ -968,7 +982,7 @@ public class RealtimeMetricsService {
     private static final class VertexAggById {
         private static final VertexAggById EMPTY = new VertexAggById(true);
 
-        private final Map<Long, Map<SubtaskKey, Long>> valuesByVertexId;
+        private final Map<Long, Map<SubtaskKey, SubtaskSample>> valuesByVertexId;
 
         private VertexAggById() {
             this(false);
@@ -978,17 +992,24 @@ public class RealtimeMetricsService {
             this.valuesByVertexId = immutableEmpty ? Collections.emptyMap() : new HashMap<>();
         }
 
-        private void add(long vertexId, SubtaskKey subtask, long value) {
+        private void add(long vertexId, SubtaskKey subtask, String executionId, long value) {
             valuesByVertexId
                     .computeIfAbsent(vertexId, k -> new HashMap<>())
-                    .merge(subtask, value, Long::sum);
+                    .merge(
+                            subtask,
+                            new SubtaskSample(executionId, value),
+                            (prev, cur) ->
+                                    prev.executionId.equals(cur.executionId)
+                                            ? new SubtaskSample(
+                                                    cur.executionId, prev.value + cur.value)
+                                            : cur);
         }
 
         private Set<Long> vertexIds() {
             return valuesByVertexId.keySet();
         }
 
-        private Map<SubtaskKey, Long> subtaskValues(long vertexId) {
+        private Map<SubtaskKey, SubtaskSample> subtaskValues(long vertexId) {
             return valuesByVertexId.getOrDefault(vertexId, Collections.emptyMap());
         }
 
@@ -1085,15 +1106,30 @@ public class RealtimeMetricsService {
             return new MetricId(jobId, base, id);
         }
 
-        private static SubtaskKey parseSubtaskKey(MetricDescriptor descriptor) {
+        private static TaggedSubtask parseTaggedSubtask(MetricDescriptor descriptor) {
             String member = trimToNull(descriptor.tagValue(MetricTags.MEMBER));
             String taskGroupLocation =
                     trimToNull(descriptor.tagValue(MetricTags.TASK_GROUP_LOCATION));
             String taskId = trimToNull(descriptor.tagValue(MetricTags.TASK_ID));
-            if (member == null || taskGroupLocation == null || taskId == null) {
+            String executionId = trimToNull(descriptor.tagValue(MetricTags.EXECUTION_ID));
+            if (member == null
+                    || taskGroupLocation == null
+                    || taskId == null
+                    || executionId == null) {
                 return null;
             }
-            return new SubtaskKey(member, taskGroupLocation, taskId);
+            return new TaggedSubtask(
+                    new SubtaskKey(member, taskGroupLocation, taskId), executionId);
+        }
+
+        private static final class TaggedSubtask {
+            private final SubtaskKey key;
+            private final String executionId;
+
+            private TaggedSubtask(SubtaskKey key, String executionId) {
+                this.key = key;
+                this.executionId = executionId;
+            }
         }
 
         private static String trimToNull(String value) {
@@ -1122,16 +1158,15 @@ public class RealtimeMetricsService {
             }
 
             // Vertex cumulative counters require full subtask identity (member, taskGroupLocation,
-            // taskID). Descriptors missing any identity tag are ignored rather than combined under
-            // a shared key, preventing distinct tasks from sharing or overwriting each other's
-            // baselines.
-            SubtaskKey subtask = parseSubtaskKey(descriptor);
+            // taskID, executionId). Descriptors missing any identity tag are ignored rather than
+            // combined under a shared key or matched across task replacements.
+            TaggedSubtask subtask = parseTaggedSubtask(descriptor);
             if (subtask == null) {
                 return;
             }
             VertexAggById vertexTarget = jobAgg.selectVertex(metricId.base);
             if (vertexTarget != null) {
-                vertexTarget.add(metricId.id, subtask, value);
+                vertexTarget.add(metricId.id, subtask.key, subtask.executionId, value);
             }
         }
 

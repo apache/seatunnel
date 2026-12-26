@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
+import org.apache.seatunnel.api.common.metrics.MetricTags;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -51,6 +52,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import com.hazelcast.flakeidgen.FlakeIdGenerator;
+import com.hazelcast.internal.metrics.MetricDescriptor;
+import com.hazelcast.internal.metrics.MetricsCollectionContext;
+import com.hazelcast.internal.metrics.impl.DefaultMetricDescriptorSupplier;
 import com.hazelcast.internal.serialization.Data;
 import lombok.NonNull;
 
@@ -906,6 +910,38 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             asyncFutures.remove(newContext);
             timerFlushFutures.remove(newContext);
             newAsyncFuture.cancel(true);
+        }
+    }
+
+    @Test
+    public void testProvideDynamicMetricsIncludesExecutionIdTag() throws Exception {
+        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
+        TaskGroupLocation location = newTaskGroupLocation();
+        long executionId = FLAKE_ID_GENERATOR.newId();
+        List<String> capturedExecutionIds = new ArrayList<>();
+        Task capturingTask =
+                new TestTask(new AtomicBoolean(true), 0, true) {
+                    @Override
+                    public void provideDynamicMetrics(
+                            MetricDescriptor tagger, MetricsCollectionContext context) {
+                        capturedExecutionIds.add(tagger.tagValue(MetricTags.EXECUTION_ID));
+                    }
+                };
+        TaskGroup taskGroup =
+                new TaskGroupDefaultImpl(
+                        location, "exec-id-metrics-test", Collections.singletonList(capturingTask));
+        TaskGroupContext context = newTaskGroupContext(executionId, taskGroup);
+        ConcurrentMap<TaskGroupLocation, TaskGroupContext> executionContexts =
+                getField(taskExecutionService, "executionContexts");
+        executionContexts.put(location, context);
+        try {
+            taskExecutionService.provideDynamicMetrics(
+                    DefaultMetricDescriptorSupplier.DEFAULT_DESCRIPTOR_SUPPLIER.get(),
+                    Mockito.mock(MetricsCollectionContext.class));
+            Assertions.assertEquals(
+                    Collections.singletonList(String.valueOf(executionId)), capturedExecutionIds);
+        } finally {
+            executionContexts.remove(location, context);
         }
     }
 

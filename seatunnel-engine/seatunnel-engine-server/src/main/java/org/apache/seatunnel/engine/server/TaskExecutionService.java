@@ -115,6 +115,7 @@ import static java.util.Collections.emptyList;
 import static java.util.concurrent.Executors.newCachedThreadPool;
 import static java.util.stream.Collectors.partitioningBy;
 import static java.util.stream.Collectors.toList;
+import static org.apache.seatunnel.api.common.metrics.MetricTags.EXECUTION_ID;
 import static org.apache.seatunnel.api.common.metrics.MetricTags.JOB_ID;
 import static org.apache.seatunnel.api.common.metrics.MetricTags.PIPELINE_ID;
 import static org.apache.seatunnel.api.common.metrics.MetricTags.TASK_GROUP_ID;
@@ -915,6 +916,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         MetricDescriptor copy2 =
                                 copy1.copy()
                                         .withTag(TASK_GROUP_LOCATION, taskGroupLocation.toString())
+                                        .withTag(
+                                                EXECUTION_ID,
+                                                String.valueOf(taskGroupContext.getExecutionId()))
                                         .withTag(
                                                 JOB_ID,
                                                 String.valueOf(taskGroupLocation.getJobId()))

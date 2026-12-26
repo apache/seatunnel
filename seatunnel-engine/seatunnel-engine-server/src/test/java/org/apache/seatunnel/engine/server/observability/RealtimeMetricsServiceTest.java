@@ -151,42 +151,64 @@ public class RealtimeMetricsServiceTest {
                 vertexSample("member-a", "1/1/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 200L));
         Assertions.assertEquals(0L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
 
-        // Fresh attempt on the same worker under a new taskGroupLocation reusing taskId=10.
-        // Even with a higher counter value (250), it must start its own baseline rather than
-        // inheriting the old attempt's 200 baseline.
+        // Fresh attempt on the same worker, same taskGroupLocation, and reused taskId=10 with a new
+        // executionId. Even with a higher counter value (250 > 200), it must invalidate the old
+        // attempt's baseline and emit 0 delta instead of 50.
         poll(
                 store,
                 baseMs + 5000L,
-                vertexSample("member-a", "1/2/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 250L));
+                vertexSample(
+                        "member-a", "1/1/1", 10L, "exec-2", MetricNames.SINK_RECORDS_IN, 7L, 250L));
         Assertions.assertEquals(0L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
+        Assertions.assertEquals(1, totalTrackedSubtasks(store));
         poll(
                 store,
                 baseMs + 10_000L,
-                vertexSample("member-a", "1/2/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 265L));
+                vertexSample(
+                        "member-a", "1/1/1", 10L, "exec-2", MetricNames.SINK_RECORDS_IN, 7L, 265L));
         Assertions.assertEquals(15L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
 
-        // In-place restore on the same worker, location, and taskId resets counter below 265.
+        // Fresh attempt under a new taskGroupLocation on the same worker also starts fresh.
         poll(
                 store,
                 baseMs + 15_000L,
-                vertexSample("member-a", "1/2/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 30L));
+                vertexSample(
+                        "member-a", "1/2/1", 10L, "exec-3", MetricNames.SINK_RECORDS_IN, 7L, 300L));
         Assertions.assertEquals(0L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
         poll(
                 store,
                 baseMs + 20_000L,
-                vertexSample("member-a", "1/2/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 45L));
+                vertexSample(
+                        "member-a", "1/2/1", 10L, "exec-3", MetricNames.SINK_RECORDS_IN, 7L, 315L));
         Assertions.assertEquals(15L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
 
-        // Migration to member-b with reused taskGroupLocation and taskId also starts fresh.
+        // In-place counter rollback within the same execution resets baseline to 30.
         poll(
                 store,
                 baseMs + 25_000L,
-                vertexSample("member-b", "1/2/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 240L));
+                vertexSample(
+                        "member-a", "1/2/1", 10L, "exec-3", MetricNames.SINK_RECORDS_IN, 7L, 30L));
         Assertions.assertEquals(0L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
         poll(
                 store,
                 baseMs + 30_000L,
-                vertexSample("member-b", "1/2/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 255L));
+                vertexSample(
+                        "member-a", "1/2/1", 10L, "exec-3", MetricNames.SINK_RECORDS_IN, 7L, 45L));
+        Assertions.assertEquals(15L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
+
+        // Migration to member-b with reused taskGroupLocation, taskId, and executionId starts
+        // fresh.
+        poll(
+                store,
+                baseMs + 35_000L,
+                vertexSample(
+                        "member-b", "1/2/1", 10L, "exec-3", MetricNames.SINK_RECORDS_IN, 7L, 240L));
+        Assertions.assertEquals(0L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
+        poll(
+                store,
+                baseMs + 40_000L,
+                vertexSample(
+                        "member-b", "1/2/1", 10L, "exec-3", MetricNames.SINK_RECORDS_IN, 7L, 255L));
         Assertions.assertEquals(15L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
     }
 
@@ -279,15 +301,32 @@ public class RealtimeMetricsServiceTest {
         long baseMs = alignedStart();
 
         RawJobMetrics missingMember =
-                rawMetric(null, "1/1/1", "10", MetricNames.SINK_RECORDS_IN + "#7", 100L);
+                rawMetric(null, "1/1/1", "10", "exec-1", MetricNames.SINK_RECORDS_IN + "#7", 100L);
         RawJobMetrics missingLocation =
-                rawMetric("member-a", null, "10", MetricNames.SINK_RECORDS_IN + "#7", 100L);
+                rawMetric(
+                        "member-a", null, "10", "exec-1", MetricNames.SINK_RECORDS_IN + "#7", 100L);
         RawJobMetrics missingTaskId =
-                rawMetric("member-a", "1/1/1", null, MetricNames.SINK_RECORDS_IN + "#7", 100L);
+                rawMetric(
+                        "member-a",
+                        "1/1/1",
+                        null,
+                        "exec-1",
+                        MetricNames.SINK_RECORDS_IN + "#7",
+                        100L);
+        RawJobMetrics missingExecutionId =
+                rawMetric(
+                        "member-a", "1/1/1", "10", null, MetricNames.SINK_RECORDS_IN + "#7", 100L);
         RawJobMetrics valid =
                 vertexSample("member-a", "1/1/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 50L);
 
-        poll(store, baseMs, missingMember, missingLocation, missingTaskId, valid);
+        poll(
+                store,
+                baseMs,
+                missingMember,
+                missingLocation,
+                missingTaskId,
+                missingExecutionId,
+                valid);
         Assertions.assertEquals(1, totalTrackedSubtasks(store));
         Assertions.assertEquals(0L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
 
@@ -297,6 +336,7 @@ public class RealtimeMetricsServiceTest {
                 missingMember,
                 missingLocation,
                 missingTaskId,
+                missingExecutionId,
                 vertexSample("member-a", "1/1/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 75L));
         Assertions.assertEquals(25L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
         Assertions.assertEquals(1, totalTrackedSubtasks(store));
@@ -345,16 +385,34 @@ public class RealtimeMetricsServiceTest {
             String metricBase,
             long vertexId,
             long value) {
+        return vertexSample(
+                member, taskGroupLocation, taskId, "exec-1", metricBase, vertexId, value);
+    }
+
+    private static RawJobMetrics vertexSample(
+            String member,
+            String taskGroupLocation,
+            long taskId,
+            String executionId,
+            String metricBase,
+            long vertexId,
+            long value) {
         return rawMetric(
                 member,
                 taskGroupLocation,
                 String.valueOf(taskId),
+                executionId,
                 metricBase + "#" + vertexId,
                 value);
     }
 
     private static RawJobMetrics rawMetric(
-            String member, String taskGroupLocation, String taskId, String metricName, long value) {
+            String member,
+            String taskGroupLocation,
+            String taskId,
+            String executionId,
+            String metricName,
+            long value) {
         MetricDescriptor descriptor =
                 DEFAULT_DESCRIPTOR_SUPPLIER
                         .get()
@@ -368,6 +426,9 @@ public class RealtimeMetricsServiceTest {
         }
         if (taskId != null) {
             descriptor = descriptor.withTag(MetricTags.TASK_ID, taskId);
+        }
+        if (executionId != null) {
+            descriptor = descriptor.withTag(MetricTags.EXECUTION_ID, executionId);
         }
         MetricsCompressor compressor = new MetricsCompressor();
         compressor.addLong(descriptor, value);
