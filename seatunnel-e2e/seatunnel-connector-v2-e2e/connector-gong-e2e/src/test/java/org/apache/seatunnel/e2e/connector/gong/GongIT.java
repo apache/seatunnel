@@ -36,6 +36,7 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
@@ -101,6 +102,29 @@ public class GongIT extends TestSuiteBase {
         AUTHORIZATIONS.clear();
         Container.ExecResult execResult = container.executeJob("/gong_source_to_assert.conf");
         Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+        assertRequestHistory();
+
+        // The total-count job above cannot prove record identity: three copies of one
+        // non-null row would pass it. Run one exact-record job per fixture call so the
+        // Assert sink verifies each expected id/title pair exactly once.
+        String[][] expectedCalls = {
+            {"call-1", "First call"}, {"call-2", "Second call"}, {"call-3", "Third call"}
+        };
+        for (String[] expectedCall : expectedCalls) {
+            REQUESTS.clear();
+            AUTHORIZATIONS.clear();
+            Container.ExecResult exactResult =
+                    container.executeJob(
+                            "/gong_source_exact_record_to_assert.conf",
+                            Arrays.asList(
+                                    "expected_id=" + expectedCall[0],
+                                    "expected_title=" + expectedCall[1]));
+            Assertions.assertEquals(0, exactResult.getExitCode(), exactResult.getStderr());
+            assertRequestHistory();
+        }
+    }
+
+    private static void assertRequestHistory() {
         Assertions.assertEquals(2, REQUESTS.size(), REQUESTS.toString());
         Assertions.assertTrue(REQUESTS.get(0).contains("fromDateTime="), REQUESTS.get(0));
         Assertions.assertTrue(REQUESTS.get(0).contains("toDateTime="), REQUESTS.get(0));
