@@ -45,8 +45,8 @@ public class MySqlIncrementalSourceStartupConfigTest {
 
     @Test
     public void testSnapshotReplayRequiresInitialAtLeastOnceStreaming() {
-        String key = MySqlSnapshotReplaySource.REPLAY_FROM_START.key();
-        Assertions.assertFalse(config().get(MySqlSnapshotReplaySource.REPLAY_FROM_START));
+        String key = MySqlSnapshotReplaySourceOptions.REPLAY_FROM_START.key();
+        Assertions.assertFalse(config().get(MySqlSnapshotReplaySourceOptions.REPLAY_FROM_START));
         Map<String, Object> options = requiredOptions();
         options.put(key, true);
         ReadonlyConfig initial = ReadonlyConfig.fromMap(options);
@@ -77,14 +77,14 @@ public class MySqlIncrementalSourceStartupConfigTest {
 
     @Test
     public void testReplayStartAcrossSourceRebuilds() {
-        String key = MySqlSnapshotReplaySource.REPLAY_START_OFFSET.key();
+        String key = MySqlSnapshotReplaySourceOptions.REPLAY_START_OFFSET.key();
         BinlogOffset current = new BinlogOffset("mysql-bin.000002", 1220);
         Assertions.assertSame(current, MySqlSnapshotReplaySource.replayStart(config(), current));
         Assertions.assertThrows(
                 IllegalArgumentException.class,
                 () -> MySqlSnapshotReplaySource.enabled(config(key, "mysql-bin.000002:157")));
         Map<String, Object> options = requiredOptions();
-        options.put(MySqlSnapshotReplaySource.REPLAY_FROM_START.key(), true);
+        options.put(MySqlSnapshotReplaySourceOptions.REPLAY_FROM_START.key(), true);
         options.put(key, "mysql-bin.000002:157");
         ReadonlyConfig pinned = ReadonlyConfig.fromMap(options);
         ConfigValidator.validateUnknownKeys(

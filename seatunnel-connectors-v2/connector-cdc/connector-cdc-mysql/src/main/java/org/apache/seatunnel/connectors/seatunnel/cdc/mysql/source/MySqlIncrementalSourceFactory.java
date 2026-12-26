@@ -60,8 +60,8 @@ public class MySqlIncrementalSourceFactory extends BaseChangeStreamTableSourceFa
     public OptionRule optionRule() {
         return getOptionRuleBuilder()
                 .optional(
-                        MySqlSnapshotReplaySource.REPLAY_FROM_START,
-                        MySqlSnapshotReplaySource.REPLAY_START_OFFSET)
+                        MySqlSnapshotReplaySourceOptions.REPLAY_FROM_START,
+                        MySqlSnapshotReplaySourceOptions.REPLAY_START_OFFSET)
                 .build();
     }
 

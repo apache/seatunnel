@@ -17,8 +17,6 @@
 
 package org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source;
 
-import org.apache.seatunnel.api.configuration.Option;
-import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SourceReader;
@@ -48,20 +46,6 @@ import java.util.regex.Pattern;
 final class MySqlSnapshotReplaySource<T> extends MySqlIncrementalSource<T> {
     private static final long serialVersionUID = 1L;
 
-    static final Option<Boolean> REPLAY_FROM_START =
-            Options.key("snapshot.replay-from-start")
-                    .booleanType()
-                    .defaultValue(false)
-                    .withDescription(
-                            "Replay changes from source initialization after an initial snapshot, including retries. Requires an idempotent sink that handles deletes.");
-
-    static final Option<String> REPLAY_START_OFFSET =
-            Options.key("snapshot.replay-start-offset")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Binlog file:position captured before the first snapshot. Reuse it when rebuilding the source with snapshot.replay-from-start enabled.");
-
     private final BinlogOffset replayStart;
 
     MySqlSnapshotReplaySource(ReadonlyConfig options, List<CatalogTable> tables) {
@@ -70,7 +54,7 @@ final class MySqlSnapshotReplaySource<T> extends MySqlIncrementalSource<T> {
         replayStart = replayStart(options, (BinlogOffset) offsetFactory.latest());
         log.info(
                 "MySQL CDC snapshot replay boundary: {}={}:{}",
-                REPLAY_START_OFFSET.key(),
+                MySqlSnapshotReplaySourceOptions.REPLAY_START_OFFSET.key(),
                 replayStart.getFilename(),
                 replayStart.getPosition());
     }
@@ -80,7 +64,7 @@ final class MySqlSnapshotReplaySource<T> extends MySqlIncrementalSource<T> {
      * writes.
      */
     static BinlogOffset replayStart(ReadonlyConfig options, BinlogOffset current) {
-        String value = options.get(REPLAY_START_OFFSET);
+        String value = options.get(MySqlSnapshotReplaySourceOptions.REPLAY_START_OFFSET);
         if (value == null) {
             return current;
         }
@@ -91,7 +75,7 @@ final class MySqlSnapshotReplaySource<T> extends MySqlIncrementalSource<T> {
         Matcher match = Pattern.compile(Pattern.quote(prefix) + "([0-9]+):([0-9]+)").matcher(value);
         if (suffix == 0 || !match.matches()) {
             throw new IllegalArgumentException(
-                    REPLAY_START_OFFSET.key()
+                    MySqlSnapshotReplaySourceOptions.REPLAY_START_OFFSET.key()
                             + " requires a binlog file:position from the current log sequence");
         }
         try {
@@ -102,21 +86,25 @@ final class MySqlSnapshotReplaySource<T> extends MySqlIncrementalSource<T> {
                     || fileNumber > latestNumber
                     || (fileNumber == latestNumber && position > current.getPosition())) {
                 throw new IllegalArgumentException(
-                        REPLAY_START_OFFSET.key()
+                        MySqlSnapshotReplaySourceOptions.REPLAY_START_OFFSET.key()
                                 + " must identify an existing binlog position at or after byte 4");
             }
             return new BinlogOffset(prefix + match.group(1), position);
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException(
-                    REPLAY_START_OFFSET.key() + " file number or position is out of range", e);
+                    MySqlSnapshotReplaySourceOptions.REPLAY_START_OFFSET.key()
+                            + " file number or position is out of range",
+                    e);
         }
     }
 
     static boolean enabled(ReadonlyConfig config) {
-        if (!config.get(REPLAY_FROM_START)) {
-            if (config.getOptional(REPLAY_START_OFFSET).isPresent()) {
+        if (!config.get(MySqlSnapshotReplaySourceOptions.REPLAY_FROM_START)) {
+            if (config.getOptional(MySqlSnapshotReplaySourceOptions.REPLAY_START_OFFSET)
+                    .isPresent()) {
                 throw new IllegalArgumentException(
-                        REPLAY_START_OFFSET.key() + " requires snapshot.replay-from-start=true");
+                        MySqlSnapshotReplaySourceOptions.REPLAY_START_OFFSET.key()
+                                + " requires snapshot.replay-from-start=true");
             }
             return false;
         }
