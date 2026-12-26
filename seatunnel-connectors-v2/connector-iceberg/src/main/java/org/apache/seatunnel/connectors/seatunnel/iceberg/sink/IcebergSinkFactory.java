@@ -65,9 +65,11 @@ public class IcebergSinkFactory implements TableSinkFactory {
                         IcebergSinkOptions.TABLE_PRIMARY_KEYS,
                         IcebergSinkOptions.TABLE_DEFAULT_PARTITION_KEYS,
                         IcebergSinkOptions.TABLE_UPSERT_MODE_ENABLED_PROP,
+                        IcebergSinkOptions.TABLE_OVERWRITE_MODE_ENABLED_PROP,
                         IcebergSinkOptions.TABLE_SCHEMA_EVOLUTION_ENABLED_PROP,
                         IcebergSinkOptions.TABLES_DEFAULT_COMMIT_BRANCH,
-                        SinkConnectorCommonOptions.MULTI_TABLE_SINK_REPLICA)
+                        SinkConnectorCommonOptions.MULTI_TABLE_SINK_REPLICA,
+                        IcebergSinkOptions.FLUSH_ROW_SIZE)
                 .conditional(
                         IcebergSinkOptions.DATA_SAVE_MODE,
                         DataSaveMode.CUSTOM_PROCESSING,

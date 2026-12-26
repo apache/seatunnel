@@ -85,6 +85,8 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
     private Map<TableId, Offset> maxSplitHighWatermarkMap;
     // finished spilt info
     private Map<TableId, List<CompletedSnapshotSplitInfo>> finishedSplitsInfo;
+    // offsets restored tables had already been read up to
+    private Map<TableId, Offset> tableStartupOffsets;
 
     private static final long READER_CLOSE_TIMEOUT_SECONDS = 30L;
 
@@ -264,8 +266,15 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
     /** Returns the record should emit or not. */
     boolean shouldEmit(SourceRecord sourceRecord) {
         if (taskContext.isDataChangeRecord(sourceRecord)) {
-            Offset position = taskContext.getStreamOffset(sourceRecord);
             TableId tableId = getTableId(sourceRecord);
+            // A table that already reached its pure binlog phase accepts every change record, so
+            // the binlog offset is not needed for it. Checking the cached table set before
+            // materializing the offset keeps the steady state of an incremental read from
+            // building one offset map (plus its string values) per record just to discard it.
+            if (isInPureBinlogPhase(tableId)) {
+                return true;
+            }
+            Offset position = taskContext.getStreamOffset(sourceRecord);
             if (!taskContext.isExactlyOnce()) {
                 log.trace(
                         "The table {} is not support exactly-once, so ignore the watermark check",
@@ -282,6 +291,10 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
             }
             // not enter pure binlog mode and need to check whether the current record meets the
             // emitting conditions.
+            Offset tableStartupOffset = tableStartupOffsets.get(tableId);
+            if (tableStartupOffset != null && position.isBefore(tableStartupOffset)) {
+                return false;
+            }
             if (finishedSplitsInfo.containsKey(tableId)) {
                 for (CompletedSnapshotSplitInfo splitInfo : finishedSplitsInfo.get(tableId)) {
                     if (taskContext.isRecordBetween(
@@ -296,6 +309,20 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
             return false;
         }
         return true;
+    }
+
+    /**
+     * Returns whether the record's table already emits every change record in the current split, so
+     * its offset does not have to be materialized for the split-start watermark comparison.
+     *
+     * <p>The phase set belongs to the submitted split, not to the reader across splits: {@code
+     * configureFilter} clears it on every submission, including a restored split. A restored split
+     * establishes its phase again from the restored offsets, which is why a record that is not yet
+     * pure must still go through the offset comparison. Exactly-once is required; in at-least-once
+     * mode every record is compared with the split start watermark.
+     */
+    private boolean isInPureBinlogPhase(TableId tableId) {
+        return taskContext.isExactlyOnce() && pureBinlogPhaseTables.contains(tableId);
     }
 
     private boolean hasEnterPureBinlogPhase(TableId tableId, Offset position) {
@@ -316,15 +343,10 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
         splitStartWatermark = currentIncrementalSplit.getStartupOffset();
         Map<TableId, List<CompletedSnapshotSplitInfo>> splitsInfoMap = new HashMap<>();
         Map<TableId, Offset> tableIdBinlogPositionMap = new HashMap<>();
+        Map<TableId, Offset> restoredTableOffsets =
+                currentIncrementalSplit.getTableStartupOffsets();
         List<CompletedSnapshotSplitInfo> completedSnapshotSplitInfos =
                 currentIncrementalSplit.getCompletedSnapshotSplitInfos();
-
-        // latest-offset mode
-        if (completedSnapshotSplitInfos.isEmpty()) {
-            for (TableId tableId : currentIncrementalSplit.getTableIds()) {
-                tableIdBinlogPositionMap.put(tableId, currentIncrementalSplit.getStartupOffset());
-            }
-        }
 
         // calculate the max high watermark of every table
         for (CompletedSnapshotSplitInfo finishedSplitInfo : completedSnapshotSplitInfos) {
@@ -340,8 +362,29 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
                 tableIdBinlogPositionMap.put(tableId, highWatermark);
             }
         }
+
+        for (TableId tableId : currentIncrementalSplit.getTableIds()) {
+            Offset restoredOffset = restoredTableOffsets.get(tableId);
+            Offset maxHighWatermark = tableIdBinlogPositionMap.get(tableId);
+            if (maxHighWatermark == null) {
+                // The table has no snapshot split in this split: either the split starts from a
+                // log offset (latest-offset mode), or the table was already in the pure
+                // incremental phase before a restore that added other tables. Emit its changes
+                // from the offset it was already read up to. As in latest-offset mode, a record
+                // at exactly that offset is emitted: some dialects (e.g. Oracle SCN) share one
+                // offset between several records, so skipping it could lose data.
+                Offset tableStartupOffset =
+                        restoredOffset != null ? restoredOffset : splitStartWatermark;
+                if (tableStartupOffset != null) {
+                    tableIdBinlogPositionMap.put(tableId, tableStartupOffset);
+                }
+            } else if (restoredOffset != null && restoredOffset.isAfter(maxHighWatermark)) {
+                tableIdBinlogPositionMap.put(tableId, restoredOffset);
+            }
+        }
         this.finishedSplitsInfo = splitsInfoMap;
         this.maxSplitHighWatermarkMap = tableIdBinlogPositionMap;
+        this.tableStartupOffsets = restoredTableOffsets;
         this.pureBinlogPhaseTables.clear();
     }
 

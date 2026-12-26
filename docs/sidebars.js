@@ -32,7 +32,10 @@ const sidebars = {
                     "label": "Concepts",
                     "items": [
                         "introduction/concepts/connector-v2-features",
-                        "introduction/concepts/schema-feature"
+                        "introduction/concepts/schema-feature",
+                        "introduction/concepts/metadata-spi",
+                        "introduction/concepts/gravitino-type-mapping",
+                        "introduction/concepts/incompatible-changes"
                     ]
                 }
             ]
@@ -75,6 +78,18 @@ const sidebars = {
                         "getting-started/kubernetes/configuration",
                         "getting-started/kubernetes/operations",
                         "getting-started/kubernetes/helm"
+                    ]
+                },
+                {
+                    "type": "category",
+                    "label": "YARN",
+                    "items": [
+                        "getting-started/yarn/yarn",
+                        "getting-started/yarn/local-mode",
+                        "getting-started/yarn/hybrid-cluster-mode",
+                        "getting-started/yarn/separated-cluster-mode",
+                        "getting-started/yarn/configuration",
+                        "getting-started/yarn/operations"
                     ]
                 },
                 {
@@ -190,14 +205,18 @@ const sidebars = {
                     },
                     "items": [
                         "getting-started/recipes/mysql-cdc-to-doris",
+                        "getting-started/recipes/mysql-cdc-to-starrocks",
                         "getting-started/recipes/mysql-cdc-to-kafka",
                         "getting-started/recipes/mysql-cdc-to-elasticsearch",
                         "getting-started/recipes/jdbc-to-s3",
+                        "getting-started/recipes/jdbc-to-jdbc",
                         "getting-started/recipes/mysql-to-hdfs",
                         "getting-started/recipes/kafka-to-iceberg",
                         "getting-started/recipes/postgresql-cdc-to-iceberg",
                         "getting-started/recipes/http-to-jdbc",
+                        "getting-started/recipes/jdbc-to-jdbc",
                         "getting-started/recipes/file-to-starrocks",
+                        "getting-started/recipes/local-file-cleanse-and-encrypt",
                         "getting-started/recipes/multi-table-cdc"
                     ]
                 },
@@ -228,6 +247,7 @@ const sidebars = {
                 "transforms/data-validator",
                 "transforms/define-sink-type",
                 "transforms/dynamic-compile",
+                "transforms/encrypt",
                 "transforms/embedding",
                 "transforms/field-mapper",
                 "transforms/field-rename",
@@ -277,6 +297,7 @@ const sidebars = {
                         "getting-started/submit-job-to-remote-zeta-cluster",
                         "engines/zeta/checkpoint-storage",
                         "engines/zeta/state-storage-and-recovery",
+                        "engines/zeta/upgrade",
                         "engines/zeta/timer-flush",
                         "engines/zeta/engine-jar-storage-mode",
                         "engines/zeta/tcp",
@@ -300,6 +321,8 @@ const sidebars = {
                                 },
                                 "engines/zeta/web-ui",
                                 "engines/zeta/runtime-execution-graph",
+                                "engines/zeta/stain-trace",
+                                "engines/zeta/stain-trace-quickstart",
                                 "engines/zeta/security",
                                 "engines/zeta/python-sdk"
                             ]
@@ -307,8 +330,11 @@ const sidebars = {
                         "engines/zeta/user-command",
                         "engines/zeta/logging",
                         "engines/zeta/log-analysis-with-ai",
+                        "engines/zeta/stain-trace",
+                        "engines/zeta/stain-trace-quickstart",
                         "engines/zeta/telemetry",
                         "engines/zeta/busyness-and-backpressure",
+                        "engines/zeta/realtime-observability",
                         "engines/zeta/live-metrics-chart",
                         "engines/zeta/slot-allocation-strategy",
                         "engines/zeta/benchmark",

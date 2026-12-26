@@ -32,6 +32,9 @@ import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointInfo;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
+import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
@@ -40,6 +43,9 @@ import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
 
 import org.awaitility.Awaitility;
 import org.jetbrains.annotations.NotNull;
@@ -60,10 +66,14 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkArgument;
 
@@ -1267,6 +1277,216 @@ public class SplitClusterFaultToleranceIT {
         }
     }
 
+    /**
+     * Regression test for <a href="https://github.com/apache/seatunnel/issues/11437">#11437</a>,
+     * fixed by <a href="https://github.com/apache/seatunnel/pull/11458">#11458</a>: with fixed
+     * slots ({@code dynamic-slot=false}), a job restored by a new active master must reuse the
+     * slots the Worker still holds for it instead of requesting new ones.
+     *
+     * <p>Before the fix, {@code JobMaster#preApplyResources} on the restoring master always called
+     * {@code ResourceUtils#applyResourceForTask} for every task group. The Worker kept running the
+     * old task groups and kept their fixed slots assigned, so when the job already used the whole
+     * pool no request could be served: the restored job stayed {@code PENDING} forever under {@code
+     * WAIT} scheduling (or was failed under {@code REJECT}), no checkpoint ever completed again,
+     * and the slots were never returned. The fix reuses a still-active slot whose Worker, slot ID,
+     * allocation sequence and owner job ID all match ({@code JobMaster#getReusableSlot}).
+     *
+     * <p>Slot arithmetic, derived from {@code PhysicalPlanGenerator}: the job is one FakeSource ->
+     * LocalFile pipeline with {@code parallelism = 2}. {@code getSourceTask} creates one fused
+     * reader/writer task group per parallel subtask (2), {@code getEnumeratorTask} one source split
+     * enumerator coordinator (1), and {@code getCommitterTask} one aggregated-committer coordinator
+     * because LocalFile always provides a {@code SinkAggregatedCommitter} (1). Every task group,
+     * coordinators included, takes one slot, so the job needs 2 + 1 + 1 = 4 slots. The only Worker
+     * is given exactly 4 fixed slots, leaving no free slot at the time of the master failover.
+     *
+     * <p>Existing tests miss this: {@link #testStreamJobRestoreInMasterDown()} and {@code
+     * CheckpointCoordinatorFailoverIT} kill the master with dynamic slots, where a fresh request
+     * always succeeds, and {@link #testManyPipelinesRestoreContentionInWorkerDown()} uses fixed
+     * slots but kills a Worker (whose slots disappear with it) and is currently disabled. The unit
+     * tests added by #11458 mock the ResourceManager and never run a real Worker slot pool.
+     */
+    @Test
+    public void testFixedSlotStreamJobReusesSlotsAfterMasterDown() throws Exception {
+        String testCaseName = "testFixedSlotStreamJobReusesSlotsAfterMasterDown";
+        String testClusterName =
+                "SplitClusterFaultToleranceIT_testFixedSlotStreamJobReusesSlotsAfterMasterDown";
+        long testRowNumber = 1000;
+        int testParallelism = 2;
+        // parallelism reader/writer task groups + 1 enumerator + 1 aggregated committer.
+        int jobSlotNum = testParallelism + 2;
+
+        HazelcastInstanceImpl masterNode1 = null;
+        HazelcastInstanceImpl masterNode2 = null;
+        HazelcastInstanceImpl workerNode1 = null;
+        SeaTunnelClient engineClient = null;
+
+        SeaTunnelConfig seaTunnelConfig = getSeaTunnelConfig(testClusterName);
+        SeaTunnelConfig masterNode1Config = getSeaTunnelConfig(testClusterName);
+        SeaTunnelConfig masterNode2Config = getSeaTunnelConfig(testClusterName);
+        SeaTunnelConfig workerNode1Config = getSeaTunnelConfig(testClusterName);
+        workerNode1Config.getEngineConfig().getSlotServiceConfig().setDynamicSlot(false);
+        workerNode1Config.getEngineConfig().getSlotServiceConfig().setSlotNum(jobSlotNum);
+        // WAIT matches the issue report and keeps the first submission from failing if it races
+        // the Worker registering its slots. Under WAIT a pre-fix restore stays PENDING, so the
+        // recovery assertions below time out instead of passing.
+        masterNode1Config.getEngineConfig().setScheduleStrategy(ScheduleStrategy.WAIT);
+        masterNode2Config.getEngineConfig().setScheduleStrategy(ScheduleStrategy.WAIT);
+
+        try {
+            masterNode1 = SeaTunnelServerStarter.createMasterHazelcastInstance(masterNode1Config);
+
+            masterNode2 = SeaTunnelServerStarter.createMasterHazelcastInstance(masterNode2Config);
+
+            workerNode1 = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerNode1Config);
+
+            // waiting all node added to cluster (2 masters + 1 worker)
+            HazelcastInstanceImpl finalNode = masterNode1;
+            Awaitility.await()
+                    .atMost(10000, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            3, finalNode.getCluster().getMembers().size()));
+
+            Common.setDeployMode(DeployMode.CLIENT);
+            ImmutablePair<String, String> testResources =
+                    createTestResources(
+                            testCaseName, JobMode.STREAMING, testRowNumber, testParallelism);
+            JobConfig jobConfig = new JobConfig();
+            jobConfig.setName(testCaseName);
+
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(testClusterName));
+            engineClient = new SeaTunnelClient(clientConfig);
+            ClientJobExecutionEnvironment jobExecutionEnv =
+                    engineClient.createExecutionContext(
+                            testResources.getRight(), jobConfig, seaTunnelConfig);
+            ClientJobProxy clientJobProxy = jobExecutionEnv.execute();
+            long jobId = clientJobProxy.getJobId();
+
+            HazelcastInstanceImpl activeMaster = waitAndFindActiveMaster(masterNode1, masterNode2);
+            HazelcastInstanceImpl standbyMaster =
+                    activeMaster == masterNode1 ? masterNode2 : masterNode1;
+
+            // Precondition: the job is running, has completed at least 2 checkpoints, and holds
+            // every fixed slot of the Worker, so a fresh slot request after failover cannot win.
+            assertAllVerticesRunning(activeMaster, jobId, 120);
+            Awaitility.await()
+                    .atMost(120, TimeUnit.SECONDS)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                PipelineCheckpointOverview overview =
+                                        getPipelineCheckpointOverview(standbyMaster, jobId);
+                                Assertions.assertNotNull(overview);
+                                Assertions.assertTrue(overview.getCounts().getCompleted() >= 2);
+                            });
+            assertWorkerSlotsOwnedByJob(workerNode1, jobId, jobSlotNum);
+            long checkpointIdBeforeFailover =
+                    getPipelineCheckpointOverview(standbyMaster, jobId)
+                            .getLatestCompleted()
+                            .getCheckpointId();
+            CompletableFuture<JobStatus> jobCompleteFuture =
+                    CompletableFuture.supplyAsync(clientJobProxy::waitForJobComplete);
+
+            // shutdown the active master while the Worker keeps the job's task groups and slots
+            activeMaster.shutdown();
+            awaitCoordinatorActive(standbyMaster, 60);
+            long failoverCompletedAt = System.currentTimeMillis();
+
+            // The restored job must leave PENDING and run all vertices again. Pre-fix, its
+            // slot requests never succeed, so the JobMaster stays PENDING and this times out.
+            assertAllVerticesRunning(standbyMaster, jobId, 180);
+            Awaitility.await()
+                    .atMost(120, TimeUnit.SECONDS)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertEquals(
+                                        JobStatus.RUNNING, clientJobProxy.getJobStatus());
+                                PipelineCheckpointOverview overview =
+                                        getPipelineCheckpointOverview(standbyMaster, jobId);
+                                Assertions.assertNotNull(overview);
+                                CheckpointInfo latestCompleted = overview.getLatestCompleted();
+                                Assertions.assertNotNull(latestCompleted);
+                                Assertions.assertTrue(
+                                        latestCompleted.getCheckpointId()
+                                                > checkpointIdBeforeFailover,
+                                        "A new checkpoint must complete on the new master");
+                                Assertions.assertNotNull(latestCompleted.getCompletedTimestamp());
+                                Assertions.assertTrue(
+                                        latestCompleted.getCompletedTimestamp()
+                                                > failoverCompletedAt,
+                                        "The new checkpoint must complete after the failover");
+                            });
+            // Reused, not re-requested: the Worker still holds exactly the job's slots.
+            assertWorkerSlotsOwnedByJob(workerNode1, jobId, jobSlotNum);
+
+            clientJobProxy.cancelJob();
+            Awaitility.await()
+                    .atMost(120, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertTrue(jobCompleteFuture.isDone());
+                                Assertions.assertEquals(
+                                        JobStatus.CANCELED, jobCompleteFuture.get());
+                            });
+            // Cancelling the restored job must return every fixed slot to the Worker.
+            HazelcastInstanceImpl finalWorkerNode = workerNode1;
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .untilAsserted(() -> assertWorkerSlotsOwnedByJob(finalWorkerNode, jobId, 0));
+        } finally {
+            if (engineClient != null) {
+                engineClient.close();
+            }
+
+            if (masterNode1 != null) {
+                masterNode1.shutdown();
+            }
+
+            if (masterNode2 != null) {
+                masterNode2.shutdown();
+            }
+
+            if (workerNode1 != null) {
+                workerNode1.shutdown();
+            }
+        }
+    }
+
+    /**
+     * Reads pipeline 1's checkpoint overview from the Hazelcast-backed state store, which is shared
+     * by both masters and therefore survives an active-master failover.
+     */
+    private static PipelineCheckpointOverview getPipelineCheckpointOverview(
+            HazelcastInstanceImpl node, long jobId) {
+        SeaTunnelServer server = node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        CheckpointOverview overview =
+                server.getEngineContext()
+                        .getStateStores()
+                        .auxiliary()
+                        .checkpointOverviewStateStore()
+                        .get(jobId);
+        return overview == null ? null : overview.getPipelines().get(1);
+    }
+
+    /**
+     * Asserts the Worker's own slot service currently has exactly {@code expectedSlotNum} assigned
+     * slots and that every one of them is owned by {@code jobId}.
+     */
+    private static void assertWorkerSlotsOwnedByJob(
+            HazelcastInstanceImpl workerNode, long jobId, int expectedSlotNum) {
+        SeaTunnelServer server =
+                workerNode.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        SlotProfile[] assignedSlots = server.getSlotService().getWorkerProfile().getAssignedSlots();
+        Assertions.assertEquals(expectedSlotNum, assignedSlots.length);
+        for (SlotProfile slot : assignedSlots) {
+            Assertions.assertEquals(jobId, slot.getOwnerJobID());
+        }
+    }
+
     @Test
     @Disabled
     public void testFor() throws Exception {
@@ -1905,6 +2125,319 @@ public class SplitClusterFaultToleranceIT {
                 workerNode2.shutdown();
             }
         }
+    }
+
+    /**
+     * Guards the survivor's slot accounting and the scheduler's responsiveness for new work while a
+     * multi-pipeline job restores under fixed-slot contention after a worker loss.
+     *
+     * <p><b>The contract under test.</b> This test reuses the engineered contention scenario of
+     * {@link #testManyPipelinesRestoreContentionInWorkerDown()}: a 4-pipeline job needs 12 slots on
+     * two fixed-slot-8 workers, so killing one worker strands parts of more than one pipeline and
+     * forces them to restore-race the survivor's 8 slots. While that restore contention runs --
+     * including the known stale-slot restore attempts -- two engine properties must hold:
+     *
+     * <ol>
+     *   <li>the survivor's fixed pool stays internally consistent at every instant: every slot is
+     *       either assigned or unassigned, so the pool can never over-admit a restoring pipeline
+     *       onto a slot another task group owns, and it can never silently lose capacity either;
+     *   <li>the shared scheduling path keeps serving new submissions: once the healthy sibling
+     *       pipelines have finished and freed room, a freshly submitted one-pipeline job must be
+     *       admitted and run to {@code FINISHED} with its full output, even while the first job's
+     *       remaining pipelines are still restoring (or stalled).
+     * </ol>
+     *
+     * <p><b>Why this boundary has real regression risk.</b> The restore-contention window is
+     * exactly where the engine has been fragile: a restoring pipeline can attempt to deploy onto a
+     * slot profile the worker already released (apache/seatunnel#12509), and the resulting failed
+     * deployments wait out an untimed deploy RPC while holding the pipeline monitor. The historical
+     * fear captured by apache/seatunnel#12202 is the blast radius of that fragility: one unhealthy
+     * job freezing scheduling for the whole cluster, or the contention silently eroding the
+     * survivor's usable capacity so later jobs starve on a partly idle cluster. Both failures are
+     * invisible to the first job's status alone -- it reports a healthy {@code RUNNING} either way
+     * -- and only a live pool-identity observation and a second job's admission expose them.
+     *
+     * <p><b>Why the existing coverage does not reach it.</b> {@code ConcurrentJobAdmissionIT}
+     * samples pool identity during two jobs competing for admission, but never during a worker-loss
+     * restore, which drives slots through release, re-apply and stale-profile rejection instead of
+     * a clean first grant. The worker-down tests ({@code testBatchJobRestoreIn2NodeWorkerDown} and
+     * the split-cluster family) assert only the single damaged job's data outcome; none of them
+     * submits a new job while the damaged one is still mid-restore, and none observes the
+     * survivor's pool identity during the contention. {@code PendingJobWorkerJoinAdmissionIT}
+     * admits a queued job when a worker joins, which is capacity growth rather than the
+     * release/re-request churn of a restore.
+     *
+     * <p><b>What this test does not assert.</b> The first job's own terminal state is deliberately
+     * not asserted: on current dev it resolves to {@code FINISHED} with exact data in most runs,
+     * but the restore path can still stall for minutes (tracked by #12202/#12509), and pinning that
+     * resolution is the job of the disabled contention probe above once its gap is fixed. The first
+     * job is only torn down with the cluster in the {@code finally} block.
+     */
+    @Test
+    public void testSurvivorPoolAndSchedulerStayHealthyDuringRestoreContention() throws Exception {
+        String testCaseName = "testSurvivorPoolAndSchedulerStayHealthyDuringRestoreContention";
+        String testClusterName =
+                "SplitClusterFaultToleranceIT_testSurvivorPoolAndSchedulerStayHealthy";
+        long contentionRowNumber = 5000;
+        int pipelineNum = 4;
+        int slotNumPerWorker = 8;
+        long probeRowNumber = 100;
+
+        HazelcastInstanceImpl masterNode1 = null;
+        HazelcastInstanceImpl workerNode1 = null;
+        HazelcastInstanceImpl workerNode2 = null;
+        SeaTunnelClient engineClient = null;
+        SeaTunnelClient probeClient = null;
+        SlotPoolIdentitySampler sampler = null;
+
+        SeaTunnelConfig seaTunnelConfig = getSeaTunnelConfig(testClusterName);
+        SeaTunnelConfig masterNode1Config = getSeaTunnelConfig(testClusterName);
+        SeaTunnelConfig workerNode1Config = getSeaTunnelConfig(testClusterName);
+        SeaTunnelConfig workerNode2Config = getSeaTunnelConfig(testClusterName);
+        for (SeaTunnelConfig workerConfig :
+                new SeaTunnelConfig[] {workerNode1Config, workerNode2Config}) {
+            workerConfig.getEngineConfig().getSlotServiceConfig().setDynamicSlot(false);
+            workerConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(slotNumPerWorker);
+        }
+        masterNode1Config.getEngineConfig().setScheduleStrategy(ScheduleStrategy.WAIT);
+
+        try {
+            masterNode1 = SeaTunnelServerStarter.createMasterHazelcastInstance(masterNode1Config);
+            workerNode1 = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerNode1Config);
+            workerNode2 = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerNode2Config);
+
+            HazelcastInstanceImpl finalNode = masterNode1;
+            Awaitility.await()
+                    .atMost(10000, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            3, finalNode.getCluster().getMembers().size()));
+
+            HazelcastInstanceImpl survivor = workerNode2;
+
+            Common.setDeployMode(DeployMode.CLIENT);
+            ImmutablePair<String, String> contentionResources =
+                    createManyPipelineTestResources(testCaseName, contentionRowNumber, pipelineNum);
+            JobConfig jobConfig = new JobConfig();
+            jobConfig.setName(testCaseName);
+
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(testClusterName));
+            engineClient = new SeaTunnelClient(clientConfig);
+            ClientJobExecutionEnvironment contentionEnv =
+                    engineClient.createExecutionContext(
+                            contentionResources.getRight(), jobConfig, seaTunnelConfig);
+            ClientJobProxy contentionJob = contentionEnv.execute();
+
+            Awaitility.await()
+                    .atMost(60000, TimeUnit.MILLISECONDS)
+                    .pollInterval(200, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            JobStatus.RUNNING, contentionJob.getJobStatus()));
+
+            // Pin the precondition: the full 12-slot demand is genuinely live on the two workers
+            // before the kill, so the restore contention afterwards is real rather than an
+            // artifact of a half-admitted job.
+            Assertions.assertEquals(
+                    pipelineNum * 3,
+                    liveWorkerProfile(workerNode1).getAssignedSlots().length
+                            + liveWorkerProfile(workerNode2).getAssignedSlots().length,
+                    "the contention job should hold its full slot demand before the kill");
+
+            // The sampler turns a transient over-admission or a lost slot into a deterministic
+            // assertion instead of a race the final state could hide.
+            sampler = new SlotPoolIdentitySampler(survivor, slotNumPerWorker);
+            sampler.start();
+            sampler.awaitFirstSample();
+
+            log.warn(
+                    "=====================================shutdown workerNode1=================================");
+            workerNode1.shutdown();
+
+            Awaitility.await()
+                    .atMost(10000, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            2, finalNode.getCluster().getMembers().size()));
+
+            // Wait until the healthy sibling pipelines have finished and left room on the
+            // survivor for a one-pipeline probe job (3 slots: enumerator, committer, and the
+            // fused reader/writer group). This is the engine still making progress on the parts
+            // of the damaged job that are healthy.
+            Awaitility.await()
+                    .atMost(120000, TimeUnit.MILLISECONDS)
+                    .pollInterval(1000, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertTrue(
+                                            liveWorkerProfile(survivor).getUnassignedSlots().length
+                                                    >= 3,
+                                            "the survivor should free room for the probe job "
+                                                    + "once healthy pipelines finish"));
+
+            // Submit the probe while the contention job is still unresolved: the shared
+            // scheduling path must keep serving new submissions through the whole window.
+            String probeCaseName = testCaseName + "-probe";
+            ImmutablePair<String, String> probeResources =
+                    createTestResources(probeCaseName, JobMode.BATCH, probeRowNumber, 1);
+            JobConfig probeJobConfig = new JobConfig();
+            probeJobConfig.setName(probeCaseName);
+            probeClient = new SeaTunnelClient(clientConfig);
+            ClientJobExecutionEnvironment probeEnv =
+                    probeClient.createExecutionContext(
+                            probeResources.getRight(), probeJobConfig, seaTunnelConfig);
+            ClientJobProxy probeJob = probeEnv.execute();
+            log.warn(
+                    "probe job {} submitted while the contention job is {}",
+                    probeJob.getJobId(),
+                    contentionJob.getJobStatus());
+
+            Awaitility.await()
+                    .atMost(240000, TimeUnit.MILLISECONDS)
+                    .pollInterval(1000, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            JobStatus.FINISHED, probeJob.getJobStatus()));
+
+            Assertions.assertEquals(
+                    probeRowNumber,
+                    FileUtils.getFileLineNumberFromDir(probeResources.getLeft()).longValue(),
+                    "the probe job must write its full output");
+
+            sampler.stop();
+            sampler.assertNoAnomalies();
+            log.warn(
+                    "probe job finished with {} rows while the contention job is {}",
+                    probeRowNumber,
+                    contentionJob.getJobStatus());
+        } finally {
+            if (sampler != null) {
+                sampler.stop();
+            }
+            if (engineClient != null) {
+                engineClient.close();
+            }
+            if (probeClient != null) {
+                probeClient.close();
+            }
+            if (masterNode1 != null) {
+                masterNode1.shutdown();
+            }
+            if (workerNode1 != null) {
+                workerNode1.shutdown();
+            }
+            if (workerNode2 != null) {
+                workerNode2.shutdown();
+            }
+        }
+    }
+
+    /**
+     * Samples the survivor worker's live fixed pool while the restore contention runs. A fixed pool
+     * owns exactly {@code poolSize} slots, every one of which is either assigned or unassigned, so
+     * any sample that breaks that identity is a live over-admission (two task groups booked onto
+     * one slot) or a capacity leak (a slot in neither map).
+     */
+    private static final class SlotPoolIdentitySampler {
+
+        private static final long SAMPLE_INTERVAL_MILLIS = 20L;
+
+        private final HazelcastInstanceImpl worker;
+        private final int poolSize;
+        private final AtomicBoolean running = new AtomicBoolean(true);
+        private final List<String> anomalies = new CopyOnWriteArrayList<>();
+        private final AtomicLong samples = new AtomicLong();
+        private final CountDownLatch firstSample = new CountDownLatch(1);
+        private Thread thread;
+
+        SlotPoolIdentitySampler(HazelcastInstanceImpl worker, int poolSize) {
+            this.worker = worker;
+            this.poolSize = poolSize;
+        }
+
+        void start() {
+            thread = new Thread(this::loop, "restore-contention-slot-sampler");
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        /** Waits until the sampler has observed the pool at least once. */
+        void awaitFirstSample() {
+            try {
+                Assertions.assertTrue(
+                        firstSample.await(10000, TimeUnit.MILLISECONDS),
+                        "The slot sampler did not produce a sample");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                Assertions.fail("Interrupted while waiting for the first slot sample", e);
+            }
+        }
+
+        private void loop() {
+            while (running.get()) {
+                try {
+                    WorkerProfile profile = liveWorkerProfile(worker);
+                    int assigned = profile.getAssignedSlots().length;
+                    int unassigned = profile.getUnassignedSlots().length;
+                    if (assigned + unassigned != poolSize) {
+                        anomalies.add(
+                                "slot accounting lost or duplicated capacity: assigned="
+                                        + assigned
+                                        + ", unassigned="
+                                        + unassigned
+                                        + ", expected total="
+                                        + poolSize);
+                    }
+                    samples.incrementAndGet();
+                    firstSample.countDown();
+                    Thread.sleep(SAMPLE_INTERVAL_MILLIS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                } catch (Throwable t) {
+                    anomalies.add("slot sampler failed: " + t);
+                    return;
+                }
+            }
+        }
+
+        void stop() {
+            running.set(false);
+            Thread current = thread;
+            if (current != null) {
+                current.interrupt();
+                try {
+                    current.join(TimeUnit.SECONDS.toMillis(5L));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
+
+        void assertNoAnomalies() {
+            Assertions.assertTrue(
+                    samples.get() > 0, "The slot sampler did not observe the fixed pool at all");
+            Assertions.assertTrue(
+                    anomalies.isEmpty(),
+                    "The survivor's fixed pool was inconsistent during restore contention: "
+                            + anomalies);
+        }
+    }
+
+    /** Reads a worker's live slot pool through its in-JVM slot service. */
+    private static WorkerProfile liveWorkerProfile(HazelcastInstanceImpl worker) {
+        SeaTunnelServer server =
+                worker.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        Assertions.assertTrue(
+                server.getSlotService() instanceof DefaultSlotService,
+                "This test needs the default fixed-slot service, but got "
+                        + server.getSlotService());
+        return ((DefaultSlotService) server.getSlotService()).getWorkerProfile();
     }
 
     /**

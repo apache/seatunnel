@@ -18,13 +18,17 @@ import ChangeLog from '../changelog/connector-kudu.md';
 
 - [x] [batch](../../introduction/concepts/connector-v2-features.md)
 - [ ] [exactly-once](../../introduction/concepts/connector-v2-features.md)
-- [x] [column projection](../../introduction/concepts/connector-v2-features.md)
+- [ ] [column projection](../../introduction/concepts/connector-v2-features.md)
 - [x] [parallelism](../../introduction/concepts/connector-v2-features.md)
 - [ ] [support user-defined split](../../introduction/concepts/connector-v2-features.md)
 
 ## Description
 
 Used to read data from Kudu.
+
+If the source fails to assign splits to a reader, it keeps those splits pending and reports
+the error to the engine. On recovery, it assigns the pending splits before signaling the end
+of input, even if it has already enumerated every table.
 
 The tested kudu version is 1.11.1.
 
@@ -33,7 +37,9 @@ The tested kudu version is 1.11.1.
 |      kudu Data Type      | SeaTunnel Data Type |
 |--------------------------|---------------------|
 | BOOL                     | BOOLEAN             |
-| INT8<br/>INT16<br/>INT32 | INT                 |
+| INT8                     | TINYINT             |
+| INT16                    | SMALLINT            |
+| INT32                    | INT                 |
 | INT64                    | BIGINT              |
 | DECIMAL                  | DECIMAL             |
 | FLOAT                    | FLOAT               |

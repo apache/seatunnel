@@ -73,9 +73,10 @@ public interface ResourceManager {
      * Requests the slots needed by a job's task groups from matching registered workers.
      *
      * <p>Completion requires all requested assignments. The existing request handler attempts to
-     * release partial allocations when allocation fails; failure completion is not a guarantee that
-     * every rollback RPC has already completed. Successful callers own the returned allocations and
-     * must release them when their task groups no longer need them.
+     * release partial allocations when allocation fails. Failure completion waits for those
+     * rollback attempts; an exhausted rollback failure is attached to the allocation failure.
+     * Successful callers own the returned allocations and must release them when their task groups
+     * no longer need them.
      *
      * @param jobId job that will own the granted slots
      * @param resourceProfile nonempty list of requested slot resource requirements
@@ -88,6 +89,17 @@ public interface ResourceManager {
     CompletableFuture<List<SlotProfile>> applyResources(
             long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException;
+
+    /**
+     * Drops the job-scoped allocation bookkeeping kept by the slot allocation strategy.
+     *
+     * <p>Called when a job starts a new allocation round and when it reaches a terminal state. Only
+     * the supplied job's counters are dropped; the in-flight allocation state of other jobs must be
+     * preserved. Managers whose strategy keeps no state can keep the default no-op.
+     *
+     * @param jobId job whose allocation state should be dropped
+     */
+    default void resetSlotAllocationState(long jobId) {}
 
     /**
      * Releases a collection of job-owned slot assignments through their worker slot services.

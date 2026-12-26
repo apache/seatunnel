@@ -31,6 +31,15 @@ public interface Converter<T extends FieldVector> {
 
     Object convert(int rowIndex, T fieldVector);
 
+    /**
+     * Converts one row of a map, array or struct column using the column's generic conversion plan.
+     * The plan is resolved once per column and reused for every value of every batch, so
+     * implementations must treat {@code genericsConverters} as read-only.
+     *
+     * @param rowIndex row index within the field vector
+     * @param fieldVector Arrow vector holding the column values
+     * @param genericsConverters generic conversion plan of the column, resolved once per column
+     */
     default Object convert(int rowIndex, T fieldVector, Map<String, Function> genericsConverters) {
         throw new UnsupportedOperationException("Unsupported generics convert");
     }
