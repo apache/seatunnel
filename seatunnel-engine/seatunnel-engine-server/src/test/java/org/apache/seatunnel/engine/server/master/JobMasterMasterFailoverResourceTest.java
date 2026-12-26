@@ -20,13 +20,16 @@ package org.apache.seatunnel.engine.server.master;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.TestUtils;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
+import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
@@ -46,6 +49,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.TimeUnit;
 
 /** Verifies that a restored master keeps using active fixed slots owned by its job. */
 public class JobMasterMasterFailoverResourceTest
@@ -87,6 +91,50 @@ public class JobMasterMasterFailoverResourceTest
     }
 
     @Test
+    void testRestoreDoesNotRequestSlotForFinishedTaskGroup() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("master-failover-finished-task").newId();
+        ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
+        Data jobData = createJobImmutableInformationData(jobId);
+        JobMaster original = newJobMaster(jobId, jobData);
+        original.init(System.currentTimeMillis(), false);
+        Assertions.assertTrue(original.preApplyResources());
+        persistPreAppliedSlots(original);
+
+        SubPlan pipeline = original.getPhysicalPlan().getPipelineList().get(0);
+        TaskGroupLocation finished = pipeline.getPhysicalVertexList().get(0).getTaskGroupLocation();
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlots =
+                nodeEngine.getHazelcastInstance().getMap("ownedSlotProfilesIMap");
+        Map<TaskGroupLocation, SlotProfile> runningSlots =
+                ownedSlots.get(pipeline.getPipelineLocation());
+        SlotProfile finishedSlot = runningSlots.remove(finished);
+        ownedSlots.set(pipeline.getPipelineLocation(), runningSlots);
+        IMap<Object, Object> states = nodeEngine.getHazelcastInstance().getMap("runningJobState");
+        states.set(jobId, JobStatus.RUNNING);
+        states.set(pipeline.getPipelineLocation(), PipelineStatus.RUNNING);
+        runningSlots.keySet().forEach(location -> states.set(location, ExecutionState.RUNNING));
+        states.set(finished, ExecutionState.FINISHED);
+        resourceManager.releaseResource(jobId, finishedSlot).join();
+
+        List<SlotProfile> blockerSlots = occupyRemainingSlots(resourceManager, jobId + 1);
+        try {
+            JobMaster restored = newJobMaster(jobId, jobData);
+            restored.init(System.currentTimeMillis(), true);
+
+            Assertions.assertTrue(
+                    restored.preApplyResources(),
+                    "The finished task group must not prevent reusing the still-owned slots");
+            var futures = restored.getPhysicalPlan().getPreApplyResourceFutures();
+            Assertions.assertEquals(runningSlots.keySet(), futures.keySet());
+            runningSlots.forEach(
+                    (location, slot) ->
+                            Assertions.assertEquals(slot, futures.get(location).join()));
+        } finally {
+            resourceManager.releaseResources(jobId + 1, blockerSlots).join();
+            releasePersistedSlots(resourceManager, original, jobId);
+        }
+    }
+
+    @Test
     void testSubPlanRestoreClearsFailoverSlotReuseFlag() throws Exception {
         long jobId = instance.getFlakeIdGenerator("master-failover-sub-plan").newId();
         ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
@@ -120,7 +168,15 @@ public class JobMasterMasterFailoverResourceTest
     @Test
     void testRestoreRejectsSlotReassignedWithinSameJob() throws Exception {
         long jobId = instance.getFlakeIdGenerator("master-failover-same-job-reassignment").newId();
-        ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
+        // The single node in this class's @BeforeAll becomes the master, but
+        // CoordinatorService finishes its own init asynchronously afterwards.
+        // getCoordinatorService() only retries for ~1.5s (SeaTunnelServer's own
+        // 3 x 500ms budget) before giving up with a retryable exception; on a
+        // loaded machine that window is not always enough. This test runs
+        // first often enough to have hit that race locally, so it waits out
+        // the same activation awaitCoordinatorService() already exists for.
+        ResourceManager resourceManager =
+                server.awaitCoordinatorService(TimeUnit.SECONDS.toMillis(30)).getResourceManager();
         Data jobImmutableInformationData = createJobImmutableInformationData(jobId);
         JobMaster original = newJobMaster(jobId, jobImmutableInformationData);
         original.init(System.currentTimeMillis(), false);

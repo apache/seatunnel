@@ -57,7 +57,26 @@ import static org.apache.seatunnel.api.table.type.BasicType.VOID_TYPE;
 
 public class DefaultSeaTunnelRowDeserializer implements SeaTunnelRowDeserializer {
 
-    private final SeaTunnelRowType rowTypeInfo;
+    /**
+     * Column kinds resolved once from the row type, so that a document does not run the whole type
+     * comparison chain for every field.
+     */
+    private static final byte KIND_OTHER = 0;
+
+    private static final byte KIND_STRING = 1;
+    private static final byte KIND_BOOLEAN = 2;
+    private static final byte KIND_BYTE = 3;
+    private static final byte KIND_SHORT = 4;
+    private static final byte KIND_INT = 5;
+    private static final byte KIND_LONG = 6;
+    private static final byte KIND_FLOAT = 7;
+    private static final byte KIND_DOUBLE = 8;
+
+    private final String[] fieldNames;
+
+    private final SeaTunnelDataType<?>[] fieldTypes;
+
+    private final byte[] columnKinds;
 
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -98,7 +117,33 @@ public class DefaultSeaTunnelRowDeserializer implements SeaTunnelRowDeserializer
             };
 
     public DefaultSeaTunnelRowDeserializer(SeaTunnelRowType rowTypeInfo) {
-        this.rowTypeInfo = rowTypeInfo;
+        this.fieldNames = rowTypeInfo.getFieldNames();
+        this.fieldTypes = rowTypeInfo.getFieldTypes();
+        this.columnKinds = new byte[fieldNames.length];
+        for (int i = 0; i < columnKinds.length; i++) {
+            columnKinds[i] = kindOf(fieldTypes[i]);
+        }
+    }
+
+    private static byte kindOf(SeaTunnelDataType<?> fieldType) {
+        if (STRING_TYPE.equals(fieldType)) {
+            return KIND_STRING;
+        } else if (BOOLEAN_TYPE.equals(fieldType)) {
+            return KIND_BOOLEAN;
+        } else if (BYTE_TYPE.equals(fieldType)) {
+            return KIND_BYTE;
+        } else if (SHORT_TYPE.equals(fieldType)) {
+            return KIND_SHORT;
+        } else if (INT_TYPE.equals(fieldType)) {
+            return KIND_INT;
+        } else if (LONG_TYPE.equals(fieldType)) {
+            return KIND_LONG;
+        } else if (FLOAT_TYPE.equals(fieldType)) {
+            return KIND_FLOAT;
+        } else if (DOUBLE_TYPE.equals(fieldType)) {
+            return KIND_DOUBLE;
+        }
+        return KIND_OTHER;
     }
 
     @Override
@@ -107,19 +152,19 @@ public class DefaultSeaTunnelRowDeserializer implements SeaTunnelRowDeserializer
     }
 
     SeaTunnelRow convert(TypesenseRecord rowRecord) {
-        Object[] seaTunnelFields = new Object[rowTypeInfo.getTotalFields()];
+        Object[] seaTunnelFields = new Object[columnKinds.length];
         String fieldName = null;
         Object value = null;
         SeaTunnelDataType seaTunnelDataType = null;
         Map<String, Object> doc = rowRecord.getDoc();
         try {
-            for (int i = 0; i < rowTypeInfo.getTotalFields(); i++) {
-                fieldName = rowTypeInfo.getFieldName(i);
+            for (int i = 0; i < columnKinds.length; i++) {
+                fieldName = fieldNames[i];
                 value = doc.get(fieldName);
                 if (value != null) {
                     // seaTunnelDataType is the SeaTunnel type
-                    seaTunnelDataType = rowTypeInfo.getFieldType(i);
-                    seaTunnelFields[i] = convertValue(seaTunnelDataType, value);
+                    seaTunnelDataType = fieldTypes[i];
+                    seaTunnelFields[i] = convertField(i, value);
                 }
             }
         } catch (Exception ex) {
@@ -131,6 +176,94 @@ public class DefaultSeaTunnelRowDeserializer implements SeaTunnelRowDeserializer
                     ex);
         }
         return new SeaTunnelRow(seaTunnelFields);
+    }
+
+    /**
+     * Converts one field, taking the direct path when the document already carries a value of the
+     * target type and falling back to {@link #convertValue} for every other representation, so the
+     * accepted values, the sentinel and the raised errors stay exactly the same.
+     *
+     * <p>A document of the Typesense client holds JSON scalars, so a numeric column is an {@link
+     * Integer}, {@link Long}, {@link Double} or {@link Boolean} already instead of the string
+     * {@link #convertValue} parses. The direct path avoids rendering each value to a string and
+     * parsing it back. Integral widening to a long is exact and a narrowing is only taken when the
+     * value fits; a long widened to a double rounds above 2^53 exactly as the original decimal
+     * parse did, and a double narrowed to a float still goes through that decimal path, so the
+     * accepted values and their precision are unchanged.
+     *
+     * @param fieldIndex index of the field in the row type
+     * @param value non null value of the field
+     * @return the converted value
+     * @throws JsonProcessingException when the value cannot be converted
+     */
+    private Object convertField(int fieldIndex, Object value) throws JsonProcessingException {
+        switch (columnKinds[fieldIndex]) {
+            case KIND_STRING:
+                return value instanceof String ? value : value.toString();
+            case KIND_BOOLEAN:
+                return value instanceof Boolean
+                        ? value
+                        : convertValue(fieldTypes[fieldIndex], value);
+            case KIND_BYTE:
+                if (value instanceof Byte) {
+                    return value;
+                } else if (value instanceof Integer) {
+                    int number = (Integer) value;
+                    if (number >= Byte.MIN_VALUE && number <= Byte.MAX_VALUE) {
+                        return (byte) number;
+                    }
+                }
+                return convertValue(fieldTypes[fieldIndex], value);
+            case KIND_SHORT:
+                if (value instanceof Short) {
+                    return value;
+                } else if (value instanceof Byte) {
+                    return ((Byte) value).shortValue();
+                } else if (value instanceof Integer) {
+                    int number = (Integer) value;
+                    if (number >= Short.MIN_VALUE && number <= Short.MAX_VALUE) {
+                        return (short) number;
+                    }
+                }
+                return convertValue(fieldTypes[fieldIndex], value);
+            case KIND_INT:
+                if (value instanceof Integer) {
+                    return value;
+                } else if (value instanceof Byte || value instanceof Short) {
+                    return ((Number) value).intValue();
+                } else if (value instanceof Long) {
+                    long number = (Long) value;
+                    if (number >= Integer.MIN_VALUE && number <= Integer.MAX_VALUE) {
+                        return (int) number;
+                    }
+                }
+                return convertValue(fieldTypes[fieldIndex], value);
+            case KIND_LONG:
+                if (value instanceof Long) {
+                    return value;
+                } else if (value instanceof Byte
+                        || value instanceof Short
+                        || value instanceof Integer) {
+                    return ((Number) value).longValue();
+                }
+                return convertValue(fieldTypes[fieldIndex], value);
+            case KIND_FLOAT:
+                // Narrowing a double through its decimal form is not the same as a cast, so only a
+                // value that already is a float takes the direct path.
+                return value instanceof Float ? value : convertValue(fieldTypes[fieldIndex], value);
+            case KIND_DOUBLE:
+                if (value instanceof Double) {
+                    return value;
+                } else if (value instanceof Byte
+                        || value instanceof Short
+                        || value instanceof Integer
+                        || value instanceof Long) {
+                    return ((Number) value).doubleValue();
+                }
+                return convertValue(fieldTypes[fieldIndex], value);
+            default:
+                return convertValue(fieldTypes[fieldIndex], value);
+        }
     }
 
     Object convertValue(SeaTunnelDataType<?> fieldType, Object fieldValue)
@@ -218,11 +351,13 @@ public class DefaultSeaTunnelRowDeserializer implements SeaTunnelRowDeserializer
 
     private LocalDateTime parseDate(String fieldValue) {
         // handle strings of timestamp type
-        try {
-            long ts = Long.parseLong(fieldValue);
-            return LocalDateTime.ofInstant(Instant.ofEpochMilli(ts), ZoneId.systemDefault());
-        } catch (NumberFormatException e) {
-            // no op
+        if (isLongLiteral(fieldValue)) {
+            try {
+                long ts = Long.parseLong(fieldValue);
+                return LocalDateTime.ofInstant(Instant.ofEpochMilli(ts), ZoneId.systemDefault());
+            } catch (NumberFormatException e) {
+                // a decimal literal too large for a long falls through to the date formats
+            }
         }
         String formatDate = fieldValue.replace("T", " ").replace("Z", "");
         if (fieldValue.length() == "yyyyMMdd".length()
@@ -235,6 +370,34 @@ public class DefaultSeaTunnelRowDeserializer implements SeaTunnelRowDeserializer
                     CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION, "unsupported date format");
         }
         return LocalDateTime.parse(formatDate, dateTimeFormatter);
+    }
+
+    /**
+     * Tells whether a value is the decimal form {@link Long#parseLong} accepts, so that a date
+     * literal does not have to raise and swallow a {@link NumberFormatException} to be rejected.
+     *
+     * <p>The grammar matches {@code Long.parseLong}: an optional sign followed by decimal digits. A
+     * date literal stops at its first separator, so it is still rejected without an exception, and
+     * a numeric value that does not fit into a long still reaches the date formats below.
+     *
+     * @param value value of a date column
+     * @return true when the value can be handed to {@link Long#parseLong}
+     */
+    private static boolean isLongLiteral(String value) {
+        int length = value.length();
+        int firstDigit = 0;
+        if (length > 0 && (value.charAt(0) == '-' || value.charAt(0) == '+')) {
+            firstDigit = 1;
+        }
+        if (firstDigit == length) {
+            return false;
+        }
+        for (int i = firstDigit; i < length; i++) {
+            if (Character.digit(value.charAt(i), 10) < 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     Object recursiveGet(Map<String, Object> collect, String keyWithRecursive) {

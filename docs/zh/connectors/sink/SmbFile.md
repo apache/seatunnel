@@ -55,7 +55,7 @@ import ChangeLog from '../changelog/connector-file-smb.md';
 | custom_filename                       | boolean | 否   | false                                     | 是否需要自定义文件名                                                                      |
 | file_name_expression                  | string  | 否   | "${transactionId}"                        | 仅在 custom_filename 为 true 时使用                                                       |
 | filename_time_format                  | string  | 否   | "yyyy.MM.dd"                              | 仅在 custom_filename 为 true 时使用                                                       |
-| file_format_type                      | string  | 否   | "csv"                                     | 支持的文件类型：text, csv, parquet, orc, json, excel, xml, binary                          |
+| file_format_type                      | string  | 否   | "csv"                                     | 支持的文件类型：text, csv, parquet, orc, json, excel, xml, binary, canal_json, debezium_json, maxwell_json                          |
 | filename_extension                    | string  | 否   | -                                         | 使用自定义文件扩展名覆盖默认的文件扩展名                                                              |
 | field_delimiter                       | string  | 否   | text 为 '\001'，csv 为 ','                  | 仅在 file_format_type 为 text 和 csv 时使用                                              |
 | row_delimiter                         | string  | 否   | "\n"                                      | 仅在 file_format_type 为 text, csv 和 json 时使用                                        |
