@@ -31,6 +31,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -294,6 +295,19 @@ def _registered_connector_names() -> dict[str, set[str]] | None:
     if not sources and not sinks:
         return None
     return {"source": sources, "sink": sinks}
+
+
+def _normalised_config(config: str) -> str:
+    """Config text reduced to what a repair round could meaningfully change.
+
+    Only whitespace is normalised -- line endings, trailing spaces and blank
+    lines -- so two forms that compare equal here cannot differ in anything
+    the engine would parse differently. Comments are deliberately left in:
+    stripping them means deciding whether a `#` sits inside a quoted value,
+    and getting that wrong would silently call two different configs equal.
+    """
+    lines = (line.rstrip() for line in config.replace("\r\n", "\n").split("\n"))
+    return "\n".join(line for line in lines if line)
 
 
 def _plan_conformance_errors(structured_plan, config_str: str) -> list[str]:
@@ -659,6 +673,13 @@ def validate_hocon(config_str: str) -> str:
 
 # ─── Dry-run validation ───
 
+# Exit codes that mean the shell never ran the launcher, so the engine cannot
+# have evaluated the config: 2 is a shell syntax error, 126 is "found but not
+# executable" and 127 is "not found". None of these can be an engine verdict,
+# and the engine's own starter reports a rejected config as 1.
+_LAUNCHER_STARTUP_EXIT_CODES = frozenset({2, 126, 127})
+
+
 def _find_seatunnel_sh() -> str | None:
     """Locate seatunnel.sh script."""
     from . import get_seatunnel_home
@@ -667,6 +688,28 @@ def _find_seatunnel_sh() -> str | None:
         path = os.path.join(st_home, "bin", "seatunnel.sh")
         if os.path.exists(path):
             return path
+    return None
+
+
+def _engine_rejection(dryrun: dict) -> str | None:
+    """Return the engine's own error when `--check` rejected the config.
+
+    `phase2_check` has four shapes and they do not mean the same thing:
+
+      ``None``                  no engine on this host, nothing was checked
+      ``"PASS"``                the engine loaded the config
+      ``"FAIL: <stderr>"``      the engine rejected the config
+      ``"TIMEOUT (30s)"`` /
+      ``"ERROR: <exc>"``        the check could not be completed
+
+    Only the explicit ``FAIL`` is a rejection. Treating everything that is not
+    ``PASS`` as one would push a perfectly good config into a rewrite because
+    a subprocess timed out or the engine was missing, which is the opposite of
+    what the engine check is for.
+    """
+    check = dryrun.get("phase2_check")
+    if isinstance(check, str) and check.startswith("FAIL:"):
+        return check
     return None
 
 
@@ -713,7 +756,26 @@ def dry_run_config(config_str: str) -> dict:
                 tmp.write(config_str)
                 tmp_path = tmp.name
 
-            cmd = ["sh", sh_path, "--check", "--config", tmp_path]
+            # seatunnel.sh is `#!/bin/bash` and uses bash arrays (`args=("$@")`,
+            # `"${args[@]}"`) plus `[[ ]]`. Running it through `sh` breaks it
+            # wherever /bin/sh is not bash -- on Debian and Ubuntu that is dash,
+            # which aborts with `Syntax error: "(" unexpected` and exit code 2
+            # before the engine has read the config at all. Honour the script's
+            # own interpreter instead.
+            interpreter = shutil.which("bash")
+            if interpreter is None:
+                # No verdict is better than a wrong one: without bash the check
+                # cannot run, and reporting a rejection here would send a config
+                # the engine never saw into the repair loop.
+                result["phase2_check"] = "ERROR: bash is required to run seatunnel.sh"
+                result["summary"] = (
+                    f"Dry-run INCOMPLETE (engine --check did not run)\n"
+                    f"Local: {local_result}\n"
+                    f"Engine: {result['phase2_check']}"
+                )
+                return result
+
+            cmd = [interpreter, sh_path, "--check", "--config", tmp_path]
             proc = subprocess.run(
                 cmd,
                 capture_output=True,
@@ -721,10 +783,24 @@ def dry_run_config(config_str: str) -> dict:
                 timeout=30,
             )
 
+            stderr = proc.stderr.strip() or proc.stdout.strip()
             if proc.returncode == 0:
                 result["phase2_check"] = "PASS"
+            elif proc.returncode in _LAUNCHER_STARTUP_EXIT_CODES:
+                # The shell could not run the launcher (2 syntax error, 126 not
+                # executable, 127 not found), so the engine never evaluated the
+                # config. Only an engine verdict may be reported as FAIL:
+                # `_engine_rejection` routes that into a rewrite, and rewriting a
+                # config the engine never saw is the wrong answer to a broken
+                # install.
+                result["phase2_check"] = f"ERROR: could not run {sh_path}: {stderr[-500:]}"
+                result["summary"] = (
+                    f"Dry-run INCOMPLETE (engine --check did not run)\n"
+                    f"Local: {local_result}\n"
+                    f"Engine: {result['phase2_check']}"
+                )
+                return result
             else:
-                stderr = proc.stderr.strip() or proc.stdout.strip()
                 result["phase2_check"] = f"FAIL: {stderr[-500:]}"
                 result["summary"] = (
                     f"Dry-run FAILED (engine --check)\n"
@@ -1632,6 +1708,10 @@ class Orchestrator:
         # Phase 3: Validation loop (max 3 rounds)
         config = config_result["config"]
         explanation = config_result.get("explanation", "")
+        # Carried out of the loop so the best-effort return can say what is
+        # still wrong, rather than calling an unresolved failure a warning.
+        last_validation = ""
+        last_dryrun: dict | None = None
 
         for round_num in range(3):
             self.on_status("validating", f"Validating config (round {round_num + 1})...")
@@ -1661,30 +1741,48 @@ class Orchestrator:
                 # Phase 4: Dry-run validation (engine-level)
                 self.on_status("validating", "Running dry-run check...")
                 dryrun = dry_run_config(config)
-                dryrun_note = ""
-                if dryrun["phase2_check"] and dryrun["phase2_check"] != "PASS":
-                    dryrun_note = f"\n\n**Dry-run note:** {dryrun['phase2_check']}"
-                elif dryrun["valid"]:
-                    dryrun_note = "\n\n**Dry-run:** PASSED"
+                last_dryrun = dryrun
+                rejection = _engine_rejection(dryrun)
+                if rejection:
+                    # The engine is the authority on whether a config loads, so
+                    # its rejection goes to the repair step. Before this it was
+                    # appended to the explanation as a footnote and the config
+                    # was returned as a normal result, which meant the one check
+                    # that had actually executed the config could not influence
+                    # the outcome, and repair never saw an engine error at all.
+                    validation = (
+                        "FAIL: the engine rejected this config during --check\n"
+                        + rejection
+                    )
+                else:
+                    dryrun_note = ""
+                    if dryrun["phase2_check"] and dryrun["phase2_check"] != "PASS":
+                        # Reached only for TIMEOUT/ERROR now: the check did not
+                        # complete, which is worth showing but is not a verdict
+                        # on the config.
+                        dryrun_note = f"\n\n**Dry-run note:** {dryrun['phase2_check']}"
+                    elif dryrun["valid"]:
+                        dryrun_note = "\n\n**Dry-run:** PASSED"
 
-                # The requirement has been served, so the next message starts a
-                # new one rather than adding to this.
-                self._reset_exchange()
+                    # The requirement has been served, so the next message starts a
+                    # new one rather than adding to this.
+                    self._reset_exchange()
 
-                # Add assistant message to history
-                self.conversation_history.append({
-                    "role": "assistant",
-                    "content": [{"text": f"Here is the generated config:\n```hocon\n{config}\n```\n\n{explanation}"}],
-                })
-                return {
-                    "type": "config",
-                    "content": validation,
-                    "config": config,
-                    "explanation": explanation + dryrun_note,
-                    "dry_run": dryrun,
-                }
+                    # Add assistant message to history
+                    self.conversation_history.append({
+                        "role": "assistant",
+                        "content": [{"text": f"Here is the generated config:\n```hocon\n{config}\n```\n\n{explanation}"}],
+                    })
+                    return {
+                        "type": "config",
+                        "content": validation,
+                        "config": config,
+                        "explanation": explanation + dryrun_note,
+                        "dry_run": dryrun,
+                    }
 
             # Validation failed — try to fix
+            last_validation = validation
             self.on_status("fixing", f"Fixing issues (round {round_num + 1})...")
             fix_result = self._run_fix(
                 config, validation,
@@ -1692,24 +1790,63 @@ class Orchestrator:
                 plan_text=getattr(structured_plan, "raw_plan_text", "") or "",
             )
             if fix_result.get("config"):
+                unchanged = _normalised_config(fix_result["config"]) == (
+                    _normalised_config(config)
+                )
                 config = fix_result["config"]
                 if fix_result.get("explanation"):
                     explanation = fix_result["explanation"]
+                if unchanged:
+                    # The repair handed back the config it was given. A further
+                    # round would send identical input to the same validator and
+                    # the same repair agent, so it cannot reach a different
+                    # outcome -- it only spends latency and tokens. Stopping
+                    # here leaves the loop's exit behaviour unchanged: this is
+                    # the same best-effort return as running out of rounds.
+                    break
             else:
                 break
 
-        # Return best effort after max rounds
+        # Return best effort after max rounds. The config is still handed back,
+        # because a config that needs one edit is more use than nothing, but
+        # the reason it did not pass is reported instead of being summarised as
+        # a warning -- the repair budget running out on an engine rejection is
+        # not the same thing as a style note.
         self._reset_exchange()
         self.conversation_history.append({
             "role": "assistant",
             "content": [{"text": f"Here is the generated config:\n```hocon\n{config}\n```\n\n{explanation}"}],
         })
-        return {
+        unresolved = (
+            last_validation
+            if last_validation and not last_validation.startswith("PASS")
+            else None
+        )
+        content = "Config generated (validation had warnings)"
+        if unresolved:
+            content = (
+                "Config generated, but validation did not pass within the "
+                f"repair budget:\n{unresolved}"
+            )
+        result = {
             "type": "config",
-            "content": "Config generated (validation had warnings)",
+            "content": content,
             "config": config,
             "explanation": explanation,
         }
+        if unresolved:
+            # A separate field rather than only `content`, because the caller
+            # that renders a config result does not display `content`. Without
+            # something it already looks at, a config the engine rejected
+            # reaches the user styled exactly like one that passed.
+            result["validation_failure"] = unresolved
+        if last_dryrun is not None:
+            # Describes the last config that reached the engine, not
+            # necessarily the one returned, so it is reported as the last known
+            # engine result rather than a verdict on this config. The renderer
+            # must not present it as this config's dry-run.
+            result["last_dry_run"] = last_dryrun
+        return result
 
     def _run_planner(self) -> dict:
         """Run the planner agent with tool use loop (streaming)."""

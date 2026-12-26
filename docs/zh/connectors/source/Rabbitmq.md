@@ -144,7 +144,7 @@ RabbitMQ 共享配置中的可选 exchange。普通队列消费不需要配置�
 
 用于同时从多个队列读取消息。数组中的每个对象必须包含 `queue_name` 和 `schema`。
 
-### format [string]
+### format [enum]
 
 消息体格式，支持 `json` 和 `protobuf`，默认值为 `json`。
 
