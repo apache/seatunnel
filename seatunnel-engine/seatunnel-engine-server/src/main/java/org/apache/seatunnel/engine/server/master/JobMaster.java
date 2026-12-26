@@ -183,7 +183,16 @@ public class JobMaster {
 
     private final EngineConfig engineConfig;
 
-    private boolean isRunning = true;
+    private volatile boolean isRunning = true;
+
+    // Serialize publication with the terminal snapshot without making cancellation wait
+    // for a running allocation RPC. Never join a release while holding this lock.
+    private final Object grantPublicationLock = new Object();
+
+    // An accepted deployment can still be discarded by shutdownNow. Until it starts, the
+    // JobMaster owns these exact futures and can return their slots on coordinator teardown.
+    private final Map<PipelineLocation, Map<TaskGroupLocation, CompletableFuture<SlotProfile>>>
+            queuedDeployments = new HashMap<>();
 
     private Map<Integer, CheckpointPlan> checkpointPlanMap;
 
@@ -1106,72 +1115,67 @@ public class JobMaster {
                 publicationGate.run();
             }
             synchronized (publicationFence) {
-                if (publicationFence.generation() != publicationGeneration) {
-                    LOGGER.info(
-                            String.format(
-                                    "Discarding the granted slots of pipeline %s, the coordinator"
-                                            + " generation changed while the grant was in flight",
-                                    subPlan.getPipelineFullName()));
-                    releaseSlotsQuietly(slots);
-                    return false;
-                }
-                // A cancellation can land between the pre-creation terminal check and this
-                // publication (the cancel path does not hold the plan allocation lock), so the
-                // terminal state is re-checked under the same fence as the epoch: a stopped job
-                // or pipeline never takes ownership here. A cancel landing during publication
-                // finds the published futures afterwards and releases the undeployed grants
-                // through releasePipelineResource.
-                if (isJobOrPipelineEnding(subPlan)) {
-                    LOGGER.info(
-                            String.format(
-                                    "Discarding the granted slots of pipeline %s, the job or"
-                                            + " pipeline stopped while the grant was in flight",
-                                    subPlan.getPipelineFullName()));
-                    releaseSlotsQuietly(slots);
-                    return false;
-                }
-                Map<TaskGroupLocation, CompletableFuture<SlotProfile>> futures =
-                        physicalPlan.getPreApplyResourceFutures();
-                for (int i = 0; i < needApplyLocations.size(); i++) {
-                    TaskGroupLocation location = needApplyLocations.get(i);
-                    futures.put(location, CompletableFuture.completedFuture(slots.get(i)));
-                    SlotProfile slot = slots.get(i);
-                    historyExecutionAddress.add(
-                            new ExecutionAddress(
-                                    slot.getWorker().getHost(), slot.getWorker().getPort()));
-                }
-                // A fresh allocation after failover is the first successful allocation, so
-                // retained slots must not be consulted by any later restore of this job.
-                masterFailoverRestore = false;
-                LOGGER.info(
-                        String.format(
-                                "Resource matcher granted %d slots to pipeline %s",
-                                slots.size(), subPlan.getPipelineFullName()));
-                if (scheduleOnGrant) {
-                    // Deployment is not allocation: run the SCHEDULED -> DEPLOYING state process
-                    // on the job's executor so a slow transition cannot stall the coordinator-wide
-                    // matcher thread (and with it every other waiter). Inside the fence, so the
-                    // grant and its deployment decision share the same generation handshake: a
-                    // rejected hand-off releases the slots instead of leaving them owned by an
-                    // epoch that can no longer deploy.
-                    try {
-                        getExecutorService().execute(subPlan::startSubPlanStateProcess);
-                    } catch (RejectedExecutionException e) {
-                        LOGGER.info(
-                                String.format(
-                                        "Discarding the granted slots of pipeline %s, the job"
-                                                + " executor no longer accepts the deployment",
-                                        subPlan.getPipelineFullName()));
-                        for (int i = 0; i < needApplyLocations.size(); i++) {
-                            futures.remove(needApplyLocations.get(i));
-                        }
-                        releaseSlotsQuietly(slots);
-                        return false;
+                synchronized (grantPublicationLock) {
+                    if (isRunning
+                            && publicationFence.generation() == publicationGeneration
+                            && !isJobOrPipelineEnding(subPlan)
+                            && publishGrant(subPlan, needApplyLocations, slots, scheduleOnGrant)) {
+                        return true;
                     }
                 }
-                return true;
+            }
+            // No owner accepted this grant. Do not block other jobs or cancellation on the RPC.
+            releaseSlotsQuietly(slots);
+            return false;
+        }
+    }
+
+    /** Called under the matcher generation fence and the job-local publication lock. */
+    private boolean publishGrant(
+            SubPlan subPlan,
+            List<TaskGroupLocation> locations,
+            List<SlotProfile> slots,
+            boolean scheduleOnGrant) {
+        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> futures =
+                physicalPlan.getPreApplyResourceFutures();
+        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> grant = new HashMap<>();
+        for (int i = 0; i < locations.size(); i++) {
+            SlotProfile slot = slots.get(i);
+            CompletableFuture<SlotProfile> future = CompletableFuture.completedFuture(slot);
+            grant.put(locations.get(i), future);
+            futures.put(locations.get(i), future);
+            historyExecutionAddress.add(
+                    new ExecutionAddress(slot.getWorker().getHost(), slot.getWorker().getPort()));
+        }
+        if (scheduleOnGrant) {
+            PipelineLocation pipeline = subPlan.getPipelineLocation();
+            queuedDeployments.put(pipeline, grant);
+            try {
+                getExecutorService()
+                        .execute(
+                                () -> {
+                                    synchronized (grantPublicationLock) {
+                                        // Cancellation or interruption may have claimed this batch.
+                                        if (queuedDeployments.get(pipeline) != grant) {
+                                            return;
+                                        }
+                                        queuedDeployments.remove(pipeline);
+                                    }
+                                    subPlan.startSubPlanStateProcess();
+                                });
+            } catch (RejectedExecutionException e) {
+                queuedDeployments.remove(pipeline);
+                grant.forEach((location, future) -> futures.remove(location, future));
+                LOGGER.warning("Deployment rejected for " + subPlan.getPipelineFullName(), e);
+                return false;
             }
         }
+        masterFailoverRestore = false;
+        LOGGER.info(
+                String.format(
+                        "Resource matcher granted %d slots to pipeline %s",
+                        slots.size(), subPlan.getPipelineFullName()));
+        return true;
     }
 
     private List<TaskGroupLocation> missingSlotLocations(SubPlan subPlan) {
@@ -1345,24 +1349,34 @@ public class JobMaster {
      * The request may already be on the wire, so the callback fires when the workers answer; the
      * slots would otherwise stay assigned to the job with nobody left to release them.
      *
-     * <p>The callback runs on the thread that completes the future — a Hazelcast operation-response
-     * path. {@link #releaseSlotsQuietly} joins the release, and joining there would stall that
-     * thread for the whole release round trip, so the release is handed to the job's executor. If
-     * that executor is already shut down the job is being torn down and its slots are released by
-     * the job cleanup path, so the inline fallback only guards the window in between.
+     * <p>Start the asynchronous release on completion. Queuing it on the retiring job executor
+     * risks losing it to shutdownNow, and joining it here would block the response thread.
      */
     private void releaseAbandonedGrant(CompletableFuture<List<SlotProfile>> aggregateFuture) {
-        aggregateFuture.whenComplete(
-                (granted, error) -> {
-                    if (granted == null) {
-                        return;
-                    }
-                    try {
-                        getExecutorService().execute(() -> releaseSlotsQuietly(granted));
-                    } catch (RejectedExecutionException e) {
-                        releaseSlotsQuietly(granted);
-                    }
-                });
+        aggregateFuture.thenAccept(this::releaseDiscardedGrantAsync);
+    }
+
+    private void releaseDiscardedGrantAsync(List<SlotProfile> slots) {
+        try {
+            resourceManager
+                    .releaseResources(jobImmutableInformation.getJobId(), slots)
+                    .whenComplete(
+                            (ignored, failure) -> {
+                                if (failure != null) {
+                                    logDiscardedGrantFailure(failure);
+                                }
+                            });
+        } catch (Exception failure) {
+            logDiscardedGrantFailure(failure);
+        }
+    }
+
+    private void logDiscardedGrantFailure(Throwable failure) {
+        LOGGER.warning(
+                "Releasing the discarded slot grant of job "
+                        + jobImmutableInformation.getJobId()
+                        + " failed",
+                failure);
     }
 
     /**
@@ -1387,10 +1401,7 @@ public class JobMaster {
         try {
             resourceManager.releaseResources(jobImmutableInformation.getJobId(), slots).join();
         } catch (Exception e) {
-            LOGGER.warning(
-                    String.format(
-                            "Releasing the discarded slot grant of job %s failed: %s",
-                            jobImmutableInformation.getJobId(), ExceptionUtils.getMessage(e)));
+            logDiscardedGrantFailure(e);
         }
     }
 
@@ -1781,22 +1792,27 @@ public class JobMaster {
                             ? Collections.emptySet()
                             : new HashSet<>(taskGroupLocationSlotProfileMap.values());
             List<SlotProfile> undeployedGrants = new ArrayList<>();
-            Stream.concat(
-                            subPlan.getCoordinatorVertexList().stream(),
-                            subPlan.getPhysicalVertexList().stream())
-                    .map(PhysicalVertex::getTaskGroupLocation)
-                    .map(futures::get)
-                    .filter(future -> future != null && !future.isCompletedExceptionally())
-                    .forEach(
-                            future -> {
-                                SlotProfile profile = future.getNow(null);
-                                if (profile != null
-                                        && !ownedProfiles.contains(profile)
-                                        && !alreadyReleased.contains(profile)
-                                        && !undeployedGrants.contains(profile)) {
-                                    undeployedGrants.add(profile);
-                                }
-                            });
+            // The caller has already published the terminal state. Either the publisher
+            // observes it, or this snapshot sees every future of its grant.
+            synchronized (grantPublicationLock) {
+                queuedDeployments.remove(subPlan.getPipelineLocation());
+                Stream.concat(
+                                subPlan.getCoordinatorVertexList().stream(),
+                                subPlan.getPhysicalVertexList().stream())
+                        .map(PhysicalVertex::getTaskGroupLocation)
+                        .map(futures::get)
+                        .filter(future -> future != null && !future.isCompletedExceptionally())
+                        .forEach(
+                                future -> {
+                                    SlotProfile profile = future.getNow(null);
+                                    if (profile != null
+                                            && !ownedProfiles.contains(profile)
+                                            && !alreadyReleased.contains(profile)
+                                            && !undeployedGrants.contains(profile)) {
+                                        undeployedGrants.add(profile);
+                                    }
+                                });
+            }
             if (taskGroupLocationSlotProfileMap == null && undeployedGrants.isEmpty()) {
                 return;
             }
@@ -2421,8 +2437,28 @@ public class JobMaster {
     }
 
     public void interrupt() {
-        isRunning = false;
+        List<SlotProfile> abandoned = new ArrayList<>();
+        synchronized (grantPublicationLock) {
+            isRunning = false;
+            // Only detach grants whose deployment has not started. Already running pipelines
+            // belong to the successor and must keep their worker allocations.
+            for (Map<TaskGroupLocation, CompletableFuture<SlotProfile>> grant :
+                    queuedDeployments.values()) {
+                grant.forEach(
+                        (location, future) -> {
+                            if (physicalPlan
+                                    .getPreApplyResourceFutures()
+                                    .remove(location, future)) {
+                                abandoned.add(future.join());
+                            }
+                        });
+            }
+            queuedDeployments.clear();
+        }
         jobMasterCompleteFuture.completeExceptionally(new InterruptedException());
+        if (!abandoned.isEmpty()) {
+            releaseDiscardedGrantAsync(abandoned);
+        }
     }
 
     public void neverNeedRestore() {

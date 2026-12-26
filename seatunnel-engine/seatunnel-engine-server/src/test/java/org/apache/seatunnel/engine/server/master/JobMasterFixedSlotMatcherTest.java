@@ -26,6 +26,7 @@ import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.TestUtils;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
@@ -43,6 +44,7 @@ import org.apache.seatunnel.engine.server.service.slot.SlotService;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.Mockito;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.serialization.Data;
@@ -402,6 +404,8 @@ public class JobMasterFixedSlotMatcherTest
             }
             assertTrue(attempt.cancel(true), "the caller must still be parked in the grant wait");
 
+            // Wait for the interrupted attempt to exit before simulating a late worker response.
+            executor.submit(() -> {}).get(10, TimeUnit.SECONDS);
             // The worker answers only after the interruption: this is the grant that used to leak.
             SlotProfile lateGrant =
                     new SlotProfile(
@@ -630,6 +634,104 @@ public class JobMasterFixedSlotMatcherTest
                     "the released grants must be invalidated");
         } finally {
             releasePreAppliedSlots(mockedResourceManager, jobMaster, jobId);
+        }
+    }
+
+    @Test
+    void interruptionReturnsAnAcceptedDeploymentBeforeItsExecutorStartsIt() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("fixed-slot-undelivered").newId();
+        ResourceManager manager = server.getCoordinatorService().getResourceManager();
+        JobMaster master =
+                Mockito.spy(
+                        newJobMaster(
+                                jobId,
+                                manager,
+                                "stream_fake_to_inmemory_with_sleep.conf",
+                                loadSeaTunnelConfig().getEngineConfig()));
+        master.init(System.currentTimeMillis(), false);
+        SubPlan pipeline = master.getPhysicalPlan().getPipelineList().get(0);
+        ExecutorService stalled = mock(ExecutorService.class);
+        Mockito.doReturn(stalled).when(master).getExecutorService();
+        ArgumentCaptor<Runnable> queued = ArgumentCaptor.forClass(Runnable.class);
+        try {
+            assertTrue(master.tryAllocateWaitingPipeline(pipeline, true, true));
+            verify(stalled).execute(queued.capture());
+            Assertions.assertFalse(master.getPhysicalPlan().getPreApplyResourceFutures().isEmpty());
+            master.interrupt();
+            queued.getValue().run();
+            Assertions.assertTrue(master.getPhysicalPlan().getPreApplyResourceFutures().isEmpty());
+            Assertions.assertEquals(PipelineStatus.CREATED, pipeline.getCurrPipelineStatus());
+            org.awaitility.Awaitility.await()
+                    .atMost(10, TimeUnit.SECONDS)
+                    .until(
+                            () ->
+                                    ((DefaultSlotService) server.getSlotService())
+                                                    .getWorkerProfile()
+                                                    .getUnassignedSlots()
+                                                    .length
+                                            == SLOT_NUM);
+        } finally {
+            releasePreAppliedSlots(manager, master, jobId);
+        }
+    }
+
+    @Test
+    void cancelAfterFirstPublicationReleasesTheEntireGrant() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("fixed-slot-mid-publication").newId();
+        ResourceManager manager = mock(ResourceManager.class);
+        JobMaster master =
+                newJobMaster(
+                        jobId,
+                        manager,
+                        "stream_fake_to_inmemory_with_sleep.conf",
+                        loadSeaTunnelConfig().getEngineConfig());
+        master.init(System.currentTimeMillis(), false);
+        SubPlan pipeline = master.getPhysicalPlan().getPipelineList().get(0);
+        int count =
+                pipeline.getCoordinatorVertexList().size()
+                        + pipeline.getPhysicalVertexList().size();
+        assertTrue(count > 1);
+        List<SlotProfile> slots = grantedSlots(jobId, count);
+        SlotProfile first = Mockito.spy(slots.get(0));
+        slots.set(0, first);
+        CountDownLatch firstPublished = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        Mockito.doAnswer(
+                        call -> {
+                            firstPublished.countDown();
+                            assertTrue(resume.await(15, TimeUnit.SECONDS));
+                            return call.callRealMethod();
+                        })
+                .when(first)
+                .getWorker();
+        when(manager.applyResources(eq(jobId), anyList(), any()))
+                .thenReturn(CompletableFuture.completedFuture(slots));
+        when(manager.releaseResources(eq(jobId), anyList()))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<Boolean> allocation =
+                    pool.submit(() -> master.tryAllocateWaitingPipeline(pipeline));
+            assertTrue(firstPublished.await(15, TimeUnit.SECONDS));
+            Future<?> cancellation = pool.submit(master::cancelJob);
+            org.awaitility.Awaitility.await()
+                    .atMost(10, TimeUnit.SECONDS)
+                    .until(() -> master.getJobStatus() == JobStatus.CANCELED);
+            resume.countDown();
+            assertTrue(allocation.get(15, TimeUnit.SECONDS));
+            cancellation.get(15, TimeUnit.SECONDS);
+            verify(manager)
+                    .releaseResources(
+                            eq(jobId),
+                            argThat(
+                                    released ->
+                                            released.size() == count
+                                                    && released.containsAll(slots)));
+            Assertions.assertTrue(master.getPhysicalPlan().getPreApplyResourceFutures().isEmpty());
+        } finally {
+            resume.countDown();
+            pool.shutdownNow();
+            releasePreAppliedSlots(manager, master, jobId);
         }
     }
 

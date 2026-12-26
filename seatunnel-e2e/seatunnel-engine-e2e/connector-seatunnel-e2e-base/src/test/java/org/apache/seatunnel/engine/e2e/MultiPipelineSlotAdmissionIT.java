@@ -297,6 +297,13 @@ public class MultiPipelineSlotAdmissionIT {
                                             .mapToLong(Map::size)
                                             .sum(),
                                     "The persisted slot ownership must match the assigned slots");
+                            Assertions.assertEquals(
+                                    new java.util.HashSet<>(
+                                            java.util.Arrays.asList(profile.getAssignedSlots())),
+                                    ownedSlotProfilesOf(node, jobId).values().stream()
+                                            .flatMap(slots -> slots.values().stream())
+                                            .collect(java.util.stream.Collectors.toSet()),
+                                    "Each published grant must match a live worker allocation");
                         });
         long ownedHeap =
                 ownedSlotProfilesOf(node, jobId).values().stream()
