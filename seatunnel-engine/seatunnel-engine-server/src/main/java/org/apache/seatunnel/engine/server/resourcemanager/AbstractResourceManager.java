@@ -447,10 +447,20 @@ public abstract class AbstractResourceManager implements ResourceManager {
         if (!registerWorker.containsKey(workerProfile.getAddress())) {
             log.info("received new worker register: " + workerProfile.getAddress());
             sendToMember(new ResetResourceOperation(), workerProfile.getAddress()).join();
+            registerWorker.put(workerProfile.getAddress(), workerProfile);
         } else {
             log.debug("received worker heartbeat from: " + workerProfile.getAddress());
+            // Do not let an earlier heartbeat regress a newer slot-reply snapshot from the same
+            // worker incarnation while still applying any periodic system load measurement.
+            registerWorker.compute(
+                    workerProfile.getAddress(),
+                    (address, current) ->
+                            current != null
+                                            && workerProfile.supportsProcessAdmission()
+                                            && current.isNewerProcessSnapshotThan(workerProfile)
+                                    ? current
+                                    : workerProfile);
         }
-        registerWorker.put(workerProfile.getAddress(), workerProfile);
 
         this.updateWorkerLoad(workerProfile);
     }

@@ -825,6 +825,107 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
     }
 
     @Test
+    @Timeout(30)
+    void largeCheckpointLeaseAndRepliesProgressWhenOrdinaryBytesAreSaturated() throws Exception {
+        InternalSerializationService serializer =
+                (InternalSerializationService) nodeEngine.getSerializationService();
+        CountDownLatch releaseOrdinary = new CountDownLatch(1);
+        CountDownLatch replyQueued = new CountDownLatch(1);
+        AtomicBoolean disconnected = new AtomicBoolean(false);
+        // Keep the child->worker pipe smaller than one 4 MiB ordinary frame so frames stay queued
+        // in the child's writer and exhaust the ordinary outbound byte pool before worker starts.
+        try (PipedInputStream toWorker = new PipedInputStream(256 * 1024);
+                PipedOutputStream fromChild = new PipedOutputStream(toWorker);
+                PipedInputStream toChild = new PipedInputStream(65536);
+                PipedOutputStream fromWorker = new PipedOutputStream(toChild);
+                JobProcessChannel worker =
+                        new JobProcessChannel(
+                                serializer, toWorker, fromWorker, e -> disconnected.set(true));
+                JobProcessChannel child =
+                        new JobProcessChannel(
+                                serializer, toChild, fromChild, e -> disconnected.set(true))) {
+            child.start(
+                    (command, data) -> {
+                        if ("ping".equals(command)) {
+                            replyQueued.countDown();
+                            return "pong";
+                        }
+                        return null;
+                    });
+
+            // Fill ordinary outbound bytes (~31.5 MiB) so ordinary byte headroom is exhausted.
+            byte[] ordinaryChunk = new byte[4 * 1024 * 1024 - 64 * 1024];
+            List<CompletableFuture<Integer>> ordinary = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                ordinary.add(child.request("member", ordinaryChunk));
+            }
+            CompletableFuture<Integer> saturatedOrdinary =
+                    child.request("member", new byte[1024 * 1024]);
+            assertTrue(saturatedOrdinary.isCompletedExceptionally());
+            assertTrue(
+                    assertThrows(
+                                            java.util.concurrent.ExecutionException.class,
+                                            () -> saturatedOrdinary.get(5, TimeUnit.SECONDS))
+                                    .getCause()
+                            instanceof IOException);
+            assertFalse(disconnected.get());
+
+            // An oversized individual request must fail explicitly without closing the channel.
+            CompletableFuture<Integer> oversizedOrdinary =
+                    child.request("member", new byte[JobProcessChannel.MAX_ORDINARY_BYTES + 1024]);
+            assertTrue(oversizedOrdinary.isCompletedExceptionally());
+            assertFalse(disconnected.get());
+
+            // While ordinary writes hold ~31.5 MiB (leaving <1 MiB of ordinary budget), enqueue a
+            // valid >1 MiB (2 MiB) checkpoint acknowledgement, a lease renewal, and a peer reply.
+            byte[] checkpointState = new byte[2 * 1024 * 1024];
+            checkpointState[0] = 42;
+            checkpointState[checkpointState.length - 1] = 99;
+            CompletableFuture<Integer> checkpointAck =
+                    child.request(JobProcessChannel.CHECKPOINT_MASTER, checkpointState);
+            CompletableFuture<Boolean> leaseRenew = child.request("lease");
+            CompletableFuture<String> peerReply = worker.request("ping");
+            assertTrue(replyQueued.await(5, TimeUnit.SECONDS));
+            assertFalse(checkpointAck.isCompletedExceptionally());
+            assertFalse(leaseRenew.isCompletedExceptionally());
+            assertFalse(disconnected.get());
+
+            // Start the worker with ordinary "member" blocked while checkpoint and lease run.
+            worker.start(
+                    (command, data) -> {
+                        if ("member".equals(command)) {
+                            byte[] ignored = data.readObject();
+                            releaseOrdinary.await(15, TimeUnit.SECONDS);
+                            return ignored.length;
+                        }
+                        if (JobProcessChannel.CHECKPOINT_MASTER.equals(command)) {
+                            byte[] state = data.readObject();
+                            assertEquals(42, state[0]);
+                            assertEquals(99, state[state.length - 1]);
+                            return state.length;
+                        }
+                        if ("lease".equals(command)) {
+                            return Boolean.TRUE;
+                        }
+                        return null;
+                    });
+
+            assertEquals(checkpointState.length, checkpointAck.get(15, TimeUnit.SECONDS));
+            assertEquals(Boolean.TRUE, leaseRenew.get(15, TimeUnit.SECONDS));
+            assertEquals("pong", peerReply.get(15, TimeUnit.SECONDS));
+            assertFalse(disconnected.get());
+            assertEquals(Boolean.TRUE, child.request("lease").get(5, TimeUnit.SECONDS));
+            releaseOrdinary.countDown();
+            for (CompletableFuture<Integer> req : ordinary) {
+                assertEquals(ordinaryChunk.length, req.get(15, TimeUnit.SECONDS));
+            }
+            assertFalse(disconnected.get());
+        } finally {
+            releaseOrdinary.countDown();
+        }
+    }
+
+    @Test
     @EnabledIfEnvironmentVariable(named = "SEATUNNEL_TEST_CGROUP_ROOT", matches = ".+")
     void deadChildDoesNotLookAliveWhenItsEmptyCgroupIsBusy() throws Exception {
         long job = 71116L;

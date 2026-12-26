@@ -768,12 +768,17 @@ master in hybrid role). Recovery can replay rows
 after the last completed checkpoint. Use sink-side transactions, idempotent writes or a
 destination that rejects stale writers when duplicate effects are unacceptable.
 
-Use this mode only for testing. For a capacity of N job JVMs, allow for up to N × 128 MiB
-of queued IPC payloads and N × 256 pending parent requests. This excludes serialization
-overhead, handler memory and thread stacks. Each channel reserves eight request slots
-for lease and control traffic. Each direction of the local control channel has a 64 MiB budget
-for pending payloads and a 60-second request timeout. Exceeding the byte budget or timing out
-closes the channel and stops that job process. Validate your plugins, state sizes and restore behavior before rollout.
+Use this mode only for testing. Each direction of the local control channel allows up to
+256 pending requests (`184` ordinary, `64` reserved for checkpoint callbacks and master
+acknowledgements, and `8` reserved for lease and control commands) with independent outbound
+byte budgets (`32 MiB` for ordinary requests, `64 MiB` for checkpoint payloads up to the
+`64 MiB` maximum single-frame size, and `64 MiB` for lease, control, and reply frames) and
+a `60`-second request timeout. For a capacity of N job JVMs, allow for up to N × 320 MiB
+of worst-case queued IPC payloads across both directions and N × 256 pending parent requests,
+excluding serialization overhead, handler memory and thread stacks. Exceeding an individual
+request's byte limit or class byte budget fails only that request while keeping the channel
+open; timing out or losing the pipe closes the channel and stops that job process. Validate
+your plugins, state sizes and restore behavior before rollout.
 To revert, drain workers, remove the cgroup, admission and load protection settings, set `job-process-limit` to `0` and restart.
 
 For MySQL CDC into JDBC, check the sink's transaction mode before testing recovery.

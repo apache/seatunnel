@@ -51,7 +51,13 @@ import java.util.function.Consumer;
  * the write end of the child's input pipe.
  */
 final class JobProcessChannel implements AutoCloseable {
-    private static final int MAX_FRAME = 64 * 1024 * 1024;
+    static final int MAX_FRAME = 64 * 1024 * 1024;
+    static final int MAX_ORDINARY_BYTES = 32 * 1024 * 1024;
+    static final int MAX_CHECKPOINT_BYTES = MAX_FRAME;
+    static final int MAX_PRIORITY_BYTES = MAX_FRAME;
+    private static final int MAX_INBOUND_BYTES =
+            MAX_ORDINARY_BYTES + MAX_CHECKPOINT_BYTES + MAX_PRIORITY_BYTES;
+    private static final long CHECKPOINT_BYTE_WAIT_MILLIS = 5_000L;
     static final String CHECKPOINT_CALLBACK = "checkpoint-callback";
     static final String CHECKPOINT_MASTER = "checkpoint-master";
     static final int MAX_PENDING = 256;
@@ -59,9 +65,6 @@ final class JobProcessChannel implements AutoCloseable {
     static final int RESERVED_CHECKPOINT_PENDING = 64;
     static final int MAX_ORDINARY_PENDING =
             MAX_PENDING - RESERVED_CONTROL_PENDING - RESERVED_CHECKPOINT_PENDING;
-    // Keep 1 MiB of outbound pipe budget reserved for checkpoint, control, lease and reply frames
-    // so large ordinary requests cannot starve priority progress.
-    private static final int RESERVED_PRIORITY_BYTES = 1024 * 1024;
     private static final String RESPONSE = "response";
     private static final String FAILURE = "failure";
     private static final String BUSY = "busy";
@@ -87,8 +90,12 @@ final class JobProcessChannel implements AutoCloseable {
     private final DataOutputStream output;
     private final Consumer<Throwable> disconnected;
     private final AtomicBoolean closed = new AtomicBoolean();
-    private final Semaphore outboundBytes = new Semaphore(MAX_FRAME);
-    private final Semaphore inboundBytes = new Semaphore(MAX_FRAME);
+    // Separate outbound byte pools prevent saturated ordinary traffic from starving multi-MiB
+    // checkpoint acknowledgements, control commands, leases, or peer replies.
+    private final Semaphore ordinaryOutboundBytes = new Semaphore(MAX_ORDINARY_BYTES);
+    private final Semaphore checkpointOutboundBytes = new Semaphore(MAX_CHECKPOINT_BYTES);
+    private final Semaphore priorityOutboundBytes = new Semaphore(MAX_PRIORITY_BYTES);
+    private final Semaphore inboundBytes = new Semaphore(MAX_INBOUND_BYTES);
     private final AtomicLong sequence = new AtomicLong();
     private final Map<Long, PendingRequest> pending = new ConcurrentHashMap<>();
     private int ordinaryPending;
@@ -287,7 +294,9 @@ final class JobProcessChannel implements AutoCloseable {
         }
         return total >= MAX_PENDING * 3 / 4
                 || ordinary >= MAX_ORDINARY_PENDING * 3 / 4
-                || outboundBytes.availablePermits() < MAX_FRAME / 4
+                || ordinaryOutboundBytes.availablePermits() < MAX_ORDINARY_BYTES / 4
+                || checkpointOutboundBytes.availablePermits() < MAX_CHECKPOINT_BYTES / 4
+                || priorityOutboundBytes.availablePermits() < MAX_PRIORITY_BYTES / 4
                 || inboundBytes.availablePermits() < MAX_FRAME / 4;
     }
 
@@ -329,93 +338,161 @@ final class JobProcessChannel implements AutoCloseable {
         }
     }
 
+    private Semaphore outboundBudgetFor(TrafficClass trafficClass) {
+        switch (trafficClass) {
+            case CHECKPOINT:
+                return checkpointOutboundBytes;
+            case CONTROL:
+                return priorityOutboundBytes;
+            default:
+                return ordinaryOutboundBytes;
+        }
+    }
+
+    private static int maxFrameBytesFor(TrafficClass trafficClass) {
+        switch (trafficClass) {
+            case CHECKPOINT:
+                return MAX_CHECKPOINT_BYTES;
+            case CONTROL:
+                return MAX_PRIORITY_BYTES;
+            default:
+                return MAX_ORDINARY_BYTES;
+        }
+    }
+
+    private Frame serializeFrame(long id, String command, int limit, Object... args)
+            throws IOException {
+        Frame frame = new Frame(limit);
+        try (ObjectDataOutputStream data = new ObjectDataOutputStream(frame, serializer)) {
+            data.writeLong(id);
+            data.writeString(command);
+            for (Object arg : args) {
+                data.writeObject(arg);
+            }
+        }
+        return frame;
+    }
+
+    private boolean acquireCheckpointBytes(int bytes) throws InterruptedException {
+        if (checkpointOutboundBytes.tryAcquire(bytes)) {
+            return true;
+        }
+        long deadline =
+                System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CHECKPOINT_BYTE_WAIT_MILLIS);
+        while (!closed.get()) {
+            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            if (remainingMs <= 0) {
+                return false;
+            }
+            if (checkpointOutboundBytes.tryAcquire(
+                    bytes, Math.min(100L, remainingMs), TimeUnit.MILLISECONDS)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
-     * Serialize an outbound request frame. Ordinary requests respect reserved byte headroom so
-     * priority checkpoint, control, lease, and reply frames remain deliverable without closing the
-     * channel on ordinary overload.
+     * Serialize and enqueue an outbound request using its traffic class's independent byte pool.
+     * Serialization runs outside any channel-wide lock so large payloads never stall lease or reply
+     * traffic. Exceeding a class's byte budget fails only that request while keeping the channel
+     * open.
      */
-    private synchronized void sendRequest(
+    private void sendRequest(
             long id,
             String command,
             TrafficClass trafficClass,
             CompletableFuture<Object> future,
             Object... args) {
-        if (trafficClass != TrafficClass.ORDINARY) {
-            send(id, command, args);
+        Semaphore budget = outboundBudgetFor(trafficClass);
+        int maxBytes = maxFrameBytesFor(trafficClass);
+        Frame frame;
+        try {
+            frame = serializeFrame(id, command, maxBytes, args);
+        } catch (IllegalStateException oversized) {
+            future.completeExceptionally(
+                    new IOException(
+                            "Job IPC frame exceeds " + maxBytes + "-byte limit: " + command,
+                            oversized));
+            return;
+        } catch (Exception e) {
+            future.completeExceptionally(
+                    new IOException("Failed to serialize job IPC request: " + command, e));
             return;
         }
-        int ordinaryBudget =
-                Math.max(0, outboundBytes.availablePermits() - RESERVED_PRIORITY_BYTES);
-        if (ordinaryBudget == 0) {
+        int size = frame.size();
+        boolean acquired;
+        if (trafficClass == TrafficClass.CHECKPOINT) {
+            try {
+                acquired = acquireCheckpointBytes(size);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                future.completeExceptionally(
+                        new IOException(
+                                "Interrupted waiting for checkpoint byte budget: " + command,
+                                interrupted));
+                return;
+            }
+        } else {
+            acquired = budget.tryAcquire(size);
+        }
+        if (!acquired || closed.get()) {
+            if (acquired) {
+                budget.release(size);
+            }
             future.completeExceptionally(
                     new IOException("Job channel outbound byte budget saturated: " + command));
             return;
         }
-        try {
-            Frame frame = new Frame(ordinaryBudget);
-            try (ObjectDataOutputStream data = new ObjectDataOutputStream(frame, serializer)) {
-                data.writeLong(id);
-                data.writeString(command);
-                for (Object arg : args) {
-                    data.writeObject(arg);
-                }
-            }
-            if (outboundBytes.availablePermits() - frame.size() < RESERVED_PRIORITY_BYTES
-                    || !outboundBytes.tryAcquire(frame.size())) {
-                future.completeExceptionally(
-                        new IOException("Job channel outbound byte budget saturated: " + command));
-                return;
-            }
-            writer.execute(
-                    () -> {
-                        try {
-                            output.writeInt(frame.size());
-                            frame.writeTo(output);
-                            output.flush();
-                        } catch (IOException e) {
-                            fail(e);
-                        } finally {
-                            outboundBytes.release(frame.size());
-                        }
-                    });
-        } catch (IllegalStateException budgetExceeded) {
-            future.completeExceptionally(
-                    new IOException(
-                            "Job channel outbound byte budget saturated: " + command,
-                            budgetExceeded));
-        } catch (Exception e) {
-            fail(e);
-        }
+        enqueueFrame(frame, budget, future);
     }
 
-    /** Serialize one frame at a time. The writer drains the queue independently of this lock. */
-    private synchronized void send(long id, String command, Object... args) {
+    /** Enqueue a peer reply on the dedicated priority byte pool so requests never starve it. */
+    private void sendReply(long id, String command, Object... args) {
+        Frame frame;
         try {
-            Frame frame = new Frame(outboundBytes.availablePermits());
-            try (ObjectDataOutputStream data = new ObjectDataOutputStream(frame, serializer)) {
-                data.writeLong(id);
-                data.writeString(command);
-                for (Object arg : args) {
-                    data.writeObject(arg);
-                }
+            frame = serializeFrame(id, command, MAX_PRIORITY_BYTES, args);
+        } catch (IllegalStateException oversized) {
+            if (!FAILURE.equals(command)) {
+                sendReply(id, FAILURE, "Job IPC reply exceeds byte limit");
+            } else {
+                fail(oversized);
             }
-            if (!outboundBytes.tryAcquire(frame.size())) {
-                throw new IOException("Job IPC write queue full");
-            }
+            return;
+        } catch (Exception e) {
+            fail(e);
+            return;
+        }
+        int size = frame.size();
+        if (!priorityOutboundBytes.tryAcquire(size)) {
+            fail(new IOException("Job IPC reply write queue full"));
+            return;
+        }
+        enqueueFrame(frame, priorityOutboundBytes, null);
+    }
+
+    private void enqueueFrame(
+            Frame frame, Semaphore budget, CompletableFuture<Object> requestFuture) {
+        int size = frame.size();
+        try {
             writer.execute(
                     () -> {
                         try {
-                            output.writeInt(frame.size());
+                            output.writeInt(size);
                             frame.writeTo(output);
                             output.flush();
                         } catch (IOException e) {
                             fail(e);
                         } finally {
-                            outboundBytes.release(frame.size());
+                            budget.release(size);
                         }
                     });
-        } catch (Exception e) {
-            fail(e);
+        } catch (RejectedExecutionException closedWriter) {
+            budget.release(size);
+            if (requestFuture != null) {
+                requestFuture.completeExceptionally(
+                        new IOException("Job channel closed", closedWriter));
+            }
         }
     }
 
@@ -455,16 +532,16 @@ final class JobProcessChannel implements AutoCloseable {
                                 () -> {
                                     try {
                                         Object result = handler.handle(command, data);
-                                        send(id, RESPONSE, result);
+                                        sendReply(id, RESPONSE, result);
                                     } catch (Exception e) {
-                                        send(id, FAILURE, e.toString());
+                                        sendReply(id, FAILURE, e.toString());
                                     } finally {
                                         inboundBytes.release(length);
                                     }
                                 });
                     } catch (RejectedExecutionException busy) {
                         inboundBytes.release(length);
-                        send(id, BUSY, "Job process busy handling " + command);
+                        sendReply(id, BUSY, "Job process busy handling " + command);
                     }
                 }
             }

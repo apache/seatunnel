@@ -466,6 +466,44 @@ class ResourceRequestHandlerTest {
     }
 
     @Test
+    void staleHeartbeatCannotOverwriteNewerProcessSlotReply() throws Exception {
+        Address address = new Address("localhost", 5801);
+        AbstractResourceManager manager = new AbstractResourceManager(null, new EngineConfig()) {};
+        SlotProfile occupied = slot(address, 1);
+        occupied.assign(42L, "grant-1");
+
+        WorkerProfile newerReply = workers(address, new SlotProfile[0]).get(address);
+        newerReply.setAssignedSlots(new SlotProfile[] {occupied});
+        newerReply.setProcessCapacity(0, Set.of(42L), Set.of(42L), null);
+        newerReply.recordProcessUsage(1, 0, "worker-a", 3, 0);
+        manager.getRegisterWorker().put(address, newerReply);
+
+        // An earlier periodic heartbeat from the same worker incarnation must not reopen the slot.
+        WorkerProfile staleHeartbeat = workers(address, slot(address, 1)).get(address);
+        staleHeartbeat.setAssignedSlots(new SlotProfile[0]);
+        staleHeartbeat.setProcessCapacity(1, Set.of(), Set.of(), null);
+        staleHeartbeat.recordProcessUsage(0, 0, "worker-a", 2, 0);
+        manager.heartbeat(staleHeartbeat);
+        assertSame(newerReply, manager.getRegisterWorker().get(address));
+
+        // A newer heartbeat from the same worker incarnation advances the view.
+        WorkerProfile freshHeartbeat = workers(address, new SlotProfile[0]).get(address);
+        freshHeartbeat.setAssignedSlots(new SlotProfile[] {occupied});
+        freshHeartbeat.setProcessCapacity(0, Set.of(42L), Set.of(42L), null);
+        freshHeartbeat.recordProcessUsage(1, 0, "worker-a", 4, 0);
+        manager.heartbeat(freshHeartbeat);
+        assertSame(freshHeartbeat, manager.getRegisterWorker().get(address));
+
+        // A restarted worker with a new incarnation resets sequence ordering cleanly.
+        WorkerProfile restartedHeartbeat = workers(address, slot(address, 1)).get(address);
+        restartedHeartbeat.setAssignedSlots(new SlotProfile[0]);
+        restartedHeartbeat.setProcessCapacity(1, Set.of(), Set.of(), null);
+        restartedHeartbeat.recordProcessUsage(0, 0, "worker-b", 1, 0);
+        manager.heartbeat(restartedHeartbeat);
+        assertSame(restartedHeartbeat, manager.getRegisterWorker().get(address));
+    }
+
+    @Test
     void processAdmissionAppliesToFixedAndDynamicFallback() throws Exception {
         Address address = new Address("localhost", 5801);
         ConcurrentMap<Address, WorkerProfile> workers = workers(address);
