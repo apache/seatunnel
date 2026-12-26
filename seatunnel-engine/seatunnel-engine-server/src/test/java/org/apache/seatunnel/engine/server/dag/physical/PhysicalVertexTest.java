@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.dag.physical;
 
 import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
@@ -29,13 +30,23 @@ import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
+import org.apache.seatunnel.engine.server.task.operation.CancelTaskOperation;
+import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupIsExecutingOperation;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
+import com.hazelcast.cluster.Address;
 import com.hazelcast.flakeidgen.FlakeIdGenerator;
 import com.hazelcast.map.IMap;
+import com.hazelcast.spi.impl.NodeEngine;
+import com.hazelcast.spi.impl.operationservice.InvocationBuilder;
+import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -156,8 +167,62 @@ class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest>
                 Collections.emptyMap());
     }
 
+    @Test
+    void cancellationUsesTheBooleanProbeEvenForReportingSources() throws Exception {
+        SourceSeaTunnelTask<?, ?> source = mock(SourceSeaTunnelTask.class);
+        when(source.supportsCdcProgress()).thenReturn(true);
+        NodeEngine engine = mock(NodeEngine.class, Mockito.RETURNS_DEEP_STUBS);
+        when(engine.getClusterService()).thenReturn(nodeEngine.getClusterService());
+        PhysicalVertex vertex =
+                newPhysicalVertex(engine, ExecutionState.RUNNING, "cancel-source", source);
+        TaskGroupLocation group = vertex.getTaskGroupLocation();
+        Address worker = nodeEngine.getThisAddress();
+        SlotProfile slot = new SlotProfile(worker, 0, null, "cancel-source");
+        when(engine.getHazelcastInstance()
+                        .getMap(Constant.IMAP_OWNED_SLOT_PROFILES)
+                        .get(group.getPipelineLocation()))
+                .thenReturn(Collections.singletonMap(group, slot));
+        JobMaster master = mock(JobMaster.class);
+        when(master.getOwnedSlotProfiles(group)).thenReturn(slot);
+        vertex.setJobMaster(master);
+
+        InvocationBuilder invocation = mock(InvocationBuilder.class);
+        InvocationFuture<Object> response = mock(InvocationFuture.class);
+        when(invocation.invoke()).thenReturn(response);
+        when(engine.getOperationService()
+                        .createInvocationBuilder(
+                                Mockito.anyString(), Mockito.any(), Mockito.eq(worker)))
+                .thenReturn(invocation);
+        when(response.get()).thenReturn(true);
+
+        vertex.startPhysicalVertex();
+        vertex.cancel();
+
+        Mockito.verify(engine.getOperationService())
+                .createInvocationBuilder(
+                        Mockito.anyString(),
+                        Mockito.argThat(
+                                op ->
+                                        op instanceof CheckTaskGroupIsExecutingOperation
+                                                && ((CheckTaskGroupIsExecutingOperation) op)
+                                                                .getClassId()
+                                                        == TaskDataSerializerHook
+                                                                .CHECK_TASKGROUP_IS_EXECUTING),
+                        Mockito.eq(worker));
+        Mockito.verify(engine.getOperationService())
+                .createInvocationBuilder(
+                        Mockito.anyString(),
+                        Mockito.isA(CancelTaskOperation.class),
+                        Mockito.eq(worker));
+    }
+
     private PhysicalVertex newPhysicalVertex(
             ExecutionState executionState, String taskGroupName, Task... tasks) {
+        return newPhysicalVertex(nodeEngine, executionState, taskGroupName, tasks);
+    }
+
+    private PhysicalVertex newPhysicalVertex(
+            NodeEngine engine, ExecutionState executionState, String taskGroupName, Task... tasks) {
         TaskGroupLocation taskGroupLocation =
                 new TaskGroupLocation(1L, 1, taskGroupName.hashCode() & Integer.MAX_VALUE);
         TaskGroupDefaultImpl taskGroup =
@@ -195,7 +260,7 @@ class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest>
                 Collections.emptyList(),
                 jobImmutableInformation,
                 System.currentTimeMillis(),
-                nodeEngine,
+                engine,
                 runningJobStateIMap,
                 runningJobStateTimestampsIMap);
     }
