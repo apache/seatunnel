@@ -46,6 +46,13 @@ public final class CheckpointIsolationProbeLog {
     /** The engine drove a checkpoint barrier into the writer's {@code snapshotState}. */
     public static final String SNAPSHOT = "SNAPSHOT";
 
+    /** The writer has not returned this snapshot to the coordinator yet. */
+    public static final String PAUSED = "PAUSED";
+
+    public static Path pauseMarker(Path probe, long writer) {
+        return probe.resolveSibling(probe.getFileName() + ".pause-" + writer);
+    }
+
     /** The injected checkpoint snapshot failure was fired for the recorded checkpoint id. */
     public static final String FAIL = "FAIL";
 

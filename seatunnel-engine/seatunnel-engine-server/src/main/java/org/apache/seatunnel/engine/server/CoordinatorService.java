@@ -382,11 +382,43 @@ public class CoordinatorService {
             if (Objects.isNull(pendingJobInfo)) {
                 return null;
             }
+            if (isWaitStrategy
+                    && pendingJobInfo.getCheckTimes() > 0
+                    && pendingJobQueue.size() > 1) {
+                pendingJobInfo = selectRestoringOwner(pendingJobInfo);
+            }
             schedulingPendingJobIds.add(pendingJobInfo.getJobId());
             return pendingJobInfo;
         } finally {
             pendingJobScheduleLock.unlock();
         }
+    }
+
+    /**
+     * Parallel restore can enqueue a waiter before the job holding the last process or slot. After
+     * a failed WAIT check, give a live owner a turn without moving the queue head. Only owners with
+     * fewer failed attempts can bypass it, so a partial restore cannot monopolize retries. The
+     * normal pre-allocation still validates each slot's identity and sequence.
+     */
+    private PendingJobInfo selectRestoringOwner(PendingJobInfo head) {
+        ResourceManager manager = getInitializedResourceManager();
+        if (manager == null) {
+            return head;
+        }
+        PendingJobInfo selected = head;
+        for (SlotProfile slot : manager.getAssignedSlots(Collections.emptyMap())) {
+            PendingJobInfo owner = pendingJobQueue.getById(slot.getOwnerJobID());
+            if (owner != null
+                    && owner.getPendingSourceState() == PendingSourceState.RESTORE
+                    && !schedulingPendingJobIds.contains(owner.getJobId())
+                    && owner.getCheckTimes() < selected.getCheckTimes()) {
+                selected = owner;
+                if (owner.getCheckTimes() == 0) {
+                    break;
+                }
+            }
+        }
+        return selected;
     }
 
     /**
@@ -460,6 +492,7 @@ public class CoordinatorService {
                 return;
             }
             if (!preApplyResources) {
+                pendingJobInfo.recordFailedCheck();
                 try {
                     PendingJobDiagnostic diagnostic =
                             PendingDiagnosticsCollector.collectJobDiagnostic(
@@ -502,9 +535,13 @@ public class CoordinatorService {
                             JobStatus jobStatus = (JobStatus) runningJobStateIMap.get(jobId);
                             if (pendingSourceState == PendingSourceState.RESTORE
                                     && !jobStatus.isEndState()) {
-                                jobMaster
-                                        .getPhysicalPlan()
-                                        .getPipelineList()
+                                jobMaster.getPhysicalPlan().getPipelineList().stream()
+                                        // A never-started pipeline must consume its first grant in
+                                        // startJob, not cancel and request a second set of slots.
+                                        .filter(
+                                                pipeline ->
+                                                        pipeline.getPipelineState()
+                                                                != PipelineStatus.CREATED)
                                         .forEach(SubPlan::restorePipelineState);
                             }
                             logger.info(

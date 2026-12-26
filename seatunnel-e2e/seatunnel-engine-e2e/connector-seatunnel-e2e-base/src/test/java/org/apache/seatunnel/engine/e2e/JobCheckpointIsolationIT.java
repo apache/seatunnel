@@ -127,6 +127,131 @@ public class JobCheckpointIsolationIT {
         verifyIsolation(2);
     }
 
+    /** A half-written checkpoint must never replace the last durable sink state on retry. */
+    @Test
+    public void repeatedChildLossDuringSnapshotRestoresOnlyCompletedState() throws Exception {
+        prepareProbeDirectory();
+        String cluster = "SnapshotLoss-" + UUID.randomUUID();
+        SeaTunnelConfig config = getSeaTunnelConfig(cluster);
+        HazelcastInstanceImpl master = SeaTunnelServerStarter.createMasterHazelcastInstance(config);
+        HazelcastInstanceImpl worker = null;
+        SeaTunnelClient client = null;
+        ClientJobProxy job = null;
+        try {
+            worker = startProcessWorker(cluster);
+            awaitClusterSize(master, 2);
+            Common.setDeployMode(DeployMode.CLUSTER);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(cluster));
+            client = new SeaTunnelClient(clientConfig);
+            job = submit(client, "checkpoint-isolation/worker_loss.conf", "snapshot-loss", config);
+            SeaTunnelServer server =
+                    master.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+            SeaTunnelServer owner = worker.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+            awaitJobStatus(job, JobStatus.RUNNING);
+            awaitEventCount(NEIGHBOUR_PROBE, CheckpointIsolationProbeLog.SNAPSHOT, 3);
+            for (int attempt = 1; attempt <= 2; attempt++) {
+                Files.createFile(CheckpointIsolationProbeLog.pauseMarker(NEIGHBOUR_PROBE, attempt));
+                awaitEventCount(NEIGHBOUR_PROBE, CheckpointIsolationProbeLog.PAUSED, attempt);
+                List<Event> before = events(NEIGHBOUR_PROBE);
+                Event paused = before.get(before.size() - 1);
+                Assertions.assertTrue(paused.is(CheckpointIsolationProbeLog.PAUSED));
+                Assertions.assertEquals(attempt, writerIdentity(paused));
+                long completed =
+                        server.getCheckpointService()
+                                .getLatestCheckpoint(Long.toString(job.getJobId()))
+                                .get(0)
+                                .getCheckpointId();
+                Assertions.assertTrue(completed < paused.getCheckpointId());
+                int committedRows =
+                        before.stream()
+                                .filter(
+                                        e ->
+                                                e.is(CheckpointIsolationProbeLog.SNAPSHOT)
+                                                        && writerIdentity(e)
+                                                                == writerIdentity(paused)
+                                                        && e.getCheckpointId() == completed)
+                                .mapToInt(JobCheckpointIsolationIT::probeRows)
+                                .findFirst()
+                                .orElseThrow();
+                Assertions.assertTrue(committedRows > 0);
+                Assertions.assertTrue(probeRows(paused) > committedRows, paused.getDetail());
+
+                // Only target the direct child that identified itself at the snapshot gate.
+                Matcher pid = Pattern.compile("pid=(\\d+)").matcher(paused.getDetail());
+                Assertions.assertTrue(pid.find());
+                long childPid = Long.parseLong(pid.group(1));
+                ProcessHandle child =
+                        ProcessHandle.current()
+                                .children()
+                                .filter(p -> p.pid() == childPid)
+                                .findFirst()
+                                .orElseThrow();
+                Assertions.assertTrue(child.destroyForcibly());
+                child.onExit().get(15, TimeUnit.SECONDS);
+                awaitEventCount(NEIGHBOUR_PROBE, CheckpointIsolationProbeLog.RESTORED, attempt);
+                awaitJobStatus(job, JobStatus.RUNNING);
+                long generation = attempt + 1L;
+                Awaitility.await()
+                        .atMost(60, TimeUnit.SECONDS)
+                        .until(
+                                () ->
+                                        events(NEIGHBOUR_PROBE).stream()
+                                                        .filter(
+                                                                e ->
+                                                                        e.is(
+                                                                                        CheckpointIsolationProbeLog
+                                                                                                .SNAPSHOT)
+                                                                                && writerIdentity(e)
+                                                                                        == generation
+                                                                                && e
+                                                                                                .getCheckpointId()
+                                                                                        > completed
+                                                                                && probeRows(e)
+                                                                                        > committedRows)
+                                                        .count()
+                                                >= 2);
+                List<Event> after = events(NEIGHBOUR_PROBE);
+                Assertions.assertEquals(attempt, count(after, CheckpointIsolationProbeLog.RESTORE));
+                Event restored =
+                        after.stream()
+                                .filter(
+                                        e ->
+                                                e.is(CheckpointIsolationProbeLog.RESTORE)
+                                                        && writerIdentity(e) == generation)
+                                .findFirst()
+                                .orElseThrow();
+                Assertions.assertEquals(committedRows, probeRows(restored));
+                Assertions.assertEquals(generation, lastWriterId(after));
+                Assertions.assertEquals(
+                        "1",
+                        owner.getSlotService().getWorkerProfile().processSummary().get("reserved"));
+            }
+            job.cancelJob();
+            awaitJobStatus(job, JobStatus.CANCELED);
+            awaitWriterClose(NEIGHBOUR_PROBE, 3L);
+            Awaitility.await()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            "1",
+                                            owner.getSlotService()
+                                                    .getWorkerProfile()
+                                                    .processSummary()
+                                                    .get("available")));
+        } finally {
+            cancelQuietly(job);
+            if (client != null) {
+                client.close();
+            }
+            if (worker != null) {
+                worker.shutdown();
+            }
+            master.shutdown();
+        }
+    }
+
     /** No resubmission. Only the second worker can own the restored writer. */
     @Test
     public void testWorkerLossRestoresJobProcess() throws Exception {

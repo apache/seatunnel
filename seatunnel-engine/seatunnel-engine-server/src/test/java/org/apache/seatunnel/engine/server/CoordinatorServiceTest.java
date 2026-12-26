@@ -55,6 +55,7 @@ import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.operation.PrintMessageOperation;
 import org.apache.seatunnel.engine.server.operation.ReturnRetryTimesOperation;
 import org.apache.seatunnel.engine.server.operation.SubmitJobOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.operation.ReportMetricsOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
@@ -682,6 +683,54 @@ public class CoordinatorServiceTest {
             allowFirstScheduleToFinish.countDown();
             schedulerExecutor.shutdownNow();
             shutdownCoordinatorIfRunning(coordinatorService);
+        }
+    }
+
+    @Test
+    void failedWaiterLetsRestoringOwnersRetryWithoutLosingQueueOrder() throws Exception {
+        EngineConfig config = new EngineConfig();
+        config.setScheduleStrategy(ScheduleStrategy.WAIT);
+        CoordinatorService coordinator =
+                newMockCoordinatorService(Mockito.mock(SeaTunnelServer.class), config);
+        try {
+            ResourceManager resources = Mockito.mock(ResourceManager.class);
+            ReflectionUtils.setField(coordinator, "resourceManager", resources);
+            // Restore finishes in this order: waiter, lost worker, partial owner, two live owners.
+            List<SlotProfile> assigned = new ArrayList<>();
+            for (long id = 1; id <= 5; id++) {
+                JobMaster job = Mockito.mock(JobMaster.class);
+                Mockito.when(job.getJobId()).thenReturn(id);
+                coordinator
+                        .getPendingJobQueue()
+                        .put(new PendingJobInfo(PendingSourceState.RESTORE, job));
+                if (id >= 3) {
+                    SlotProfile slot = new SlotProfile(null, (int) id, null, "slot-" + id);
+                    slot.assign(id);
+                    assigned.add(slot);
+                }
+            }
+            Mockito.when(resources.getAssignedSlots(Collections.emptyMap())).thenReturn(assigned);
+            Method reserve = CoordinatorService.class.getDeclaredMethod("reservePendingJobInfo");
+            Method release =
+                    CoordinatorService.class.getDeclaredMethod(
+                            "releasePendingJobInfo", PendingJobInfo.class);
+            reserve.setAccessible(true);
+            release.setAccessible(true);
+            for (long expected : new long[] {1, 3}) {
+                PendingJobInfo attempted = (PendingJobInfo) reserve.invoke(coordinator);
+                Assertions.assertEquals(expected, attempted.getJobId());
+                attempted.recordFailedCheck();
+                release.invoke(coordinator, attempted);
+            }
+            // A second scheduler must skip the in-flight owner. Once each owner had a turn,
+            // the original waiter is eligible again and the lost worker never jumped the queue.
+            for (long expected : new long[] {4, 5, 1}) {
+                PendingJobInfo next = (PendingJobInfo) reserve.invoke(coordinator);
+                Assertions.assertEquals(expected, next.getJobId());
+            }
+            Assertions.assertEquals(1L, coordinator.getPendingJobQueue().peekBlocking().getJobId());
+        } finally {
+            coordinator.shutdown();
         }
     }
 
