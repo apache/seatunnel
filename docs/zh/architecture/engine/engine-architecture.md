@@ -298,8 +298,8 @@ stateDiagram-v2
 
 **任务类型**：
 - **SourceSeaTunnelTask**：运行 SourceReader，发送数据
-- **SinkSeaTunnelTask**：运行 SinkWriter，消费数据
-- **TransformSeaTunnelTask**：运行转换链
+- **TransformSeaTunnelTask**：运行转换链；流水线的末级阶段通过 `SinkFlowLifeCycle` 驱动 SinkWriter 写出数据
+- **SinkAggregatedCommitterTask**：为使用两阶段提交的 sink 执行聚合提交
 
 ### 4.3 FlowLifeCycle 管理
 

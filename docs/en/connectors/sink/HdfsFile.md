@@ -34,7 +34,9 @@ By default, we use 2PC commit to ensure `exactly-once`
   - [x] debezium_json
   - [x] maxwell_json
 - [x] compress codec
-  - [x] lzo
+  - [x] `text`/`json`/`csv`: lzo, none
+  - [x] `orc`: lzo, none, snappy, lz4, zstd, zlib
+  - [x] `parquet`: lzo, none, snappy, lz4, zstd, gzip, brotli
 - [ ] [timer flush](../../introduction/concepts/connector-v2-features.md)
 
 ## Description
@@ -83,7 +85,7 @@ Output data to hdfs file
 | csv_string_quote_mode                 | enum    | no       | MINIMAL                                    | Only used when file_format is csv.                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | xml_root_tag                          | string  | no       | RECORDS                                    | Only used when file_format is xml, specifies the tag name of the root element within the XML file.                                                                                                                                                                                                                                                                                                                                                                                       |
 | xml_row_tag                           | string  | no       | RECORD                                     | Only used when file_format is xml, specifies the tag name of the data rows within the XML file                                                                                                                                                                                                                                                                                                                                                                                           |
-| xml_use_attr_format                   | boolean | no       | -                                          | Only used when file_format is xml, specifies Whether to process data using the tag attribute format.                                                                                                                                                                                                                                                                                                                                                                                     |
+| xml_use_attr_format | boolean | conditional | - | Only used when file_format is xml, specifies Whether to process data using the tag attribute format. Required when writing `xml` files. |
 | single_file_mode                      | boolean | no       | false                                      | Each parallelism will only output one file. When this parameter is turned on, batch_size will not take effect. The output file name does not have a file block suffix.                                                                                                                                                                                                                                                                                                                   |
 | create_empty_file_when_no_data        | boolean | no       | false                                      | When there is no data synchronization upstream, the corresponding data files are still generated.                                                                                                                                                                                                                                                                                                                                                                                        |
 | parquet_avro_write_timestamp_as_int96 | boolean | no       | false                                      | Only used when file_format is parquet.                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -281,6 +283,8 @@ Only used when file_format_type is text,csv.false:don't write header,true:write 
 ### csv_string_quote_mode [enum]
 
 When File Format is CSV,The string quote mode of CSV.
+
+ARRAY, MAP and ROW columns are quoted in the `ALL` and `MINIMAL` modes when their value contains the field delimiter, a quote or a line break.
 
 - ALL: All String fields will be quoted.
 - MINIMAL: Quotes fields which contain special characters such as a the field delimiter, quote character or any of the characters in the line separator string.
