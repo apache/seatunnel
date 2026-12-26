@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.task.operation;
 
+import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -32,6 +33,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -40,17 +42,31 @@ import java.util.Set;
 
 /**
  * Verifies ownership of many task groups in a single master RPC. Groups are looked up per pipeline
- * so one IMap read covers every parallel group of that pipeline, and missing jobs or revoked slots
- * return false immediately without retrying.
+ * so one IMap read covers every parallel group of that pipeline.
+ *
+ * <p>Each position in the returned {@code byte[]} is one of:
+ *
+ * <ul>
+ *   <li>{@link #REVOKED} (0): definitively not owned by the caller (reassigned or job gone after
+ *       recovery); the child must halt immediately.
+ *   <li>{@link #OWNED} (1): currently assigned to the caller.
+ *   <li>{@link #RETRYABLE} (2): temporarily unresolved for that job only (master switch restoration
+ *       in progress or transient lookup exception); the child must not renew its lease on this
+ *       outcome and may only retry within its existing hard deadline.
+ * </ul>
  */
 @Slf4j
 public class CheckTaskGroupOwnershipOperation extends Operation
         implements IdentifiedDataSerializable {
 
+    public static final byte REVOKED = 0;
+    public static final byte OWNED = 1;
+    public static final byte RETRYABLE = 2;
+
     static final int MAX_GROUPS = 100_000;
 
     private List<TaskGroupLocation> taskGroups;
-    private boolean[] response;
+    private byte[] response;
 
     public CheckTaskGroupOwnershipOperation() {}
 
@@ -61,11 +77,17 @@ public class CheckTaskGroupOwnershipOperation extends Operation
     @Override
     public void run() {
         int size = taskGroups == null ? 0 : taskGroups.size();
-        boolean[] owned = new boolean[size];
+        byte[] statuses = new byte[size];
         if (size > 0) {
             SeaTunnelServer server = getService();
             Address caller = getCallerAddress();
             if (caller != null) {
+                CoordinatorService coordinator = server.getCoordinatorService();
+                if (coordinator == null) {
+                    Arrays.fill(statuses, RETRYABLE);
+                    response = statuses;
+                    return;
+                }
                 Map<PipelineLocation, List<Integer>> byPipeline = new HashMap<>();
                 for (int i = 0; i < size; i++) {
                     byPipeline
@@ -79,18 +101,20 @@ public class CheckTaskGroupOwnershipOperation extends Operation
                 for (Map.Entry<PipelineLocation, List<Integer>> entry : byPipeline.entrySet()) {
                     PipelineLocation pipeline = entry.getKey();
                     long jobId = pipeline.getJobId();
+                    List<Integer> indices = entry.getValue();
                     if (failedJobs.contains(jobId)) {
+                        markAll(statuses, indices, RETRYABLE);
                         continue;
                     }
                     try {
                         JobMaster master =
-                                masters.computeIfAbsent(
-                                        jobId,
-                                        id -> server.getCoordinatorService().getJobMaster(id));
+                                masters.computeIfAbsent(jobId, coordinator::getJobMaster);
                         if (master == null) {
+                            if (coordinator.isJobRestoreInProgress()) {
+                                markAll(statuses, indices, RETRYABLE);
+                            }
                             continue;
                         }
-                        List<Integer> indices = entry.getValue();
                         List<TaskGroupLocation> pipelineGroups = new ArrayList<>(indices.size());
                         for (int idx : indices) {
                             pipelineGroups.add(taskGroups.get(idx));
@@ -100,15 +124,17 @@ public class CheckTaskGroupOwnershipOperation extends Operation
                                         pipeline.getPipelineId(), pipelineGroups, caller);
                         for (int idx : indices) {
                             if (pipelineOwned.contains(taskGroups.get(idx))) {
-                                owned[idx] = true;
+                                statuses[idx] = OWNED;
                             }
                         }
                     } catch (RuntimeException e) {
-                        // Fail closed for this job only so one broken job cannot expire healthy
-                        // jobs sharing the same worker batch.
+                        // Isolate transient lookup errors to this job only as RETRYABLE so healthy
+                        // jobs in the same batch remain OWNED while this job never renews on
+                        // unknown and still halts if its lease expires.
                         failedJobs.add(jobId);
+                        markAll(statuses, indices, RETRYABLE);
                         log.warn(
-                                "Ownership check failed for job {} pipeline {}; marking unowned",
+                                "Ownership check failed for job {} pipeline {}; marking retryable",
                                 jobId,
                                 pipeline.getPipelineId(),
                                 e);
@@ -116,7 +142,13 @@ public class CheckTaskGroupOwnershipOperation extends Operation
                 }
             }
         }
-        response = owned;
+        response = statuses;
+    }
+
+    private static void markAll(byte[] statuses, List<Integer> indices, byte state) {
+        for (int idx : indices) {
+            statuses[idx] = state;
+        }
     }
 
     @Override

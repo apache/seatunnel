@@ -32,8 +32,15 @@ public final class JobProcessLease {
     // Null in a normal worker, including workers using thread mode.
     private static volatile JobProcessLease current;
 
+    /** Lease validity window in nanoseconds (monotonic {@link System#nanoTime()} units). */
     private final long duration;
+    /** Terminal action invoked once on lease expiry or confirmed ownership revocation. */
     private final Runnable terminate;
+    /**
+     * Monotonic {@link System#nanoTime()} timestamp at which the last confirmed renewal request was
+     * sent (never when its reply arrived). Written only by the single watchdog thread; read by sink
+     * threads via {@link #check()}.
+     */
     private volatile long grantedAt;
 
     JobProcessLease(long duration, long now, Runnable terminate) {
@@ -60,11 +67,16 @@ public final class JobProcessLease {
         }
     }
 
+    /** Remaining nanoseconds before expiry relative to monotonic timestamp {@code now}. */
     long remaining(long now) {
         return duration - (now - grantedAt);
     }
 
-    // Only the watchdog renews. Neither a queued reply nor a slow RPC buys extra time.
+    /**
+     * Advances {@link #grantedAt} to {@code sent} (monotonic nanoseconds) only if the prior grant
+     * was still valid at {@code received} and the round-trip itself stayed within {@link
+     * #duration}. Only the watchdog calls this method.
+     */
     boolean renew(long sent, long received) {
         if (remaining(received) <= 0 || received - sent >= duration) {
             return false;
@@ -73,6 +85,12 @@ public final class JobProcessLease {
         return true;
     }
 
+    /**
+     * Renews at most one {@code lease} RPC at a time within the remaining budget. A {@code false}
+     * reply means confirmed revocation and halts immediately; an {@link ExecutionException} (for
+     * example, a transient transport error or {@code RETRYABLE} master-switch lookup) retries
+     * without extending {@link #grantedAt}; expiry or interruption halts immediately.
+     */
     void watch(JobProcessChannel channel) {
         try {
             while (true) {

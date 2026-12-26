@@ -80,7 +80,6 @@ import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
 import lombok.SneakyThrows;
 
-import java.io.IOException;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -1481,14 +1480,21 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 }
                 taskGroupExecutionTracker.exception(e);
             } finally {
-                taskGroupExecutionTracker.taskDone(t);
+                // Interrupt sibling tasks in this group promptly on failure, then finish local
+                // fallback close() before taskDone() reports terminal status so a sibling keeping
+                // the child JVM alive cannot allow an old sink close() to race with a replacement.
+                if (!taskGroupExecutionTracker.isCancel.get()
+                        && taskGroupExecutionTracker.executionCompletedExceptionally()) {
+                    taskGroupExecutionTracker.cancelAllTask();
+                }
                 if (result == null || !result.isDone()) {
                     try {
                         tracker.task.close();
-                    } catch (IOException e) {
+                    } catch (Throwable e) {
                         logger.severe("Close task error", e);
                     }
                 }
+                taskGroupExecutionTracker.taskDone(t);
             }
             Thread.currentThread().setContextClassLoader(oldClassLoader);
         }
@@ -1803,25 +1809,29 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 } catch (Throwable t) {
                     logger.severe("update metrics context in imap failed", t);
                 }
+                long executionId = context.getExecutionId();
                 if (ex == null) {
                     logger.info(
                             String.format(
                                     "taskGroup %s complete with FINISHED", taskGroupLocation));
                     future.complete(
-                            new TaskExecutionState(taskGroupLocation, ExecutionState.FINISHED));
+                            new TaskExecutionState(
+                                    taskGroupLocation, ExecutionState.FINISHED, executionId));
                     return;
                 } else if (isCancel.get()) {
                     logger.info(
                             String.format(
                                     "taskGroup %s complete with CANCELED", taskGroupLocation));
                     future.complete(
-                            new TaskExecutionState(taskGroupLocation, ExecutionState.CANCELED));
+                            new TaskExecutionState(
+                                    taskGroupLocation, ExecutionState.CANCELED, executionId));
                     return;
                 } else {
                     logger.info(
                             String.format("taskGroup %s complete with FAILED", taskGroupLocation));
                     future.complete(
-                            new TaskExecutionState(taskGroupLocation, ExecutionState.FAILED, ex));
+                            new TaskExecutionState(
+                                    taskGroupLocation, ExecutionState.FAILED, ex, executionId));
                 }
             }
             if (!isCancel.get() && ex != null) {

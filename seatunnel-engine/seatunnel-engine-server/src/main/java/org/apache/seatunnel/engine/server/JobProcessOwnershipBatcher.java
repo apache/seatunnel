@@ -22,46 +22,73 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
 /**
- * Linearizable single-flight coalescer for worker-to-master ownership checks. At most one batch RPC
- * is in flight per worker. Callers arriving while a batch is running wait for the next fresh batch
- * so no caller ever receives a response started before it asked.
+ * Linearizable single-flight coalescer for worker-to-master ownership checks.
+ *
+ * <p>Contracts:
+ *
+ * <ul>
+ *   <li>At most one physical master RPC is in flight per worker at any time. {@link #inFlight}
+ *       stays {@code true} until the underlying transport {@link CompletionStage} actually
+ *       completes; per-caller timeouts never release {@link #inFlight} or spawn an overlapping RPC.
+ *   <li>Callers arriving while a batch is in flight queue in {@link #waiting} for the next fresh
+ *       batch so no caller ever receives ownership data fetched before it asked.
+ *   <li>Each caller's future expires independently after {@link #batchTimeoutMs} milliseconds, so a
+ *       stalled transport fails callers closed without extending leases and a late transport
+ *       success can never complete an already-timed-out or canceled caller.
+ * </ul>
  */
 final class JobProcessOwnershipBatcher {
     private static final class Waiter {
         private final Set<TaskGroupLocation> requested;
-        private final CompletableFuture<Set<TaskGroupLocation>> future = new CompletableFuture<>();
+        private final CompletableFuture<Map<TaskGroupLocation, Byte>> future =
+                new CompletableFuture<>();
 
         Waiter(Collection<TaskGroupLocation> requested) {
             this.requested = new HashSet<>(requested);
         }
     }
 
-    private final Function<List<TaskGroupLocation>, CompletableFuture<boolean[]>> sender;
+    private final Function<List<TaskGroupLocation>, CompletionStage<byte[]>> sender;
+    /** Independent per-caller timeout in milliseconds (0 disables the per-caller timeout). */
     private final long batchTimeoutMs;
+    /** Guarded by {@code this}: callers queued for the next physical RPC after the current one. */
     private final List<Waiter> waiting = new ArrayList<>();
+    /**
+     * Guarded by {@code this}: true while a physical transport RPC (or its synchronous handoff) is
+     * outstanding. Released only in {@link #finish} or when an empty batch drains {@link #waiting}.
+     */
     private boolean inFlight;
 
     JobProcessOwnershipBatcher(
-            Function<List<TaskGroupLocation>, CompletableFuture<boolean[]>> sender,
+            Function<List<TaskGroupLocation>, CompletionStage<byte[]>> sender,
             long batchTimeoutMs) {
         this.sender = sender;
         this.batchTimeoutMs = batchTimeoutMs;
     }
 
-    CompletableFuture<Set<TaskGroupLocation>> check(Collection<TaskGroupLocation> groups) {
+    /**
+     * Enqueues a fresh ownership check for {@code groups}. Returns a future mapping each requested
+     * group to its 3-state ownership code ({@code OWNED}, {@code REVOKED}, or {@code RETRYABLE}).
+     */
+    CompletableFuture<Map<TaskGroupLocation, Byte>> check(Collection<TaskGroupLocation> groups) {
         if (groups.isEmpty()) {
-            return CompletableFuture.completedFuture(Set.of());
+            return CompletableFuture.completedFuture(Map.of());
         }
         Waiter waiter = new Waiter(groups);
+        if (batchTimeoutMs > 0) {
+            waiter.future.orTimeout(batchTimeoutMs, TimeUnit.MILLISECONDS);
+        }
         List<Waiter> batch = null;
         synchronized (this) {
             waiting.add(waiter);
@@ -113,22 +140,28 @@ final class JobProcessOwnershipBatcher {
                 }
             }
             List<TaskGroupLocation> union = new ArrayList<>(indexByGroup.keySet());
-            CompletableFuture<boolean[]> rpc;
+            CompletionStage<byte[]> rpc;
             try {
                 rpc = sender.apply(union);
-                if (batchTimeoutMs > 0 && !rpc.isDone()) {
-                    rpc.orTimeout(batchTimeoutMs, TimeUnit.MILLISECONDS);
-                }
             } catch (Throwable error) {
                 batch = finish(batch, indexByGroup, null, error);
                 continue;
             }
-            if (rpc.isDone()) {
-                // Handle already-completed or failed futures iteratively to avoid deep recursion.
-                boolean[] result = null;
+            if (rpc == null) {
+                batch =
+                        finish(
+                                batch,
+                                indexByGroup,
+                                null,
+                                new IllegalStateException("Null ownership batch future"));
+                continue;
+            }
+            // Handle already-completed transport futures iteratively to avoid deep recursion.
+            if (rpc.toCompletableFuture().isDone()) {
+                byte[] result = null;
                 Throwable error = null;
                 try {
-                    result = rpc.join();
+                    result = rpc.toCompletableFuture().join();
                 } catch (Throwable t) {
                     error = t;
                 }
@@ -136,6 +169,7 @@ final class JobProcessOwnershipBatcher {
                 continue;
             }
             final List<Waiter> pendingBatch = batch;
+            // inFlight remains true until the actual underlying transport CompletionStage finishes.
             rpc.whenComplete(
                     (result, error) -> {
                         List<Waiter> next = finish(pendingBatch, indexByGroup, result, error);
@@ -147,10 +181,15 @@ final class JobProcessOwnershipBatcher {
         }
     }
 
+    /**
+     * Completes only still-active waiters from {@code batch} after the physical transport finishes,
+     * and either releases {@link #inFlight} or hands off the next queued batch. Already-expired or
+     * canceled waiters are skipped so a late transport reply can never grant a lease.
+     */
     private List<Waiter> finish(
             List<Waiter> batch,
             Map<TaskGroupLocation, Integer> indexByGroup,
-            boolean[] owned,
+            byte[] statuses,
             Throwable error) {
         List<Waiter> next = null;
         synchronized (this) {
@@ -160,7 +199,7 @@ final class JobProcessOwnershipBatcher {
                 next = drainWaitingLocked();
             }
         }
-        if (error == null && (owned == null || owned.length != indexByGroup.size())) {
+        if (error == null && (statuses == null || statuses.length != indexByGroup.size())) {
             error = new IllegalStateException("Mismatched ownership batch response");
         }
         if (error != null) {
@@ -172,11 +211,11 @@ final class JobProcessOwnershipBatcher {
                 if (waiter.future.isDone()) {
                     continue;
                 }
-                Set<TaskGroupLocation> result = new HashSet<>();
+                Map<TaskGroupLocation, Byte> result = new HashMap<>(waiter.requested.size());
                 for (TaskGroupLocation group : waiter.requested) {
                     Integer idx = indexByGroup.get(group);
-                    if (idx != null && owned[idx]) {
-                        result.add(group);
+                    if (idx != null) {
+                        result.put(group, statuses[idx]);
                     }
                 }
                 waiter.future.complete(result);

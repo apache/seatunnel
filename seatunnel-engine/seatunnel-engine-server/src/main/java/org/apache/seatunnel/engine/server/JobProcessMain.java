@@ -175,6 +175,22 @@ final class JobProcessMain implements TaskGateway, CounterStateStore<String> {
         channel.request("remove", key).join();
     }
 
+    /**
+     * Handles parent-to-child IPC commands for this single-job JVM:
+     *
+     * <ul>
+     *   <li>{@code shutdown} (control pool): requests graceful JVM exit so shutdown hooks run;
+     *       abrupt parent EOF still halts via {@link #halt()}.
+     *   <li>{@code deploy} (handler pool): verifies {@link #jobId} and live lease before delegating
+     *       to {@link TaskExecutionService#deployTask}.
+     *   <li>{@code invoke} (handler pool): verifies {@link #jobId}, binds local service and caller
+     *       address, and runs the forwarded {@link TracingOperation}.
+     *   <li>{@code cancel} (control pool): cancels only the matching {@code executionId} so a late
+     *       cancel cannot hit a replacement deployment at the same {@link TaskGroupLocation}.
+     *   <li>{@code clean} (handler pool): removes the finished task group context from the child's
+     *       {@code finishedExecutionContexts}.
+     * </ul>
+     */
     private Object handle(String command, ObjectDataInput input) throws Exception {
         switch (command) {
             case "shutdown":

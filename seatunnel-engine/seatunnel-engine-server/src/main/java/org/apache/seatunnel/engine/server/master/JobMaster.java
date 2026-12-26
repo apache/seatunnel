@@ -1433,11 +1433,11 @@ public class JobMaster {
                                                     return;
                                                 }
 
-                                                task.updateStateByExecutionService(
-                                                        taskExecutionState);
-                                                if (taskExecutionState
-                                                        .getExecutionState()
-                                                        .isEndState()) {
+                                                if (task.updateStateByExecutionService(
+                                                                taskExecutionState)
+                                                        && taskExecutionState
+                                                                .getExecutionState()
+                                                                .isEndState()) {
                                                     releaseTaskGroupResource(
                                                             pipeline.getPipelineLocation(),
                                                             task.getTaskGroupLocation());

@@ -61,6 +61,7 @@ import java.net.URL;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -125,6 +126,16 @@ public class PhysicalVertex {
 
     /** The error throw by physicalVertex, should be set when physicalVertex throw error. */
     private AtomicReference<String> errorByPhysicalVertex = new AtomicReference<>();
+
+    /**
+     * Execution ID of the deployment initiated by this vertex. Null on a master-restored vertex
+     * until this vertex deploys a new attempt, so terminal reports from a reused live task are
+     * still accepted.
+     */
+    private volatile Long currentExecutionId;
+
+    /** Execution IDs from prior attempts reset by this vertex, rejected if delivered late. */
+    private final Set<Long> obsoleteExecutionIds = ConcurrentHashMap.newKeySet();
 
     public PhysicalVertex(
             int subTaskGroupIndex,
@@ -323,6 +334,7 @@ public class PhysicalVertex {
             Function<TaskGroupImmutableInformation, TaskDeployState> taskGroupConsumer) {
         TaskGroupImmutableInformation taskGroupImmutableInformation =
                 getTaskGroupImmutableInformation();
+        this.currentExecutionId = taskGroupImmutableInformation.getExecutionId();
         TaskDeployState state = taskGroupConsumer.apply(taskGroupImmutableInformation);
         return finishDeployment(state);
     }
@@ -559,6 +571,11 @@ public class PhysicalVertex {
                                 "Set %s state %s to Imap failed, skip.",
                                 getTaskFullName(), ExecutionState.CREATED));
             }
+            Long previousExecutionId = this.currentExecutionId;
+            if (previousExecutionId != null) {
+                obsoleteExecutionIds.add(previousExecutionId);
+                this.currentExecutionId = null;
+            }
             this.currExecutionState = ExecutionState.CREATED;
             log.info(String.format("%s turn to state %s.", taskFullName, ExecutionState.CREATED));
         }
@@ -572,15 +589,31 @@ public class PhysicalVertex {
         return taskFullName;
     }
 
-    public void updateStateByExecutionService(TaskExecutionState taskExecutionState) {
+    public synchronized boolean updateStateByExecutionService(
+            TaskExecutionState taskExecutionState) {
         if (!taskExecutionState.getExecutionState().isEndState()) {
             throw new SeaTunnelEngineException(
                     String.format(
                             "The state must be end state from ExecutionService, can not be %s",
                             taskExecutionState.getExecutionState()));
         }
+        Long reportedExecutionId = taskExecutionState.getExecutionId();
+        if (reportedExecutionId != null) {
+            if (obsoleteExecutionIds.contains(reportedExecutionId)
+                    || (currentExecutionId != null
+                            && !currentExecutionId.equals(reportedExecutionId))) {
+                log.warn(
+                        "{} ignoring stale terminal state {} for executionId {} (current executionId={})",
+                        taskFullName,
+                        taskExecutionState.getExecutionState(),
+                        reportedExecutionId,
+                        currentExecutionId);
+                return false;
+            }
+        }
         errorByPhysicalVertex.compareAndSet(null, taskExecutionState.getThrowableMsg());
         updateTaskState(taskExecutionState.getExecutionState());
+        return true;
     }
 
     public synchronized void forceStop() {

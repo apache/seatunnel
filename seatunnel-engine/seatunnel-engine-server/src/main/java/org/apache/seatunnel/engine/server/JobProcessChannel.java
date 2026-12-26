@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.common.utils.function.SupplierWithException;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.exception.JobProcessBusyException;
 
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.internal.serialization.impl.ObjectDataOutputStream;
@@ -52,6 +53,7 @@ final class JobProcessChannel implements AutoCloseable {
     private static final int MAX_PENDING = 256;
     private static final String RESPONSE = "response";
     private static final String FAILURE = "failure";
+    private static final String BUSY = "busy";
 
     private final InternalSerializationService serializer;
     private final SupplierWithException<InputStream, IOException> openInput;
@@ -243,12 +245,15 @@ final class JobProcessChannel implements AutoCloseable {
                 ObjectDataInput data = serializer.createObjectDataInput(frame);
                 long id = data.readLong();
                 String command = data.readString();
-                if (RESPONSE.equals(command) || FAILURE.equals(command)) {
+                if (RESPONSE.equals(command) || FAILURE.equals(command) || BUSY.equals(command)) {
                     inboundBytes.release(length);
                     CompletableFuture<Object> future = pending.get(id);
                     if (future != null) {
                         Object result = data.readObject();
-                        if (FAILURE.equals(command)) {
+                        if (BUSY.equals(command)) {
+                            future.completeExceptionally(
+                                    new JobProcessBusyException(String.valueOf(result)));
+                        } else if (FAILURE.equals(command)) {
                             future.completeExceptionally(new IOException(String.valueOf(result)));
                         } else {
                             future.complete(result);
@@ -271,7 +276,7 @@ final class JobProcessChannel implements AutoCloseable {
                                 });
                     } catch (RejectedExecutionException busy) {
                         inboundBytes.release(length);
-                        send(id, FAILURE, "Job process busy handling " + command);
+                        send(id, BUSY, "Job process busy handling " + command);
                     }
                 }
             }

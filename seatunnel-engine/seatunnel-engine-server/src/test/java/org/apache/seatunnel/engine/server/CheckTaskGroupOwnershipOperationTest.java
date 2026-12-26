@@ -35,13 +35,19 @@ import com.hazelcast.spi.impl.operationservice.OperationAccessor;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupOwnershipOperation.OWNED;
+import static org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupOwnershipOperation.RETRYABLE;
+import static org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupOwnershipOperation.REVOKED;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -74,6 +80,7 @@ class CheckTaskGroupOwnershipOperationTest {
         CoordinatorService coordinator = Mockito.mock(CoordinatorService.class);
         JobMaster jobMaster = Mockito.mock(JobMaster.class);
         when(server.getCoordinatorService()).thenReturn(coordinator);
+        when(coordinator.isJobRestoreInProgress()).thenReturn(false);
         when(coordinator.getJobMaster(10L)).thenReturn(jobMaster);
         when(coordinator.getJobMaster(99L)).thenReturn(null);
         when(jobMaster.filterOwnedTaskGroups(eq(1), any(), eq(worker))).thenReturn(Set.of(g1));
@@ -83,12 +90,46 @@ class CheckTaskGroupOwnershipOperationTest {
         OperationAccessor.setCallerAddress(op, worker);
         op.run();
 
-        assertArrayEquals(new boolean[] {true, false, true, false}, (boolean[]) op.getResponse());
+        assertArrayEquals(new byte[] {OWNED, REVOKED, OWNED, REVOKED}, (byte[]) op.getResponse());
         // Exactly one lookup per pipeline even though pipeline 1 had two groups.
         verify(jobMaster, times(1)).filterOwnedTaskGroups(eq(1), any(), eq(worker));
         verify(jobMaster, times(1)).filterOwnedTaskGroups(eq(2), any(), eq(worker));
         verify(coordinator, times(1)).getJobMaster(10L);
         verify(coordinator, times(1)).getJobMaster(99L);
+    }
+
+    @Test
+    void returnsRetryableDuringMasterRecoveryAndRevokedAfterwards() throws Exception {
+        Address worker = new Address("127.0.0.1", 5801);
+        TaskGroupLocation restoringJob = new TaskGroupLocation(50L, 1, 1L);
+        TaskGroupLocation revokedJob = new TaskGroupLocation(60L, 1, 1L);
+
+        SeaTunnelServer server = Mockito.mock(SeaTunnelServer.class);
+        CoordinatorService coordinator = Mockito.mock(CoordinatorService.class);
+        JobMaster revokedMaster = Mockito.mock(JobMaster.class);
+        when(server.getCoordinatorService()).thenReturn(coordinator);
+        when(coordinator.getJobMaster(50L)).thenReturn(null);
+        when(coordinator.getJobMaster(60L)).thenReturn(revokedMaster);
+        when(revokedMaster.filterOwnedTaskGroups(eq(1), any(), eq(worker))).thenReturn(Set.of());
+
+        // While master switch restoration is in progress, missing job is RETRYABLE, while a
+        // resolved job whose slot was reassigned is immediately REVOKED.
+        when(coordinator.isJobRestoreInProgress()).thenReturn(true);
+        CheckTaskGroupOwnershipOperation duringRestore =
+                new CheckTaskGroupOwnershipOperation(List.of(restoringJob, revokedJob));
+        duringRestore.setService(server);
+        OperationAccessor.setCallerAddress(duringRestore, worker);
+        duringRestore.run();
+        assertArrayEquals(new byte[] {RETRYABLE, REVOKED}, (byte[]) duringRestore.getResponse());
+
+        // Once restoration finishes, an absent job is definitively REVOKED.
+        when(coordinator.isJobRestoreInProgress()).thenReturn(false);
+        CheckTaskGroupOwnershipOperation afterRestore =
+                new CheckTaskGroupOwnershipOperation(List.of(restoringJob, revokedJob));
+        afterRestore.setService(server);
+        OperationAccessor.setCallerAddress(afterRestore, worker);
+        afterRestore.run();
+        assertArrayEquals(new byte[] {REVOKED, REVOKED}, (byte[]) afterRestore.getResponse());
     }
 
     @Test
@@ -99,20 +140,20 @@ class CheckTaskGroupOwnershipOperationTest {
         TaskGroupLocation c = new TaskGroupLocation(3L, 1, 1L);
 
         List<List<TaskGroupLocation>> sent = new ArrayList<>();
-        List<CompletableFuture<boolean[]>> replies = new ArrayList<>();
+        List<CompletableFuture<byte[]>> replies = new ArrayList<>();
         JobProcessOwnershipBatcher batcher =
                 new JobProcessOwnershipBatcher(
                         groups -> {
                             sent.add(groups);
-                            CompletableFuture<boolean[]> future = new CompletableFuture<>();
+                            CompletableFuture<byte[]> future = new CompletableFuture<>();
                             replies.add(future);
                             return future;
                         },
                         5000);
 
-        CompletableFuture<Set<TaskGroupLocation>> f1 = batcher.check(Set.of(a));
-        CompletableFuture<Set<TaskGroupLocation>> f2 = batcher.check(Set.of(a, b));
-        CompletableFuture<Set<TaskGroupLocation>> f3 = batcher.check(Set.of(b, c));
+        CompletableFuture<Map<TaskGroupLocation, Byte>> f1 = batcher.check(Set.of(a));
+        CompletableFuture<Map<TaskGroupLocation, Byte>> f2 = batcher.check(Set.of(a, b));
+        CompletableFuture<Map<TaskGroupLocation, Byte>> f3 = batcher.check(Set.of(b, c));
 
         // Only one RPC in flight; f2 and f3 wait for a fresh second batch.
         assertEquals(1, sent.size());
@@ -120,50 +161,77 @@ class CheckTaskGroupOwnershipOperationTest {
         assertFalse(f2.isDone());
         assertFalse(f3.isDone());
 
-        replies.get(0).complete(new boolean[] {true});
-        assertEquals(Set.of(a), f1.get(3, TimeUnit.SECONDS));
+        replies.get(0).complete(new byte[] {OWNED});
+        assertEquals(Map.of(a, OWNED), f1.get(3, TimeUnit.SECONDS));
 
         // f2 and f3 coalesce into exactly one second RPC with deduplicated union {a, b, c}.
         assertEquals(2, sent.size());
         assertEquals(3, sent.get(1).size());
         assertTrue(sent.get(1).containsAll(List.of(a, b, c)));
 
-        boolean[] second = new boolean[3];
+        byte[] second = new byte[3];
         for (int i = 0; i < 3; i++) {
-            second[i] = !sent.get(1).get(i).equals(b); // revoke b only
+            second[i] = sent.get(1).get(i).equals(b) ? REVOKED : OWNED;
         }
         replies.get(1).complete(second);
-        assertEquals(Set.of(a), f2.get(3, TimeUnit.SECONDS));
-        assertEquals(Set.of(c), f3.get(3, TimeUnit.SECONDS));
+        assertEquals(Map.of(a, OWNED, b, REVOKED), f2.get(3, TimeUnit.SECONDS));
+        assertEquals(Map.of(b, REVOKED, c, OWNED), f3.get(3, TimeUnit.SECONDS));
     }
 
     @Test
     @Timeout(10)
-    void batcherRecoversAfterFailureAndTimeout() throws Exception {
-        TaskGroupLocation g = new TaskGroupLocation(1L, 1, 1L);
+    void batcherNeverOverlapsPhysicalRpcsWhenCallerTimesOutAndLateSuccessCannotGrantLease()
+            throws Exception {
+        TaskGroupLocation g1 = new TaskGroupLocation(1L, 1, 1L);
+        TaskGroupLocation g2 = new TaskGroupLocation(2L, 1, 1L);
         AtomicInteger calls = new AtomicInteger();
+        AtomicInteger inFlightNow = new AtomicInteger();
+        AtomicInteger maxConcurrent = new AtomicInteger();
+        CompletableFuture<byte[]> stalledTransport = new CompletableFuture<>();
+
         JobProcessOwnershipBatcher batcher =
                 new JobProcessOwnershipBatcher(
                         groups -> {
                             int n = calls.incrementAndGet();
+                            int current = inFlightNow.incrementAndGet();
+                            maxConcurrent.accumulateAndGet(current, Math::max);
                             if (n == 1) {
-                                return new CompletableFuture<>(); // hangs until timeout
+                                return stalledTransport.whenComplete(
+                                        (ignored, err) -> inFlightNow.decrementAndGet());
                             }
-                            if (n == 2) {
-                                CompletableFuture<boolean[]> failed = new CompletableFuture<>();
-                                failed.completeExceptionally(new IllegalStateException("boom"));
-                                return failed;
-                            }
-                            return CompletableFuture.completedFuture(new boolean[] {true});
+                            byte[] allOwned = new byte[groups.size()];
+                            Arrays.fill(allOwned, OWNED);
+                            inFlightNow.decrementAndGet();
+                            return CompletableFuture.completedFuture(allOwned);
                         },
                         100);
 
-        CompletableFuture<Set<TaskGroupLocation>> timedOut = batcher.check(Set.of(g));
-        CompletableFuture<Set<TaskGroupLocation>> failedAfter = batcher.check(Set.of(g));
-        assertThrows(ExecutionException.class, () -> timedOut.get(3, TimeUnit.SECONDS));
-        assertThrows(ExecutionException.class, () -> failedAfter.get(3, TimeUnit.SECONDS));
-        assertEquals(Set.of(g), batcher.check(Set.of(g)).get(3, TimeUnit.SECONDS));
-        assertEquals(3, calls.get());
+        // Caller 1 starts physical RPC #1 and expires on its own timeout while RPC #1 stays open.
+        CompletableFuture<Map<TaskGroupLocation, Byte>> caller1 = batcher.check(Set.of(g1));
+        ExecutionException timeout1 =
+                assertThrows(ExecutionException.class, () -> caller1.get(3, TimeUnit.SECONDS));
+        assertTrue(timeout1.getCause() instanceof TimeoutException);
+        assertEquals(1, calls.get());
+        assertEquals(1, inFlightNow.get());
+
+        // Caller 2 arrives while physical RPC #1 is still unresolved: must NOT launch RPC #2.
+        CompletableFuture<Map<TaskGroupLocation, Byte>> caller2 = batcher.check(Set.of(g2));
+        ExecutionException timeout2 =
+                assertThrows(ExecutionException.class, () -> caller2.get(3, TimeUnit.SECONDS));
+        assertTrue(timeout2.getCause() instanceof TimeoutException);
+        assertEquals(1, calls.get());
+        assertEquals(1, maxConcurrent.get());
+
+        // Late success on physical RPC #1 cannot complete already-expired caller1 or caller2, and
+        // releases inFlight so a fresh caller3 now executes physical RPC #2.
+        stalledTransport.complete(new byte[] {OWNED});
+        assertTrue(caller1.isCompletedExceptionally());
+        assertTrue(caller2.isCompletedExceptionally());
+        assertEquals(1, calls.get());
+
+        assertEquals(Map.of(g1, OWNED), batcher.check(Set.of(g1)).get(3, TimeUnit.SECONDS));
+        assertEquals(2, calls.get());
+        assertEquals(1, maxConcurrent.get());
     }
 
     @Test
@@ -179,6 +247,7 @@ class CheckTaskGroupOwnershipOperationTest {
         CoordinatorService coordinator = Mockito.mock(CoordinatorService.class);
         JobMaster healthyMaster = Mockito.mock(JobMaster.class);
         when(server.getCoordinatorService()).thenReturn(coordinator);
+        when(coordinator.isJobRestoreInProgress()).thenReturn(false);
         when(coordinator.getJobMaster(10L))
                 .thenThrow(new IllegalStateException("IMap unavailable"));
         when(coordinator.getJobMaster(20L)).thenReturn(healthyMaster);
@@ -189,7 +258,7 @@ class CheckTaskGroupOwnershipOperationTest {
         OperationAccessor.setCallerAddress(op, worker);
         op.run();
 
-        assertArrayEquals(new boolean[] {false, false, true}, (boolean[]) op.getResponse());
+        assertArrayEquals(new byte[] {RETRYABLE, RETRYABLE, OWNED}, (byte[]) op.getResponse());
         verify(coordinator, times(1)).getJobMaster(10L);
         verify(coordinator, times(1)).getJobMaster(20L);
     }
@@ -218,7 +287,7 @@ class CheckTaskGroupOwnershipOperationTest {
     @Timeout(10)
     void batcherSkipsCanceledWaitersAndHandlesSynchronousFailureStorm() throws Exception {
         TaskGroupLocation g = new TaskGroupLocation(1L, 1, 1L);
-        CompletableFuture<boolean[]> first = new CompletableFuture<>();
+        CompletableFuture<byte[]> first = new CompletableFuture<>();
         AtomicInteger calls = new AtomicInteger();
         JobProcessOwnershipBatcher batcher =
                 new JobProcessOwnershipBatcher(
@@ -226,15 +295,15 @@ class CheckTaskGroupOwnershipOperationTest {
                             if (calls.incrementAndGet() == 1) {
                                 return first;
                             }
-                            return CompletableFuture.completedFuture(new boolean[] {true});
+                            return CompletableFuture.completedFuture(new byte[] {OWNED});
                         },
                         5000);
 
-        CompletableFuture<Set<TaskGroupLocation>> active = batcher.check(Set.of(g));
-        CompletableFuture<Set<TaskGroupLocation>> canceled = batcher.check(Set.of(g));
+        CompletableFuture<Map<TaskGroupLocation, Byte>> active = batcher.check(Set.of(g));
+        CompletableFuture<Map<TaskGroupLocation, Byte>> canceled = batcher.check(Set.of(g));
         canceled.cancel(false);
-        first.complete(new boolean[] {true});
-        assertEquals(Set.of(g), active.get(3, TimeUnit.SECONDS));
+        first.complete(new byte[] {OWNED});
+        assertEquals(Map.of(g, OWNED), active.get(3, TimeUnit.SECONDS));
         assertEquals(1, calls.get());
 
         // Trigger a synchronous chain of 5000 already-failed futures via re-entrant check().
@@ -246,17 +315,17 @@ class CheckTaskGroupOwnershipOperationTest {
                             int n = stormCalls.incrementAndGet();
                             if (n < 5000) {
                                 ref.get().check(Set.of(g));
-                                CompletableFuture<boolean[]> failed = new CompletableFuture<>();
+                                CompletableFuture<byte[]> failed = new CompletableFuture<>();
                                 failed.completeExceptionally(
                                         new IllegalStateException("fail-" + n));
                                 return failed;
                             }
-                            return CompletableFuture.completedFuture(new boolean[] {true});
+                            return CompletableFuture.completedFuture(new byte[] {OWNED});
                         },
                         5000);
         ref.set(storm);
         storm.check(Set.of(g));
         assertEquals(5000, stormCalls.get());
-        assertEquals(Set.of(g), storm.check(Set.of(g)).get(3, TimeUnit.SECONDS));
+        assertEquals(Map.of(g, OWNED), storm.check(Set.of(g)).get(3, TimeUnit.SECONDS));
     }
 }

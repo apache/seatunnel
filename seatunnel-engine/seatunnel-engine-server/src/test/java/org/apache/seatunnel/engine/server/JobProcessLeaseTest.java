@@ -124,4 +124,65 @@ class JobProcessLeaseTest {
             }
         }
     }
+
+    @Test
+    @Timeout(10)
+    void retryableRecoverySurvivesShortWindowAndHaltsPastDeadline() throws Exception {
+        // Case 1: RETRYABLE errors shorter than the lease window allow survival without renewal
+        // until master restoration finishes, then renew normally.
+        JobProcessChannel recoveringChannel = Mockito.mock(JobProcessChannel.class);
+        long shortStart = System.nanoTime();
+        long leaseNanos = TimeUnit.MILLISECONDS.toNanos(1000);
+        CountDownLatch survivedPastInitialGrant = new CountDownLatch(1);
+        AtomicBoolean shortTerminated = new AtomicBoolean();
+        Mockito.when(recoveringChannel.<Boolean>request("lease"))
+                .thenAnswer(
+                        call -> {
+                            long elapsedMs =
+                                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - shortStart);
+                            CompletableFuture<Boolean> reply = new CompletableFuture<>();
+                            if (elapsedMs < 400) {
+                                reply.completeExceptionally(
+                                        new IllegalStateException("master restore in progress"));
+                            } else {
+                                if (elapsedMs >= 1200) {
+                                    survivedPastInitialGrant.countDown();
+                                }
+                                reply.complete(true);
+                            }
+                            return reply;
+                        });
+        JobProcessLease shortLease =
+                new JobProcessLease(leaseNanos, shortStart, () -> shortTerminated.set(true));
+        Thread watcher = new Thread(() -> shortLease.watch(recoveringChannel));
+        watcher.start();
+        try {
+            assertTrue(survivedPastInitialGrant.await(5, TimeUnit.SECONDS));
+            assertFalse(shortTerminated.get());
+        } finally {
+            watcher.interrupt();
+            watcher.join(3000);
+        }
+
+        // Case 2: Continuous RETRYABLE errors never extend the lease and halt at deadline.
+        JobProcessChannel stuckChannel = Mockito.mock(JobProcessChannel.class);
+        Mockito.when(stuckChannel.<Boolean>request("lease"))
+                .thenAnswer(
+                        call -> {
+                            CompletableFuture<Boolean> reply = new CompletableFuture<>();
+                            reply.completeExceptionally(
+                                    new IllegalStateException("master restore still stuck"));
+                            return reply;
+                        });
+        AtomicBoolean stuckTerminated = new AtomicBoolean();
+        long stuckStart = System.nanoTime();
+        JobProcessLease stuckLease =
+                new JobProcessLease(
+                        TimeUnit.MILLISECONDS.toNanos(500),
+                        stuckStart,
+                        () -> stuckTerminated.set(true));
+        stuckLease.watch(stuckChannel);
+        assertTrue(stuckTerminated.get());
+        assertTrue(stuckLease.remaining(System.nanoTime()) <= 0);
+    }
 }

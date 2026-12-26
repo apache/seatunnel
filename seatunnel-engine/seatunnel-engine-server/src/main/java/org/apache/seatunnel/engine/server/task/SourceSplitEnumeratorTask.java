@@ -31,6 +31,7 @@ import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.event.JobEventListener;
+import org.apache.seatunnel.engine.server.exception.JobProcessBusyException;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.context.SeaTunnelSplitEnumeratorContext;
@@ -60,6 +61,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Semaphore;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.engine.common.utils.ExceptionUtil.sneaky;
@@ -76,6 +78,15 @@ import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTask
 public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends CoordinatorTask {
 
     private static final long serialVersionUID = -3713701594297977775L;
+
+    /**
+     * Maximum concurrent reader barrier deliveries. Stays well below the 32-thread job-process IPC
+     * handler pool so large reader fan-outs leave headroom for nested split/event callbacks.
+     */
+    private static final int MAX_CONCURRENT_BARRIER_SENDS = 16;
+
+    /** Bounded retries only when a known pre-dispatch busy rejection occurs before delivery. */
+    private static final int LAST_CHECKPOINT_BUSY_MAX_RETRIES = 3;
 
     private final SourceAction<?, SplitT, Serializable> source;
     private SourceSplitEnumerator<SplitT, Serializable> enumerator;
@@ -346,8 +357,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
             case RUNNING:
                 // The reader closes automatically after reading
                 if (prepareCloseStatus) {
-                    operations(this.getExecutionContext())
-                            .sendToMaster(new LastCheckpointNotifyOperation(jobID, taskLocation));
+                    sendLastCheckpointNotify();
                     currState = PREPARE_CLOSE;
                 } else if (prepareCloseTriggered) {
                     currState = PREPARE_CLOSE;
@@ -381,24 +391,89 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
                 .collect(Collectors.toSet());
     }
 
+    private void sendLastCheckpointNotify() throws InterruptedException {
+        for (int attempt = 0; ; attempt++) {
+            try {
+                operations(this.getExecutionContext())
+                        .sendToMaster(new LastCheckpointNotifyOperation(jobID, taskLocation))
+                        .toCompletableFuture()
+                        .join();
+                return;
+            } catch (RuntimeException error) {
+                if (attempt < LAST_CHECKPOINT_BUSY_MAX_RETRIES && isPreDispatchBusy(error)) {
+                    log.warn(
+                            "LastCheckpointNotifyOperation rejected as busy before dispatch for {} (attempt {}/{}), retrying",
+                            taskLocation,
+                            attempt + 1,
+                            LAST_CHECKPOINT_BUSY_MAX_RETRIES);
+                    Thread.sleep(50L * (attempt + 1));
+                    continue;
+                }
+                throw error;
+            }
+        }
+    }
+
+    private static boolean isPreDispatchBusy(Throwable error) {
+        Throwable cursor = error;
+        while (cursor != null) {
+            if (cursor instanceof JobProcessBusyException) {
+                return true;
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
+    }
+
     private void sendToActiveReader(Barrier barrier) {
+        Semaphore permits = new Semaphore(MAX_CONCURRENT_BARRIER_SENDS);
         List<CompletionStage<?>> futures = new ArrayList<>();
-        taskMemberMapping.forEach(
-                (location, address) -> {
-                    if (barrier.closedTasks().contains(location)) {
-                        return;
-                    }
-                    log.debug(
-                            "split enumerator send to read--size: {}, location: {}, address: {}",
-                            taskMemberMapping.size(),
-                            location,
-                            address.toString());
-                    futures.add(
-                            operations(this.getExecutionContext())
-                                    .sendToMember(
-                                            new BarrierFlowOperation(barrier, location), address));
-                });
-        futures.forEach(future -> future.toCompletableFuture().join());
+        RuntimeException firstFailure = null;
+        for (Map.Entry<TaskLocation, Address> entry : taskMemberMapping.entrySet()) {
+            TaskLocation location = entry.getKey();
+            if (barrier.closedTasks().contains(location)) {
+                continue;
+            }
+            try {
+                permits.acquire();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                firstFailure = new RuntimeException("Interrupted while sending barrier", e);
+                break;
+            }
+            Address address = entry.getValue();
+            log.debug(
+                    "split enumerator send to read--size: {}, location: {}, address: {}",
+                    taskMemberMapping.size(),
+                    location,
+                    address.toString());
+            CompletionStage<?> future;
+            try {
+                future =
+                        operations(this.getExecutionContext())
+                                .sendToMember(new BarrierFlowOperation(barrier, location), address);
+            } catch (RuntimeException e) {
+                permits.release();
+                firstFailure = e;
+                break;
+            }
+            future.whenComplete((ignored, error) -> permits.release());
+            futures.add(future);
+        }
+        for (CompletionStage<?> future : futures) {
+            try {
+                future.toCompletableFuture().join();
+            } catch (RuntimeException e) {
+                if (firstFailure == null) {
+                    firstFailure = e;
+                } else {
+                    firstFailure.addSuppressed(e);
+                }
+            }
+        }
+        if (firstFailure != null) {
+            throw firstFailure;
+        }
     }
 
     @Override

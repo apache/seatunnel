@@ -628,13 +628,22 @@ checkpoint policy. Keep checkpoint storage accessible to every worker. Non-trans
 such as Console can replay output after the last completed checkpoint. The last group exiting
 releases its JVM. Loss of the parent closes the inherited pipe and stops the child.
 
-The worker marks a task group active before resolving local connector JARs. Cancellation
-during lookup prevents dispatch. After dispatch, cancellation waits for the same deployment's
-acknowledgement. A missing reply stops the job JVM. The deployment call waits up to 15 seconds
-for exit and cleanup before returning the failure. An unconfirmed cleanup keeps the local
-reservation. When the last group finishes, the worker requests normal JVM shutdown and allows
-three seconds for shutdown hooks before forcing exit. It reports the final state after JVM exit
-and, when enabled, successful cgroup cleanup.
+The worker marks a task group active before resolving local connector JARs, and launches new
+child JVMs outside its global registry lock so a slow launch cannot stall unrelated jobs'
+leases. Cancellation during launch or lookup prevents dispatch. After dispatch, cancellation waits
+for the same deployment's acknowledgement. A missing deploy reply stops the job JVM and waits up
+to 15 seconds for exit and cleanup before returning a single synchronous failure without queuing a
+duplicate asynchronous failure for that deployment; delayed process status reports also carry the
+deployment's execution ID so stale failures cannot mutate or release a replacement attempt's slot.
+An unconfirmed cleanup keeps the local reservation. Blocking tasks complete fallback `close()`
+before reporting terminal status, so a non-last group cannot leave an old sink `close()` racing
+with a replacement while a sibling keeps the JVM alive. Normally finished task groups (such as an
+idle-closed unbounded reader) stay retained for late checkpoint callbacks until explicit
+`CleanTaskGroupContextOperation` cleanup retires the last retained group, and the worker retains
+the last reported metrics snapshot per task group across JVM exit until cleanup or retry. When the
+child stops on termination or cleanup, the worker requests normal JVM shutdown and allows three
+seconds for shutdown hooks before forcing exit, reporting final failed/canceled state after JVM
+exit and, when enabled, successful cgroup cleanup.
 
 The child reads requests from its inherited standard input. Replies are separate from JVM
 diagnostics, including startup GC logs and thread dumps. Linux and macOS require `/bin/sh`
@@ -645,9 +654,14 @@ before reading any replies. For long Windows command lines the Java launcher rea
 from a temporary argument file. The worker needs a writable JVM temporary directory.
 
 A child needs a fresh reply from its worker to keep writing. For a remote master the
-worker coalesces ownership checks into one in-flight batched `CheckTaskGroupOwnershipOperation`
-per worker, grouping lookups per pipeline on the master without reusing an older batch for
-new callers.
+worker coalesces ownership checks into at most one in-flight physical
+`CheckTaskGroupOwnershipOperation` RPC per worker, grouping lookups per pipeline on the master
+without reusing an older batch for new callers. Individual callers expire independently on their
+own lease deadline without launching an overlapping physical RPC while an earlier transport call is
+still unresolved. Each task group receives a three-state outcome (`OWNED`, `REVOKED`, or
+`RETRYABLE`): unresolved lookups during master-switch recovery or transient per-job errors return
+`RETRYABLE` so the child never renews on unknown yet may retry within its remaining budget, while
+confirmed revocations return `REVOKED` and halt the child immediately.
 The child allows at most five seconds or half the worker's Hazelcast heartbeat timeout,
 whichever is shorter. It measures from the start of the request. A late reply cannot restart
 an expired child. Prolonged GC, IPC congestion or a slow master can also force recovery.

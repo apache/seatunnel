@@ -265,17 +265,21 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             runNextCallback(callbacks);
             Assertions.assertFalse(manager.active(group));
             if (loseChildDuringDeploy) {
-                runNextCallback(callbacks);
+                // Synchronous deploy failure is the single terminal reporting path for this
+                // deployment; exited() must not queue a duplicate async FAILED report.
+                Assertions.assertNull(callbacks.poll(200, TimeUnit.MILLISECONDS));
+                Mockito.verify(owner, Mockito.never())
+                        .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
+            } else {
+                Mockito.verify(owner)
+                        .notifyTaskStatusToMaster(
+                                Mockito.eq(group),
+                                Mockito.argThat(
+                                        state ->
+                                                state.getExecutionState() == CANCELED
+                                                        && Long.valueOf(17L)
+                                                                .equals(state.getExecutionId())));
             }
-            Mockito.verify(owner)
-                    .notifyTaskStatusToMaster(
-                            Mockito.eq(group),
-                            Mockito.argThat(
-                                    state ->
-                                            state.getExecutionState()
-                                                    == (loseChildDuringDeploy
-                                                            ? FAILED
-                                                            : CANCELED)));
         } finally {
             resume.countDown();
         }

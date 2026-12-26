@@ -623,6 +623,16 @@ public class CoordinatorService {
         return runningJobMasterMap.get(jobId);
     }
 
+    /**
+     * Returns true while this coordinator is not yet active or has not finished restoring jobs
+     * after a master switch. Workers treat missing jobs as retryable (never owned) during this
+     * window so valid child leases are not revoked before recovery populates the job maps.
+     */
+    public boolean isJobRestoreInProgress() {
+        PassiveCompletableFuture future = restoreAllJobFromMasterNodeSwitchFuture;
+        return !isActive || (future != null && !future.isDone());
+    }
+
     private void initCoordinatorService() {
         coordinatorServiceCleared.set(false);
         runningJobInfoIMap =
