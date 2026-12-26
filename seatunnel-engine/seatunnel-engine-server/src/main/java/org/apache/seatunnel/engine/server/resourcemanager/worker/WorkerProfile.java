@@ -61,10 +61,20 @@ public class WorkerProfile implements IdentifiedDataSerializable {
      * response, explicit sync after release), so their arrival order at the master can differ from
      * the order in which the worker captured them. The master compares this revision with the one
      * it already has and ignores an older snapshot instead of letting it regress the cached slot
-     * view. A value of zero identifies snapshots built without a slot service (for example test
-     * fixtures) and is always accepted.
+     * view. The revision is carried by {@code VersionedWorkerProfile} only for peers that support
+     * the versioned protocol; it is deliberately not part of this legacy wire payload, so older
+     * readers and writers keep the exact pre-existing layout.
      */
-    @EqualsAndHashCode.Exclude private long profileVersion;
+    @EqualsAndHashCode.Exclude private transient long profileVersion;
+
+    /**
+     * Identity of the worker slot-service incarnation that produced this snapshot.
+     *
+     * <p>A restarted worker starts a new incarnation and may reset its revision. Like {@link
+     * #profileVersion}, this metadata belongs only to the versioned protocol envelope and is not
+     * serialized in the legacy {@code WorkerProfile} payload.
+     */
+    @EqualsAndHashCode.Exclude private transient String profileIncarnation;
 
     public WorkerProfile(Address address) {
         this.address = address;
@@ -118,7 +128,6 @@ public class WorkerProfile implements IdentifiedDataSerializable {
         out.writeBoolean(dynamicSlot);
         out.writeObject(attributes);
         out.writeObject(systemLoadInfo);
-        out.writeLong(profileVersion);
     }
 
     @Override
@@ -139,6 +148,5 @@ public class WorkerProfile implements IdentifiedDataSerializable {
         dynamicSlot = in.readBoolean();
         attributes = in.readObject();
         systemLoadInfo = in.readObject();
-        profileVersion = in.readLong();
     }
 }

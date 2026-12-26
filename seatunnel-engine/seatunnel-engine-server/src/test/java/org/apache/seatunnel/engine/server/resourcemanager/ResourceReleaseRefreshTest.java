@@ -293,6 +293,37 @@ public class ResourceReleaseRefreshTest {
         Assertions.assertEquals(4, resourceManager.registerWorker.get(worker).getProfileVersion());
     }
 
+    @Test
+    public void testUnversionedHeartbeatCannotOverwriteAcceptedVersionedSnapshot()
+            throws Exception {
+        Address worker = new Address("localhost", 5801);
+        WorkerProfile accepted = workerProfile(worker, new SlotProfile[0]);
+        accepted.setProfileVersion(4);
+        accepted.setProfileIncarnation("worker-incarnation-a");
+        TestResourceManager resourceManager =
+                new TestResourceManager(
+                        nodeEngineWithMember(worker),
+                        accepted,
+                        workerProfile(worker, new SlotProfile[0]));
+
+        WorkerProfile stale = workerProfile(worker, new SlotProfile[0]);
+        stale.setProfileVersion(3);
+        stale.setProfileIncarnation("worker-incarnation-a");
+        resourceManager.heartbeat(stale);
+        Assertions.assertSame(accepted, resourceManager.registerWorker.get(worker));
+
+        // The legacy heartbeat layout has no ordering metadata and must not replace a snapshot
+        // known to come from the versioned protocol.
+        resourceManager.heartbeat(workerProfile(worker, new SlotProfile[0]));
+        Assertions.assertSame(accepted, resourceManager.registerWorker.get(worker));
+
+        WorkerProfile restarted = workerProfile(worker, new SlotProfile[0]);
+        restarted.setProfileVersion(1);
+        restarted.setProfileIncarnation("worker-incarnation-b");
+        resourceManager.heartbeat(restarted);
+        Assertions.assertSame(restarted, resourceManager.registerWorker.get(worker));
+    }
+
     private static NodeEngine nodeEngineWithMember(Address... workers) {
         NodeEngine nodeEngine = Mockito.mock(NodeEngine.class, Mockito.RETURNS_DEEP_STUBS);
         for (Address worker : workers) {

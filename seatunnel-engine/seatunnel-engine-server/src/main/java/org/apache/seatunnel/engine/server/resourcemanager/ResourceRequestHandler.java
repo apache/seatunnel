@@ -276,9 +276,27 @@ public class ResourceRequestHandler {
         }
         for (Address address : new ArrayList<>(registerWorker.keySet())) {
             WorkerProfile fresh = resourceManager.syncLiveWorkerProfile(address);
-            if (fresh != null) {
-                registerWorker.put(address, fresh);
+            if (registerWorker == resourceManager.getRegisterWorker()) {
+                // syncLiveWorkerProfile already publishes through the version-aware registry
+                // update. Writing the raw RPC response here would bypass that ordering rule.
+                continue;
             }
+            WorkerProfile canonical = resourceManager.getRegisterWorker().get(address);
+            WorkerProfile candidate = canonical != null ? canonical : fresh;
+            if (candidate == null) {
+                registerWorker.remove(address);
+                continue;
+            }
+            if (canonical == null && !resourceManager.isWorkerMember(address)) {
+                // The filtered view must not keep a worker that has left the cluster. Tests and
+                // callers that supply an isolated map can still use the returned fresh snapshot.
+                registerWorker.remove(address);
+                continue;
+            }
+            registerWorker.computeIfPresent(
+                    address,
+                    (key, current) ->
+                            AbstractResourceManager.selectNewerWorkerProfile(current, candidate));
         }
     }
 
