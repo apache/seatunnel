@@ -34,13 +34,14 @@ concurrency:
 jobs:
   update:
     name: Update build status
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
+    timeout-minutes: 12
     permissions:
       actions: read
       checks: write
     steps:
       - name: "Update build status"
-        uses: actions/github-script@v6
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
@@ -50,6 +51,8 @@ jobs:
             // such runs are reported as `cancelled` again, as before this check existed.
             const TIMEOUT_ANNOTATION = 'exceeded the maximum execution time';
             const MAX_TIMEOUT_LOOKUPS = 10;
+            // Large responses from the workflow jobs endpoint can return a 502.
+            const WORKFLOW_JOBS_PAGE_SIZE = 30;
             // Upper bound on Build check-run pages read per PR and tick; beyond it the PR is skipped.
             const MAX_CHECK_RUN_PAGES = 10;
             // continue-on-error jobs in backend.yml (called as `Run` by build_main.yml): their
@@ -186,7 +189,7 @@ jobs:
                   'GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs',
                   {
                     ...workflowRunParams,
-                    per_page: 100,
+                    per_page: WORKFLOW_JOBS_PAGE_SIZE,
                     page
                   }
                 );
@@ -194,7 +197,7 @@ jobs:
 
                 jobs.push(...pageJobs);
 
-                if (pageJobs.length < 100) {
+                if (pageJobs.length < WORKFLOW_JOBS_PAGE_SIZE) {
                   break;
                 }
                 page += 1;
@@ -283,6 +286,21 @@ jobs:
               return 'cancelled';
             }
 
+            async function normalizeCancelledConclusion(workflowRunParams, jobs) {
+              try {
+                return await refineCancelledConclusion(
+                  workflowRunParams,
+                  jobs ?? await listWorkflowJobs(workflowRunParams)
+                );
+              } catch (error) {
+                // The run has finished even when its job or annotation details are unavailable.
+                core.warning(
+                  `Using the cancelled result for workflow run ${workflowRunParams.run_id}: ${error.message}`
+                );
+                return 'cancelled';
+              }
+            }
+
             async function normalizeWorkflowRun(workflowRunParams, workflowRun) {
               const normalizedWorkflowRun = {
                 status: workflowRun.status,
@@ -292,10 +310,7 @@ jobs:
 
               if (workflowRun.status !== 'queued') {
                 if (workflowRun.status === 'completed' && workflowRun.conclusion === 'cancelled') {
-                  normalizedWorkflowRun.conclusion = await refineCancelledConclusion(
-                    workflowRunParams,
-                    await listWorkflowJobs(workflowRunParams)
-                  );
+                  normalizedWorkflowRun.conclusion = await normalizeCancelledConclusion(workflowRunParams);
                 }
                 return normalizedWorkflowRun;
               }
@@ -317,7 +332,7 @@ jobs:
                   workflowRun.conclusion
                 );
                 if (normalizedWorkflowRun.conclusion === 'cancelled') {
-                  normalizedWorkflowRun.conclusion = await refineCancelledConclusion(
+                  normalizedWorkflowRun.conclusion = await normalizeCancelledConclusion(
                     workflowRunParams,
                     jobs
                   );
