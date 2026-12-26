@@ -141,7 +141,8 @@ class ResourceDataSerializerHookTest {
                             new SlotProfile[0],
                             Collections.emptyMap());
             VersionedWorkerProfile envelope =
-                    new VersionedWorkerProfile(profile, 9L, "worker-incarnation");
+                    new VersionedWorkerProfile(
+                            profile, 9L, "worker-incarnation", "worker-member-uuid");
             BufferObjectDataOutput output = serializationService.createObjectDataOutput();
             envelope.writeData(output);
 
@@ -149,8 +150,10 @@ class ResourceDataSerializerHookTest {
             decoded.readData(serializationService.createObjectDataInput(output.toByteArray()));
             assertEquals(9L, decoded.getProfileVersion());
             assertEquals("worker-incarnation", decoded.getProfileIncarnation());
+            assertEquals("worker-member-uuid", decoded.getProfileMemberUuid());
             assertEquals(9L, decoded.asWorkerProfile().getProfileVersion());
             assertEquals("worker-incarnation", decoded.asWorkerProfile().getProfileIncarnation());
+            assertEquals("worker-member-uuid", decoded.asWorkerProfile().getProfileMemberUuid());
         } finally {
             serializationService.dispose();
         }

@@ -39,20 +39,32 @@ public class VersionedWorkerProfile implements IdentifiedDataSerializable {
 
     private String profileIncarnation;
 
+    private String profileMemberUuid;
+
     public VersionedWorkerProfile() {}
 
     public VersionedWorkerProfile(
             WorkerProfile workerProfile, long profileVersion, String profileIncarnation) {
+        this(workerProfile, profileVersion, profileIncarnation, null);
+    }
+
+    public VersionedWorkerProfile(
+            WorkerProfile workerProfile,
+            long profileVersion,
+            String profileIncarnation,
+            String profileMemberUuid) {
         this.workerProfile = workerProfile;
         this.profileVersion = profileVersion;
         this.profileIncarnation = profileIncarnation;
+        this.profileMemberUuid = profileMemberUuid;
     }
 
     public static VersionedWorkerProfile from(WorkerProfile workerProfile) {
         return new VersionedWorkerProfile(
                 workerProfile,
                 workerProfile.getProfileVersion(),
-                workerProfile.getProfileIncarnation());
+                workerProfile.getProfileIncarnation(),
+                workerProfile.getProfileMemberUuid());
     }
 
     public WorkerProfile getWorkerProfile() {
@@ -67,11 +79,26 @@ public class VersionedWorkerProfile implements IdentifiedDataSerializable {
         return profileIncarnation;
     }
 
+    public String getProfileMemberUuid() {
+        return profileMemberUuid;
+    }
+
+    /**
+     * Binds a response that carries no member identity to the member observed when its request was
+     * sent, so the admission check can still reject a reply from a retired member.
+     */
+    public void bindMemberUuidIfAbsent(String memberUuid) {
+        if (profileMemberUuid == null) {
+            profileMemberUuid = memberUuid;
+        }
+    }
+
     /** Copies the ordering metadata onto the decoded profile for the master-side comparator. */
     public WorkerProfile asWorkerProfile() {
         if (workerProfile != null) {
             workerProfile.setProfileVersion(profileVersion);
             workerProfile.setProfileIncarnation(profileIncarnation);
+            workerProfile.setProfileMemberUuid(profileMemberUuid);
         }
         return workerProfile;
     }
@@ -91,6 +118,7 @@ public class VersionedWorkerProfile implements IdentifiedDataSerializable {
         out.writeObject(workerProfile);
         out.writeLong(profileVersion);
         out.writeString(profileIncarnation);
+        out.writeString(profileMemberUuid);
     }
 
     @Override
@@ -98,5 +126,6 @@ public class VersionedWorkerProfile implements IdentifiedDataSerializable {
         workerProfile = in.readObject();
         profileVersion = in.readLong();
         profileIncarnation = in.readString();
+        profileMemberUuid = in.readString();
     }
 }

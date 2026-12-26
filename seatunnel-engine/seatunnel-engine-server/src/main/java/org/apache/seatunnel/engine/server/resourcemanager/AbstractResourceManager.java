@@ -51,6 +51,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -130,28 +131,37 @@ public abstract class AbstractResourceManager implements ResourceManager {
      */
     protected void syncExistingWorkerProfiles() {
         log.info("Synchronizing existing worker profiles");
+        List<Member> aliveMembers = new ArrayList<>(nodeEngine.getClusterService().getMembers());
         List<Address> aliveNode =
-                nodeEngine.getClusterService().getMembers().stream()
-                        .map(Member::getAddress)
-                        .collect(Collectors.toList());
+                aliveMembers.stream().map(Member::getAddress).collect(Collectors.toList());
         log.info("init live nodes: {}", aliveNode);
         List<CompletableFuture<Void>> futures =
-                aliveNode.stream()
+                aliveMembers.stream()
                         .map(
-                                node ->
-                                        sendToMember(new SyncWorkerProfileOperation(), node)
-                                                .thenAccept(
-                                                        p -> {
-                                                            if (p != null) {
-                                                                WorkerProfile profile =
-                                                                        (WorkerProfile) p;
-                                                                applyWorkerProfile(profile, false);
-                                                                log.info(
-                                                                        "received new worker register: "
-                                                                                + profile
-                                                                                        .getAddress());
+                                member -> {
+                                    Address node = member.getAddress();
+                                    UUID memberUuid = member.getUuid();
+                                    return sendToMember(new SyncWorkerProfileOperation(), node)
+                                            .thenAccept(
+                                                    p -> {
+                                                        if (p != null) {
+                                                            WorkerProfile profile =
+                                                                    (WorkerProfile) p;
+                                                            if (profile.getProfileMemberUuid()
+                                                                    == null) {
+                                                                profile.setProfileMemberUuid(
+                                                                        memberUuid == null
+                                                                                ? null
+                                                                                : memberUuid
+                                                                                        .toString());
                                                             }
-                                                        }))
+                                                            applyWorkerProfile(profile, false);
+                                                            log.info(
+                                                                    "received new worker register: "
+                                                                            + profile.getAddress());
+                                                        }
+                                                    });
+                                })
                         .collect(Collectors.toList());
         futures.forEach(CompletableFuture::join);
 
@@ -231,17 +241,22 @@ public abstract class AbstractResourceManager implements ResourceManager {
      */
     private CompletableFuture<VersionedWorkerProfile> fetchWorkerProfileSnapshot(Address worker) {
         CompletableFuture<VersionedWorkerProfile> result = new CompletableFuture<>();
+        UUID observedMemberUuid = currentMemberUuid(worker);
+        String observedMemberIdentity =
+                observedMemberUuid == null ? null : observedMemberUuid.toString();
         CompletableFuture<Object> versionedRequest;
         try {
             versionedRequest = sendToMember(new VersionedSyncWorkerProfileOperation(), worker);
         } catch (Throwable startError) {
-            fetchLegacyWorkerProfileSnapshot(worker, result);
+            fetchLegacyWorkerProfileSnapshot(worker, result, observedMemberIdentity);
             return result;
         }
         versionedRequest.whenComplete(
                 (response, error) -> {
                     if (error == null && response instanceof VersionedWorkerProfile) {
-                        result.complete((VersionedWorkerProfile) response);
+                        VersionedWorkerProfile snapshot = (VersionedWorkerProfile) response;
+                        snapshot.bindMemberUuidIfAbsent(observedMemberIdentity);
+                        result.complete(snapshot);
                         return;
                     }
                     if (error != null) {
@@ -250,13 +265,15 @@ public abstract class AbstractResourceManager implements ResourceManager {
                                 worker,
                                 error.getMessage());
                     }
-                    fetchLegacyWorkerProfileSnapshot(worker, result);
+                    fetchLegacyWorkerProfileSnapshot(worker, result, observedMemberIdentity);
                 });
         return result;
     }
 
     private void fetchLegacyWorkerProfileSnapshot(
-            Address worker, CompletableFuture<VersionedWorkerProfile> result) {
+            Address worker,
+            CompletableFuture<VersionedWorkerProfile> result,
+            String observedMemberIdentity) {
         CompletableFuture<Object> legacyRequest;
         try {
             legacyRequest = sendToMember(new SyncWorkerProfileOperation(), worker);
@@ -271,7 +288,10 @@ public abstract class AbstractResourceManager implements ResourceManager {
                     } else if (response == null) {
                         result.complete(null);
                     } else {
-                        result.complete(VersionedWorkerProfile.from((WorkerProfile) response));
+                        VersionedWorkerProfile snapshot =
+                                VersionedWorkerProfile.from((WorkerProfile) response);
+                        snapshot.bindMemberUuidIfAbsent(observedMemberIdentity);
+                        result.complete(snapshot);
                     }
                 });
     }
@@ -596,6 +616,17 @@ public abstract class AbstractResourceManager implements ResourceManager {
             return null;
         }
         Address workerAddress = workerProfile.getAddress();
+        // A worker restart at the same address yields a new cluster member UUID. Snapshots
+        // already in flight from the retired member must not overwrite the replacement's
+        // capacity view, so reject any snapshot whose member identity is no longer the member
+        // currently known at the address.
+        if (isSnapshotFromRetiredMember(workerProfile, currentMemberUuid(workerAddress))) {
+            log.info(
+                    "ignoring worker profile from a retired member at {} (member uuid {})",
+                    workerAddress,
+                    workerProfile.getProfileMemberUuid());
+            return registerWorker.get(workerAddress);
+        }
         if (!registerWorker.containsKey(workerAddress)) {
             if (initializeMissingWorker) {
                 log.info("received new worker register: " + workerAddress);
@@ -616,6 +647,12 @@ public abstract class AbstractResourceManager implements ResourceManager {
         registerWorker.compute(
                 workerAddress,
                 (address, current) -> {
+                    // Re-check under the registry lock because the member can be replaced while
+                    // this snapshot is waiting to be applied.
+                    if (isSnapshotFromRetiredMember(workerProfile, currentMemberUuid(address))) {
+                        accepted.set(current);
+                        return current;
+                    }
                     if (current != null
                             && selectNewerWorkerProfile(current, workerProfile) == current) {
                         accepted.set(current);
@@ -638,6 +675,31 @@ public abstract class AbstractResourceManager implements ResourceManager {
             this.updateWorkerLoad(workerProfile);
         }
         return accepted.get();
+    }
+
+    /**
+     * Returns the UUID of the cluster member currently registered at the address, or {@code null}
+     * when the member is gone or cluster membership is unavailable (for example in a unit test).
+     */
+    UUID currentMemberUuid(Address address) {
+        if (nodeEngine == null) {
+            return null;
+        }
+        Member member = nodeEngine.getClusterService().getMember(address);
+        return member == null ? null : member.getUuid();
+    }
+
+    /**
+     * Whether the snapshot was produced by a member that is no longer the one known at the address.
+     * A snapshot without member metadata (legacy wire or an unbound fixture) keeps the legacy
+     * behavior; ordering then relies on the profile revision and incarnation only.
+     */
+    static boolean isSnapshotFromRetiredMember(WorkerProfile snapshot, UUID activeMemberUuid) {
+        String snapshotMemberUuid = snapshot.getProfileMemberUuid();
+        if (snapshotMemberUuid == null) {
+            return false;
+        }
+        return activeMemberUuid == null || !snapshotMemberUuid.equals(activeMemberUuid.toString());
     }
 
     /**

@@ -76,6 +76,18 @@ public class WorkerProfile implements IdentifiedDataSerializable {
      */
     @EqualsAndHashCode.Exclude private transient String profileIncarnation;
 
+    /**
+     * Cluster member identity (Hazelcast member UUID) that produced this snapshot.
+     *
+     * <p>A restarted worker gets a new member UUID while reusing the same address. A snapshot
+     * captured from the retired member can then arrive after the replacement has published its own
+     * snapshot. The master checks this identity against the member currently known at the address
+     * before accepting a snapshot, so a delayed reply from a retired member cannot overwrite the
+     * replacement's capacity view. Like {@link #profileVersion}, this metadata is carried by the
+     * versioned protocol envelope and is not serialized in the legacy payload.
+     */
+    @EqualsAndHashCode.Exclude private transient String profileMemberUuid;
+
     public WorkerProfile(Address address) {
         this.address = address;
         this.unassignedResource = new ResourceProfile();

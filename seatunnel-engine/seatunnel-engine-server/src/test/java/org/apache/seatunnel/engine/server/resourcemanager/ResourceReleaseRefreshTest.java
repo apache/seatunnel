@@ -40,7 +40,9 @@ import com.hazelcast.spi.impl.operationservice.Operation;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
@@ -324,6 +326,75 @@ public class ResourceReleaseRefreshTest {
         Assertions.assertSame(restarted, resourceManager.registerWorker.get(worker));
     }
 
+    @Test
+    public void testDelayedProfileFromRetiredMemberCannotOverwriteReplacement() throws Exception {
+        Address worker = new Address("localhost", 5801);
+        UUID oldMemberUuid = UUID.randomUUID();
+        UUID newMemberUuid = UUID.randomUUID();
+        Map<Address, MemberImpl> members = new ConcurrentHashMap<>();
+        members.put(worker, memberWithUuid(oldMemberUuid));
+        NodeEngine nodeEngine = nodeEngineWithMembers(members);
+
+        SlotProfile releasedSlot = new SlotProfile(worker, 1, new ResourceProfile(), "sequence");
+        WorkerProfile oldIncarnation =
+                workerProfile(worker, new SlotProfile[] {releasedSlot}, new SlotProfile[0], 1);
+        oldIncarnation.setProfileIncarnation("worker-incarnation-old");
+        oldIncarnation.setProfileMemberUuid(oldMemberUuid.toString());
+
+        TestResourceManager resourceManager =
+                new TestResourceManager(
+                        nodeEngine, oldIncarnation, workerProfile(worker, new SlotProfile[0]));
+        resourceManager.deferResponses();
+
+        // Start a release on the old member and hold its refresh reply in flight.
+        CompletableFuture<Void> release = resourceManager.releaseResource(JOB_ID, releasedSlot);
+        Assertions.assertEquals(1, resourceManager.pendingReleaseResponses.size());
+        resourceManager.completeNextRelease();
+        Assertions.assertEquals(1, resourceManager.pendingRefreshResponses.size());
+
+        // The old member is replaced at the same address and its own profile is installed.
+        members.put(worker, memberWithUuid(newMemberUuid));
+        SlotProfile replacementSlot0 =
+                new SlotProfile(worker, 10, new ResourceProfile(), "replacement-0");
+        SlotProfile replacementSlot1 =
+                new SlotProfile(worker, 11, new ResourceProfile(), "replacement-1");
+        WorkerProfile replacement =
+                versionedWorkerProfile(
+                        worker, new SlotProfile[] {replacementSlot0, replacementSlot1}, 1);
+        replacement.setProfileIncarnation("worker-incarnation-new");
+        replacement.setProfileMemberUuid(newMemberUuid.toString());
+        resourceManager.heartbeat(replacement);
+        Assertions.assertSame(replacement, resourceManager.registerWorker.get(worker));
+
+        // Deliver the retired incarnation's refresh reply last.
+        WorkerProfile delayedReply =
+                versionedWorkerProfile(worker, new SlotProfile[] {releasedSlot}, 2);
+        delayedReply.setProfileIncarnation("worker-incarnation-old");
+        delayedReply.setProfileMemberUuid(oldMemberUuid.toString());
+        resourceManager.pendingRefreshResponses.get(0).complete(delayedReply);
+        release.get(10, TimeUnit.SECONDS);
+
+        Assertions.assertSame(
+                replacement,
+                resourceManager.registerWorker.get(worker),
+                "a delayed reply from the retired member must not replace the new member");
+        Assertions.assertEquals(
+                2,
+                resourceManager.getUnassignedSlots(Collections.emptyMap()).size(),
+                "allocator capacity must still match the replacement worker");
+        Assertions.assertFalse(resourceManager.slotActiveCheck(releasedSlot));
+
+        // The heartbeat path is bound to the producer's member identity too.
+        WorkerProfile retiredHeartbeat = workerProfile(worker, new SlotProfile[0]);
+        retiredHeartbeat.setProfileVersion(99);
+        retiredHeartbeat.setProfileIncarnation("worker-incarnation-old");
+        retiredHeartbeat.setProfileMemberUuid(oldMemberUuid.toString());
+        resourceManager.heartbeat(retiredHeartbeat);
+        Assertions.assertSame(replacement, resourceManager.registerWorker.get(worker));
+        Assertions.assertEquals(
+                2, resourceManager.getUnassignedSlots(Collections.emptyMap()).size());
+    }
+
     private static NodeEngine nodeEngineWithMember(Address... workers) {
         NodeEngine nodeEngine = Mockito.mock(NodeEngine.class, Mockito.RETURNS_DEEP_STUBS);
         for (Address worker : workers) {
@@ -331,6 +402,19 @@ public class ResourceReleaseRefreshTest {
                     .thenReturn(Mockito.mock(MemberImpl.class));
         }
         return nodeEngine;
+    }
+
+    private static NodeEngine nodeEngineWithMembers(Map<Address, MemberImpl> members) {
+        NodeEngine nodeEngine = Mockito.mock(NodeEngine.class, Mockito.RETURNS_DEEP_STUBS);
+        Mockito.when(nodeEngine.getClusterService().getMember(Mockito.any(Address.class)))
+                .thenAnswer(invocation -> members.get(invocation.getArgument(0)));
+        return nodeEngine;
+    }
+
+    private static MemberImpl memberWithUuid(UUID memberUuid) {
+        MemberImpl member = Mockito.mock(MemberImpl.class);
+        Mockito.when(member.getUuid()).thenReturn(memberUuid);
+        return member;
     }
 
     private static WorkerProfile workerProfile(Address worker, SlotProfile[] assignedSlots) {

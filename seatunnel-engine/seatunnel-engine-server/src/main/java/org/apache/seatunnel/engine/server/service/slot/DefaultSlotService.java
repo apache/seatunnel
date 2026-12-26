@@ -345,6 +345,7 @@ public class DefaultSlotService implements SlotService {
         workerProfile.setDynamicSlot(config.isDynamicSlot());
         workerProfile.setProfileVersion(workerProfileVersion.incrementAndGet());
         workerProfile.setProfileIncarnation(slotServiceSequence);
+        workerProfile.setProfileMemberUuid(nodeEngine.getLocalMember().getUuid().toString());
         return workerProfile;
     }
 

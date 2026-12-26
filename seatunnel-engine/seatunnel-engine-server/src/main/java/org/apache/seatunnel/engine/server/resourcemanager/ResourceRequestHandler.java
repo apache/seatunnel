@@ -41,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -360,6 +361,9 @@ public class ResourceRequestHandler {
             WorkerProfile workerProfile,
             FixedSlotReservations.FixedSlotReservation reservation) {
         long invocationStartNanos = System.nanoTime();
+        UUID observedMemberUuid = resourceManager.currentMemberUuid(workerProfile.getAddress());
+        String observedMemberIdentity =
+                observedMemberUuid == null ? null : observedMemberUuid.toString();
         AtomicBoolean reservationReleased = new AtomicBoolean(false);
         Runnable releaseReservation =
                 () -> {
@@ -398,8 +402,14 @@ public class ResourceRequestHandler {
                                         }
                                         // Apply the worker snapshot before dropping the lease so a
                                         // concurrent handler observes the assignment first.
-                                        resourceManager.heartbeat(
-                                                slotAndWorkerProfile.getWorkerProfile());
+                                        WorkerProfile responseProfile =
+                                                slotAndWorkerProfile.getWorkerProfile();
+                                        if (responseProfile != null
+                                                && responseProfile.getProfileMemberUuid() == null) {
+                                            responseProfile.setProfileMemberUuid(
+                                                    observedMemberIdentity);
+                                        }
+                                        resourceManager.heartbeat(responseProfile);
                                     }
                                 } finally {
                                     releaseReservation.run();
