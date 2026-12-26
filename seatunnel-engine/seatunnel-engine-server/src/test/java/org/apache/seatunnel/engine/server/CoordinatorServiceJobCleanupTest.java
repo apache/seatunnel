@@ -127,6 +127,127 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
     }
 
     @Test
+    void testPendingSlotReleaseRetriesLiveWorkerIndependentlyOfAbsentWorker() throws Exception {
+        CoordinatorService coordinatorService = server.getCoordinatorService();
+        long jobId = System.currentTimeMillis() + 2;
+        Address liveWorker = new Address("localhost", 5801);
+        Address absentWorker = new Address("localhost", 5802);
+        SlotProfile liveSlot =
+                new SlotProfile(liveWorker, 1, new ResourceProfile(), "live-sequence");
+        SlotProfile absentSlot =
+                new SlotProfile(absentWorker, 2, new ResourceProfile(), "absent-sequence");
+        List<List<SlotProfile>> releaseBatches = new ArrayList<>();
+        ResourceManager resourceManager = Mockito.mock(ResourceManager.class);
+        Mockito.doAnswer(
+                        invocation -> {
+                            releaseBatches.add(new ArrayList<>(invocation.getArgument(1)));
+                            return CompletableFuture.completedFuture(null);
+                        })
+                .when(resourceManager)
+                .releaseResources(Mockito.eq(jobId), Mockito.anyList());
+
+        coordinatorService.schedulePendingSlotRelease(jobId, Arrays.asList(liveSlot, absentSlot));
+        IMap<Long, List<SlotProfile>> pending =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_SLOT_RELEASE);
+
+        coordinatorService.retryPendingSlotReleases(resourceManager, liveWorker::equals);
+
+        Assertions.assertEquals(1, releaseBatches.size());
+        Assertions.assertEquals(
+                Collections.singletonList(liveSlot),
+                releaseBatches.get(0),
+                "the live worker's slot must be released without waiting for an absent worker");
+        Assertions.assertEquals(
+                Collections.singletonList(absentSlot),
+                pending.get(jobId),
+                "only the unresolved absent-worker identity may remain in the ledger");
+
+        // The released identity must not be retried while the absent identity is still pending.
+        coordinatorService.retryPendingSlotReleases(resourceManager, liveWorker::equals);
+        Assertions.assertEquals(1, releaseBatches.size());
+        Assertions.assertEquals(Collections.singletonList(absentSlot), pending.get(jobId));
+
+        // Once the missing worker is present again, its identity is released and the ledger clears.
+        coordinatorService.retryPendingSlotReleases(resourceManager, address -> true);
+        Assertions.assertEquals(2, releaseBatches.size());
+        Assertions.assertEquals(Collections.singletonList(absentSlot), releaseBatches.get(1));
+        Assertions.assertNull(pending.get(jobId));
+    }
+
+    @Test
+    void testPendingSlotReleaseKeepsIdentityAddedWhileReleaseIsInFlight() throws Exception {
+        CoordinatorService coordinatorService = server.getCoordinatorService();
+        long jobId = System.currentTimeMillis() + 3;
+        Address liveWorker = new Address("localhost", 5801);
+        SlotProfile first = new SlotProfile(liveWorker, 1, new ResourceProfile(), "sequence-1");
+        SlotProfile concurrent =
+                new SlotProfile(liveWorker, 2, new ResourceProfile(), "sequence-2");
+        ResourceManager resourceManager = Mockito.mock(ResourceManager.class);
+        Mockito.doAnswer(
+                        invocation -> {
+                            coordinatorService.schedulePendingSlotRelease(
+                                    jobId, Collections.singletonList(concurrent));
+                            return CompletableFuture.completedFuture(null);
+                        })
+                .when(resourceManager)
+                .releaseResources(Mockito.eq(jobId), Mockito.anyList());
+
+        coordinatorService.schedulePendingSlotRelease(jobId, Collections.singletonList(first));
+        coordinatorService.retryPendingSlotReleases(resourceManager, worker -> true);
+
+        IMap<Long, List<SlotProfile>> pending =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_SLOT_RELEASE);
+        Assertions.assertEquals(
+                Collections.singletonList(concurrent),
+                pending.get(jobId),
+                "the conditional ledger update must keep an identity added concurrently");
+    }
+
+    @Test
+    void testMixedMembershipRetryReleasesLiveSlotAndKeepsMissingIdentity() throws Exception {
+        CoordinatorService coordinatorService =
+                server.awaitCoordinatorService(TimeUnit.SECONDS.toMillis(30));
+        ResourceManager realManager = coordinatorService.getResourceManager();
+        long jobId =
+                nodeEngine
+                        .getHazelcastInstance()
+                        .getFlakeIdGenerator("pending-slot-release-mixed-members")
+                        .newId();
+        SlotProfile liveSlot = realManager.applyResource(jobId, new ResourceProfile(), null).get();
+        Assertions.assertTrue(realManager.slotActiveCheck(liveSlot));
+        Address absentWorker = new Address("127.0.0.1", 1);
+        Assertions.assertNull(nodeEngine.getClusterService().getMember(absentWorker));
+        SlotProfile absentSlot =
+                new SlotProfile(
+                        absentWorker,
+                        liveSlot.getSlotID(),
+                        new ResourceProfile(),
+                        "absent-sequence");
+        IMap<Long, List<SlotProfile>> pending =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_SLOT_RELEASE);
+        try {
+            coordinatorService.schedulePendingSlotRelease(
+                    jobId, Arrays.asList(liveSlot, absentSlot));
+            coordinatorService.retryPendingSlotReleases(
+                    realManager,
+                    worker -> nodeEngine.getClusterService().getMember(worker) != null);
+
+            Assertions.assertFalse(
+                    realManager.slotActiveCheck(liveSlot),
+                    "the live worker's slot must become available");
+            Assertions.assertEquals(
+                    Collections.singletonList(absentSlot),
+                    pending.get(jobId),
+                    "only the missing member's identity must remain pending");
+        } finally {
+            pending.delete(jobId);
+            if (realManager.slotActiveCheck(liveSlot)) {
+                realManager.releaseResource(jobId, liveSlot).join();
+            }
+        }
+    }
+
+    @Test
     void testCleanupRemovesStateWhenOwnerMatches() {
         CoordinatorService coordinatorService = server.getCoordinatorService();
         long jobId = System.currentTimeMillis();

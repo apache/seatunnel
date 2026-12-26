@@ -830,27 +830,31 @@ public class CoordinatorService {
                     pendingReleaseMap.remove(jobId, profiles);
                     continue;
                 }
-                boolean allWorkersPresent =
-                        profiles.stream()
-                                .allMatch(
-                                        profile ->
-                                                profile != null
-                                                        && profile.getWorker() != null
-                                                        && workerIsPresent.test(
-                                                                profile.getWorker()));
-                if (!allWorkersPresent) {
-                    // An absent member is not evidence that its worker released the slot.
+                // An absent member is not evidence that its worker released the slot, but it
+                // must not block releasing the identities whose workers are still present.
+                List<SlotProfile> presentProfiles = new ArrayList<>();
+                for (SlotProfile profile : profiles) {
+                    if (profile != null
+                            && profile.getWorker() != null
+                            && workerIsPresent.test(profile.getWorker())) {
+                        presentProfiles.add(profile);
+                    }
+                }
+                if (presentProfiles.isEmpty()) {
                     continue;
                 }
                 try {
-                    manager.releaseResources(jobId, new ArrayList<>(profiles)).join();
-                    pendingReleaseMap.remove(jobId, profiles);
+                    manager.releaseResources(jobId, presentProfiles).join();
                 } catch (Throwable error) {
                     logger.warning(
                             String.format(
                                     "Retry releasing pre-applied slots for job %s failed: %s",
                                     jobId, ExceptionUtils.getMessage(error)));
+                    continue;
                 }
+                // Only the acknowledged identities leave the ledger; identities that were
+                // unresolved or concurrently re-added for this job must be preserved.
+                removeReleasedSlotProfiles(pendingReleaseMap, jobId, presentProfiles);
             }
         } catch (HazelcastInstanceNotActiveException e) {
             logger.warning(
@@ -863,6 +867,37 @@ public class CoordinatorService {
                             "Unexpected exception in pending slot release cleanup: %s",
                             ExceptionUtils.getMessage(t)),
                     t);
+        }
+    }
+
+    /**
+     * Removes the given identities from a job's pending-slot-release ledger entry under the same
+     * per-job lock used by {@link #schedulePendingSlotRelease}, keeping identities that were added
+     * or remain unresolved concurrently.
+     */
+    private static void removeReleasedSlotProfiles(
+            IMap<Long, List<SlotProfile>> pendingReleaseMap,
+            long jobId,
+            List<SlotProfile> releasedProfiles) {
+        boolean locked = false;
+        try {
+            pendingReleaseMap.lock(jobId);
+            locked = true;
+            List<SlotProfile> current = pendingReleaseMap.get(jobId);
+            if (current == null) {
+                return;
+            }
+            List<SlotProfile> remaining = new ArrayList<>(current);
+            remaining.removeAll(releasedProfiles);
+            if (remaining.isEmpty()) {
+                pendingReleaseMap.remove(jobId, current);
+            } else if (remaining.size() != current.size()) {
+                pendingReleaseMap.set(jobId, remaining);
+            }
+        } finally {
+            if (locked) {
+                pendingReleaseMap.unlock(jobId);
+            }
         }
     }
 
