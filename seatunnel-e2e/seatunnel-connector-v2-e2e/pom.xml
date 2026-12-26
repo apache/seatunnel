@@ -134,6 +134,7 @@
         <module>connector-couchbase-e2e</module>
         <module>connector-firebase-e2e</module>
         <module>connector-websocket-e2e</module>
+        <module>connector-7shifts-e2e</module>
     </modules>
 
     <properties>
