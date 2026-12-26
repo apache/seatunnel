@@ -64,6 +64,12 @@ public class AssertExecutorTest {
             new SeaTunnelRowType(
                     new String[] {"name", "age"},
                     new SeaTunnelDataType[] {BasicType.STRING_TYPE, BasicType.INT_TYPE});
+    private final SeaTunnelRowType oneInt =
+            new SeaTunnelRowType(new String[] {"a"}, new SeaTunnelDataType[] {BasicType.INT_TYPE});
+    private final SeaTunnelRowType twoInts =
+            new SeaTunnelRowType(
+                    new String[] {"a", "b"},
+                    new SeaTunnelDataType[] {BasicType.INT_TYPE, BasicType.INT_TYPE});
     AssertExecutor assertExecutor = new AssertExecutor();
 
     @Test
@@ -273,6 +279,40 @@ public class AssertExecutorTest {
                 new SeaTunnelRowType(
                         new String[] {"c_0"}, new SeaTunnelDataType[] {BasicType.INT_TYPE});
         assertFieldRuleNotNull(assertFieldType, new SeaTunnelRow(new Object[] {0}));
+    }
+
+    @Test
+    public void testNestedRowMissingField() {
+        assertNotNull(validateNestedRow(twoInts, oneInt, 1));
+    }
+
+    @Test
+    public void testNestedRowExtraField() {
+        assertNotNull(validateNestedRow(oneInt, twoInts, 1, 2));
+    }
+
+    @Test
+    public void testNestedRowMatchingFields() {
+        assertNull(validateNestedRow(twoInts, twoInts, 1, 2));
+    }
+
+    @Test
+    public void testNestedRowWrongFieldType() {
+        SeaTunnelRowType intAndString =
+                new SeaTunnelRowType(
+                        new String[] {"a", "b"},
+                        new SeaTunnelDataType[] {BasicType.INT_TYPE, BasicType.STRING_TYPE});
+        assertNotNull(validateNestedRow(twoInts, intAndString, 1, "2"));
+    }
+
+    private AssertFieldRule validateNestedRow(
+            SeaTunnelRowType expected, SeaTunnelRowType actual, Object... fields) {
+        AssertFieldRule rule = newFieldRule("x", AssertFieldRule.AssertRuleType.NOT_NULL);
+        rule.setFieldType(expected);
+        SeaTunnelRowType inputType =
+                new SeaTunnelRowType(new String[] {"x"}, new SeaTunnelDataType[] {actual});
+        SeaTunnelRow input = new SeaTunnelRow(new Object[] {new SeaTunnelRow(fields)});
+        return assertExecutor.fail(input, inputType, Collections.singletonList(rule)).orElse(null);
     }
 
     @Test

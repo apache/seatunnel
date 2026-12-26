@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.e2e;
 
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
+import org.apache.seatunnel.e2e.sink.inmemory.InMemorySinkWriter;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
@@ -31,10 +32,12 @@ import org.apache.seatunnel.engine.core.checkpoint.CheckpointInfo;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointStatus;
 import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
+import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
+import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
@@ -64,7 +67,7 @@ import java.util.stream.Collectors;
  * the first pipeline is the test {@code InMemory} sink with {@code checkpoint_sleep = true}, whose
  * {@code prepareCommit()} sleeps 5 s, so every one of its checkpoints is guaranteed to expire
  * instead of completing; the second pipeline's sink is fast and keeps completing checkpoints. The
- * job raises {@code job.retry.times} well above the two restore cycles observed here, so the
+ * job raises {@code job.retry.times} well above the few restore cycles observed here, so the
  * per-pipeline restore budget cannot run out while the assertions run.
  *
  * <p>Contract asserted here:
@@ -110,6 +113,7 @@ public class CheckpointExpiryPipelineScopeIT {
     public void testCheckpointExpiryRestartsOnlyItsOwnPipeline() throws Exception {
         String clusterName = "CheckpointExpiryPipelineScopeIT_" + System.currentTimeMillis();
         ClientJobProxy job = null;
+        String oldSkipSleep = System.getProperty(InMemorySinkWriter.SKIP_CHECKPOINT_SLEEP);
         try {
             SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
             seaTunnelConfig.getHazelcastConfig().setClusterName(clusterName);
@@ -404,9 +408,38 @@ public class CheckpointExpiryPipelineScopeIT {
                             });
 
             // ---- Phase 6: the job still cancels cleanly.
+            // A cancel that meets an expiry of the expiring pipeline can end the job FAILED. So let
+            // its sink stop sleeping first, which removes the cause of the expiries in this test,
+            // and wait until a restored run has completed a checkpoint.
+            System.setProperty(InMemorySinkWriter.SKIP_CHECKPOINT_SLEEP, "true");
+            SubPlan expiringPipeline = pipeline(coordinatorService, jobId, expiringId);
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .pollInterval(200, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertTrue(
+                                        pipelines(checkpointMonitor, jobId)
+                                                        .get(expiringId)
+                                                        .getCounts()
+                                                        .getCompleted()
+                                                > 0L,
+                                        "a restored run should complete a checkpoint once its sink "
+                                                + "stops sleeping: "
+                                                + describe(pipelines(checkpointMonitor, jobId)));
+                                Assertions.assertEquals(
+                                        PipelineStatus.RUNNING,
+                                        expiringPipeline.getPipelineState(),
+                                        "the restored pipeline should be RUNNING");
+                            });
             job.cancelJob();
             awaitStatus(coordinatorService, jobId, JobStatus.CANCELED);
         } finally {
+            if (oldSkipSleep == null) {
+                System.clearProperty(InMemorySinkWriter.SKIP_CHECKPOINT_SLEEP);
+            } else {
+                System.setProperty(InMemorySinkWriter.SKIP_CHECKPOINT_SLEEP, oldSkipSleep);
+            }
             if (job != null) {
                 try {
                     job.cancelJob();
@@ -428,12 +461,40 @@ public class CheckpointExpiryPipelineScopeIT {
         Awaitility.await()
                 .atMost(120, TimeUnit.SECONDS)
                 .pollInterval(200, TimeUnit.MILLISECONDS)
+                // Stop as soon as the job ends in another state. This node keeps a finished job's
+                // state for one minute only (history-job-expire-minutes), after which the status
+                // reads UNKNOWABLE and hides the real end state.
+                .failFast(
+                        () -> {
+                            JobStatus status = coordinatorService.getJobStatus(jobId);
+                            Assertions.assertFalse(
+                                    status.isEndState()
+                                            && status != JobStatus.UNKNOWABLE
+                                            && status != expected,
+                                    "job "
+                                            + jobId
+                                            + " ended "
+                                            + status
+                                            + " instead of "
+                                            + expected);
+                        })
                 .untilAsserted(
                         () ->
                                 Assertions.assertEquals(
                                         expected,
                                         coordinatorService.getJobStatus(jobId),
                                         "status of job " + jobId));
+    }
+
+    private static SubPlan pipeline(
+            CoordinatorService coordinatorService, long jobId, int pipelineId) {
+        return coordinatorService.getJobMaster(jobId).getPhysicalPlan().getPipelineList().stream()
+                .filter(subPlan -> subPlan.getPipelineId() == pipelineId)
+                .findFirst()
+                .orElseThrow(
+                        () ->
+                                new AssertionError(
+                                        "job " + jobId + " has no pipeline " + pipelineId));
     }
 
     private static void assertRunning(CoordinatorService coordinatorService, long jobId) {

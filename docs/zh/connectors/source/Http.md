@@ -729,15 +729,14 @@ source {
         name=string
       }
     }
-   json_field = {
-    content = "$.data[*].content"
-    id = "$.data[*].id"
-    name = "$.data[*].name"
-   }
   }
 }
 
 ```
+
+> 注意：配置了 `content_field` 时 `json_field` 会被忽略——读取器先应用 `content_field`，
+> 再用 `schema` 解析选中的片段。请只配置其中之一：`content_field`（从选中的片段中解析字段）
+> 或 `json_field`（每个字段单独指定 JSONPath），不要同时配置。
 
 ## 流处理模式
 

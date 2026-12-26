@@ -34,6 +34,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.config.MongodbBaseOptions;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.config.MongodbSinkOptions;
+import org.apache.seatunnel.connectors.seatunnel.mongodb.exception.MongodbConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.serde.RowDataDocumentSerializer;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.serde.RowDataToBsonConverters;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.sink.MongoKeyExtractor;
@@ -332,6 +333,56 @@ public class MongodbIT extends AbstractMongodbIT {
                                 null, ReadonlyConfig.fromMap(config), getClass().getClassLoader()));
     }
 
+    @Test
+    @Timeout(60)
+    public void testMissingCompositeKeyPreservesExistingDocument() throws IOException {
+        String name = "missing_composite_key";
+        String uri =
+                String.format(
+                        "mongodb://%s:%d",
+                        mongodbContainer.getHost(), mongodbContainer.getMappedPort(MONGODB_PORT));
+        Map<String, Object> config = sinkDryRunConfig(uri, name);
+        config.put(MongodbSinkOptions.PRIMARY_KEY.key(), Arrays.asList("tenant_id", "c_int"));
+        // With upsert disabled, the writer checks the key only for updates and deletes.
+        config.put(MongodbSinkOptions.UPSERT_ENABLE.key(), false);
+        TableSinkFactoryContext context =
+                new TableSinkFactoryContext(
+                        getCatalogTable(name),
+                        ReadonlyConfig.fromMap(config),
+                        getClass().getClassLoader());
+        MongodbSink sink = (MongodbSink) new MongodbSinkFactory().createSink(context).createSink();
+        MongoCollection<Document> collection =
+                client.getDatabase(MONGODB_DATABASE).getCollection(name);
+        Document original =
+                new Document("_id", "existing")
+                        .append("tenant_id", 2)
+                        .append("c_int", 7L)
+                        .append("score", 100);
+        try {
+            collection.insertOne(original);
+            SinkWriter<SeaTunnelRow, MongodbCommitInfo, DocumentBulk> writer =
+                    sink.createWriter(new DefaultSinkWriterContext(0, 1));
+            try {
+                for (RowKind kind : Arrays.asList(RowKind.UPDATE_AFTER, RowKind.DELETE)) {
+                    SeaTunnelRow row = createRow(kind, 7L, "other tenant", 900);
+                    MongodbConnectorException failure =
+                            Assertions.assertThrows(
+                                    MongodbConnectorException.class, () -> writer.write(row));
+                    Assertions.assertTrue(failure.getMessage().contains("tenant_id"));
+                    writer.prepareCommit();
+                    Assertions.assertEquals(
+                            Collections.singletonList(original),
+                            collection.find().into(new ArrayList<>()),
+                            kind.name());
+                }
+            } finally {
+                writer.close();
+            }
+        } finally {
+            collection.drop();
+        }
+    }
+
     @TestTemplate
     public void testMongodbSourceAndSink(TestContainer container)
             throws IOException, InterruptedException {
@@ -624,11 +675,14 @@ public class MongodbIT extends AbstractMongodbIT {
                 client.getDatabase(MONGODB_DATABASE)
                         .getCollection(collectionOneStr, BsonDocument.class);
         Assertions.assertEquals(1, collectionOne.countDocuments());
+        Assertions.assertEquals(
+                -128, collectionOne.find().first().getInt32("val_tinyint").getValue());
         String collectionTwoStr = "testDatabase2_testSchema2_testTable2_check";
         MongoCollection<BsonDocument> collectionTwo =
                 client.getDatabase(MONGODB_DATABASE)
                         .getCollection(collectionTwoStr, BsonDocument.class);
         Assertions.assertEquals(1, collectionTwo.countDocuments());
+        Assertions.assertEquals(1, collectionTwo.find().first().getInt32("val_tinyint").getValue());
         clearData(collectionOneStr);
         clearData(collectionTwoStr);
     }
