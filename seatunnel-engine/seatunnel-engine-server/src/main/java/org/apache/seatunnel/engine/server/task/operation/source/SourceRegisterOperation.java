@@ -34,6 +34,8 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
 
+import static org.apache.seatunnel.engine.server.execution.TaskExecutionContext.operations;
+
 /**
  * For {@link org.apache.seatunnel.api.source.SourceReader} to register with the {@link
  * org.apache.seatunnel.api.source.SourceSplitEnumerator}
@@ -49,6 +51,11 @@ public class SourceRegisterOperation extends TracingOperation
     public SourceRegisterOperation(TaskLocation readerTaskID, TaskLocation enumeratorTaskID) {
         this.readerTaskID = readerTaskID;
         this.enumeratorTaskID = enumeratorTaskID;
+    }
+
+    @Override
+    protected TaskLocation workerTarget() {
+        return enumeratorTaskID;
     }
 
     @Override
@@ -74,7 +81,7 @@ public class SourceRegisterOperation extends TracingOperation
                                                     .setContextClassLoader(classLoader);
                                             task.receivedReader(readerTaskID, readerAddress);
                                         } catch (Exception e) {
-                                            task.getExecutionContext()
+                                            operations(task.getExecutionContext())
                                                     .sendToMaster(
                                                             new CheckpointErrorReportOperation(
                                                                     enumeratorTaskID, e));

@@ -65,6 +65,9 @@ public class ResourceDataSerializerHook implements DataSerializerHook {
 
     public static final int GET_WORKER_RESOURCES_TYPE = 13;
 
+    // Separate ID preserves the legacy slot request wire format for ordinary workers.
+    public static final int REQUEST_PROCESS_SLOT_TYPE = 14;
+
     public static final int FACTORY_ID =
             FactoryIdHelper.getFactoryId(
                     SeaTunnelFactoryIdConstant.SEATUNNEL_RESOURCE_DATA_SERIALIZER_FACTORY,
@@ -87,6 +90,8 @@ public class ResourceDataSerializerHook implements DataSerializerHook {
             switch (typeId) {
                 case WORKER_HEARTBEAT_TYPE:
                     return new WorkerHeartbeatOperation();
+                case REQUEST_PROCESS_SLOT_TYPE:
+                    return new RequestSlotOperation(0, null, "");
                 case REQUEST_SLOT_TYPE:
                     return new RequestSlotOperation();
                 case RELEASE_SLOT_TYPE:

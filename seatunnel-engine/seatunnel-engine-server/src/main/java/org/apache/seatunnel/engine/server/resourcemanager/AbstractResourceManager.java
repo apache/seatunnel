@@ -406,15 +406,61 @@ public abstract class AbstractResourceManager implements ResourceManager {
         return active;
     }
 
+    /**
+     * Worker assignments are serialized, but their callbacks may arrive in reverse order. Compare
+     * and publish in one map operation so a delayed reply cannot reopen occupied slots. Slot
+     * replies do not carry the periodic system load sample.
+     */
+    void acceptSlotReply(WorkerProfile snapshot, SlotProfile allocation) {
+        if (allocation == null || snapshot.isDynamicSlot()) {
+            heartbeat(snapshot);
+            return;
+        }
+        WorkerProfile published =
+                registerWorker.computeIfPresent(
+                        snapshot.getAddress(),
+                        (address, current) -> {
+                            if (snapshot.supportsProcessAdmission()) {
+                                // A retried request can return the same allocation with a newer
+                                // snapshot.
+                                return current.isNewerProcessSnapshotThan(snapshot)
+                                        ? current
+                                        : snapshot;
+                            }
+                            // A thread worker mints a unique token for each assignment. A larger
+                            // snapshot already containing this exact token cannot predate its
+                            // grant.
+                            return current.getAssignedSlots().length
+                                                    > snapshot.getAssignedSlots().length
+                                            && Arrays.asList(current.getAssignedSlots())
+                                                    .contains(allocation)
+                                    ? current
+                                    : snapshot;
+                        });
+        if (published == null) {
+            heartbeat(snapshot);
+        }
+    }
+
     @Override
     public void heartbeat(WorkerProfile workerProfile) {
         if (!registerWorker.containsKey(workerProfile.getAddress())) {
             log.info("received new worker register: " + workerProfile.getAddress());
             sendToMember(new ResetResourceOperation(), workerProfile.getAddress()).join();
+            registerWorker.put(workerProfile.getAddress(), workerProfile);
         } else {
             log.debug("received worker heartbeat from: " + workerProfile.getAddress());
+            // Do not let an earlier heartbeat regress a newer slot-reply snapshot from the same
+            // worker incarnation while still applying any periodic system load measurement.
+            registerWorker.compute(
+                    workerProfile.getAddress(),
+                    (address, current) ->
+                            current != null
+                                            && workerProfile.supportsProcessAdmission()
+                                            && current.isNewerProcessSnapshotThan(workerProfile)
+                                    ? current
+                                    : workerProfile);
         }
-        registerWorker.put(workerProfile.getAddress(), workerProfile);
 
         this.updateWorkerLoad(workerProfile);
     }

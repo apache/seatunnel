@@ -593,6 +593,240 @@ The logs will be written to `$SEATUNNEL_HOME/logs/seatunnel-engine-worker.log`.
 > `hazelcast.max.join.seconds` (default 300s) and log `This lite member cannot assume the master
 > role ...` while waiting.
 
+### Optional job processes on a worker (experimental)
+
+Workers run tasks in threads by default. To evaluate crash isolation on a test cluster, set the
+following options under `seatunnel.engine` in each worker's `seatunnel.yaml` and restart the workers.
+
+```yaml
+seatunnel:
+  engine:
+    job-process-limit: 2
+    job-process-heap-mb: 512
+```
+
+| Option | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `job-process-limit` | Integer | `0` | Maximum live job JVMs per worker. Zero keeps thread execution. Negative values are invalid. |
+| `job-process-heap-mb` | Integer | `512` | Positive maximum Java heap in MiB per child JVM (`-Xmx`). |
+| `job-process-cgroup-root` | String | `""` | Absolute path to a delegated Linux cgroup v2 subtree. Empty disables hard limits. |
+| `job-process-cpu-millis` | Integer | `0` | CPU quota per child in millicores. Use at least 10 when enabled. |
+| `job-process-memory-mb` | Integer | `0` | Memory ceiling per child in MiB. Must exceed the configured heap when enabled. |
+| `job-process-total-memory-mb` | Integer | `0` | Total child memory budget in MiB. Requires the cgroup settings when positive. |
+| `job-process-total-cpu-millis` | Integer | `0` | Total child CPU budget in millicores. Requires the cgroup settings when positive. |
+| `job-process-max-concurrent-starts` | Integer | `0` | Limit cold starts from slot reservation to the first successful deployment. |
+| `job-process-max-slots` | Integer | `0` | Maximum assigned slots per job on this worker. |
+
+**Worker admission for isolated jobs**
+
+The first slot for a job reserves one process on that worker. Sibling slots share it.
+The master filters both fixed and dynamic slots. The worker checks again before granting a slot.
+When a worker cannot accept a job, the master can select another worker. If none qualify,
+the existing scheduling policy applies (WAIT keeps the job pending). A released slot does
+not free a running JVM or a retained checkpoint context. Unconfirmed cleanup keeps its charge.
+
+The four additional limits above accept non-negative integers. Zero disables that extra
+limit. The example allows at most ten jobs because both aggregate budgets fit twelve children.
+Budget separately for the OS, parent JVM, IPC and other services. A cgroup memory limit
+covers more than the Java heap. Delegate a separate subtree to each worker as described below.
+With aggregate budgets or load protection enabled, allocations wait for any previous job
+processes found in that subtree at startup to exit.
+
+```yaml
+seatunnel:
+  engine:
+    job-process-limit: 10
+    job-process-cgroup-root: /sys/fs/cgroup/seatunnel/jobs
+    job-process-heap-mb: 3072
+    job-process-memory-mb: 4096
+    job-process-cpu-millis: 2000
+    job-process-total-memory-mb: 49152
+    job-process-total-cpu-millis: 24000
+    job-process-max-concurrent-starts: 1
+    worker-load-protection:
+      enabled: true
+      max-system-cpu-usage: 0.80
+      max-system-memory-usage: 0.80
+      max-jvm-heap-usage: 0.80
+      max-disk-usage: 0.90
+      min-available-memory-mb: 2048
+```
+
+Load protection defaults to disabled. The example shows the default fractions (range
+`(0, 1]`) and an additional 2048 MiB free-memory reserve (default zero). The worker
+samples every five seconds. Three consecutive high system or process CPU or heap samples
+pause new grants. High system or ancestor cgroup memory use, high disk use in the working directory
+or the configured log directory and at least one second of GC per interval pause grants immediately. Six healthy samples
+below the recovery thresholds (normally ten percentage points lower, five for disk)
+restore admission. Missing or stale samples, IPC pressure, slow lease checks or insufficient
+memory can independently block admission. Without cgroups the heap check for a new JVM is
+only an estimate. The worker holds the heap reservation until a memory sample taken after the first
+successful deployment accounts for the new JVM. Existing jobs can still renew leases, checkpoint and stop.
+
+With protection enabled, a container-aware JVM can report a lower memory limit than
+the node even without a writable job cgroup. The worker uses the smallest available
+memory and highest memory utilization across the node, this container and any
+configured cgroup ancestors. When a job cgroup root is configured, the worker
+also checks CPU usage at that root and each visible ancestor with a finite CPU quota.
+It compares the change in `cpu.stat` usage between heartbeats with the CPU time allowed
+by `cpu.max` and uses the highest load across these groups and the JVM readings.
+In Kubernetes, the worker and its children normally
+share the worker container's limits. `SYSTEM_LOAD` uses the latest valid protection
+sample for both CPU and memory.
+
+Before starting each JVM the worker refreshes memory without waiting for the next
+heartbeat. For a finite container or configured ancestor limit, it reserves the larger
+of the explicit free-memory reserve and the margin implied by `max-system-memory-usage`.
+Concurrent launches commit against this budget under the worker lock. If memory drops
+after slot assignment, a deployment that no longer fits fails before its JVM starts.
+A sibling slot in an existing JVM does not require a second process reservation.
+
+Without per-job cgroups, the heap reservation is an estimate. It cannot cap native memory
+or prevent existing processes from growing after the check. Size the reserve for these
+costs. Use delegated per-job limits and a total budget that leaves room for the worker
+when you need enforced isolation.
+
+`GET /resource/workers` includes `processAdmission` for process workers. Its string values
+show reserved jobs, available process capacity, cumulative slot rejections and a blocking
+reason when applicable. Use the worker ID and snapshot sequence to identify a report.
+The sample age in milliseconds is present when a load sample is available. A full worker may still accept a sibling slot. Upgrade the master
+and workers before enabling admission. Reserve the `__seatunnel.process.v1.` attribute
+prefix for internal use.
+
+Only the worker joins Hazelcast. All task groups for a job on that worker share a child JVM.
+A job placed on two workers uses two children. Parallelism controls the number of parallel tasks.
+For example, a pipeline with a split enumerator and three parallel source groups can use one JVM
+when all four groups run on one worker.
+
+A positive limit applies to every job placed on that worker. The worker rejects a new job at slot allocation
+when the limit is reached, even when slots are free. Allow for the parent heap, native memory, thread stacks
+and plugin buffers in addition to the sum of the child heaps. These options do not cap resident
+memory or CPU. Use trusted plugins only. Children inherit the worker's OS identity and environment.
+
+An unexpected child exit fails its active groups. Zeta applies the configured job retry and
+checkpoint policy. Keep checkpoint storage accessible to every worker. Non-transactional sinks
+such as Console can replay output after the last completed checkpoint. The last group exiting
+releases its JVM. Loss of the parent closes the inherited pipe and stops the child.
+
+The worker marks a task group active before resolving local connector JARs, and launches new
+child JVMs outside its global registry lock so a slow launch cannot stall unrelated jobs'
+leases. Cancellation during launch or lookup prevents dispatch. After dispatch, cancellation waits
+for the same deployment's acknowledgement. A missing deploy reply stops the job JVM and waits up
+to 15 seconds for exit and cleanup before returning a single synchronous failure without queuing a
+duplicate asynchronous failure for that deployment; delayed process status reports also carry the
+deployment's execution ID so stale failures cannot mutate or release a replacement attempt's slot.
+The master records the execution ID in the running job state before dispatch and restores it
+when rebuilding the plan. Replaying an in-flight deployment after takeover uses the same ID.
+The worker retries terminal reports while the restored job waits for scheduling.
+A legacy task with no saved ID can still report its terminal state.
+Enumerators sharing a job JVM have a combined limit of 16 in-flight reader barrier sends
+to leave handlers available for other callbacks. Checkpoint completion and end notifications
+use a separate bounded queue with up to 16 concurrent handlers per child.
+An unconfirmed cleanup keeps the local reservation. Blocking tasks complete fallback `close()`
+before reporting terminal status, so a non-last group cannot leave an old sink `close()` racing
+with a replacement while a sibling keeps the JVM alive. Normally finished task groups (such as an
+idle-closed unbounded reader) stay retained for late checkpoint callbacks until explicit
+`CleanTaskGroupContextOperation` cleanup retires the last retained group, and the worker retains
+the last reported metrics snapshot per task group across JVM exit until cleanup or retry. When the
+child stops on termination or cleanup, the worker requests normal JVM shutdown and allows three
+seconds for shutdown hooks before forcing exit, reporting final failed/canceled state after JVM
+exit and, when enabled, confirmation that the cgroup is empty. Releasing the slot of a
+still-running task revokes its process lease even when the worker also hosts the master.
+Finished groups retained for checkpoint callbacks do not need a live slot.
+
+The child reads requests from its inherited standard input. Replies are separate from JVM
+diagnostics, including startup GC logs and thread dumps. Linux and macOS require `/bin/sh`
+and a pipe accessible at `/proc/self/fd/3` or `/dev/fd/3`. On Windows, allow a local loopback
+connection per child. The worker opens a temporary loopback listener on an ephemeral port
+and passes the port and a single-use token through the inherited pipe. It checks the token
+before reading any replies. For long Windows command lines the Java launcher reads the class path
+from a temporary argument file. The worker needs a writable JVM temporary directory.
+
+A child needs a fresh reply from its worker to keep writing. For a remote master the
+worker coalesces ownership checks into at most one in-flight physical
+`CheckTaskGroupOwnershipOperation` RPC per worker, grouping lookups per pipeline on the master
+without reusing an older batch for new callers. Individual callers expire independently on their
+own lease deadline without launching an overlapping physical RPC while an earlier transport call is
+still unresolved. Each task group receives a three-state outcome (`OWNED`, `REVOKED`, or
+`RETRYABLE`): unresolved lookups during master-switch recovery or transient per-job errors return
+`RETRYABLE` so the child never renews on unknown yet may retry within its remaining budget, while
+confirmed revocations return `REVOKED` and halt the child immediately.
+The child measures both deadlines from the start of the last confirmed request. After five
+seconds without renewal it blocks new operations at the lease checks below. Only a successful
+ownership check requested after the write deadline can resume them. A reply queued across the
+deadline is discarded. At 15 seconds without renewal the child exits. Both deadlines are capped
+at half the worker's Hazelcast heartbeat timeout, so short heartbeat timeouts can leave no
+recovery window. Loss of the worker pipe still terminates the child immediately.
+In production, prefer separated master/worker roles (three or more masters) and run matching
+releases on masters, workers and job JVMs.
+
+The child checks its deadline again before entering sink writes, flushes, commits, restore commits
+and aborts after a pause.
+This cannot revoke writes already inside a connector, external helpers or in-flight database
+requests. It also cannot arbitrate between independent masters (or an isolated minority original
+master in hybrid role). Recovery can replay rows
+after the last completed checkpoint. Use sink-side transactions, idempotent writes or a
+destination that rejects stale writers when duplicate effects are unacceptable.
+
+Use this mode only for testing. Each direction of the local control channel allows up to
+256 pending requests (`184` ordinary, `64` reserved for checkpoint callbacks and master
+acknowledgements, and `8` reserved for lease and control commands) with independent outbound
+byte budgets (`32 MiB` for ordinary requests, `64 MiB` for checkpoint payloads up to the
+`64 MiB` maximum single-frame size, and `64 MiB` for lease, control, and reply frames) and
+a `60`-second request timeout. For a capacity of N job JVMs, allow for up to N × 320 MiB
+of worst-case queued IPC payloads across both directions and N × 256 pending parent requests,
+excluding serialization overhead, handler memory and thread stacks. Exceeding an individual
+request's byte limit or class byte budget fails only that request while keeping the channel
+open; timing out or losing the pipe closes the channel and stops that job process. Validate
+your plugins, state sizes and restore behavior before rollout.
+To revert, drain workers, remove the cgroup, admission and load protection settings, set `job-process-limit` to `0` and restart.
+
+For MySQL CDC into JDBC, check the sink's transaction mode before testing recovery.
+If a failure interrupts the initial snapshot, a non-XA sink may already have committed
+rows. A new snapshot omits keys deleted in the meantime, so primary-key upserts alone
+can leave stale rows. Reconcile the target before resuming. For transactional recovery,
+test the [JDBC XA settings](../../connectors/sink/Jdbc.md) with your database and driver,
+including a failure before the first completed checkpoint.
+
+#### Optional Linux cgroup v2 limits
+
+Use a dedicated, writable subtree for each worker. An administrator must enable `cpu` and
+`memory` in its `cgroup.subtree_control` and keep the parent JVM in a separate leaf.
+The worker needs permission to create and remove child cgroups, set the limits below, use
+`cgroup.kill` and move processes between leaves, including write access to `cgroup.procs`
+at their common ancestor. The engine does not mount filesystems or enable controllers.
+A read-only container mount is insufficient.
+
+```yaml
+seatunnel:
+  engine:
+    job-process-limit: 2
+    job-process-heap-mb: 512
+    job-process-cgroup-root: /sys/fs/cgroup/seatunnel/jobs
+    job-process-cpu-millis: 500
+    job-process-memory-mb: 1024
+```
+
+The example permits two children per worker. Each can use 50 ms of CPU per 100 ms period
+(`cpu.max` = `50000 100000`) and 1 GiB of charged memory (`memory.max` = `1073741824`),
+including native allocations and page cache. Swap is disabled (`memory.swap.max` = `0`).
+Budget for both children plus the worker and OS. Ancestor limits still apply.
+These limits offer no protection from a malicious plugin running with worker permissions.
+
+Configure all three settings together with a positive process limit. Invalid settings fail
+worker initialization. Missing kernel controls or denied placement fail deployment.
+The launcher moves into a new `seatunnel-<jobId>-<uuid>` leaf before starting Java.
+Check the PID in `cgroup.procs`, throttling in `cpu.stat` and OOM kills in `memory.events`.
+An OOM kills the group (`memory.oom.group` = `1`). The worker logs OOM events, removes the
+leaf on exit and gives retries fresh limits. The worker retries removal for up to 10 seconds
+while the group drains. On failure, the worker retains the reservation, pauses new slot grants
+and reports `job process cleanup failed`. It retries deletion of the empty leaf on subsequent
+sampling rounds. If the leaf stays populated or cannot be inspected, check the logged path and
+remaining processes before resuming the job. If the worker disappears, the job JVM
+checks that it still belongs to its original leaf and attempts to stop the entire group, including
+connector helpers. The service manager must still reap the delegated subtree, especially if both
+JVMs die together. Without cgroups, arrange separate supervision for external connector processes.
+
 ## 8. Submit And Manage Jobs
 
 ### 8.1 Submit Jobs With The SeaTunnel Engine Client

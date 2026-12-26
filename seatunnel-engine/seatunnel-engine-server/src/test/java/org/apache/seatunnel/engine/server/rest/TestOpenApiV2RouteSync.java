@@ -160,6 +160,16 @@ class TestOpenApiV2RouteSync {
         worker.setCpuUsage(0.25);
         worker.setMemUsage(0.5);
         worker.setRunningJobIds(Collections.singletonList(42L));
+        worker.setProcessAdmission(
+                Map.of(
+                        "available",
+                        "0",
+                        "reserved",
+                        "1",
+                        "rejected",
+                        "2",
+                        "reason",
+                        "job-process-limit"));
         JsonNode snapshotBody =
                 JSON.readTree(
                         new Gson()

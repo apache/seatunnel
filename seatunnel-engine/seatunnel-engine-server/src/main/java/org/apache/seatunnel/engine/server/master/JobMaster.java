@@ -69,6 +69,7 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointPlan;
 import org.apache.seatunnel.engine.server.dag.DAGUtils;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
+import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.PlanUtils;
 import org.apache.seatunnel.engine.server.dag.physical.ResourceUtils;
@@ -101,6 +102,7 @@ import lombok.NonNull;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -903,6 +905,10 @@ public class JobMaster {
                                     .forEach(
                                             coordinator -> {
                                                 stateKeys.add(coordinator.getTaskGroupLocation());
+                                                stateKeys.add(
+                                                        PhysicalVertex.executionIdKey(
+                                                                coordinator
+                                                                        .getTaskGroupLocation()));
                                                 timestampKeys.add(
                                                         coordinator.getTaskGroupLocation());
                                             });
@@ -911,6 +917,9 @@ public class JobMaster {
                                     .forEach(
                                             task -> {
                                                 stateKeys.add(task.getTaskGroupLocation());
+                                                stateKeys.add(
+                                                        PhysicalVertex.executionIdKey(
+                                                                task.getTaskGroupLocation()));
                                                 timestampKeys.add(task.getTaskGroupLocation());
                                             });
 
@@ -1101,6 +1110,25 @@ public class JobMaster {
         }
         throw new IllegalArgumentException(
                 "can't find task group address from taskGroupLocation: " + taskGroupLocation);
+    }
+
+    /** Returns the subset of taskGroups in pipelineId currently assigned to worker. */
+    public Set<TaskGroupLocation> filterOwnedTaskGroups(
+            int pipelineId, Collection<TaskGroupLocation> taskGroups, Address worker) {
+        PipelineLocation pipelineLocation =
+                new PipelineLocation(jobImmutableInformation.getJobId(), pipelineId);
+        Map<TaskGroupLocation, SlotProfile> profiles = ownedSlotProfilesIMap.get(pipelineLocation);
+        if (profiles == null || profiles.isEmpty()) {
+            return Collections.emptySet();
+        }
+        Set<TaskGroupLocation> owned = new HashSet<>();
+        for (TaskGroupLocation taskGroup : taskGroups) {
+            SlotProfile slotProfile = profiles.get(taskGroup);
+            if (slotProfile != null && worker.equals(slotProfile.getWorker())) {
+                owned.add(taskGroup);
+            }
+        }
+        return owned;
     }
 
     public synchronized void cancelJob() {
@@ -1413,11 +1441,11 @@ public class JobMaster {
                                                     return;
                                                 }
 
-                                                task.updateStateByExecutionService(
-                                                        taskExecutionState);
-                                                if (taskExecutionState
-                                                        .getExecutionState()
-                                                        .isEndState()) {
+                                                if (task.updateStateByExecutionService(
+                                                                taskExecutionState)
+                                                        && taskExecutionState
+                                                                .getExecutionState()
+                                                                .isEndState()) {
                                                     releaseTaskGroupResource(
                                                             pipeline.getPipelineLocation(),
                                                             task.getTaskGroupLocation());

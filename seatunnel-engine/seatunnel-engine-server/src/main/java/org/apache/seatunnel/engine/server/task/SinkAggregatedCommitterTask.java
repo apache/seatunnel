@@ -22,6 +22,7 @@ import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
+import org.apache.seatunnel.engine.server.JobProcessLease;
 import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
@@ -56,6 +57,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.engine.common.utils.ExceptionUtil.sneaky;
+import static org.apache.seatunnel.engine.server.execution.TaskExecutionContext.operations;
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.CANCELED;
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.CLOSED;
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.INIT;
@@ -238,7 +240,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
                             aggregatedCommitInfoSerializer,
                             checkpointCommitInfoMap.getOrDefault(
                                     barrier.getId(), Collections.emptyList()));
-            this.getExecutionContext()
+            operations(this.getExecutionContext())
                     .sendToMaster(
                             new TaskAcknowledgeOperation(
                                     this.taskLocation,
@@ -246,6 +248,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
                                     Collections.singletonList(
                                             new ActionSubtaskState(
                                                     ActionStateKey.of(sink), -1, states))))
+                    .toCompletableFuture()
                     .join();
         }
 
@@ -271,6 +274,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
                                                         aggregatedCommitInfoSerializer.deserialize(
                                                                 bytes)))
                         .collect(Collectors.toList());
+        JobProcessLease.check();
         List<AggregatedCommitInfoT> commit =
                 aggregatedCommitter.restoreCommit(aggregatedCommitInfos);
         if (CollectionUtils.isNotEmpty(commit)) {
@@ -313,6 +317,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
                     checkpointCommitInfoMap.remove(key);
                     commitInfoCache.remove(key);
                 });
+        JobProcessLease.check();
         List<AggregatedCommitInfoT> commit = aggregatedCommitter.commit(aggregatedCommitInfo);
         tryClose(checkpointId);
         if (!CollectionUtils.isEmpty(commit)) {
@@ -323,6 +328,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
 
     @Override
     public void notifyCheckpointAborted(long checkpointId) throws Exception {
+        JobProcessLease.check();
         aggregatedCommitter.abort(checkpointCommitInfoMap.get(checkpointId));
         checkpointCommitInfoMap.remove(checkpointId);
         commitInfoCache.remove(checkpointId);

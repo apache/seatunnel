@@ -183,6 +183,11 @@ components:
         memUsage:
           type: number
           format: double
+        processAdmission:
+          type: object
+          description: 作业子进程的可用名额、已预留数量、拒绝次数和阻塞原因。所有值均为字符串。
+          additionalProperties:
+            type: string
         runningJobIds:
           type: array
           items:

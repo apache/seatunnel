@@ -20,9 +20,13 @@ package org.apache.seatunnel.engine.server;
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
 import org.apache.seatunnel.common.utils.ReflectionUtils;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
+import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.BlockTask;
 import org.apache.seatunnel.engine.server.execution.ExceptionTestTask;
@@ -40,24 +44,35 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TestTask;
+import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import com.hazelcast.flakeidgen.FlakeIdGenerator;
 import com.hazelcast.internal.serialization.Data;
+import com.hazelcast.internal.serialization.InternalSerializationService;
 import lombok.NonNull;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -65,17 +80,21 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -86,6 +105,7 @@ import static org.apache.seatunnel.engine.server.execution.ExecutionState.FAILED
 import static org.apache.seatunnel.engine.server.execution.ExecutionState.FINISHED;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
@@ -94,6 +114,428 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     long taskRunTime = 2000;
     long jobId = 10001;
     int pipeLineId = 100001;
+
+    @Test
+    void rejectsIncompleteLimitsAndOrdinaryDirectories(@TempDir Path directory) {
+        EngineConfig config = new EngineConfig();
+        Assertions.assertNull(JobProcessCgroup.from(config));
+        config.setJobProcessCpuMillis(500);
+        assertThrows(IllegalArgumentException.class, () -> JobProcessCgroup.from(config));
+        config.setJobProcessCgroupRoot(directory.toString());
+        config.setJobProcessMemoryMb(768);
+        assertThrows(IllegalArgumentException.class, () -> JobProcessCgroup.from(config));
+        config.setJobProcessLimit(2);
+        config.setJobProcessCpuMillis(9);
+        assertThrows(IllegalArgumentException.class, () -> JobProcessCgroup.from(config));
+        config.setJobProcessCpuMillis(500);
+        config.setJobProcessMemoryMb(config.getJobProcessHeapMb());
+        assertThrows(IllegalArgumentException.class, () -> JobProcessCgroup.from(config));
+        config.setJobProcessMemoryMb(768);
+        assertTrue(
+                assertThrows(IllegalArgumentException.class, () -> JobProcessCgroup.from(config))
+                        .getMessage()
+                        .contains(directory.toString()));
+    }
+
+    /** Force a child round trip before it can acknowledge deployment. */
+    private static final class HeldDeploymentTask extends TestTask {
+        private final String hook;
+
+        private final long ownerJobId;
+
+        HeldDeploymentTask(Path hook, long ownerJobId) {
+            super(new AtomicBoolean(false), 50, false);
+            this.hook = hook.toString();
+            this.ownerJobId = ownerJobId;
+        }
+
+        @Override
+        public void setTaskExecutionContext(TaskExecutionContext context) {
+            Runtime.getRuntime()
+                    .addShutdownHook(
+                            new Thread(
+                                    () -> {
+                                        try {
+                                            // Make an accidental halt on pipe EOF observable, even
+                                            // on a fast host.
+                                            TimeUnit.MILLISECONDS.sleep(300);
+                                            Files.writeString(Path.of(hook), "done");
+                                        } catch (InterruptedException | IOException e) {
+                                            throw new AssertionError(e);
+                                        }
+                                    }));
+            context.errorCounters()
+                    .addAndGet(
+                            "v1:" + ownerJobId + ":1:1:deploy:total",
+                            ProcessHandle.current().pid());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void jobProcessOwnsGroupUntilExitCallback(boolean loseChildDuringDeploy, @TempDir Path temp)
+            throws Exception {
+        Path hook = temp.resolve("shutdown");
+        TaskExecutionService owner = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(owner.getNodeEngine())
+                .thenReturn(server.getTaskExecutionService().getNodeEngine());
+        EngineConfig config = new EngineConfig();
+        config.setJobProcessLimit(1);
+        config.setTaskExecutionThreadShareMode(ThreadShareMode.OFF);
+        String root = System.getenv("SEATUNNEL_TEST_CGROUP_ROOT");
+        if (loseChildDuringDeploy && root != null && !root.isEmpty()) {
+            config.setJobProcessCgroupRoot(root);
+            config.setJobProcessHeapMb(256);
+            config.setJobProcessCpuMillis(500);
+            config.setJobProcessMemoryMb(640);
+        }
+        JobProcessCgroup limits = JobProcessCgroup.from(config);
+        TaskGroupLocation group = new TaskGroupLocation(jobId, 1, 1);
+        TaskGroupImmutableInformation info =
+                new TaskGroupImmutableInformation(
+                        jobId,
+                        17L,
+                        TaskGroupType.DEFAULT,
+                        group,
+                        "held-deployment",
+                        List.of(
+                                nodeEngine
+                                        .getSerializationService()
+                                        .toData(new HeldDeploymentTask(hook, jobId))),
+                        List.of(emptySet()),
+                        List.of(emptySet()));
+        EngineStateStores stores =
+                Mockito.mock(EngineStateStores.class, Mockito.RETURNS_DEEP_STUBS);
+        CompletableFuture<Long> pid = new CompletableFuture<>();
+        CountDownLatch resume = new CountDownLatch(1);
+        Mockito.when(
+                        stores.errorHandlerCounterStore()
+                                .addAndGet(
+                                        Mockito.eq("v1:" + jobId + ":1:1:deploy:total"),
+                                        Mockito.anyLong()))
+                .thenAnswer(
+                        call -> {
+                            pid.complete(call.getArgument(1));
+                            assertTrue(resume.await(20, TimeUnit.SECONDS));
+                            return 0L;
+                        });
+        // Run the terminal report and the exit callback separately. This lets the test hold
+        // the registry in the interval after OS exit but before cleanup is confirmed.
+        BlockingQueue<Runnable> callbacks = new LinkedBlockingQueue<>();
+        try (JobProcessManager manager =
+                new JobProcessManager(owner, config, stores, callbacks::add, limits)) {
+            Future<TaskDeployState> deploy =
+                    CompletableFuture.supplyAsync(() -> manager.deploy(info));
+            ProcessHandle child = ProcessHandle.of(pid.get(20, TimeUnit.SECONDS)).orElseThrow();
+            assertTrue(manager.active(group));
+            Assertions.assertFalse(deploy.isDone());
+            manager.cancel(group);
+            if (loseChildDuringDeploy) {
+                if (limits == null) {
+                    assertTrue(child.destroyForcibly());
+                } else {
+                    // The synchronous deploy failure also drives recovery. Hold the leaf after
+                    // JVM exit to check that neither notification path starts recovery early.
+                    try (var groups =
+                            Files.newDirectoryStream(Path.of(root), "seatunnel-" + jobId + "-*")) {
+                        Path leaf = groups.iterator().next();
+                        assertEquals(
+                                Long.toString(child.pid()),
+                                Files.readString(leaf.resolve("cgroup.procs")).trim());
+                        Path blocker = Files.createDirectory(leaf.resolve("busy"));
+                        try {
+                            assertTrue(child.destroyForcibly());
+                            child.onExit().get(10, TimeUnit.SECONDS);
+                            assertThrows(
+                                    TimeoutException.class,
+                                    () -> deploy.get(500, TimeUnit.MILLISECONDS));
+                            assertTrue(manager.active(group));
+                        } finally {
+                            Files.delete(blocker);
+                        }
+                    }
+                }
+                Assertions.assertFalse(deploy.get(10, TimeUnit.SECONDS).isSuccess());
+            } else {
+                resume.countDown();
+                assertTrue(deploy.get(10, TimeUnit.SECONDS).isSuccess());
+                runNextCallback(callbacks);
+            }
+            child.onExit().get(10, TimeUnit.SECONDS);
+            assertEquals(
+                    !loseChildDuringDeploy, Files.exists(hook), "Child shutdown hook completion");
+            assertTrue(manager.active(group));
+            Assertions.assertFalse(manager.deploy(info).isSuccess());
+            manager.cancel(group);
+            Mockito.verify(owner, Mockito.never())
+                    .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
+
+            runNextCallback(callbacks);
+            Assertions.assertFalse(manager.active(group));
+            if (loseChildDuringDeploy) {
+                // Synchronous deploy failure is the single terminal reporting path for this
+                // deployment; exited() must not queue a duplicate async FAILED report.
+                Assertions.assertNull(callbacks.poll(200, TimeUnit.MILLISECONDS));
+                Mockito.verify(owner, Mockito.never())
+                        .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
+            } else {
+                Mockito.verify(owner)
+                        .notifyTaskStatusToMaster(
+                                Mockito.eq(group),
+                                Mockito.argThat(
+                                        state ->
+                                                state.getExecutionState() == CANCELED
+                                                        && Long.valueOf(17L)
+                                                                .equals(state.getExecutionId())));
+            }
+        } finally {
+            resume.countDown();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void jobProcessOwnsGroupWhileResolvingLocalJars(boolean lookupFails) throws Exception {
+        TaskExecutionService owner = Mockito.spy(server.getTaskExecutionService());
+        ServerConnectorPackageClient jars = Mockito.mock(ServerConnectorPackageClient.class);
+        ReflectionUtils.setField(
+                owner, TaskExecutionService.class, "serverConnectorPackageClient", jars);
+        Mockito.doNothing().when(owner).notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
+        CountDownLatch resolving = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        Mockito.when(jars.getConnectorJarFromLocal(Mockito.anySet()))
+                .thenAnswer(
+                        call -> {
+                            resolving.countDown();
+                            assertTrue(resume.await(20, TimeUnit.SECONDS));
+                            if (lookupFails) {
+                                throw new IllegalStateException("Connector lookup failed");
+                            }
+                            return emptySet();
+                        });
+        EngineConfig config = new EngineConfig();
+        config.setJobProcessLimit(1);
+        TaskGroupLocation group = new TaskGroupLocation(jobId, 1, 1);
+        TaskGroupImmutableInformation info =
+                new TaskGroupImmutableInformation(
+                        jobId,
+                        18L,
+                        TaskGroupType.DEFAULT,
+                        group,
+                        "resolving",
+                        List.of(
+                                nodeEngine
+                                        .getSerializationService()
+                                        .toData(new TestTask(new AtomicBoolean(false), 50, false))),
+                        List.of(emptySet()),
+                        List.of(Set.of(new ConnectorJarIdentifier())));
+        try (JobProcessManager manager =
+                new JobProcessManager(
+                        owner,
+                        config,
+                        Mockito.mock(EngineStateStores.class),
+                        CompletableFuture.EXECUTOR,
+                        null)) {
+            ReflectionUtils.setField(owner, TaskExecutionService.class, "processes", manager);
+            Future<TaskDeployState> deploy =
+                    CompletableFuture.supplyAsync(() -> owner.deployTask(info));
+            try {
+                assertTrue(resolving.await(10, TimeUnit.SECONDS));
+                assertTrue(
+                        owner.isGroupActive(group),
+                        "Invisible while resolving local connector jars");
+                owner.cancelTaskGroup(group);
+            } finally {
+                resume.countDown();
+            }
+            assertEquals(!lookupFails, deploy.get(10, TimeUnit.SECONDS).isSuccess());
+            await().atMost(10, TimeUnit.SECONDS).until(() -> !owner.isGroupActive(group));
+            Mockito.verify(owner, Mockito.timeout(5000))
+                    .notifyTaskStatusToMaster(
+                            Mockito.eq(group),
+                            Mockito.argThat(state -> state.getExecutionState() == CANCELED));
+        }
+    }
+
+    private static void runNextCallback(BlockingQueue<Runnable> callbacks)
+            throws InterruptedException {
+        Runnable next = callbacks.poll(10, TimeUnit.SECONDS);
+        Assertions.assertNotNull(next, "Timed out waiting for a job process callback");
+        next.run();
+    }
+
+    public static final class ClassPathProbe {
+        public static void main(String[] args) throws IOException {
+            Files.writeString(Path.of(args[0]), System.getProperty("java.class.path"));
+            try (OutputStream reply = JobProcessReplies.connect(System.in)) {
+                System.in.read();
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void windowsJobLauncherHandlesLongClassPaths(boolean failToStart, @TempDir Path temp)
+            throws Exception {
+        Path observed = temp.resolve("classpath.txt");
+        String path =
+                System.getProperty(
+                                "surefire.real.class.path", System.getProperty("java.class.path"))
+                        + (File.pathSeparator + "C:\\test folder\\lib #1\\driver.jar").repeat(1200);
+        String java =
+                failToStart
+                        ? temp.resolve("missing-java").toString()
+                        : Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        ProcessBuilder builder =
+                new ProcessBuilder(
+                                java,
+                                "-cp",
+                                path,
+                                ClassPathProbe.class.getName(),
+                                observed.toString())
+                        .redirectError(ProcessBuilder.Redirect.INHERIT);
+        if (failToStart) {
+            assertThrows(IOException.class, () -> JobProcessReplies.startWindows(builder));
+        } else {
+            Process probe = JobProcessReplies.startWindows(builder);
+            try {
+                try (InputStream reply = JobProcessReplies.listen(probe).get()) {
+                    assertTrue(probe.isAlive());
+                    Assertions.assertFalse(
+                            Files.exists(Path.of(builder.command().get(2).substring(1))));
+                    probe.getOutputStream().close();
+                    assertTrue(probe.waitFor(10, TimeUnit.SECONDS));
+                }
+                assertEquals(0, probe.exitValue());
+                assertEquals(path, Files.readString(observed));
+            } finally {
+                probe.destroyForcibly();
+            }
+        }
+        assertTrue(builder.command().get(2).startsWith("@"));
+        Path argsFile = Path.of(builder.command().get(2).substring(1));
+        await().atMost(5, TimeUnit.SECONDS).until(() -> !Files.exists(argsFile));
+    }
+
+    /** Exercise the Windows reply path even on builders that use the inherited descriptor. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void jobProcessValidatesReplyPeerBeforeReadingFrames(boolean wrongToken) throws Exception {
+        Process process = Mockito.mock(Process.class);
+        CompletableFuture<Process> exit = new CompletableFuture<>();
+        ByteArrayOutputStream settings = new ByteArrayOutputStream();
+        Mockito.when(process.getOutputStream()).thenReturn(settings);
+        Mockito.when(process.onExit()).thenReturn(exit);
+        Mockito.when(process.isAlive()).thenReturn(true);
+        try {
+            var replies = JobProcessReplies.listen(process);
+            byte[] bootstrap = settings.toByteArray();
+            var accepted =
+                    CompletableFuture.supplyAsync(
+                            () -> {
+                                try {
+                                    return replies.get();
+                                } catch (IOException e) {
+                                    throw new java.io.UncheckedIOException(e);
+                                }
+                            });
+            if (wrongToken) {
+                byte[] bad = bootstrap.clone();
+                bad[bad.length - 1] ^= 1;
+                try (OutputStream rogue =
+                        JobProcessReplies.connect(new ByteArrayInputStream(bad))) {
+                    rogue.write(99);
+                    rogue.flush();
+                }
+                Thread.sleep(50);
+                Assertions.assertFalse(accepted.isDone());
+            }
+            try (OutputStream child =
+                    JobProcessReplies.connect(new ByteArrayInputStream(bootstrap))) {
+                child.write(42);
+                child.flush();
+                try (InputStream worker = accepted.get(5, TimeUnit.SECONDS)) {
+                    assertEquals(42, worker.read());
+                }
+            }
+        } finally {
+            exit.complete(process);
+        }
+    }
+
+    @Test
+    void jobProcessReplyHandshakeStopsIfProcessExitsOnInvalidPeer() throws Exception {
+        Process process = Mockito.mock(Process.class);
+        CompletableFuture<Process> exit = new CompletableFuture<>();
+        ByteArrayOutputStream settings = new ByteArrayOutputStream();
+        Mockito.when(process.getOutputStream()).thenReturn(settings);
+        Mockito.when(process.onExit()).thenReturn(exit);
+        Mockito.when(process.isAlive()).thenReturn(false);
+        try {
+            var replies = JobProcessReplies.listen(process);
+            byte[] bad = settings.toByteArray();
+            bad[bad.length - 1] ^= 1;
+            try (OutputStream rogue = JobProcessReplies.connect(new ByteArrayInputStream(bad))) {
+                assertThrows(IOException.class, replies::get);
+            }
+        } finally {
+            exit.complete(process);
+        }
+    }
+
+    @Test
+    void jobProcessFrameStopsBeforeExceedingItsRemainingByteBudget() {
+        JobProcessChannel.Frame frame = new JobProcessChannel.Frame(9);
+        frame.write(0);
+        frame.write(new byte[8], 0, 8);
+        assertThrows(IllegalStateException.class, () -> frame.write(0));
+        assertThrows(IllegalStateException.class, () -> frame.write(new byte[20], 0, 20));
+        assertEquals(9, frame.size());
+    }
+
+    /** A burst of blocked requests must not close IPC or starve cancellation and responses. */
+    @Test
+    void jobProcessChannelRejectsExcessWorkWithoutDisconnecting() throws Exception {
+        InternalSerializationService serializer =
+                (InternalSerializationService) nodeEngine.getSerializationService();
+        CountDownLatch entered = new CountDownLatch(32);
+        CountDownLatch release = new CountDownLatch(1);
+        try (PipedInputStream requests = new PipedInputStream();
+                PipedInputStream replies = new PipedInputStream();
+                PipedOutputStream upload = new PipedOutputStream(requests);
+                PipedOutputStream download = new PipedOutputStream(replies);
+                JobProcessChannel worker =
+                        new JobProcessChannel(serializer, replies, upload, error -> {});
+                JobProcessChannel child =
+                        new JobProcessChannel(serializer, requests, download, error -> {})) {
+            worker.start((command, input) -> null);
+            child.start(
+                    (command, input) -> {
+                        if ("invoke".equals(command)) {
+                            entered.countDown();
+                            release.await(20, TimeUnit.SECONDS);
+                        }
+                        return command;
+                    });
+            List<Future<String>> waiting = new ArrayList<>();
+            for (int i = 0; i < 32; i++) {
+                waiting.add(worker.request("invoke"));
+            }
+            assertTrue(entered.await(10, TimeUnit.SECONDS));
+            ExecutionException busy =
+                    assertThrows(
+                            ExecutionException.class,
+                            () -> worker.request("invoke").get(5, TimeUnit.SECONDS));
+            assertTrue(busy.getCause().getMessage().contains("busy"));
+            assertEquals("cancel", worker.request("cancel").get(5, TimeUnit.SECONDS));
+            release.countDown();
+            for (Future<String> result : waiting) {
+                assertEquals("invoke", result.get(5, TimeUnit.SECONDS));
+            }
+        } finally {
+            release.countDown();
+        }
+    }
 
     @BeforeAll
     public void before() {
@@ -785,6 +1227,10 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                             new CompletableFuture<>(), previousContext, new CompletableFuture<>());
             previousTracker.taskDone(previousTask);
             Mockito.verify(oldTimerFlushFuture, Mockito.never()).cancel(false);
+            // A delayed worker cancellation can arrive after a replacement has occupied this
+            // location.
+            taskExecutionService.cancelTaskGroup(location, oldExecutionId);
+            Assertions.assertFalse(newCancellationFuture.isCancelled());
             oldTracker.taskDone(oldTask);
 
             Assertions.assertSame(newContext, executionContexts.get(location));
@@ -801,6 +1247,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             Assertions.assertFalse(newAsyncFuture.isCancelled());
             Mockito.verify(newTimerFlushFuture, Mockito.never()).cancel(false);
             assertEquals(FINISHED, oldResultFuture.get().getExecutionState());
+            taskExecutionService.cancelTaskGroup(location, newExecutionId);
+            Assertions.assertTrue(newCancellationFuture.isCancelled());
         } finally {
             executionContexts.remove(location);
             cancellationFutures.remove(newContext);

@@ -35,6 +35,8 @@ public class TaskExecutionState implements Serializable {
 
     private final String throwableMsg;
 
+    private final Long executionId;
+
     public TaskExecutionState(
             TaskGroupLocation taskGroupLocation,
             ExecutionState executionState,
@@ -42,22 +44,47 @@ public class TaskExecutionState implements Serializable {
         this(
                 taskGroupLocation,
                 executionState,
-                throwable == null ? "" : ExceptionUtils.getMessage(throwable));
+                throwable == null ? "" : ExceptionUtils.getMessage(throwable),
+                null);
+    }
+
+    public TaskExecutionState(
+            TaskGroupLocation taskGroupLocation,
+            ExecutionState executionState,
+            Throwable throwable,
+            Long executionId) {
+        this(
+                taskGroupLocation,
+                executionState,
+                throwable == null ? "" : ExceptionUtils.getMessage(throwable),
+                executionId);
     }
 
     public TaskExecutionState(TaskGroupLocation taskGroupLocation, ExecutionState executionState) {
-        this.taskGroupLocation = taskGroupLocation;
-        this.executionState = executionState;
-        this.throwableMsg = null;
+        this(taskGroupLocation, executionState, (String) null, null);
+    }
+
+    public TaskExecutionState(
+            TaskGroupLocation taskGroupLocation, ExecutionState executionState, Long executionId) {
+        this(taskGroupLocation, executionState, (String) null, executionId);
     }
 
     public TaskExecutionState(
             TaskGroupLocation taskGroupLocation,
             ExecutionState executionState,
             String throwableMsg) {
+        this(taskGroupLocation, executionState, throwableMsg, null);
+    }
+
+    public TaskExecutionState(
+            TaskGroupLocation taskGroupLocation,
+            ExecutionState executionState,
+            String throwableMsg,
+            Long executionId) {
         this.taskGroupLocation = taskGroupLocation;
         this.executionState = executionState;
         this.throwableMsg = throwableMsg;
+        this.executionId = executionId;
     }
 
     public ExecutionState getExecutionState() {
@@ -70,5 +97,16 @@ public class TaskExecutionState implements Serializable {
 
     public TaskGroupLocation getTaskGroupLocation() {
         return taskGroupLocation;
+    }
+
+    public Long getExecutionId() {
+        return executionId;
+    }
+
+    public TaskExecutionState withExecutionId(Long executionId) {
+        if (executionId == null || executionId.equals(this.executionId)) {
+            return this;
+        }
+        return new TaskExecutionState(taskGroupLocation, executionState, throwableMsg, executionId);
     }
 }

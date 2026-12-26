@@ -17,10 +17,14 @@
 
 package org.apache.seatunnel.engine.server.service.slot;
 
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
+import org.apache.seatunnel.engine.server.JobProcessManager;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.WorkerHeartbeatOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
@@ -32,6 +36,7 @@ import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
+import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.Operation;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
@@ -42,7 +47,12 @@ import oshi.hardware.HardwareAbstractionLayer;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryMXBean;
 import java.lang.management.MemoryUsage;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -72,6 +82,12 @@ public class DefaultSlotService implements SlotService {
     private volatile boolean initStatus;
     private final IdGenerator idGenerator;
     private final TaskExecutionService taskExecutionService;
+    // Deduplicate retries only while the original assignment is live. Reallocation always
+    // receives a fresh sequence so a delayed release cannot free the new slot.
+    private final Map<String, SlotProfile> processRequests = new HashMap<>();
+    // A reply lost before the coordinator records ownership has no normal release callback.
+    private final Map<String, Long> unclaimed = new HashMap<>();
+    private static final long RECONCILE_AFTER = TimeUnit.MINUTES.toNanos(10);
     private ConcurrentMap<Integer, SlotContext> contexts;
     private String slotServiceSequence;
 
@@ -88,8 +104,14 @@ public class DefaultSlotService implements SlotService {
         this.idGenerator = new IdGenerator();
     }
 
+    // Resolve admission from the same execution service that consumes the allocation.
+    private JobProcessManager processManager() {
+        return taskExecutionService == null ? null : taskExecutionService.getProcesses();
+    }
+
     @Override
     public void init() {
+        JobProcessManager processes = processManager();
         initStatus = true;
         slotServiceSequence = UUID.randomUUID().toString();
         contexts = new ConcurrentHashMap<>();
@@ -98,7 +120,8 @@ public class DefaultSlotService implements SlotService {
         unassignedResource = new AtomicReference<>(new ResourceProfile());
         assignedResource = new AtomicReference<>(new ResourceProfile());
         scheduledExecutorService =
-                Executors.newSingleThreadScheduledExecutor(
+                Executors.newScheduledThreadPool(
+                        processes == null ? 1 : 3,
                         r ->
                                 new Thread(
                                         r,
@@ -109,6 +132,32 @@ public class DefaultSlotService implements SlotService {
             initFixedSlots();
         }
         unassignedResource.set(getNodeResource());
+        if (processes != null) {
+            // Neither host probes nor a partitioned ownership map may stall worker heartbeats.
+            // Use separate non-overlapping tasks, both stopped by close() before a reset.
+            scheduledExecutorService.scheduleWithFixedDelay(
+                    () -> {
+                        try {
+                            processes.sampleLoad();
+                        } catch (RuntimeException failure) {
+                            LOGGER.warning("Failed to sample worker process load", failure);
+                        }
+                    },
+                    0,
+                    DEFAULT_HEARTBEAT_TIMEOUT,
+                    TimeUnit.MILLISECONDS);
+            scheduledExecutorService.scheduleWithFixedDelay(
+                    () -> {
+                        try {
+                            reconcileUnclaimed();
+                        } catch (RuntimeException failure) {
+                            LOGGER.warning("Failed to reconcile unclaimed process slots", failure);
+                        }
+                    },
+                    1,
+                    1,
+                    TimeUnit.MINUTES);
+        }
         AtomicInteger systemLoadSendCountDown = new AtomicInteger(SYSTEM_LOAD_SEND_INTERVAL);
         scheduledExecutorService.scheduleAtFixedRate(
                 () -> {
@@ -131,11 +180,8 @@ public class DefaultSlotService implements SlotService {
                                                 count -> {
                                                     systemLoadSendCountDown.set(
                                                             SYSTEM_LOAD_SEND_INTERVAL);
-                                                    SystemLoadInfo info = new SystemLoadInfo();
-                                                    info.setCpuPercentage(getCpuPercentage());
-                                                    info.setMemPercentage(getMemPercentage());
                                                     LOGGER.fine("send system load info to master");
-                                                    return info;
+                                                    return getSystemLoadInfo();
                                                 })
                                         .orElse(null);
 
@@ -155,11 +201,77 @@ public class DefaultSlotService implements SlotService {
                 TimeUnit.MILLISECONDS);
     }
 
+    /**
+     * Only inspect unconsumed grants past the grace period. Distributed reads must never hold the
+     * slot monitor. An intervening deployment or release invalidates the candidate.
+     */
+    private void reconcileUnclaimed() {
+        long now = System.nanoTime();
+        Map<String, Long> expired = new HashMap<>();
+        Set<Long> jobs = new HashSet<>();
+        synchronized (this) {
+            unclaimed.forEach(
+                    (sequence, since) -> {
+                        if (now - since >= RECONCILE_AFTER) {
+                            expired.put(sequence, since);
+                        }
+                    });
+            if (!expired.isEmpty()) {
+                for (SlotProfile slot : assignedSlots.values()) {
+                    if (expired.containsKey(slot.getSequence())) {
+                        jobs.add(slot.getOwnerJobID());
+                    }
+                }
+            }
+        }
+        if (expired.isEmpty()) {
+            return;
+        }
+        Set<String> owned = new HashSet<>();
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> allocations =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+        for (PipelineLocation key : allocations.keySet()) {
+            if (!jobs.contains(key.getJobId())) {
+                continue;
+            }
+            Map<TaskGroupLocation, SlotProfile> pipeline = allocations.get(key);
+            if (pipeline == null) {
+                continue;
+            }
+            for (SlotProfile slot : pipeline.values()) {
+                if (slot != null && expired.containsKey(slot.getSequence())) {
+                    owned.add(slot.getSequence());
+                }
+            }
+        }
+        synchronized (this) {
+            for (SlotProfile slot : new ArrayList<>(assignedSlots.values())) {
+                String sequence = slot.getSequence();
+                if (expired.containsKey(sequence)
+                        && unclaimed.remove(sequence, expired.get(sequence))) {
+                    if (owned.contains(sequence)) {
+                        unclaimed.put(sequence, now);
+                    } else {
+                        releaseSlot(slot.getOwnerJobID(), slot);
+                    }
+                }
+            }
+        }
+    }
+
     @Override
     public void reset() {
         if (!initStatus) {
             synchronized (this) {
                 if (!initStatus) {
+                    JobProcessManager processes = processManager();
+                    if (processes != null) {
+                        for (SlotProfile slot : assignedSlots.values()) {
+                            processes.releaseSlot(slot.getOwnerJobID(), slot.getSequence());
+                        }
+                        processRequests.clear();
+                        unclaimed.clear();
+                    }
                     this.close();
                     init();
                 }
@@ -170,20 +282,50 @@ public class DefaultSlotService implements SlotService {
     @Override
     public synchronized SlotAndWorkerProfile requestSlot(
             long jobId, ResourceProfile resourceProfile) {
+        return requestSlot(jobId, resourceProfile, null);
+    }
+
+    @Override
+    public synchronized SlotAndWorkerProfile requestSlot(
+            long jobId, ResourceProfile resourceProfile, String requestId) {
+        JobProcessManager processes = processManager();
         initStatus = false;
+        if (processes != null && requestId != null) {
+            SlotProfile previous = processRequests.get(requestId);
+            if (previous != null) {
+                return new SlotAndWorkerProfile(
+                        getWorkerProfile(), previous.getOwnerJobID() == jobId ? previous : null);
+            }
+        }
         SlotProfile profile = selectBestMatchSlot(resourceProfile);
         if (profile != null) {
             // A fixed slot can return to the same job after release, so every assignment needs a
             // new identity instead of reusing the worker-service sequence.
-            profile.assign(jobId, UUID.randomUUID().toString());
+            String sequence = UUID.randomUUID().toString();
+            if (processes != null && !processes.reserve(jobId, sequence)) {
+                return new SlotAndWorkerProfile(getWorkerProfile(), null);
+            }
+            if (processes != null && !config.isDynamicSlot()) {
+                // Do not mutate a previous response retained by a same-member coordinator.
+                profile =
+                        new SlotProfile(
+                                profile.getWorker(),
+                                profile.getSlotID(),
+                                profile.getResourceProfile(),
+                                sequence);
+            }
+            profile.assign(jobId, sequence);
+            if (processes != null && requestId != null) {
+                processRequests.put(requestId, profile);
+                unclaimed.put(sequence, System.nanoTime());
+            }
             assignedResource.accumulateAndGet(profile.getResourceProfile(), ResourceProfile::merge);
             unassignedResource.accumulateAndGet(
                     profile.getResourceProfile(), ResourceProfile::subtract);
             unassignedSlots.remove(profile.getSlotID());
             assignedSlots.put(profile.getSlotID(), profile);
             contexts.computeIfAbsent(
-                    profile.getSlotID(),
-                    p -> new SlotContext(profile.getSlotID(), taskExecutionService));
+                    profile.getSlotID(), id -> new SlotContext(id, taskExecutionService));
         }
         LOGGER.fine(
                 String.format(
@@ -193,10 +335,17 @@ public class DefaultSlotService implements SlotService {
     }
 
     @Override
-    public SlotContext getSlotContext(SlotProfile slotProfile) {
+    public synchronized SlotContext getSlotContext(SlotProfile slotProfile) {
+        JobProcessManager processes = processManager();
+        if (processes != null && !slotProfile.equals(assignedSlots.get(slotProfile.getSlotID()))) {
+            throw new WrongTargetSlotException("Expired process slot " + slotProfile);
+        }
         if (!contexts.containsKey(slotProfile.getSlotID())) {
             throw new WrongTargetSlotException(
                     "Unknown slot in slot service, slot profile: " + slotProfile);
+        }
+        if (processes != null) {
+            unclaimed.remove(slotProfile.getSequence());
         }
         return contexts.get(slotProfile.getSlotID());
     }
@@ -206,6 +355,7 @@ public class DefaultSlotService implements SlotService {
         LOGGER.info(
                 String.format(
                         "received slot release request, jobID: %d, slot: %s", jobId, profile));
+        JobProcessManager processes = processManager();
         SlotProfile assignedSlot = assignedSlots.get(profile.getSlotID());
         if (assignedSlot == null) {
             throw new WrongTargetSlotException(
@@ -226,6 +376,11 @@ public class DefaultSlotService implements SlotService {
                 assignedSlot.getResourceProfile(), ResourceProfile::subtract);
         unassignedResource.accumulateAndGet(
                 assignedSlot.getResourceProfile(), ResourceProfile::merge);
+        if (processes != null) {
+            processes.releaseSlot(jobId, assignedSlot.getSequence());
+            processRequests.values().remove(assignedSlot);
+            unclaimed.remove(assignedSlot.getSequence());
+        }
         assignedSlot.unassigned();
         if (!config.isDynamicSlot()) {
             unassignedSlots.put(assignedSlot.getSlotID(), assignedSlot);
@@ -304,6 +459,7 @@ public class DefaultSlotService implements SlotService {
 
     @Override
     public synchronized WorkerProfile getWorkerProfile() {
+        JobProcessManager processes = processManager();
         WorkerProfile workerProfile = new WorkerProfile(nodeEngine.getThisAddress());
         workerProfile.setProfile(getNodeResource());
         workerProfile.setAssignedSlots(assignedSlots.values().toArray(new SlotProfile[0]));
@@ -311,6 +467,9 @@ public class DefaultSlotService implements SlotService {
         workerProfile.setUnassignedResource(unassignedResource.get());
         workerProfile.setAttributes(nodeEngine.getLocalMember().getAttributes());
         workerProfile.setDynamicSlot(config.isDynamicSlot());
+        if (processes != null) {
+            processes.describe(workerProfile);
+        }
         return workerProfile;
     }
 
@@ -320,6 +479,12 @@ public class DefaultSlotService implements SlotService {
 
     public <E> InvocationFuture<E> sendToMaster(Operation operation) {
         return NodeEngineUtil.sendOperationToMasterNode(nodeEngine, operation);
+    }
+
+    private SystemLoadInfo getSystemLoadInfo() {
+        JobProcessManager processes = processManager();
+        SystemLoadInfo load = processes == null ? null : processes.sampledLoad();
+        return load != null ? load : new SystemLoadInfo(getMemPercentage(), getCpuPercentage());
     }
 
     public double getMemPercentage() {

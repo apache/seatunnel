@@ -66,13 +66,17 @@ public class PendingJobInfo {
         return lastSnapshot;
     }
 
+    /** A failed allocation counts even when diagnostic collection fails. */
+    public void recordFailedCheck() {
+        checkTimes.incrementAndGet();
+    }
+
     public void recordSnapshot(PendingJobDiagnostic snapshot) {
         if (snapshot == null) {
             return;
         }
         this.lastSnapshot = snapshot;
         this.lastCheckTime = snapshot.getCheckTime();
-        int current = this.checkTimes.incrementAndGet();
-        snapshot.setCheckCount(current);
+        snapshot.setCheckCount(checkTimes.get());
     }
 }

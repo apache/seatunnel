@@ -45,6 +45,7 @@ import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.function.RunnableWithException;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
+import org.apache.seatunnel.engine.server.JobProcessLease;
 import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelSinkPluginDiscovery;
 
 import lombok.extern.slf4j.Slf4j;
@@ -238,11 +239,14 @@ public class DefaultErrorSinkWriter<T> implements ErrorSinkRowWriter<T> {
             try {
                 RunnableWithException flushAction = writerContext.getFlushAction();
                 if (flushAction != null) {
+                    JobProcessLease.check();
                     flushAction.run();
                 }
                 if (checkpointId == null) {
+                    JobProcessLease.check();
                     sinkWriter.prepareCommit();
                 } else {
+                    JobProcessLease.check();
                     sinkWriter.prepareCommit(checkpointId);
                 }
             } catch (Throwable e) {
@@ -514,6 +518,7 @@ public class DefaultErrorSinkWriter<T> implements ErrorSinkRowWriter<T> {
                 log.debug("Writing error row to sink: {}", row);
                 try {
                     synchronized (writerLock) {
+                        JobProcessLease.check();
                         sinkWriter.write(row);
                     }
                 } catch (Throwable writeEx) {
@@ -537,6 +542,7 @@ public class DefaultErrorSinkWriter<T> implements ErrorSinkRowWriter<T> {
         } finally {
             try {
                 if (sinkWriter != null) {
+                    JobProcessLease.check();
                     sinkWriter.close();
                 }
             } catch (Throwable closeEx) {
@@ -698,6 +704,7 @@ public class DefaultErrorSinkWriter<T> implements ErrorSinkRowWriter<T> {
             return;
         }
         try {
+            JobProcessLease.check();
             sinkWriter.close();
         } catch (Exception e) {
             throw new RuntimeException("Failed to close error sink writer", e);

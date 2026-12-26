@@ -83,6 +83,55 @@ public class EngineConfig {
     private QueueType queueType =
             ServerConfigOptions.WorkerServerConfigOptions.QUEUE_TYPE.defaultValue();
 
+    // Zero keeps the worker on the existing thread-only execution path.
+    private int jobProcessLimit =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_LIMIT.defaultValue();
+    private String jobProcessCgroupRoot =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_CGROUP_ROOT.defaultValue();
+    private int jobProcessCpuMillis =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_CPU_MILLIS.defaultValue();
+    private int jobProcessMemoryMb =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_MEMORY_MB.defaultValue();
+    // Total child memory budget in MiB per worker. Zero uses the process count alone for memory.
+    private int jobProcessTotalMemoryMb =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_TOTAL_MEMORY_MB
+                    .defaultValue();
+    // Aggregate child CPU budget in millicores. Zero disables the aggregate CPU cap.
+    private int jobProcessTotalCpuMillis =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_TOTAL_CPU_MILLIS
+                    .defaultValue();
+    // Maximum reserved or starting job JVMs. Zero uses the process limit.
+    private int jobProcessMaxConcurrentStarts =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_MAX_CONCURRENT_STARTS
+                    .defaultValue();
+    // Maximum assigned slots per job JVM. Zero uses the worker slot limits.
+    private int jobProcessMaxSlots =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_MAX_SLOTS.defaultValue();
+    // Pause new process-mode allocations under worker load.
+    private boolean workerLoadEnabled =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_ENABLED.defaultValue();
+    // Sustained system CPU fraction above which to pause allocations.
+    private double workerLoadMaxSystemCpuUsage =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_SYSTEM_CPU_USAGE
+                    .defaultValue();
+    // Maximum used fraction of host or cgroup memory.
+    private double workerLoadMaxSystemMemoryUsage =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_SYSTEM_MEMORY_USAGE
+                    .defaultValue();
+    // Sustained worker JVM heap fraction above which to pause allocations.
+    private double workerLoadMaxJvmHeapUsage =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_JVM_HEAP_USAGE
+                    .defaultValue();
+    // Maximum used fraction of the worker working directory filesystem.
+    private double workerLoadMaxDiskUsage =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_DISK_USAGE.defaultValue();
+    // Additional free memory to retain after child allocations, in MiB.
+    private int workerLoadMinAvailableMemoryMb =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MIN_AVAILABLE_MEMORY_MB
+                    .defaultValue();
+    private int jobProcessHeapMb =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_HEAP_MB.defaultValue();
+
     private int timerFlushPoolSize =
             ServerConfigOptions.WorkerServerConfigOptions.TIMER_FLUSH_POOL_SIZE.defaultValue();
     private int historyJobExpireMinutes =
@@ -232,6 +281,18 @@ public class EngineConfig {
     public EngineConfig setEventReportHttpHeaders(Map<String, String> eventReportHttpHeaders) {
         this.eventReportHttpHeaders = eventReportHttpHeaders;
         return this;
+    }
+
+    public void setJobProcessLimit(int limit) {
+        if (limit < 0) {
+            throw new IllegalArgumentException("job-process-limit must be non-negative");
+        }
+        this.jobProcessLimit = limit;
+    }
+
+    public void setJobProcessHeapMb(int heap) {
+        checkPositive(heap, "job-process-heap-mb must be positive");
+        this.jobProcessHeapMb = heap;
     }
 
     public void setTimerFlushPoolSize(int timerFlushPoolSize) {

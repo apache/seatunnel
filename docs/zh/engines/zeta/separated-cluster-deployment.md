@@ -589,6 +589,107 @@ mkdir -p $SEATUNNEL_HOME/logs
 
 > 如果 Worker 先于任何 Master 启动，它会在 `hazelcast.max.join.seconds`（默认 300 秒）内持续重试配置的 master 地址，并在等待期间输出 `This lite member cannot assume the master role ...` 日志。
 
+### 可选的作业子进程模式（实验性）
+
+Worker 默认使用线程执行任务。在测试集群验证故障隔离时，在每台 Worker 的 `seatunnel.yaml` 文件中加入以下配置，重启 Worker 后生效。
+
+```yaml
+seatunnel:
+  engine:
+    job-process-limit: 2
+    job-process-heap-mb: 512
+```
+
+| 配置项 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `job-process-limit` | Integer | `0` | 每台 Worker 的并发作业子进程上限。设为零时使用线程模式，不能为负数。 |
+| `job-process-heap-mb` | Integer | `512` | 每个子进程的 JVM 最大堆内存（`-Xmx`），单位为 MiB，必须为正数。 |
+| `job-process-cgroup-root` | String | `""` | 已委派给 Worker 的 Linux cgroup v2 子树绝对路径。空值表示不启用硬限制。 |
+| `job-process-cpu-millis` | Integer | `0` | 每个子进程的 CPU 配额，单位为毫核，启用时至少为 10。 |
+| `job-process-memory-mb` | Integer | `0` | 每个子进程的内存上限，单位为 MiB，启用时必须大于堆上限。 |
+| `job-process-total-memory-mb` | Integer | `0` | 全部子进程的内存预算，单位 MiB。正数需配套启用 cgroup。 |
+| `job-process-total-cpu-millis` | Integer | `0` | 全部子进程的 CPU 预算，单位毫核。正数需配套启用 cgroup。 |
+| `job-process-max-concurrent-starts` | Integer | `0` | 从首个 Slot 预留到首次部署成功期间，允许并发启动的 JVM 数量。 |
+| `job-process-max-slots` | Integer | `0` | 同一作业在本 Worker 上最多分配的 Slot 数。 |
+
+**进程模式下的 Worker 保护**
+
+同一作业在一台 Worker 上的第一个 Slot 预留一份子进程预算，后续 Slot 共享该预算。Master 对固定和动态 Slot 都先筛选，Worker 在发放 Slot 前复核。资源不足时优先改选其他 Worker，无可用节点时遵循现有调度策略，WAIT 模式下继续排队。只要进程仍然存活、仍需保留 Checkpoint 上下文或尚未确认清理完成，即使 Slot 已释放，该进程仍占用预算。
+
+上述四项附加限制均为非负整数，零表示不施加该项限制。下面示例中 CPU 和内存各能容纳 12 个子进程，实际最多 10 个。请另行为操作系统、父 JVM、进程间通信和其他服务预留资源。子进程内存上限包含堆外开销。请按下文为每个 Worker 单独委派 cgroup 子树。启用负载保护或总预算后，若启动时该树下仍有上次遗留的作业进程，Worker 会等它们退出后再接收新分配。
+
+```yaml
+seatunnel:
+  engine:
+    job-process-limit: 10
+    job-process-cgroup-root: /sys/fs/cgroup/seatunnel/jobs
+    job-process-heap-mb: 3072
+    job-process-memory-mb: 4096
+    job-process-cpu-millis: 2000
+    job-process-total-memory-mb: 49152
+    job-process-total-cpu-millis: 24000
+    job-process-max-concurrent-starts: 1
+    worker-load-protection:
+      enabled: true
+      max-system-cpu-usage: 0.80
+      max-system-memory-usage: 0.80
+      max-jvm-heap-usage: 0.80
+      max-disk-usage: 0.90
+      min-available-memory-mb: 2048
+```
+
+负载保护默认关闭。示例使用各项默认比例，取值范围为 `(0, 1]`，另设 2048 MiB 可用内存余量，余量默认值为零。Worker 每 5 秒采样一次。系统或父进程 CPU、父 JVM 堆连续 3 次超限后暂停新增分配。系统或上级 cgroup 内存使用率、工作目录或已配置的日志目录所在磁盘使用率超限，或者一个采样间隔内累计 GC 达到 1 秒，立即暂停。连续 6 次低于恢复阈值后恢复，通常比触发阈值低 10 个百分点，磁盘低 5 个百分点。采样缺失或过期、IPC 积压、租约核验过慢以及可用内存不足也会单独限制新增分配。未启用 cgroup 时，Worker 按堆大小估算新进程的最低需求，直到首次部署成功后开始的新一轮采样完成才释放这笔预留。已有任务仍可续租、执行 Checkpoint 和停止。
+
+启用负载保护后，即使没有可写的作业 cgroup，只要 JVM 能识别低于节点物理内存的容器上限，Worker 就会将容器纳入检查。Worker 比较节点、所在容器和已配置的各级 cgroup，取最小可用内存和最高内存使用率。配置作业 cgroup 根目录后，Worker 还会检查该目录和各级可见祖先中设有 CPU 配额的组。Worker 用两次心跳之间的 `cpu.stat` 用量增量除以 `cpu.max` 在这段时间内允许的 CPU 时间，再与 JVM 提供的负载比较，取最高值。在 Kubernetes 中，Worker 和子进程通常共享 Worker 所在容器的资源限额。`SYSTEM_LOAD` 使用最近一次有效的保护采样上报 CPU 和内存。
+
+每次启动新 JVM 前，Worker 都会重新读取内存，无需等待下一次心跳。对于有内存上限的容器和已配置的上级 cgroup，Worker 会比较显式配置的可用内存余量和 `max-system-memory-usage` 对应的安全余量，保留较大的一项。并发启动时，Worker 在同一把锁内逐个确认并扣减预算。如果分配 Slot 后内存减少，预算不足的部署会在启动 JVM 前失败。复用已有 JVM 的 Slot 不会重复预留进程预算。
+
+没有独立作业 cgroup 时，按堆大小预留只能估算需求，无法限制堆外内存或阻止已有进程在检查后继续增长。请为这些开销保留余量。需要硬隔离时，须为每个作业配置独立的 cgroup 限制，并设置给 Worker 留足空间的作业总预算。
+
+进程模式下，`GET /resource/workers` 的 `processAdmission` 字段以字符串值报告预留数量、剩余进程容量、累计拒绝次数、当前阻塞原因、Worker 实例标识和快照序号。有负载采样时，还会报告采样距生成快照的毫秒数。进程名额用完后，已有作业仍可在预算内申请 Slot。启用前应先升级 Master 和 Worker。请为内部通信保留 `__seatunnel.process.v1.` 属性前缀。
+
+如果本机最多容纳 N 个作业 JVM，父进程应为双向 IPC 消息预留最多 N × 128 MiB 的缓冲空间，并考虑最多 N × 256 个在途请求。序列化、处理线程和线程栈需要另计。每个通道为续租和控制消息保留 8 个请求名额。
+
+只有父 Worker 加入 Hazelcast。同一作业在同一台 Worker 上的所有 TaskGroup 共用一个子进程。作业分布到两台 Worker 时，会使用两个子进程。并行度决定并行任务数。例如，一条流水线有一个分片枚举器和三个并行 Source 任务组，四个任务组都分配到同一台 Worker 时，只启动一个子进程。
+
+正数上限对该 Worker 上的所有作业生效。达到上限后，即使有空闲 Slot，Worker 也会在分配 Slot 时拒绝需要新进程的作业。规划资源时，除子进程堆内存总量外，还需为父进程、堆外内存、线程栈和插件缓冲区预留空间。这两个参数无法限制进程的常驻内存或 CPU。子进程继承 Worker 的操作系统用户身份和环境变量，请只使用可信插件。
+
+子进程异常退出时，Worker 将该进程中的活跃任务组上报为失败，由 Zeta 按作业重试和 Checkpoint 策略恢复。所有 Worker 都需要能访问 Checkpoint 存储。Console 等非事务 Sink 可能重复输出上次成功快照后处理的数据。最后一个任务组退出后会释放子进程。父进程消失时，继承的管道关闭，子进程随之停止。
+
+Master 在下发任务前将执行 ID 写入运行状态，接管后重放部署请求时沿用该 ID。恢复中的作业还在排队时，Worker 会重试终态上报。未保存执行 ID 的旧版任务仍可上报终态。同一作业 JVM 内的枚举器合计最多同时向 Reader 发送 16 个在途 Barrier，给其他回调保留处理线程。Checkpoint 完成和结束通知使用独立的有界队列，每个子 JVM 最多并发处理 16 个通知。
+
+Worker 在解析本地连接器 JAR 路径前就将任务组标记为活跃，并在全局注册锁外启动新子 JVM，避免慢启动阻塞其他无关作业的租约续期。启动或解析期间收到取消请求时，Worker 会跳过任务下发；如果任务已经下发，Worker 会等本次部署成功后再发送取消请求。部署回执丢失时，Worker 会停止该作业的子 JVM，最多等待 15 秒确认进程退出和清理结果，再返回单次同步部署失败而不再额外排队重复的异步失败上报；异步状态上报同时携带部署的 `executionId`，避免迟到的旧失败覆盖新尝试或释放其 Slot。无法确认清理结果时，本机仍保留该进程的名额。阻塞任务在汇报终止状态前先完成 `close()` 清理，避免同进程还有其他任务组存活时旧 Sink 的 `close()` 与新尝试并发提交。正常结束（`FINISHED`）的任务组（例如空闲关闭的无界 Reader）会保留到显式 `CleanTaskGroupContextOperation` 清理后再退出子 JVM，以承接后续 Checkpoint 回调；同时 Worker 侧在子 JVM 退出后仍保留每个任务组最后一次上报的指标快照直至清理或重试，避免历史指标丢失。
+
+子进程因终止或清理停止时，Worker 先请求子 JVM 正常退出，为关闭钩子预留 3 秒，超时再强制终止。失败或取消时，Worker 等待 JVM 退出，并在启用 cgroup 时确认组内已无进程，再上报最后一个任务组的终止状态。仍在执行的任务失去 Slot 后，子进程无法继续续租，Master 和 Worker 同进程部署时也遵守这一规则。已正常结束并保留用于处理 Checkpoint 回调的任务组无需持有 Slot。
+
+子进程通过继承的标准输入接收请求。响应与 JVM 启动时的 GC 日志、线程转储等诊断输出分开传输。Linux 和 macOS 需要 `/bin/sh`，并且能通过 `/proc/self/fd/3` 或 `/dev/fd/3` 访问响应管道。Windows 需要允许每个子进程建立一条本机回环连接。Worker 在回环地址上临时监听一个动态端口，通过继承的管道下发端口和一次性令牌，校验令牌后才读取响应。Windows 启动命令过长时，Java 启动器从临时参数文件读取类路径，Worker 需要可写的 JVM 临时目录。
+
+子进程需要定期收到 Worker 的确认才能继续写入。Master 在其他节点时，Worker 通过单次合并的批量归属查询（`CheckTaskGroupOwnershipOperation`）向 Master 核对当前全部活跃任务组，每台 Worker 同一时刻最多只有一个在途物理 RPC，且新到达的续期不会复用旧批次的响应；调用方按各自租约超时独立失败，不会在底层传输尚未结束时发起并发重叠的物理 RPC。每个任务组返回三态结果（`OWNED`、`REVOKED`、`RETRYABLE`）：Master 切换恢复期间或单作业瞬时查询异常返回 `RETRYABLE`，子进程不会据此续期但可在剩余租约内重试；确认被撤销返回 `REVOKED` 并立即终止子进程。两个期限都从上次确认成功的请求发出时算起。连续 5 秒未能续期，子进程会在下述检查点阻塞新操作。只有在写入期限到达后重新发起并通过归属检查，才能继续执行。跨过写入期限才到达的旧回复会被丢弃。连续 15 秒未能续期，子进程退出。两个期限均不超过 Worker 的 Hazelcast 心跳超时的一半，因此心跳超时较短时可能没有恢复窗口。与 Worker 的通信管道断开时，子进程仍会立即退出。生产使用进程模式时，建议采用 Master / Worker 分离部署（3 节点以上 Master）。Master、Worker 和子 JVM 应使用同一发行包。
+
+进程暂停后恢复时，子进程在写入、刷新、提交、恢复提交和中止操作前再次检查有效期。该检查无法撤回已进入连接器的写入、外部辅助进程的操作或在途的数据库请求，也无法仲裁两个独立的 Master（或默认混合角色下被隔离的少数派原 Master）。恢复时可能重放最近一次成功检查点之后的数据。若目标端不能容忍重复写入，需使用事务、幂等写入或由目标端拒绝旧实例的请求。
+
+此模式仅供测试。本地控制通道每个方向最多允许 256 个在途请求（普通请求上限 184、Checkpoint 回调与主节点确认预留 64、租约与控制命令预留 8），并按流量类别划分独立的出站字节预算（普通请求 32 MiB、Checkpoint 载荷 64 MiB 且单帧上限 64 MiB、租约/控制与响应回复 64 MiB），请求超时为 60 秒。单个请求超过对应类别的字节上限或预算仅使该请求失败，不会关闭通道；发生 60 秒请求超时或管道断开则会关闭通道并终止对应作业的子进程。上线前需验证实际插件、状态大小和恢复行为。回退时先排空 Worker 上的作业，删除 cgroup、进程预算及负载保护配置，将 `job-process-limit` 设为 `0`，再重启 Worker。
+
+使用 MySQL CDC 写入 JDBC 时，请先确认目标端的事务模式。初始快照中断时，非 XA 写入可能已经提交部分数据。重新读取快照时，源表中已删除的主键不会再出现，仅靠主键更新可能在目标端留下多余记录。恢复前请先对账。如需事务恢复，请结合实际数据库和驱动验证 [JDBC XA 配置](../../connectors/sink/Jdbc.md)，并覆盖首个 Checkpoint 完成前发生故障的场景。
+
+#### 可选的 Linux cgroup v2 硬限制
+
+管理员需要为每台 Worker 委派独立可写的子树，在其 `cgroup.subtree_control` 中启用 `cpu` 和 `memory`，并将父 JVM 放在单独的叶子组。Worker 需要有权限创建、删除子组，写入下述限额，使用 `cgroup.kill`，以及在组间迁移进程。迁移还需要对共同祖先的 `cgroup.procs` 有写权限。引擎不会挂载文件系统或启用控制器。容器内只有只读挂载时无法使用此功能。
+
+```yaml
+seatunnel:
+  engine:
+    job-process-limit: 2
+    job-process-heap-mb: 512
+    job-process-cgroup-root: /sys/fs/cgroup/seatunnel/jobs
+    job-process-cpu-millis: 500
+    job-process-memory-mb: 1024
+```
+
+示例中每台 Worker 最多运行两个子进程。每个子进程每 100 毫秒最多使用 50 毫秒 CPU 时间（`cpu.max` 为 `50000 100000`），计入该组的内存上限为 1 GiB（`memory.max` 为 `1073741824`），包括堆外内存和文件页缓存。禁止使用交换空间（`memory.swap.max` 为 `0`）。容量规划要同时考虑两个子进程、父进程和操作系统，祖先组的上限仍然生效。插件与 Worker 使用相同身份，资源限制无法防范恶意插件。
+
+三项配置需要同时设置，且进程数上限必须为正。参数非法会导致 Worker 初始化失败。内核缺少必要控制文件或拒绝迁移时，任务部署失败。启动器在启动 Java 前进入新建的 `seatunnel-<jobId>-<uuid>` 叶子组。可通过 `cgroup.procs` 核对 PID，通过 `cpu.stat` 查看节流，通过 `memory.events` 查看 OOM 计数。触发组内 OOM 时整组终止（`memory.oom.group` 为 `1`）。Worker 记录 OOM 事件，在进程退出时清理叶子组，等待组内进程退出期间最多重试清理 10 秒。作业重试时重新建组。清理失败时，Worker 保留进程名额，暂停新增 Slot 分配并报告 `job process cleanup failed`，在后续采样时重试删除空组。如果组内仍有进程或无法确认组内状态，请先检查日志中的路径和残留进程，再恢复作业。若 Worker 本身被强杀，作业 JVM 会检查自己是否仍属于启动时的叶子组，然后尝试终止组内所有进程，包括连接器的辅助进程。仍需服务管理器回收委派子树，尤其是两个 JVM 同时退出的情况。未启用 cgroup 时，需要单独监管连接器启动的外部进程。
+
 ## 8. 安装 SeaTunnel Engine 客户端
 
 ### 8.1 和服务端一样设置`SEATUNNEL_HOME`
