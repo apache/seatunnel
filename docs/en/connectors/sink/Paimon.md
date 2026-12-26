@@ -83,7 +83,7 @@ libfb303-xxx.jar
 | database                     | String  | Yes      | -                            | The database you want to access. Must not be blank.                                                                                                                                 |
 | table                        | String  | Yes      | -                            | The table you want to access. Must not be blank.                                                                                                                                    |
 | user                         | String  | No       | -                            | The Paimon user used to access the table. Required when the underlying catalog enforces authentication.                                                          |
-| password                     | String  | No       | -                            | The Paimon user password. Required when `user` is configured.                                                                                                    |
+| password                     | String  | No       | -                            | The Paimon user password. Set it when the underlying catalog enforces authentication; the connector does not enforce a pairing with `user`.                                       |
 | hdfs_site_path               | String  | No       | -                            | Deprecated. The path of `hdfs-site.xml`. Prefer `paimon.hadoop.conf` or `paimon.hadoop.conf-path` for new jobs.                                                  |
 | schema_save_mode             | Enum    | No       | CREATE_SCHEMA_WHEN_NOT_EXIST | The schema save mode.                                                                                                                                            |
 | data_save_mode               | Enum    | No       | APPEND_DATA                  | The data save mode.                                                                                                                                              |
@@ -595,7 +595,7 @@ Please [reference](https://paimon.apache.org/docs/master/primary-key-table/data-
 
 |              name              | type | required | default values |                  Description                   |
 |--------------------------------|------|----------|----------------|------------------------------------------------|
-| dynamic-bucket.target-row-num  | long | yes      | 2000000L       | controls the target row number for one bucket. |
+| dynamic-bucket.target-row-num  | long | no       | 2000000L       | controls the target row number for one bucket. |
 | dynamic-bucket.initial-buckets | int  | no       |                | controls the number of initialized bucket.     |
 
 ```hocon
