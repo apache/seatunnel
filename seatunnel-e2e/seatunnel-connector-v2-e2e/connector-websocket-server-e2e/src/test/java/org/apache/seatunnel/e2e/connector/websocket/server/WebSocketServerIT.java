@@ -326,22 +326,45 @@ class WebSocketServerIT extends TestSuiteBase {
                                 try {
                                     for (int i = 0; i < 8192 && !sender.socket.isClosed(); i++) {
                                         sender.send(0x82, packet);
+                                        // A Pong confirms the preceding binary frame entered the
+                                        // queue.
+                                        sender.send(0x89, new byte[0]);
                                     }
                                 } catch (IOException ended) {
                                     // The peer closes after sending its overload frame.
                                 }
                             });
+            int accepted = 0;
             try {
-                sender.expectClose(1013);
+                int first;
+                while ((first = sender.input.readUnsignedByte()) == 0x8a) {
+                    assertEquals(0, sender.input.readUnsignedByte());
+                    accepted++;
+                }
+                assertEquals(0x88, first);
+                assertEquals(2, sender.input.readUnsignedByte());
+                assertEquals(1013, sender.input.readUnsignedShort());
+                assertTrue(accepted > 0);
             } finally {
                 blocked.rollback();
                 sender.close();
             }
             burst.get(10, TimeUnit.SECONDS);
+            // Unlocking PostgreSQL does not drain the single-slot queue. Reconnect only
+            // after every accepted binary frame is visible, within the same recovery budget.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(35);
+            String expectedCount = Integer.toString(accepted);
+            await().atMost(35, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    assertEquals(
+                                            Collections.singletonList(expectedCount),
+                                            rows(
+                                                    "SELECT count(*)::text FROM raw_output WHERE message_type='binary'")));
             try (Peer next = peer(null)) {
                 next.upgrade(authorized());
                 next.send(0x81, bytes("recovered"));
-                await().atMost(35, TimeUnit.SECONDS)
+                await().atMost(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)
                         .untilAsserted(
                                 () ->
                                         assertEquals(
