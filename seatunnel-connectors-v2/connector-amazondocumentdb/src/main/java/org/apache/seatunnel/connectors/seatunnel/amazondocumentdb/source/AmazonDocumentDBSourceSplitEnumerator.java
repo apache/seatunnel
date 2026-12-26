@@ -159,7 +159,13 @@ public class AmazonDocumentDBSourceSplitEnumerator
         int readerCount = enumeratorContext.currentParallelism();
         for (AmazonDocumentDBSourceSplit split : splits) {
             int ownerReader = getSplitOwner(split.getSplitId(), readerCount);
-            pendingSplits.computeIfAbsent(ownerReader, ignored -> new ArrayList<>()).add(split);
+            List<AmazonDocumentDBSourceSplit> pending =
+                    pendingSplits.computeIfAbsent(ownerReader, ignored -> new ArrayList<>());
+            // A lost acknowledgement can leave the same split in both checkpoints.
+            if (pending.stream()
+                    .noneMatch(existing -> existing.getSplitId().equals(split.getSplitId()))) {
+                pending.add(split);
+            }
         }
     }
 
@@ -167,8 +173,8 @@ public class AmazonDocumentDBSourceSplitEnumerator
      * Gives the sole split to subtask 0 and, after enumeration, sends no-more-splits to all
      * registered readers.
      *
-     * <p>Assignments are removed before the callback and restored if the callback fails, keeping a
-     * checkpoint from losing an unacknowledged split.
+     * <p>Restore the pending assignment on failure and let the engine handle recovery. The reader
+     * cannot request a retry for this eagerly assigned split.
      */
     private void assignSplits(Set<Integer> readers) {
         Set<Integer> registeredReaders = enumeratorContext.registeredReaders();
@@ -186,7 +192,7 @@ public class AmazonDocumentDBSourceSplitEnumerator
                 } catch (Exception e) {
                     LOG.error("Failed to assign splits {} to reader {}", assignment, reader, e);
                     pendingSplits.put(reader, assignment);
-                    continue;
+                    throw e;
                 }
             }
             if (!shouldEnumerate) {
