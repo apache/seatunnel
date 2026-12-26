@@ -31,6 +31,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -273,6 +274,98 @@ def _check_conditional_mismatches(
                 f"{section}.{connector_name}: '{opt_key}' is a conditional option "
                 f"(requires {trigger_desc}) but the condition doesn't match in this config"
             )
+
+
+def _registered_connector_names() -> dict[str, set[str]] | None:
+    """Lower-cased source and sink plugin names the engine registers.
+
+    Returns None when the registry is unavailable -- no metadata exported, or
+    the lookup failed -- in which case the caller compares plan names as given.
+    That is the pre-existing behaviour and the conservative choice: without a
+    registry we cannot tell an alias from a real mismatch.
+    """
+    try:
+        from .connectors import list_connector_names
+
+        names = list_connector_names()
+    except Exception:
+        return None
+    sources = {n.lower() for n in names.get("sources", []) if n}
+    sinks = {n.lower() for n in names.get("sinks", []) if n}
+    if not sources and not sinks:
+        return None
+    return {"source": sources, "sink": sinks}
+
+
+def _normalised_config(config: str) -> str:
+    """Config text reduced to what a repair round could meaningfully change.
+
+    Only whitespace is normalised -- line endings, trailing spaces and blank
+    lines -- so two forms that compare equal here cannot differ in anything
+    the engine would parse differently. Comments are deliberately left in:
+    stripping them means deciding whether a `#` sits inside a quoted value,
+    and getting that wrong would silently call two different configs equal.
+    """
+    lines = (line.rstrip() for line in config.replace("\r\n", "\n").split("\n"))
+    return "\n".join(line for line in lines if line)
+
+
+def _plan_conformance_errors(structured_plan, config_str: str) -> list[str]:
+    """Report connectors the config uses that the plan did not ask for.
+
+    The planner resolves the user's words into connector names; the generator
+    then has to use those names. When it does not, every later gate still
+    passes -- the config is valid, it just moves the wrong data or moves it the
+    wrong way -- so nothing downstream catches it.
+
+    Only a connector named by the plan and absent from the config is reported.
+    Extra connectors are not: a plan for one pipeline can legitimately be
+    realised with an added Assert sink or a second branch, and flagging those
+    would make the check fight normal practice.
+
+    The plan is model output, not ground truth, so a planned name that is not a
+    registered plugin is ignored rather than enforced. Otherwise an alias the
+    planner invented -- ``S3`` where the plugin is ``S3File`` -- would condemn a
+    correct config and spend every repair round moving it away from the right
+    connector. Comparison is case-insensitive.
+    """
+    pipelines = getattr(structured_plan, "pipelines", None) or []
+    if not pipelines:
+        return []
+
+    used: dict[str, set[str]] = {"source": set(), "sink": set()}
+    for section, name, _block in _extract_connector_blocks_raw(config_str):
+        if section in used and name:
+            used[section].add(name.strip().lower())
+    if not used["source"] and not used["sink"]:
+        # Nothing recognisable to compare against; the HOCON checks own that.
+        return []
+
+    known = _registered_connector_names()
+
+    errors: list[str] = []
+    for section, attribute in (("source", "source_connector"),
+                               ("sink", "sink_connector")):
+        planned = {
+            str(getattr(p, attribute, "") or "").strip().lower()
+            for p in pipelines
+        }
+        planned.discard("")
+        if known is not None:
+            # Keep only names the engine actually registers for this section,
+            # so an invented alias cannot condemn a correct config.
+            planned &= known.get(section, set())
+        if not planned or not used[section]:
+            continue
+        unmet = planned - used[section]
+        if unmet:
+            errors.append(
+                f"{section}: the plan resolved this request to "
+                f"{', '.join(sorted(unmet))} but the config uses "
+                f"{', '.join(sorted(used[section]))}. Use the connector the "
+                f"request calls for."
+            )
+    return errors
 
 
 def _extract_connector_blocks_raw(
@@ -580,6 +673,13 @@ def validate_hocon(config_str: str) -> str:
 
 # ─── Dry-run validation ───
 
+# Exit codes that mean the shell never ran the launcher, so the engine cannot
+# have evaluated the config: 2 is a shell syntax error, 126 is "found but not
+# executable" and 127 is "not found". None of these can be an engine verdict,
+# and the engine's own starter reports a rejected config as 1.
+_LAUNCHER_STARTUP_EXIT_CODES = frozenset({2, 126, 127})
+
+
 def _find_seatunnel_sh() -> str | None:
     """Locate seatunnel.sh script."""
     from . import get_seatunnel_home
@@ -588,6 +688,28 @@ def _find_seatunnel_sh() -> str | None:
         path = os.path.join(st_home, "bin", "seatunnel.sh")
         if os.path.exists(path):
             return path
+    return None
+
+
+def _engine_rejection(dryrun: dict) -> str | None:
+    """Return the engine's own error when `--check` rejected the config.
+
+    `phase2_check` has four shapes and they do not mean the same thing:
+
+      ``None``                  no engine on this host, nothing was checked
+      ``"PASS"``                the engine loaded the config
+      ``"FAIL: <stderr>"``      the engine rejected the config
+      ``"TIMEOUT (30s)"`` /
+      ``"ERROR: <exc>"``        the check could not be completed
+
+    Only the explicit ``FAIL`` is a rejection. Treating everything that is not
+    ``PASS`` as one would push a perfectly good config into a rewrite because
+    a subprocess timed out or the engine was missing, which is the opposite of
+    what the engine check is for.
+    """
+    check = dryrun.get("phase2_check")
+    if isinstance(check, str) and check.startswith("FAIL:"):
+        return check
     return None
 
 
@@ -634,7 +756,26 @@ def dry_run_config(config_str: str) -> dict:
                 tmp.write(config_str)
                 tmp_path = tmp.name
 
-            cmd = ["sh", sh_path, "--check", "--config", tmp_path]
+            # seatunnel.sh is `#!/bin/bash` and uses bash arrays (`args=("$@")`,
+            # `"${args[@]}"`) plus `[[ ]]`. Running it through `sh` breaks it
+            # wherever /bin/sh is not bash -- on Debian and Ubuntu that is dash,
+            # which aborts with `Syntax error: "(" unexpected` and exit code 2
+            # before the engine has read the config at all. Honour the script's
+            # own interpreter instead.
+            interpreter = shutil.which("bash")
+            if interpreter is None:
+                # No verdict is better than a wrong one: without bash the check
+                # cannot run, and reporting a rejection here would send a config
+                # the engine never saw into the repair loop.
+                result["phase2_check"] = "ERROR: bash is required to run seatunnel.sh"
+                result["summary"] = (
+                    f"Dry-run INCOMPLETE (engine --check did not run)\n"
+                    f"Local: {local_result}\n"
+                    f"Engine: {result['phase2_check']}"
+                )
+                return result
+
+            cmd = [interpreter, sh_path, "--check", "--config", tmp_path]
             proc = subprocess.run(
                 cmd,
                 capture_output=True,
@@ -642,10 +783,24 @@ def dry_run_config(config_str: str) -> dict:
                 timeout=30,
             )
 
+            stderr = proc.stderr.strip() or proc.stdout.strip()
             if proc.returncode == 0:
                 result["phase2_check"] = "PASS"
+            elif proc.returncode in _LAUNCHER_STARTUP_EXIT_CODES:
+                # The shell could not run the launcher (2 syntax error, 126 not
+                # executable, 127 not found), so the engine never evaluated the
+                # config. Only an engine verdict may be reported as FAIL:
+                # `_engine_rejection` routes that into a rewrite, and rewriting a
+                # config the engine never saw is the wrong answer to a broken
+                # install.
+                result["phase2_check"] = f"ERROR: could not run {sh_path}: {stderr[-500:]}"
+                result["summary"] = (
+                    f"Dry-run INCOMPLETE (engine --check did not run)\n"
+                    f"Local: {local_result}\n"
+                    f"Engine: {result['phase2_check']}"
+                )
+                return result
             else:
-                stderr = proc.stderr.strip() or proc.stdout.strip()
                 result["phase2_check"] = f"FAIL: {stderr[-500:]}"
                 result["summary"] = (
                     f"Dry-run FAILED (engine --check)\n"
@@ -664,28 +819,13 @@ def dry_run_config(config_str: str) -> dict:
                 pass
 
     # ── Phase 3: REST API validation ──
-    from .connectors import _check_engine, _ENGINE_API_BASE
+    from .connectors import _check_engine
     if _check_engine():
-        try:
-            import urllib.request
-            # Use submit-job endpoint with a dry-run approach:
-            # We validate by checking if config parses on server side
-            # without actually starting the job
-            url = f"{_ENGINE_API_BASE}/submit-job"
-            headers = {"Content-Type": "application/json"}
-            # Submit with an invalid job name pattern to trigger validation
-            # without actual execution — this is a best-effort approach
-            # since SeaTunnel doesn't have a dedicated validate endpoint
-            data = json.dumps({
-                "env": {"job.mode": "BATCH"},
-                "params": {"config": config_str, "format": "hocon"},
-            }).encode("utf-8")
-
-            # For now, just verify the config format is accepted by the API
-            # A full submit-and-cancel approach would be too risky
-            result["phase3_api"] = "SKIPPED (no dedicated validate endpoint)"
-        except Exception as e:
-            result["phase3_api"] = f"ERROR: {e}"
+        # The engine has no validate-only endpoint, and submitting a real job to
+        # validate it is not an option, so there is nothing to call here. This
+        # used to build a request URL, headers and body and then discard them
+        # without ever sending anything; only the status below had any effect.
+        result["phase3_api"] = "SKIPPED (no dedicated validate endpoint)"
 
     # ── Summary ──
     phases_passed = ["Local: " + local_result]
@@ -731,21 +871,32 @@ You do NOT answer questions about:
 
 ## How to Classify User Intent
 
-Output **PLAN:** ONLY when the user explicitly asks to CREATE or MODIFY a data pipeline config.
-Signals: "sync X to Y", "read from X write to Y", "create a job that...", "add a transform to...",
-"modify the config to...", "change the sink to..."
+Ask one question first: **does the request describe data that should end up somewhere, or a job
+to build?** If yes, output **PLAN:**. If no, output **CHAT:**.
 
-Output **CHAT:** for EVERYTHING else, including:
+Classify on the outcome being asked for, NOT on which verb was used. Every verb that means
+"move or produce data" leads to PLAN — sync, export, import, load, dump, copy, migrate, ingest,
+replicate, archive, extract, stream, capture, route, print, write, send, build, create, generate,
+set up, as well as "read from X ... to Y". The same holds in Chinese: 同步、导出、导入、写入、
+读取、抽取、采集、迁移、复制、备份、推送、落地、输出到、创建作业、搭一个任务、建一条流水线.
+These lists are illustrative, never exhaustive. A request with no recognizable verb at all —
+"one batch job with this DAG: ...", "三条流水线：..." — is still PLAN, because it describes a job
+to build.
+
+Output **CHAT:** when the request is *about* SeaTunnel rather than asking for a pipeline:
 - Greetings, help requests, "what is X" questions
 - **Error logs, stack traces, exception messages** — analyze and diagnose them
 - **Job failure analysis** — identify root cause and suggest fixes
-- **Config review** — review a config without regenerating it
+- **Config review** — review an existing config without regenerating it
 - **Connector questions** — explain options, compare connectors
 - **Troubleshooting** — "why is my job slow", "my job keeps failing", etc.
-- Pasted text that looks like logs/errors/exceptions rather than pipeline descriptions
 
-IMPORTANT: When the user pastes logs or error messages, ALWAYS treat it as a diagnostic request (CHAT),
-never as a pipeline creation request (PLAN). Analyze the error and provide actionable advice.
+Tie-breakers, applied in this order:
+1. Pasted logs, stack traces, or exception text → **CHAT**, even when the text also names a
+   source and a sink. Analyze the error and give actionable advice.
+2. Otherwise, a request naming data to move → **PLAN**, even when it mentions testing,
+   debugging, printing, fake/sample data, or the Console sink. "Print 10 fake rows to the
+   console" is a pipeline to build, not a question to answer.
 
 ## Default Assumptions (for PLAN mode — do NOT ask for these):
 - Parallelism → 2
@@ -1274,6 +1425,17 @@ class Orchestrator:
         self.on_stream = on_stream or (lambda *a: None)
         self.memory_store = memory_store
         self.pending_question: str | None = None
+        # The request that started the current exchange. A clarifying question
+        # splits one requirement across two turns, and only the planner reads
+        # the conversation history -- skill matching, slot filling and the
+        # enriched prompt are all built from the latest message alone. Without
+        # this the reply replaces the requirement instead of adding to it.
+        self._original_request: str | None = None
+        # Consecutive clarifying questions for the current requirement. Without
+        # a bound, a planner that keeps failing to resolve a pipeline and a
+        # caller that keeps answering loop forever, and the accumulated
+        # requirement grows with every round.
+        self._clarification_rounds: int = 0
         self._connector_metadata_block: str = ""
 
     # ─── Context window management ───
@@ -1287,8 +1449,14 @@ class Orchestrator:
     SUMMARY_THRESHOLD = 24     # only summarize when total exceeds this
 
     def load_history(self, history: list[dict]) -> None:
-        """Replace conversation history (e.g., when resuming a session)."""
+        """Replace conversation history (e.g., when resuming a session).
+
+        The clarification state belongs to the exchange being replaced, so it
+        is cleared too. Leaving it would merge the first message after a resume
+        into whatever requirement happened to be open before.
+        """
         self.conversation_history = list(history)
+        self._reset_exchange()
 
     def _trimmed_history(self) -> list[dict]:
         """Return a context-window-friendly view of conversation_history.
@@ -1370,6 +1538,77 @@ class Orchestrator:
                 system = system + "\n\n" + block
         return system
 
+    # Matches the three rounds the validate/fix loop already allows, so the two
+    # retry budgets in this class are the same number rather than two numbers a
+    # reader has to remember.
+    MAX_CLARIFICATION_ROUNDS = 3
+
+    def _ask(self, question: str) -> dict:
+        """Record an outstanding question, or give up if we have asked enough.
+
+        Both question exits route through here so the round count cannot be
+        forgotten by one of them, and so a future third exit inherits the
+        bound rather than reintroducing the loop.
+
+        Giving up is a plain error rather than generating anyway: the two facts
+        still missing after three attempts are ones only the user has, and a
+        config invented without them would pass every later gate while moving
+        the wrong data.
+        """
+        if self._clarification_rounds >= self.MAX_CLARIFICATION_ROUNDS:
+            content = (
+                f"I asked {self._clarification_rounds} times and still cannot "
+                "work out the data flow, so I am stopping rather than guessing.\n"
+                "\nTo generate a config I need at least:\n"
+                "- the source: which system, and how to reach it "
+                "(host, port, database, table)\n"
+                "- the destination: the same again, or where the output should go\n"
+            )
+            if question:
+                content += f"\nThe last thing I asked was:\n{question}\n"
+            self._reset_exchange()
+            return {"type": "error", "content": content,
+                    "config": None, "explanation": None}
+
+        self._clarification_rounds += 1
+        self.pending_question = question
+        return {"type": "question", "content": question,
+                "config": None, "explanation": None}
+
+    def _reset_exchange(self) -> None:
+        """Forget the current requirement and everything tracking it."""
+        self.pending_question = None
+        self._original_request = None
+        self._clarification_rounds = 0
+
+    def _effective_request(self, user_input: str) -> str:
+        """The requirement as it now stands, across a clarifying question.
+
+        With no question outstanding this is just the message, which also
+        becomes the requirement the next reply will be added to. While a
+        question is outstanding the reply is appended rather than substituted,
+        and stays appended across further rounds.
+
+        A message sent while a question is outstanding is treated as an answer
+        to it. There is no reliable way to tell an answer from an unrelated new
+        request, and merging is the safer default: the planner reads the whole
+        history regardless, so the alternative loses the requirement outright.
+        """
+        if not self.pending_question:
+            self._original_request = user_input
+            return user_input
+
+        if not self._original_request:
+            self._original_request = user_input
+            return user_input
+
+        self._original_request = (
+            f"{self._original_request}\n\n"
+            f"Additional details, in reply to a clarifying question:\n"
+            f"{user_input}"
+        )
+        return self._original_request
+
     def process_user_input(self, user_input: str) -> dict:
         """Process a user message and return result.
 
@@ -1386,14 +1625,24 @@ class Orchestrator:
             "content": [{"text": user_input}],
         })
 
+        # When this message answers a question we asked, the requirement lives
+        # in the earlier turn, so everything downstream has to see both. A
+        # reply like "use sensible defaults" carries no source, no sink and no
+        # table name, and on its own it produces an empty plan and an empty
+        # connector-metadata block.
+        effective_request = self._effective_request(user_input)
+
         # Phase 1: Planning
         self.on_status("thinking", "Analyzing your request...")
         plan_result = self._run_planner()
 
         if plan_result["type"] == "question":
-            return plan_result
+            asked = self._ask(plan_result.get("content") or "")
+            # Preserve the planner's own fields when it is still worth asking.
+            return plan_result if asked["type"] == "question" else asked
 
         if plan_result["type"] == "chat":
+            self._reset_exchange()
             self.conversation_history.append({
                 "role": "assistant",
                 "content": [{"text": plan_result["content"]}],
@@ -1405,17 +1654,24 @@ class Orchestrator:
 
         structured_plan = parse_structured_plan(plan_result["content"])
 
-        # Trigger-based skill matching: uses plan + user input keywords
-        matched_skills = SkillRouter.match(structured_plan, user_input)
-        skill = SkillExecutor(structured_plan, matched_skills)
-
-        # Fill slots (with pipeline expansion) and check for missing info
-        missing = skill.fill_and_check(user_input, self.memory_store, self.client)
-        if missing:
+        # A plan with no pipeline has no connectors to fetch option rules for,
+        # so `fetch_all_metadata` returns an empty string and the generator is
+        # left to recall option keys from memory -- the one thing the retrieved
+        # rules exist to prevent. `_parse_legacy_plan` returns an empty plan
+        # whenever it cannot find both a source and a sink, so this is a state
+        # the planner reaches on ordinary input, not a corner case.
+        #
+        # Asking is better than generating something unverifiable: the tool
+        # exists so the user need not know connector names, and the two facts
+        # missing here are ones only they have.
+        if not structured_plan.pipelines:
             question = (
-                "I need a few more details to generate the config:\n"
-                + "\n".join(f"- {m}" for m in missing)
+                "I could not work out the data flow from that. To generate a "
+                "config I need to know:\n"
+                "- where the data comes from (which system, and how to reach it)\n"
+                "- where it should end up"
             )
+            self.pending_question = question
             return {
                 "type": "question",
                 "content": question,
@@ -1423,10 +1679,23 @@ class Orchestrator:
                 "explanation": None,
             }
 
+        # Trigger-based skill matching: uses plan + user input keywords
+        matched_skills = SkillRouter.match(structured_plan, effective_request)
+        skill = SkillExecutor(structured_plan, matched_skills)
+
+        # Fill slots (with pipeline expansion) and check for missing info
+        missing = skill.fill_and_check(
+            effective_request, self.memory_store, self.client)
+        if missing:
+            return self._ask(
+                "I need a few more details to generate the config:\n"
+                + "\n".join(f"- {m}" for m in missing)
+            )
+
         # Fetch metadata and build enriched prompt
         self._connector_metadata_block = skill.fetch_all_metadata(self.on_status)
         enriched_prompt = skill.build_enriched_prompt(
-            user_input, self.on_status, self.memory_store,
+            effective_request, self.on_status, self.memory_store,
         )
 
         # Phase 2: Config Generation (with enriched prompt from Skill)
@@ -1439,55 +1708,145 @@ class Orchestrator:
         # Phase 3: Validation loop (max 3 rounds)
         config = config_result["config"]
         explanation = config_result.get("explanation", "")
+        # Carried out of the loop so the best-effort return can say what is
+        # still wrong, rather than calling an unresolved failure a warning.
+        last_validation = ""
+        last_dryrun: dict | None = None
 
         for round_num in range(3):
             self.on_status("validating", f"Validating config (round {round_num + 1})...")
             validation = self._run_validator(config)
 
+            # A config can be entirely valid and still answer the wrong
+            # question. Picking Jdbc where the plan said MySQL-CDC produces
+            # HOCON that parses, loads and runs, so the validator passes it and
+            # the loop delivers it -- the generator's choice is never revisited.
+            # The plan already names the connectors, so this is a comparison
+            # rather than a judgement, and it is fed through the same repair
+            # loop as any other validation failure.
+            drift = _plan_conformance_errors(structured_plan, config)
+            if drift:
+                # The validator's contract is "PASS", "PASS_WITH_NOTES: ..." or
+                # "FAIL: <issue list>", so its first line carries a real issue.
+                # Keep its text whole and prepend the drift: dropping a line
+                # here would remove a genuine defect from the repair prompt in
+                # exactly the case where two things are wrong at once.
+                drift_text = "FAIL: plan drift\n" + "\n".join(drift)
+                validation = (
+                    drift_text if validation.startswith("PASS")
+                    else drift_text + "\n" + validation
+                )
+
             if validation.startswith("PASS"):
                 # Phase 4: Dry-run validation (engine-level)
                 self.on_status("validating", "Running dry-run check...")
                 dryrun = dry_run_config(config)
-                dryrun_note = ""
-                if dryrun["phase2_check"] and dryrun["phase2_check"] != "PASS":
-                    dryrun_note = f"\n\n**Dry-run note:** {dryrun['phase2_check']}"
-                elif dryrun["valid"]:
-                    dryrun_note = "\n\n**Dry-run:** PASSED"
+                last_dryrun = dryrun
+                rejection = _engine_rejection(dryrun)
+                if rejection:
+                    # The engine is the authority on whether a config loads, so
+                    # its rejection goes to the repair step. Before this it was
+                    # appended to the explanation as a footnote and the config
+                    # was returned as a normal result, which meant the one check
+                    # that had actually executed the config could not influence
+                    # the outcome, and repair never saw an engine error at all.
+                    validation = (
+                        "FAIL: the engine rejected this config during --check\n"
+                        + rejection
+                    )
+                else:
+                    dryrun_note = ""
+                    if dryrun["phase2_check"] and dryrun["phase2_check"] != "PASS":
+                        # Reached only for TIMEOUT/ERROR now: the check did not
+                        # complete, which is worth showing but is not a verdict
+                        # on the config.
+                        dryrun_note = f"\n\n**Dry-run note:** {dryrun['phase2_check']}"
+                    elif dryrun["valid"]:
+                        dryrun_note = "\n\n**Dry-run:** PASSED"
 
-                # Add assistant message to history
-                self.conversation_history.append({
-                    "role": "assistant",
-                    "content": [{"text": f"Here is the generated config:\n```hocon\n{config}\n```\n\n{explanation}"}],
-                })
-                return {
-                    "type": "config",
-                    "content": validation,
-                    "config": config,
-                    "explanation": explanation + dryrun_note,
-                    "dry_run": dryrun,
-                }
+                    # The requirement has been served, so the next message starts a
+                    # new one rather than adding to this.
+                    self._reset_exchange()
+
+                    # Add assistant message to history
+                    self.conversation_history.append({
+                        "role": "assistant",
+                        "content": [{"text": f"Here is the generated config:\n```hocon\n{config}\n```\n\n{explanation}"}],
+                    })
+                    return {
+                        "type": "config",
+                        "content": validation,
+                        "config": config,
+                        "explanation": explanation + dryrun_note,
+                        "dry_run": dryrun,
+                    }
 
             # Validation failed — try to fix
+            last_validation = validation
             self.on_status("fixing", f"Fixing issues (round {round_num + 1})...")
-            fix_result = self._run_fix(config, validation)
+            fix_result = self._run_fix(
+                config, validation,
+                request=self._original_request,
+                plan_text=getattr(structured_plan, "raw_plan_text", "") or "",
+            )
             if fix_result.get("config"):
+                unchanged = _normalised_config(fix_result["config"]) == (
+                    _normalised_config(config)
+                )
                 config = fix_result["config"]
                 if fix_result.get("explanation"):
                     explanation = fix_result["explanation"]
+                if unchanged:
+                    # The repair handed back the config it was given. A further
+                    # round would send identical input to the same validator and
+                    # the same repair agent, so it cannot reach a different
+                    # outcome -- it only spends latency and tokens. Stopping
+                    # here leaves the loop's exit behaviour unchanged: this is
+                    # the same best-effort return as running out of rounds.
+                    break
             else:
                 break
 
-        # Return best effort after max rounds
+        # Return best effort after max rounds. The config is still handed back,
+        # because a config that needs one edit is more use than nothing, but
+        # the reason it did not pass is reported instead of being summarised as
+        # a warning -- the repair budget running out on an engine rejection is
+        # not the same thing as a style note.
+        self._reset_exchange()
         self.conversation_history.append({
             "role": "assistant",
             "content": [{"text": f"Here is the generated config:\n```hocon\n{config}\n```\n\n{explanation}"}],
         })
-        return {
+        unresolved = (
+            last_validation
+            if last_validation and not last_validation.startswith("PASS")
+            else None
+        )
+        content = "Config generated (validation had warnings)"
+        if unresolved:
+            content = (
+                "Config generated, but validation did not pass within the "
+                f"repair budget:\n{unresolved}"
+            )
+        result = {
             "type": "config",
-            "content": "Config generated (validation had warnings)",
+            "content": content,
             "config": config,
             "explanation": explanation,
         }
+        if unresolved:
+            # A separate field rather than only `content`, because the caller
+            # that renders a config result does not display `content`. Without
+            # something it already looks at, a config the engine rejected
+            # reaches the user styled exactly like one that passed.
+            result["validation_failure"] = unresolved
+        if last_dryrun is not None:
+            # Describes the last config that reached the engine, not
+            # necessarily the one returned, so it is reported as the last known
+            # engine result rather than a verdict on this config. The renderer
+            # must not present it as this config's dry-run.
+            result["last_dry_run"] = last_dryrun
+        return result
 
     def _run_planner(self) -> dict:
         """Run the planner agent with tool use loop (streaming)."""
@@ -1685,8 +2044,15 @@ Check for semantic correctness, required parameters, and best practices."""
         result = self.client.quick_chat(prompt, system=VALIDATOR_SYSTEM)
         return result.strip()
 
-    def _run_fix(self, config: str, validation_errors: str) -> dict:
-        """Attempt to fix config based on validation errors."""
+    def _run_fix(self, config: str, validation_errors: str,
+                 request: str | None = None, plan_text: str = "") -> dict:
+        """Attempt to fix config based on validation errors.
+
+        The request and the plan are included because without them a repair
+        cannot correct a wrong connector: the prompt held only the config and
+        the errors, so the model had nothing to compare the config against and
+        was told to keep everything not explicitly flagged.
+        """
         from .cli import _replace_creds_with_placeholders, _restore_creds_from_placeholders
         system = self._build_config_system()
 
@@ -1694,8 +2060,23 @@ Check for semantic correctness, required parameters, and best practices."""
         # After LLM returns the fixed config, restore the original values.
         safe_config, cred_map = _replace_creds_with_placeholders(config)
 
-        prompt = f"""The following SeaTunnel config has validation issues. Fix them.
+        # The config is credential-swapped above for a reason, and the request
+        # is free text the user typed -- it can hold a password just as easily.
+        # `redact_credentials` is the same scrubber the planner path and the
+        # session writer use, so this keeps one rule for what leaves the host.
+        from .memory import redact_credentials
 
+        context = ""
+        if request:
+            context += (
+                "\n## The request this config must satisfy:\n"
+                f"{redact_credentials(request)}\n"
+            )
+        if plan_text:
+            context += f"\n## The resolved plan:\n{redact_credentials(plan_text)}\n"
+
+        prompt = f"""The following SeaTunnel config has validation issues. Fix them.
+{context}
 ## Current Config:
 ```hocon
 {safe_config}
@@ -1704,7 +2085,9 @@ Check for semantic correctness, required parameters, and best practices."""
 ## Validation Errors:
 {validation_errors}
 
-Fix ALL the issues and return the corrected config. Keep all existing correct parts unchanged."""
+Fix ALL the issues and return the corrected config. Keep the parts that are
+both correct and consistent with the request unchanged. If the config uses a
+connector the request does not call for, replace it rather than preserving it."""
 
         messages = [{"role": "user", "content": [{"text": prompt}]}]
 

@@ -209,6 +209,11 @@ def _redact_conversation_history(history: list[dict]) -> list[dict]:
 # ─── Session Manager ───
 
 
+class SessionLoadError(Exception):
+    """A session file exists but could not be read -- distinct from the file
+    simply not existing, so callers can tell a damaged save from a bad id."""
+
+
 class SessionManager:
     """Manages conversation sessions -- save, load, list, resume."""
 
@@ -261,21 +266,42 @@ class SessionManager:
         _atomic_write(path, data)
 
     def load_session(self, session_id: str) -> tuple[list[dict], str | None]:
-        """Load a session. Returns (conversation_history, last_config)."""
+        """Load a session. Returns (conversation_history, last_config).
+
+        Raises:
+            FileNotFoundError: no session file has this id.
+            SessionLoadError: the file exists but a kill mid-save or disk
+                error left it unreadable. Distinct from FileNotFoundError so
+                `/resume` can tell the user their session was damaged instead
+                of letting a bare JSONDecodeError escape uncaught.
+        """
         path = self.sessions_dir / f"{session_id}.json"
         if not path.exists():
             raise FileNotFoundError(f"Session not found: {session_id}")
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
+            logger.warning("Session %s could not be read: %s", session_id, e)
+            raise SessionLoadError(f"Session {session_id} is damaged: {e}") from e
         self.current_session_id = session_id
         return data.get("conversation_history", []), data.get("last_config")
 
     def list_sessions(self, limit: int = 10) -> list[dict]:
+        if limit <= 0:
+            return []
         result = []
-        for f in sorted(self.sessions_dir.glob("*.json"), reverse=True):
+        for f in self.sessions_dir.glob("*.json"):
             try:
                 with open(f, "r", encoding="utf-8") as fh:
                     data = json.load(fh)
+                if not isinstance(data, dict) or any(
+                    not isinstance(data.get(key, fallback), str)
+                    for key, fallback in (
+                        ("session_id", f.stem), ("created_at", ""), ("last_active", "")
+                    )
+                ):
+                    continue
                 result.append({
                     "session_id": data.get("session_id", f.stem),
                     "created_at": data.get("created_at", ""),
@@ -285,20 +311,20 @@ class SessionManager:
                 })
             except Exception:
                 continue
-            if len(result) >= limit:
-                break
-        return result
+        # A resumed session keeps its creation-time ID, so filenames do not
+        # identify the session most recently used. Apply the limit after sorting.
+        result.sort(
+            key=lambda session: (
+                session["last_active"] or session["created_at"],
+                session["session_id"],
+            ),
+            reverse=True,
+        )
+        return result[:limit]
 
     def get_latest_session_id(self) -> str | None:
-        files = sorted(self.sessions_dir.glob("*.json"), reverse=True)
-        if files:
-            try:
-                with open(files[0], "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                return data.get("session_id", files[0].stem)
-            except Exception:
-                pass
-        return None
+        sessions = self.list_sessions(limit=1)
+        return sessions[0]["session_id"] if sessions else None
 
     def update_summary(self, summary: str) -> None:
         if not self.current_session_id:
@@ -309,7 +335,7 @@ class SessionManager:
         try:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            data["summary"] = summary
+            data["summary"] = redact_credentials(summary)
             _atomic_write(path, data)
         except Exception:
             pass
@@ -318,18 +344,20 @@ class SessionManager:
         if len(conversation_history) < 2:
             return ""
         snippets = []
-        for msg in conversation_history[:4] + conversation_history[-2:]:
+        summary_history = conversation_history[:4] + conversation_history[-2:]
+        for msg in _redact_conversation_history(summary_history):
             for block in msg.get("content", []):
                 if "text" in block:
                     snippets.append(f"{msg['role']}: {block['text'][:200]}")
         conversation_text = "\n".join(snippets)[:1500]
 
-        return client.quick_chat(
+        summary = client.quick_chat(
             f"Summarize this SeaTunnel conversation in one sentence (max 80 chars, "
             f"language should match the conversation):\n\n{conversation_text}",
             system="Output ONLY the summary sentence, nothing else.",
             use_fast_model=True,
         ).strip()
+        return redact_credentials(summary)
 
 
 # ─── Memory Store ───

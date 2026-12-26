@@ -21,6 +21,10 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.source.Boundedness;
+import org.apache.seatunnel.api.source.Collector;
+import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
@@ -36,6 +40,9 @@ import org.apache.seatunnel.connectors.seatunnel.rocketmq.common.RocketMqBaseCon
 import org.apache.seatunnel.connectors.seatunnel.rocketmq.common.SchemaFormat;
 import org.apache.seatunnel.connectors.seatunnel.rocketmq.exception.RocketMqConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.rocketmq.serialize.DefaultSeaTunnelRowSerializer;
+import org.apache.seatunnel.connectors.seatunnel.rocketmq.source.RocketMqSourceConfig;
+import org.apache.seatunnel.connectors.seatunnel.rocketmq.source.RocketMqSourceReader;
+import org.apache.seatunnel.connectors.seatunnel.rocketmq.source.RocketMqSourceSplit;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.EngineType;
@@ -48,6 +55,7 @@ import org.apache.rocketmq.client.exception.MQBrokerException;
 import org.apache.rocketmq.client.exception.MQClientException;
 import org.apache.rocketmq.client.producer.DefaultMQProducer;
 import org.apache.rocketmq.common.admin.TopicOffset;
+import org.apache.rocketmq.common.consumer.ConsumeFromWhere;
 import org.apache.rocketmq.common.message.Message;
 import org.apache.rocketmq.common.message.MessageExt;
 import org.apache.rocketmq.common.message.MessageQueue;
@@ -59,7 +67,9 @@ import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
+import org.junit.jupiter.api.Timeout;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.output.Slf4jLogConsumer;
 import org.testcontainers.containers.wait.strategy.HostPortWaitStrategy;
@@ -82,15 +92,30 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
 @Slf4j
 public class RocketMqIT extends TestSuiteBase implements TestResource {
+
+    /**
+     * Rows each of the three fake-source sink jobs writes, asserted after the sink completes.
+     *
+     * <p>Must stay in sync with {@code row.num = 10} in rocketmq-sink_fake_to_rocketmq.conf,
+     * rocketmq-text-sink_fake_to_rocketmq.conf and rocketmq-sink_fake_to_rocketmq_message_tag.conf.
+     * The visibility wait and the count assertion both read it, so changing one without the other
+     * would make the wait pass early or never finish.
+     */
+    private static final int EXPECTED_SINK_ROWS = 10;
 
     private static final String IMAGE = "apache/rocketmq:4.9.4";
     private static final String ROCKETMQ_GROUP = "SeaTunnel-rocketmq-group";
@@ -185,33 +210,220 @@ public class RocketMqIT extends TestSuiteBase implements TestResource {
 
     @TestTemplate
     public void testSinkRocketMq(TestContainer container) throws IOException, InterruptedException {
-        waitForTopicRoute("test_topic");
+        final String topicName = "test_topic_" + uniqueTestSuffix();
+        waitForTopicRoute(topicName);
 
         Container.ExecResult execResult =
-                container.executeJob("/rocketmq-sink_fake_to_rocketmq.conf");
+                container.executeJob(
+                        "/rocketmq-sink_fake_to_rocketmq.conf",
+                        Arrays.asList("sinkTopic=" + topicName));
         Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
 
-        String topicName = "test_topic";
+        awaitSinkRowsVisible(topicName);
+
         Map<String, RocketMqConsumerMessage> data = getRocketMqConsumerData(topicName);
         ObjectMapper objectMapper = new ObjectMapper();
         String key = data.keySet().iterator().next();
         ObjectNode objectNode = objectMapper.readValue(key, ObjectNode.class);
         Assertions.assertTrue(objectNode.has("c_map"));
         Assertions.assertTrue(objectNode.has("c_string"));
-        Assertions.assertEquals(10, data.size());
+        Assertions.assertEquals(EXPECTED_SINK_ROWS, data.size());
     }
 
     @TestTemplate
     public void testTextFormatSinkRocketMq(TestContainer container)
             throws IOException, InterruptedException {
-        waitForTopicRoute("test_text_topic");
+        final String topicName = "test_text_topic_" + uniqueTestSuffix();
+        waitForTopicRoute(topicName);
 
         Container.ExecResult execResult =
-                container.executeJob("/rocketmq-text-sink_fake_to_rocketmq.conf");
+                container.executeJob(
+                        "/rocketmq-text-sink_fake_to_rocketmq.conf",
+                        Arrays.asList("sinkTopic=" + topicName));
         Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
-        String topicName = "test_text_topic";
+
+        awaitSinkRowsVisible(topicName);
+
         Map<String, RocketMqConsumerMessage> data = getRocketMqConsumerData(topicName);
-        Assertions.assertEquals(10, data.size());
+        Assertions.assertEquals(EXPECTED_SINK_ROWS, data.size());
+    }
+
+    @TestTemplate
+    public void testBatchSourceReadsMoreThanOnePull(TestContainer container) throws Exception {
+        String suffix = uniqueTestSuffix();
+        String topic = "test_batch_paged_" + suffix;
+        waitForTopicRoute(topic);
+        MessageQueue queue = new MessageQueue(topic, RocketMqContainer.BROKER_NAME, 0);
+        for (int id = 0; id < 35; id++) {
+            producer.send(
+                    new Message(topic, Integer.toString(id).getBytes(StandardCharsets.UTF_8)),
+                    queue);
+        }
+
+        Container.ExecResult result =
+                container.executeJob(
+                        "/rocketmq-source_batch_paged.conf",
+                        Arrays.asList(
+                                "sourceTopic=" + topic, "consumerGroup=batch-paged-" + suffix));
+        Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+    }
+
+    @Test
+    @Timeout(60)
+    public void testBatchSourceRejectsUnavailableTail() throws Exception {
+        String suffix = uniqueTestSuffix();
+        String topic = "test_batch_lost_tail_" + suffix;
+        waitForTopicRoute(topic);
+        MessageQueue queue = new MessageQueue(topic, RocketMqContainer.BROKER_NAME, 0);
+        producer.send(new Message(topic, new byte[] {'7'}), queue);
+        long maxOffset = awaitTopicMaxOffset(topic, 1, Duration.ofSeconds(15));
+        Assertions.assertEquals(1, maxOffset);
+
+        RocketMqSourceConfig config =
+                new RocketMqSourceConfig(
+                        ReadonlyConfig.fromMap(
+                                Map.of(
+                                        "name.srv.addr",
+                                        rocketMqContainer.getNameSrvAddr(),
+                                        "consumer.group",
+                                        "batch-lost-" + suffix,
+                                        "topics",
+                                        topic,
+                                        "format",
+                                        "text",
+                                        "schema",
+                                        Map.of("fields", Map.of("id", "int")))));
+        SourceReader.Context context = mock(SourceReader.Context.class);
+        when(context.getBoundedness()).thenReturn(Boundedness.BOUNDED);
+        List<Integer> ids = new ArrayList<>();
+        Collector<SeaTunnelRow> output =
+                new Collector<SeaTunnelRow>() {
+                    @Override
+                    public void collect(SeaTunnelRow row) {
+                        ids.add((Integer) row.getField(0));
+                    }
+
+                    @Override
+                    public Object getCheckpointLock() {
+                        return this;
+                    }
+                };
+
+        try (RocketMqSourceReader reader =
+                new RocketMqSourceReader(config.getMetadata(), config.getTopicConfigs(), context)) {
+            // Restore a startup bound beyond the live tail without changing broker files.
+            reader.addSplits(List.of(new RocketMqSourceSplit(queue, 0, maxOffset + 1)));
+            reader.handleNoMoreSplits();
+            RocketMqConnectorException failure =
+                    Assertions.assertThrows(
+                            RocketMqConnectorException.class,
+                            () -> {
+                                for (int i = 0; i < 5; i++) {
+                                    reader.pollNext(output);
+                                }
+                            });
+            Assertions.assertTrue(failure.getMessage().contains(queue.toString()));
+            Assertions.assertTrue(failure.getMessage().contains("needs offsets [1, 2)"));
+            Assertions.assertEquals(List.of(7), ids);
+            Assertions.assertEquals(1L, reader.snapshotState(1).get(0).getStartOffset());
+            verify(context, never()).signalNoMoreElement();
+        }
+    }
+
+    @TestTemplate
+    @Timeout(240)
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK, EngineType.FLINK},
+            disabledReason = "Exercises Zeta's checkpoint handoff")
+    public void testCheckpointCommitsBeforeTheFirstPageDrains(TestContainer container)
+            throws Exception {
+        String suffix = uniqueTestSuffix();
+        String topic = "test_checkpoint_in_page_" + suffix;
+        String consumerGroup = "checkpoint-in-page-" + suffix;
+        String jobId = Long.toString(System.currentTimeMillis());
+        int pageSize = 20;
+        waitForTopicRoute(topic);
+        MessageQueue queue = new MessageQueue(topic, RocketMqContainer.BROKER_NAME, 0);
+        for (int id = 0; id < pageSize; id++) {
+            producer.send(
+                    new Message(topic, Integer.toString(id).getBytes(StandardCharsets.UTF_8)),
+                    queue);
+        }
+        Assertions.assertEquals(
+                pageSize, awaitTopicMaxOffset(topic, pageSize, Duration.ofSeconds(15)));
+        verifyFirstNativePage(queue, suffix, pageSize);
+
+        CompletableFuture<Container.ExecResult> job =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            try {
+                                return container.executeJob(
+                                        "/rocketmq-source_checkpoint_mid_page.conf",
+                                        jobId,
+                                        new String[] {
+                                            "sourceTopic=" + topic, "consumerGroup=" + consumerGroup
+                                        });
+                            } catch (Exception e) {
+                                throw new CompletionException(e);
+                            }
+                        });
+        RocketMqBaseConfiguration config = newConfiguration();
+        config.setGroupId(consumerGroup);
+        try {
+            Awaitility.await()
+                    .ignoreException(MQClientException.class)
+                    .atMost(60, TimeUnit.SECONDS)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertFalse(job.isDone(), "Streaming job stopped early");
+                                long offset = readCommittedOffset(config, queue);
+                                Assertions.assertTrue(offset > 0, "No positive checkpoint offset");
+                                Assertions.assertTrue(
+                                        offset < pageSize,
+                                        "The first committed offset observed was " + offset);
+                            });
+        } finally {
+            if (!job.isDone()) {
+                container.cancelJob(jobId);
+            }
+            job.get(130, TimeUnit.SECONDS);
+        }
+    }
+
+    private void verifyFirstNativePage(MessageQueue queue, String suffix, int pageSize)
+            throws MQClientException {
+        RocketMqBaseConfiguration config = newConfiguration();
+        config.setGroupId("checkpoint-probe-" + suffix);
+        config.setBatchSize(pageSize);
+        DefaultLitePullConsumer observer =
+                RocketMqAdminUtil.initDefaultLitePullConsumer(config, false);
+        try {
+            observer.start();
+            observer.assign(List.of(queue));
+            observer.seek(queue, 0);
+            // Confirm the broker serves the seeded queue as one page with the connector's client.
+            List<MessageExt> firstPage = observer.poll(5000);
+            Assertions.assertEquals(pageSize, firstPage.size());
+            Assertions.assertEquals(0L, firstPage.get(0).getQueueOffset());
+            Assertions.assertEquals(pageSize - 1, firstPage.get(pageSize - 1).getQueueOffset());
+        } finally {
+            observer.shutdown();
+        }
+    }
+
+    private long readCommittedOffset(RocketMqBaseConfiguration config, MessageQueue queue)
+            throws MQClientException {
+        // A fresh unassigned observer avoids the committed-offset cache in LitePull.
+        DefaultLitePullConsumer observer =
+                RocketMqAdminUtil.initDefaultLitePullConsumer(config, false);
+        try {
+            observer.start();
+            return observer.committed(queue);
+        } finally {
+            observer.shutdown();
+        }
     }
 
     @TestTemplate
@@ -275,19 +487,36 @@ public class RocketMqIT extends TestSuiteBase implements TestResource {
             disabledReason = "flink and spark won't commit offset when batch job finished")
     public void testSourceRocketMqTextToConsoleWithOffsetCheck(TestContainer container)
             throws IOException, InterruptedException {
+        String suffix = uniqueTestSuffix();
+        String topic = "test_topic_text_offset_check_" + suffix;
+        String consumerGroup = "offset-check-" + suffix;
         DefaultSeaTunnelRowSerializer serializer =
                 new DefaultSeaTunnelRowSerializer(
-                        "test_topic_text_offset_check",
+                        topic,
                         null,
                         SEATUNNEL_ROW_TYPE,
                         SchemaFormat.TEXT,
                         DEFAULT_FIELD_DELIMITER);
-        generateTestData(
-                row -> serializer.serializeRow(row), "test_topic_text_offset_check", 0, 10);
+        // The producer seeds only queue 0; sibling queues have no messages to commit.
+        int rows = 10;
+        generateTestData(serializer::serializeRow, topic, 0, rows);
+        Assertions.assertEquals(rows, awaitTopicMaxOffset(topic, rows, Duration.ofMinutes(1)));
+        Map<MessageQueue, TopicOffset> seededOffsets =
+                RocketMqAdminUtil.flatOffsetTopics(
+                        newConfiguration(), Collections.singletonList(topic));
+        Assertions.assertEquals(RocketMqContainer.DEFAULT_TOPIC_QUEUE_NUMS, seededOffsets.size());
+        Assertions.assertEquals(
+                rows, seededOffsets.values().stream().mapToLong(TopicOffset::getMaxOffset).sum());
+        Assertions.assertTrue(
+                seededOffsets.values().stream().anyMatch(offset -> offset.getMaxOffset() == 0),
+                "The topic should have an empty sibling queue");
+
         Container.ExecResult execResult =
-                container.executeJob("/rocketmq-source_tex_with_offset_check.conf");
+                container.executeJob(
+                        "/rocketmq-source_tex_with_offset_check.conf",
+                        Arrays.asList("sourceTopic=" + topic, "consumerGroup=" + consumerGroup));
         Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
-        checkOffsetNoDiff("test_topic_text_offset_check", "SeaTunnel-Consumer-Group");
+        checkCommittedOffsets(consumerGroup, seededOffsets);
     }
 
     @TestTemplate
@@ -410,20 +639,31 @@ public class RocketMqIT extends TestSuiteBase implements TestResource {
     @TestTemplate
     public void testSinkRocketMqMessageTag(TestContainer container)
             throws IOException, InterruptedException {
+        final String topicName = "test_topic_message_tag_" + uniqueTestSuffix();
+        // Warm the route before the job, not after. With the previous fixed topic a later
+        // template invocation always found the topic already created; a per-invocation topic
+        // does not exist yet, so the sink would otherwise depend on broker auto-creation
+        // racing the name server, which is the "No topic route info in name server" failure
+        // this file has hit before.
+        waitForTopicRoute(topicName);
+
         Container.ExecResult execResult =
-                container.executeJob("/rocketmq-sink_fake_to_rocketmq_message_tag.conf");
+                container.executeJob(
+                        "/rocketmq-sink_fake_to_rocketmq_message_tag.conf",
+                        Arrays.asList("sinkTopic=" + topicName));
         Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
 
-        String topicName = "test_topic_message_tag";
         String tag = "test_tag";
-        waitForTopicRoute(topicName);
+
+        awaitSinkRowsVisible(topicName);
+
         Map<String, RocketMqConsumerMessage> data = getRocketMqConsumerData(topicName);
         ObjectMapper objectMapper = new ObjectMapper();
         String key = data.keySet().iterator().next();
         ObjectNode objectNode = objectMapper.readValue(key, ObjectNode.class);
         Assertions.assertTrue(objectNode.has("c_map"));
         Assertions.assertTrue(objectNode.has("c_string"));
-        Assertions.assertEquals(10, data.size());
+        Assertions.assertEquals(EXPECTED_SINK_ROWS, data.size());
         Assertions.assertEquals(tag, data.get(key).getTag());
     }
 
@@ -533,10 +773,11 @@ public class RocketMqIT extends TestSuiteBase implements TestResource {
                                     Constant.OPERATION_RETRY_SLEEP));
             consumer.assign(queueOffsets.keySet());
             // seek to offset. Retry-wrapped like the offsetTopics lookup above, since both read
-            // broker metadata that can be briefly unavailable. On dev currentOffsets still maps a
-            // failed lookup onto an empty map, so today this is a consistency fix; it becomes load
-            // bearing once #12349 makes that call raise RocketMqConnectorException, which is the
-            // exception this predicate matches.
+            // broker metadata that can be briefly unavailable. currentOffsets raises
+            // RocketMqConnectorException when the lookup itself fails, and returns an empty map
+            // only when the group has legitimately committed nothing, so matching that exception
+            // here retries transient metadata failures without masking a genuine cold start. The
+            // empty-map case is what the getMinOffset() fallback below covers.
             // shouldThrowException is true here, unlike the lookup above, because RetryUtils
             // returns null once retries are exhausted when it is false, and a null map would
             // surface as a bare NPE on the next line with the real cause discarded.
@@ -633,45 +874,38 @@ public class RocketMqIT extends TestSuiteBase implements TestResource {
                         });
     }
 
-    private void checkOffsetNoDiff(String topicName, String consumerGroup) {
+    private void checkCommittedOffsets(
+            String consumerGroup, Map<MessageQueue, TopicOffset> expectedOffsets) {
         RocketMqBaseConfiguration config = newConfiguration();
         config.setGroupId(consumerGroup);
-        // Confirms the route for the offsetTopics read below. currentOffsets resolves
-        // %RETRY%<group> rather than this topic, which the call does not create or check, but the
-        // name server drops routes per broker rather than per topic, so a resolvable route here
-        // means the broker registration is live and the retry topic's route with it. That topic
-        // exists by this point because the job has already consumed with this group.
-        // This covers a brief gap, not a long one: waitForTopicRoute gives up after a minute, so
-        // the 4m24s outage measured in CI would still fail, just with a route message instead of
-        // an opaque assertion timeout. The 30 second assertion window is deliberately left alone
-        // so a genuine offset mismatch keeps failing fast.
-        waitForTopicRoute(topicName);
+        // Query each queue directly. The admin stats API relies on the group's retry topic,
+        // which a bounded LitePull assignment need not create.
         Awaitility.await()
-                .ignoreExceptions()
+                .ignoreException(MQClientException.class)
                 .atMost(30, TimeUnit.SECONDS)
                 .pollInterval(1, TimeUnit.SECONDS)
                 .untilAsserted(
                         () -> {
-                            List<Map<MessageQueue, TopicOffset>> offsetTopics =
-                                    RocketMqAdminUtil.offsetTopics(
-                                            config, Arrays.asList(topicName));
-                            Map<MessageQueue, TopicOffset> offsetMap = offsetTopics.get(0);
-                            Set<MessageQueue> messageQueues = offsetMap.keySet();
-                            Map<MessageQueue, Long> currentOffsets =
-                                    RocketMqAdminUtil.currentOffsets(
-                                            config, Arrays.asList(topicName), messageQueues);
-                            for (Map.Entry<MessageQueue, TopicOffset> offsetEntry :
-                                    offsetMap.entrySet()) {
-                                MessageQueue messageQueue = offsetEntry.getKey();
-                                long maxOffset = offsetEntry.getValue().getMaxOffset();
-                                Long consumeOffset = currentOffsets.get(messageQueue);
-                                Assertions.assertEquals(
-                                        maxOffset,
-                                        consumeOffset,
-                                        "Offset different,maxOffset="
-                                                + maxOffset
-                                                + ",consumeOffset="
-                                                + consumeOffset);
+                            // committed() caches successful reads, so each retry uses a fresh
+                            // observer with no assignments and automatic commits disabled.
+                            DefaultLitePullConsumer observer =
+                                    RocketMqAdminUtil.initDefaultLitePullConsumer(config, false);
+                            try {
+                                observer.start();
+                                for (Map.Entry<MessageQueue, TopicOffset> entry :
+                                        expectedOffsets.entrySet()) {
+                                    long maxOffset = entry.getValue().getMaxOffset();
+                                    long committedOffset = observer.committed(entry.getKey());
+                                    if (maxOffset == 0 && committedOffset == -1) {
+                                        continue; // The broker has no offset for an unused queue.
+                                    }
+                                    Assertions.assertEquals(
+                                            maxOffset,
+                                            committedOffset,
+                                            "Wrong committed offset for " + entry.getKey());
+                                }
+                            } finally {
+                                observer.shutdown();
                             }
                         });
     }
@@ -831,7 +1065,7 @@ public class RocketMqIT extends TestSuiteBase implements TestResource {
                         + expectedTotal
                         + ", actual: "
                         + finalSinkOffset);
-        List<String> allSinkMessages = pollMessagesFromOffset(sinkTopic, 0);
+        List<String> allSinkMessages = pollAllMessages(sinkTopic);
         Assertions.assertEquals(
                 expectedTotal,
                 allSinkMessages.size(),
@@ -856,8 +1090,7 @@ public class RocketMqIT extends TestSuiteBase implements TestResource {
     }
 
     /**
-     * Reads every message stored in the topic from {@code fromOffset}, counting each stored message
-     * exactly once.
+     * Reads every message stored in the topic, counting each stored message exactly once.
      *
      * <p>Messages are keyed by their physical position (broker, queue id, queue offset) because
      * {@code DefaultLitePullConsumer} in rocketmq-client 4.9.4 can hand the same stored message to
@@ -869,15 +1102,24 @@ public class RocketMqIT extends TestSuiteBase implements TestResource {
      * exactly the expected number of messages. A duplicate really written by the connector occupies
      * its own queue offset, so it is still counted here.
      *
+     * <p>The same race can also lose the seek: the old task can take the seek offset and then stop
+     * on its cancellation check, so the replacement task finds no seek offset and, as no offset is
+     * committed on the single-use topic, starts from the consumer's {@code consumeFromWhere}. The
+     * default {@code CONSUME_FROM_LAST_OFFSET} starts at the queue's max offset, so that whole
+     * queue was never read and the restore test reported fewer messages than the sink topic held.
+     * The consumer therefore starts from the first offset, where the seek points on a topic that
+     * starts at offset 0, and the read ends only once every stored message has been seen, not at
+     * the first empty poll.
+     *
      * @param topicName topic to read
-     * @param fromOffset lowest queue offset to read from, clamped to each queue's min offset
      * @return message bodies in first-seen order, one entry per stored message
      */
-    private List<String> pollMessagesFromOffset(String topicName, long fromOffset) {
+    private List<String> pollAllMessages(String topicName) {
         Map<String, String> bodyByPosition = new LinkedHashMap<>();
         try {
             DefaultLitePullConsumer consumer =
                     RocketMqAdminUtil.initDefaultLitePullConsumer(newConfiguration(), false);
+            consumer.setConsumeFromWhere(ConsumeFromWhere.CONSUME_FROM_FIRST_OFFSET);
             consumer.start();
             Map<MessageQueue, TopicOffset> queueOffsets =
                     RetryUtils.retryWithException(
@@ -892,17 +1134,16 @@ public class RocketMqIT extends TestSuiteBase implements TestResource {
                                     exception -> exception instanceof RocketMqConnectorException,
                                     Constant.OPERATION_RETRY_SLEEP));
             consumer.assign(queueOffsets.keySet());
+            long storedMessages = 0;
             for (MessageQueue mq : queueOffsets.keySet()) {
-                long seekTo = Math.max(fromOffset, queueOffsets.get(mq).getMinOffset());
-                consumer.seek(mq, seekTo);
+                TopicOffset offset = queueOffsets.get(mq);
+                consumer.seek(mq, offset.getMinOffset());
+                storedMessages += offset.getMaxOffset() - offset.getMinOffset();
             }
-            long deadline = System.currentTimeMillis() + 15_000;
-            while (System.currentTimeMillis() < deadline) {
-                List<MessageExt> messages = consumer.poll(5000);
-                if (messages.isEmpty()) {
-                    break;
-                }
-                for (MessageExt msg : messages) {
+            long deadline = System.currentTimeMillis() + 30_000;
+            while (bodyByPosition.size() < storedMessages
+                    && System.currentTimeMillis() < deadline) {
+                for (MessageExt msg : consumer.poll(1000)) {
                     String position =
                             msg.getBrokerName()
                                     + "#"
@@ -918,6 +1159,22 @@ public class RocketMqIT extends TestSuiteBase implements TestResource {
             log.warn("Failed to poll messages from {}: {}", topicName, e.getMessage(), e);
         }
         return new ArrayList<>(bodyByPosition.values());
+    }
+
+    /**
+     * Waits until every row a sink job wrote is visible to an admin offset read, before the single
+     * consuming read that follows.
+     *
+     * <p>Each sink test uses a topic of its own, so every queue starts at offset 0 and the summed
+     * max offset is exactly the number of rows stored. Without this wait the read can poll before
+     * the last rows are readable and the count assertion fails low. Retrying the read instead is
+     * not an option, because {@link #getRocketMqConsumerData(String)} commits offsets as it reads,
+     * so a second call would resume past what the first consumed.
+     *
+     * @param topicName the per-invocation topic the job just wrote to
+     */
+    private void awaitSinkRowsVisible(String topicName) {
+        awaitTopicMaxOffset(topicName, EXPECTED_SINK_ROWS, Duration.ofMinutes(1));
     }
 
     /**

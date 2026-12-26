@@ -16,7 +16,7 @@ The v2 API and the Web UI are both served by the embedded Jetty server. Jetty st
 
 There are two different "default" sources that are easy to mix up:
 
-- Code defaults: `enable-http = false`, `enable-https = false`, `port = 8080`, `context-path = ""`, `enable-dynamic-port = false`, `port-range = 100`, `upload-max-file-size-mb = 10`, `upload-max-request-size-mb = 10`
+- Code defaults: `enable-http = false`, `enable-https = false`, `port = 8080`, `context-path = ""`, `enable-dynamic-port = false`, `port-range = 100`, `upload-max-file-size-mb = 10`, `upload-max-request-size-mb = 10`, `log-response-max-size-mb = 64`
 - The packaged `seatunnel.yaml` example: it already sets `enable-http: true` and `port: 8080`
 
 As a result, if you start SeaTunnel with the packaged configuration, the Web UI and REST API usually
@@ -73,6 +73,7 @@ seatunnel:
       port: 8080
       upload-max-file-size-mb: 10
       upload-max-request-size-mb: 10
+      log-response-max-size-mb: 64
 ```
 
 ## Web UI and Port 8080 Troubleshooting
@@ -81,12 +82,15 @@ seatunnel:
 - If HTTP and `enable-dynamic-port = true` are enabled, the actual listening port may not be 8080. Jetty chooses the first available port between `port` and `port + port-range`. Use the Jetty startup log `SeaTunnel REST service started on http port xxx` as the source of truth. `/logs` and `/loggers?scope=cluster` resolve and report each member's actual bound HTTP port. The configured `port` remains unchanged, including when members share an HTTP configuration object.
 - If `context-path = /seatunnel`, both the Web UI and REST endpoints move under that prefix. For example, the overview endpoint becomes `/seatunnel/overview`.
 - The Web UI static resources and REST endpoints share the same Jetty service. If Jetty does not start, both are unavailable together.
+- If the address bar shows a Web UI route such as `/#/overview` but the page is the Jetty `HTTP ERROR 404 Not Found` page with `URI: /%23/overview`, the client sent the URL fragment percent-encoded. A node that serves the Web UI answers such a `GET` or `HEAD` request with `302` and `Location: <context-path>/#<route>`, so the browser lands on the route it meant to open. `curl -i --path-as-is 'http://<host>:8080/%23/overview'` shows that redirect, and when `context-path` is configured the redirect keeps the prefix.
 
 ## Enable HTTPS
 
 Please refer [security](security.md)
 
 ## API reference
+
+The [OpenAPI 3.1 contract for the read-only REST v2 subset](openapi-v2.yaml) currently covers `GET /overview` and `GET /resource/workers` only. Other endpoints below remain documented here but are not yet included in the machine-readable contract. The spec is maintained alongside the servlet route registrations and response tests. Configure the generated client's base URL for your listener, port, and optional context path. Basic authentication depends on your server configuration; use HTTPS when sending credentials beyond localhost.
 
 ### Get Connector Option Rules
 
@@ -174,7 +178,7 @@ Please refer [security](security.md)
     "conditionRules": [],
     "valueConstraints": [
       {
-        "expression": "'row.num' >= 1",
+        "expression": "'row.num' >= 0",
         "conditionTree": {
           "option": {
             "key": "row.num",
@@ -184,7 +188,7 @@ Please refer [security](security.md)
             "fallbackKeys": [],
             "optionValues": null
           },
-          "expectValue": 1,
+          "expectValue": 0,
           "compareOperator": ">=",
           "compareOption": null,
           "conditionOperator": "GREATER_OR_EQUAL",
@@ -223,6 +227,23 @@ Please refer [security](security.md)
 - `requiredOptions[].ruleType` can be `ABSOLUTELY_REQUIRED`, `EXCLUSIVE`, `BUNDLED`, or `CONDITIONAL`.
 - `optionRule.conditionRules` recursively exposes nested conditional option rules and is an empty array when the connector does not define nested rules.
 - For conditional rules, both `expression` and `expressionTree` are returned for dynamic form rendering.
+- Conditional required options and nested rules store each predicate in `expressionTree.condition`. The expression node links to the next predicate. This excerpt shows the links for `A OR B AND C`, which evaluates as `A || (B && C)`. Only the option keys and links are shown.
+
+  ```json
+  {
+    "expressionTree": {
+      "condition": {"option": {"key": "a"}},
+      "operator": "OR",
+      "next": {
+        "condition": {"option": {"key": "b"}},
+        "operator": "AND",
+        "next": {"condition": {"option": {"key": "c"}}}
+      }
+    }
+  }
+  ```
+
+- In standalone `valueConstraints[].conditionTree`, the condition nodes themselves carry `operator` and `next`. The CLI uses the same precedence. [CLI metadata export](../../architecture/configuration-and-option-system.md#export-connector-metadata)
 - `optionRule.valueConstraints` describes value-level validation rules such as numeric ranges, string patterns, and cross-field comparisons. Each entry provides a human-readable `expression` string alongside a structured `conditionTree` for programmatic use. This array is empty when the connector does not define any value constraints.
 - Within `conditionTree`, the `compareOperator` field is `null` for `EQUAL` and otherwise uses the operator symbol exposed by the runtime rule (for example `>=`, `is not blank`, or `extension`). The `compareOption` field is populated only for cross-field comparisons.
 - `conditionOperator` is a stable operator identifier. Possible values include `EQUAL`, `GREATER_OR_EQUAL`, `NOT_BLANK`, `FIELD_LESS_THAN`, `EXTENSION`, etc. `conditionOperatorCategory` indicates the operator category, such as `NUMERIC`, `STRING`, `COLLECTION`, `EQUALITY`, `EXTENSION`, etc.
@@ -247,11 +268,11 @@ Please refer [security](security.md)
 
 ```json
 {
-    "projectVersion":"2.3.10-SNAPSHOT",
+    "projectVersion":"3.1.1-SNAPSHOT",
     "gitCommitAbbrev":"DeadD0d0",
     "totalSlot":"0",
     "unassignedSlot":"0",
-    "works":"1",
+    "workers":"1",
     "runningJobs":"0",
     "pendingJobs":"0",
     "finishedJobs":"0",
@@ -261,8 +282,8 @@ Please refer [security](security.md)
 ```
 
 **Notes:**
-- If you use `dynamic-slot`, the `totalSlot` and `unassignedSlot` always be `0`. when you set it to fix slot number, it will return the correct total and unassigned slot number
-- If the url has tag filter, the `works`, `totalSlot` and `unassignedSlot` will return the result on the matched worker. but the job related metric will always return the cluster level information.
+- If you use `dynamic-slot`, the `unassignedSlot` is always `0` because dynamic slots are created on demand and never pre-registered; `totalSlot` reflects the number of slots currently assigned to jobs. When you set `dynamic-slot: false` with a fixed slot number, it will return the correct total and unassigned slot number
+- If the url has tag filter, the `workers`, `totalSlot` and `unassignedSlot` will return the result on the matched worker. but the job related metric will always return the cluster level information.
 
 </details>
 
@@ -353,6 +374,7 @@ None.
     "envOptions": {
     },
     "createTime": "",
+    "startTime": "",
     "jobDag": {
       "jobId": "",
       "envOptions": [],
@@ -372,12 +394,48 @@ None.
     ],
     "isStartWithSavePoint": false,
     "metrics": {
-      "sourceReceivedCount": "",
-      "sinkWriteCount": ""
+      "SourceReceivedCount": "",
+      "SinkWriteCount": ""
     }
   }
 ]
 ```
+
+**Notes:**
+- The `metrics` object keys follow the engine metric names: besides `SourceReceivedCount` and `SinkWriteCount` it also contains the `SinkCommitted*`, `*Bytes`, `*Qps`, `IntermediateQueueSize`, `FlushSignal*` and `Table*` entries when the job exposes them.
+- When the `page` parameter is supplied, the response is wrapped as `{"data": [...], "total": n}` (same as `/finished-jobs`); without paging the bare array above is returned.
+
+</details>
+
+------------------------------------------------------------------------------------------
+
+### Get Running Jobs Summary
+
+<details>
+ <summary><code>GET</code> <code><b>/running-jobs/summary</b></code> <code>(Returns a lightweight running-job list without DAG or metrics.)</code></summary>
+
+#### Parameters
+
+| Query parameter | Required | Default | Description |
+|-----------------|----------|---------|-------------|
+| `full`          | no       | `false` | When set to `true`, the endpoint returns the same full job list as `/running-jobs` (including DAG and metrics) instead of the lightweight summary. |
+
+#### Responses
+
+```json
+[
+  {
+    "jobId": "733584788375666689",
+    "jobName": "rest_api_test",
+    "jobStatus": "RUNNING",
+    "createTime": "2024-08-01 12:00:00"
+  }
+]
+```
+
+**Notes:**
+- This is a cheap variant of `/running-jobs` used by the Web UI: it returns only `jobId`, `jobName`, `jobStatus` and `createTime` per job and skips DAG and metrics decoding.
+- Append `?full=true` to bypass the summary form and get the complete `/running-jobs` response.
 
 </details>
 
@@ -502,7 +560,7 @@ This endpoint helps troubleshoot why jobs stay in `PENDING` by showing the pendi
 
 - **queueSummary** – overview of the entire pending queue.
   - `size`: number of jobs currently pending.
-  - `scheduleStrategy`: strategy in use (e.g. `WAIT`, `FAIL_FAST`) that dictates what happens when resources are insufficient.
+  - `scheduleStrategy`: strategy in use (e.g. `WAIT`, `REJECT`) that dictates what happens when resources are insufficient.
   - `oldestEnqueueTimestamp` / `newestEnqueueTimestamp`: timestamps (ms) of the oldest/latest job in the queue.
   - `lackingTaskGroups`: total TaskGroup count still waiting for slots. **Note**: This value reflects only the jobs included in the current response (i.e., the subset limited by the `limit` parameter or filtered by `jobId`), not the entire pending queue. To view the complete statistics for all pending jobs, call this API without the `limit` parameter.
 - **clusterSnapshot** – cluster resource snapshot (can be filtered by tags).
@@ -560,6 +618,7 @@ This endpoint helps troubleshoot why jobs stay in `PENDING` by showing the pendi
   "jobName": "",
   "jobStatus": "",
   "createTime": "",
+  "startTime": "",
   "jobDag": {
     "jobId": "",
     "envOptions": [],
@@ -602,7 +661,7 @@ This endpoint helps troubleshoot why jobs stay in `PENDING` by showing the pendi
     "TableSinkCommittedBytes": {},
     "TableSinkCommittedBytesPerSeconds": {}
   },
-  "finishedTime": "",
+  "finishTime": "",
   "errorMsg": null,
   "envOptions": {
   },
@@ -624,6 +683,10 @@ This endpoint helps troubleshoot why jobs stay in `PENDING` by showing the pendi
         "pipelineStatus": "RUNNING",
         "restoreCount": 7,
         "maxRestoreCount": 100,
+        "restoreCauses": [
+          "restore 6: org.apache.seatunnel.common.exception.SeaTunnelRuntimeException: ErrorCode:[JDBC-05] ... Connection refused",
+          "restore 7: org.apache.seatunnel.common.exception.SeaTunnelRuntimeException: ErrorCode:[JDBC-05] ... Connection refused"
+        ],
         "stateTimestamps": {
           "INITIALIZING": 1755000000000,
           "CREATED": 1755000000200,
@@ -638,13 +701,19 @@ This endpoint helps troubleshoot why jobs stay in `PENDING` by showing the pendi
 }
 ```
 
-`jobId`, `jobName`, `jobStatus`, `createTime`, `jobDag`, `metrics` always be returned.
+`jobId`, `jobName`, `jobStatus`, `createTime`, `startTime`, `jobDag`, `metrics` are returned for a job the
+cluster knows. An unknown id returns the `found: false` response described below.
 `envOptions`, `pluginJarsUrls`, `isStartWithSavePoint` will return when job is running.
-`finishedTime`, `errorMsg` will return when job is finished.
+`finishTime`, `errorMsg` will return when job is finished.
 `diagnostics` will return when the job is running and its diagnostics can be read from the master
 node. It is auxiliary information: if it can not be obtained, the field is omitted instead of
 failing the request. Only this endpoint returns it; `/running-jobs` does not, because collecting it
 for every running job would cost one more round trip to the master per job.
+
+`diagnostics` is read from the master's in-memory job state, so like `restoreCount` it describes
+this master's view of the job rather than its whole history. After a master switch the restore
+counters and `restoreCauses` start again from the recovered job, and causes recorded by the
+previous master are not carried over.
 
 #### Metrics field description
 
@@ -677,16 +746,24 @@ for every running job would cost one more round trip to the master per job.
 | pipelines[].pipelineStatus | Current pipeline state |
 | pipelines[].restoreCount | How many times this pipeline has been restored since the job was submitted. A value that keeps growing while `jobStatus` stays `RUNNING` is a crash loop |
 | pipelines[].maxRestoreCount | Restore limit of this pipeline, from the `job.retry.times` env option |
+| pipelines[].restoreCauses | Why earlier runs of this pipeline ended, oldest first, one entry per restore. The engine keeps only the current attempt's error, so without this a crash loop can be detected from `restoreCount` but not explained. Each entry is truncated, and the list is capped at the last 16 restores. A restore with no recorded error is still listed, because "restarted for an unknown reason" is a different state from "restarted because the sink refused the connection" |
 | pipelines[].stateTimestamps | Epoch millis when the pipeline entered each state. After a restore, the timestamps of the new attempt overwrite the previous ones |
 | totalPipelineRestoreCount | Sum of `restoreCount` over all pipelines of the job |
 
-When we can't get the job info, the response will be:
+An unknown id is still an HTTP 200 response. It contains the requested id and an explicit
+`found: false` marker:
 
 ```json
 {
-  "jobId" : ""
+  "jobId" : "733584788375093248",
+  "found" : false
 }
 ```
+
+`found: false` means the cluster has no retained record for the id: the id may be wrong, or the
+job may have expired from the finished-job history. Successful payloads keep their existing shape
+and do not contain `found`. Older engines return only `jobId` for an unknown id; clients should
+treat a missing `jobStatus` as the compatibility fallback.
 
 </details>
 
@@ -713,6 +790,7 @@ This API has been deprecated, please use /job-info/:jobId instead
   "jobName": "",
   "jobStatus": "",
   "createTime": "",
+  "startTime": "",
   "jobDag": {
     "jobId": "",
     "envOptions": [],
@@ -738,6 +816,10 @@ This API has been deprecated, please use /job-info/:jobId instead
     "SinkWriteQPS": "",
     "SinkWriteBytes": "",
     "SinkWriteBytesPerSeconds": "",
+    "SinkCommittedCount": "",
+    "SinkCommittedQPS": "",
+    "SinkCommittedBytes": "",
+    "SinkCommittedBytesPerSeconds": "",
     "TableSourceReceivedCount": {},
     "TableSourceReceivedBytes": {},
     "TableSourceReceivedBytesPerSeconds": {},
@@ -745,9 +827,13 @@ This API has been deprecated, please use /job-info/:jobId instead
     "TableSinkWriteCount": {},
     "TableSinkWriteQPS": {},
     "TableSinkWriteBytes": {},
-    "TableSinkWriteBytesPerSeconds": {}
+    "TableSinkWriteBytesPerSeconds": {},
+    "TableSinkCommittedCount": {},
+    "TableSinkCommittedQPS": {},
+    "TableSinkCommittedBytes": {},
+    "TableSinkCommittedBytesPerSeconds": {}
   },
-  "finishedTime": "",
+  "finishTime": "",
   "errorMsg": null,
   "envOptions": {
   },
@@ -757,17 +843,21 @@ This API has been deprecated, please use /job-info/:jobId instead
 }
 ```
 
-`jobId`, `jobName`, `jobStatus`, `createTime`, `jobDag`, `metrics` always be returned.
+`jobId`, `jobName`, `jobStatus`, `createTime`, `startTime`, `jobDag`, `metrics` are returned for a job the cluster knows; an unknown id returns the `found: false` response below.
 `envOptions`, `pluginJarsUrls`, `isStartWithSavePoint` will return when job is running.
-`finishedTime`, `errorMsg` will return when job is finished.
+`finishTime`, `errorMsg` will return when job is finished.
 
-When we can't get the job info, the response will be:
+An unknown id is still an HTTP 200 response with `found: false`:
 
 ```json
 {
-  "jobId" : ""
+  "jobId" : "<id>",
+  "found" : false
 }
 ```
+
+See the `/job-info/:jobId` section in [REST API V2](rest-api-v2.md) for details and the
+older-server fallback.
 
 </details>
 
@@ -804,6 +894,7 @@ starting beyond the end of the result set also returns `400`, while a page start
     "jobStatus": "",
     "errorMsg": null,
     "createTime": "",
+    "startTime": "",
     "finishTime": "",
     "jobDag": {
       "jobId": "",
@@ -820,7 +911,12 @@ starting beyond the end of the result set also returns `400`, while a page start
       ],
       "pipelineEdges": {}
     },
-    "metrics": ""
+    "pluginJarsUrls": [
+    ],
+    "metrics": {
+      "SourceReceivedCount": "",
+      "SinkWriteCount": ""
+    }
   }
 ]
 ```
@@ -841,6 +937,9 @@ starting beyond the end of the result set also returns `400`, while a page start
 ```json
 [
   {
+    "uuid":"4f1c8c53-8d9f-4f5c-b9cc-278f3bbd2d2a",
+    "localMember":true,
+    "tags":{"node":"worker-1"},
     "processors":"8",
     "physical.memory.total":"16.0G",
     "physical.memory.free":"16.3M",
@@ -890,7 +989,7 @@ starting beyond the end of the result set also returns `400`, while a page start
 ]
 ```
 
-Each member is asked in parallel and awaited against one shared deadline (`seatunnel.engine.health-metrics-timeout-seconds`, default `3` seconds). A member that does not answer in time is reported as `{"host": "10.0.0.1", "port": 5801, "error": "timeout"}`; members whose request dispatch or response fails are reported with the corresponding `error` marker.
+Each member is asked in parallel and awaited against one shared deadline (`seatunnel.engine.health-metrics-timeout-seconds`, default `3` seconds). Every known member entry includes `uuid`, `localMember`, and its current string-valued `tags`, including entries with an `error` marker. A timeout entry also includes `host`, `port`, and `error: "timeout"`; dispatch and response failures carry the corresponding `error` marker. Tags are visible to anyone who can read this endpoint, including the member listener when enabled. Use tags only for non-secret scheduling metadata; never put credentials or tokens in them.
 
 
 </details>
@@ -909,8 +1008,8 @@ Each member is asked in parallel and awaited against one shared deadline (`seatu
 > | jobId                | optional | string    | job id                                                   |
 > | jobName              | optional | string    | job name                                                 |
 > | isStartWithSavePoint | optional | string    | if job is started with save point                        |
-> | restoreMode          | optional | string    | Restore source for job recovery: `CHECKPOINT` or `SAVEPOINT`. Used together with `restoreSourceJobId`. See [Job Recovery and Restart](rest-api-job-lifecycle.md#6-job-recovery-and-restart). |
-> | restoreSourceJobId   | optional | string    | The job id to restore from when `restoreMode` is set. When only `isStartWithSavePoint` is set (no `restoreMode`), this falls back to `jobId`. |
+> | restoreMode          | optional | string    | Restore source for job recovery: `CHECKPOINT` or `SAVEPOINT`. See [Job Recovery and Restart](rest-api-job-lifecycle.md#6-job-recovery-and-restart). |
+> | restoreSourceJobId   | optional | string    | ID of the job to restore. Required for `CHECKPOINT`. In `SAVEPOINT` mode, the server uses `jobId` if this parameter is omitted. |
 > | format               | optional | string    | config format, support json, hocon and sql, default json |
 
 **Note:** The dry-run feature is intentionally not supported via the REST API. It is exclusively available through the SeaTunnel CLI.
@@ -918,6 +1017,8 @@ Each member is asked in parallel and awaited against one shared deadline (`seatu
 #### Body
 
 You can choose json, hocon or sql to pass request body.
+For JSON submissions, every key is parsed as a SeaTunnel config path expression: `a->b` creates nested config, while a dot such as in `job.mode` is not a path separator. Keys whose path expression cannot be parsed (for example regex field names such as `^t_nova_.*$`, or keys containing reserved characters such as `$`, `:` or `${...}`) are kept as literal keys instead of failing the request. Parsable keys keep the existing semantics: quotes are removed and surrounding unquoted whitespace is trimmed. The same rule applies to batch submissions.
+For HOCON submissions the body is parsed by the HOCON parser first, so a key containing a reserved character must be quoted in the body: write `"$systemId" = "string"` instead of `$systemId = "string"`. Quoting a key in HOCON does not override the path semantics used during decryption. Keys rejected by the path parser are kept literal; valid expressions such as `a->b` are parsed as paths.
 The json format example:
 ``` json
 {
@@ -1024,7 +1125,7 @@ INSERT INTO console_sink SELECT * FROM fake_source;
 
 ```json
 {
-    "jobId": 733584788375666689,
+    "jobId": "733584788375666689",
     "jobName": "rest_api_test"
 }
 ```
@@ -1045,8 +1146,8 @@ INSERT INTO console_sink SELECT * FROM fake_source;
 > | jobId                | optional | string    | job id                            |
 > | jobName              | optional | string    | job name                          |
 > | isStartWithSavePoint | optional | string    | if job is started with save point |
-> | restoreMode          | optional | string    | Restore source for job recovery: `CHECKPOINT` or `SAVEPOINT`. Used together with `restoreSourceJobId`. See [Job Recovery and Restart](rest-api-job-lifecycle.md#6-job-recovery-and-restart). |
-> | restoreSourceJobId   | optional | string    | The job id to restore from when `restoreMode` is set. When only `isStartWithSavePoint` is set (no `restoreMode`), this falls back to `jobId`. |
+> | restoreMode          | optional | string    | Restore source for job recovery: `CHECKPOINT` or `SAVEPOINT`. See [Job Recovery and Restart](rest-api-job-lifecycle.md#6-job-recovery-and-restart). |
+> | restoreSourceJobId   | optional | string    | ID of the job to restore. Required for `CHECKPOINT`. In `SAVEPOINT` mode, the server uses `jobId` if this parameter is omitted. |
 
 #### Request Body
 The name of the uploaded file key is config_file, and supports the following formats:
@@ -1073,7 +1174,7 @@ curl --location 'http://127.0.0.1:8080/submit-job/upload?restoreMode=CHECKPOINT&
 
 ```json
 {
-    "jobId": 733584788375666689,
+    "jobId": "733584788375666689",
     "jobName": "SeaTunnel_Job"
 }
 ```
@@ -1094,6 +1195,10 @@ curl --location 'http://127.0.0.1:8080/submit-job/upload?restoreMode=CHECKPOINT&
 > | jobId                | optional     | string  | job id                                |
 > | jobName              | optional     | string  | job name                              |
 > | isStartWithSavePoint | optional     | string  | if the job is started with save point |
+> | restoreMode          | optional     | string  | `NONE`, `SAVEPOINT`, or `CHECKPOINT`   |
+> | restoreSourceJobId   | conditional  | string  | numeric source job ID; required for `CHECKPOINT`, or use `jobId` for `SAVEPOINT` |
+
+The server preflights job IDs, restore parameters and source status, dry-run and legacy savepoint requirements, and config decryption for the whole batch before submitting any job. A failure in this preflight leaves all jobs unsubmitted. Submission itself is not transactional: a later config or runtime failure may leave earlier jobs running. A source-status lookup failure returns `500` with a retry message; an active restore source returns `400`.
 
 #### Request Body
 
@@ -1210,7 +1315,7 @@ curl --location 'http://127.0.0.1:8080/submit-job/upload?restoreMode=CHECKPOINT&
 
 ```json
 {
-"jobId": 733584788375666689
+"jobId": "733584788375666689"
 }
 ```
 
@@ -1351,12 +1456,15 @@ For more information about customize encryption, please refer to the documentati
 
 ### Update the tags of running node
 
-<details><summary><code>POST</code><code><b>/update-tags</b></code><code>Because the update can only target a specific node, the current node's `ip:port` needs to be used for the update</code><code>(If the update is successful, return a success message)</code></summary>
+<details><summary><code>POST</code><code><b>/update-tags</b></code><code>Updates the tags of the current REST node with the legacy flat-map request body</code><code>(If the update is successful, return a success message)</code></summary>
 
 
 #### update node tags
 ##### Body
-If the request parameter is a `Map` object, it indicates that the tags of the current node need to be updated
+`/update-tags` keeps the legacy flat `Map` contract: every top-level key is a tag name and every value is that tag's value. String values are recommended; for compatibility, the server converts non-string values to strings (and null to an empty string) rather than rejecting them. Nested objects are converted using Java's map representation, not retained as objects. No key is reserved, so a key literally named `uuid` or `tags` is stored as an ordinary tag instead of being read as a target member or a nested tag map. The request always applies to the REST node that serves it; to target a specific node, send the request to that node's own REST address.
+
+The legacy endpoint also remains available on the Hazelcast member REST listener, which does not inherit Jetty Basic Auth or mutual TLS. Restrict member-port access to trusted clients. Tag updates replace the entire map; concurrent edits may be overwritten.
+
 ```json
 {
   "tag1": "dev_1",
@@ -1373,7 +1481,8 @@ If the request parameter is a `Map` object, it indicates that the tags of the cu
 ```
 #### remove node tags
 ##### Body
-If the parameter is an empty `Map` object, it means that the tags of the current node need to be cleared
+An empty flat `Map` clears every tag of the current REST node:
+
 ```json
 {}
 ```
@@ -1408,6 +1517,77 @@ If the parameter is an empty `Map` object, it means that the tags of the current
 ```
 </details>
 
+### Update Local Member Tags
+
+<details><summary><code>POST</code><code><b>/update-local-member-tags</b></code><code>Updates the tags of the REST node serving the request after validating the target member UUID</code><code>(If the update is successful, return a success message)</code></summary>
+
+This is the endpoint the Web UI Workers page uses. It is additive: `/update-tags` and its flat-map contract are unchanged.
+
+#### Authentication
+
+`/update-local-member-tags` is available only on the Jetty HTTP listener and uses its configured Basic Auth and mutual TLS settings. It is not available on the Hazelcast member REST listener. The legacy `/update-tags` route remains available there; restrict member-port access to trusted clients.
+
+#### Body
+
+| Field  | Required | Type   | Description                                                                                                                                                                 |
+|--------|----------|--------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `uuid` | yes      | string | Member UUID of the node that must serve this request. Read it from `/system-monitoring-information`, whose entries carry `uuid` and `localMember` for every cluster member. |
+| `tags` | yes      | object | Tag name to string value map that replaces the node's current tags. An empty object clears all tags. Non-string values are rejected.                                        |
+
+This is a whole-map, last-write-wins replacement. Re-read the member's current tags before editing; another writer's changes since that read may be overwritten.
+
+```json
+{
+  "uuid": "4f1c8c53-8d9f-4f5c-b9cc-278f3bbd2d2a",
+  "tags": {
+    "tag1": "dev_1",
+    "tag2": "dev_2"
+  }
+}
+```
+
+Clear every tag of the node:
+
+```json
+{
+  "uuid": "4f1c8c53-8d9f-4f5c-b9cc-278f3bbd2d2a",
+  "tags": {}
+}
+```
+
+#### Responses
+
+```json
+{
+  "status": "success",
+  "message": "update node tags done."
+}
+```
+
+#### Request parameter exception
+
+Each error is returned with HTTP status `400`. The shared REST exception filter prefixes `message` with the exception class name, so the exact text is `IllegalArgumentException: <explanation>`.
+
+| Condition                                                          | `message`                                                       |
+|--------------------------------------------------------------------|-----------------------------------------------------------------|
+| The request body is empty                                          | `IllegalArgumentException: Request body is empty.`                                        |
+| The request body is not a JSON object                              | `IllegalArgumentException: Invalid JSON format in request body.`                          |
+| `uuid` is missing or does not match the node serving the request   | `IllegalArgumentException: Target member uuid must match the REST node serving this request.` |
+| `tags` is missing or is not a JSON object                          | `IllegalArgumentException: The tags field must be an object.`                             |
+| Any value inside `tags` is not a string                             | `IllegalArgumentException: Tag values must be strings.`                                    |
+
+```json
+{
+  "status": "fail",
+  "message": "IllegalArgumentException: Target member uuid must match the REST node serving this request."
+}
+```
+
+#### Limitation
+
+The UUID check is local to the node serving the request. When the REST address is a load balancer or reverse proxy that fronts several masters, only the member that happens to serve the request can be updated, and requests for every other member are rejected with the UUID mismatch error. Send the request to the target member's own REST address instead.
+</details>
+
 ------------------------------------------------------------------------------------------
 
 ### Get Logs from All Nodes
@@ -1417,13 +1597,11 @@ If the parameter is an empty `Map` object, it means that the tags of the current
 
 #### Request Parameters
 
-#### Parameters (to be added in the `params` field of the request body)
-
 > |    Parameter Name     |   Required   |  Type   |            Description            |
 > |-----------------------|--------------|---------|------------------------------------|
-> | jobId                 |   optional   | string  | job id                            |
+> | jobId                 |   optional   | string  | job id, appended as the path segment `/logs/{jobId}` |
 
-If `jobId` is empty, the request will return logs from all nodes. Otherwise, it will return the list of logs for the specified `jobId` from all nodes.
+If `jobId` is omitted, the request will return logs from all nodes. Otherwise, it will return the list of logs for the specified `jobId` from all nodes.
 
 #### Response
 
@@ -1450,6 +1628,36 @@ If you want to view the log list first, you can retrieve it via a `GET` request:
 
 Supported formats are `json` and `html`, with `html` as the default.
 
+<a id="log-response-size-limit"></a>
+
+#### Response Size Limit
+
+The limit applies only to file-content responses, not log listings. Files are decoded as UTF-8,
+including active logs and rotated files such as `seatunnel.log.*`. If your logging layout uses a
+different platform charset, configure its `layout.charset` as `UTF-8`. The shipped Log4j2 example
+rolls files at 100 MB, so the default 64 MB response cap can truncate even a rotated file.
+The notice is additional to the capped file content.
+
+Reading a log file returns at most `seatunnel.engine.http.log-response-max-size-mb` of content
+(64 MB by default). A log file larger than that is represented by its last
+`log-response-max-size-mb` of content, because for a job that has been running for a long time the
+end of the log is the part that explains what happened.
+
+A truncated response opens with a line naming the actual retained bytes and the file size captured
+at the start of the same read, so that a partial log
+is not mistaken for a complete one:
+
+```
+[SeaTunnel] Log truncated: returning 67108792 bytes from the tail of 3435973836 bytes (file size at read start). A partial first line is omitted when possible; an oversized single line returns a UTF-8-safe partial tail. Raise seatunnel.engine.http.log-response-max-size-mb, or set it to 0 for no limit, to return more.
+```
+
+The content itself starts at the first complete line after the cut, so the response is slightly
+smaller than the limit. When a single line is longer than the limit there is no line boundary to
+align to and the content starts at the first whole character instead.
+
+Set the option to `0` to restore unlimited reads - be aware that a single request for a
+multi-gigabyte log file then has to fit in the node's heap.
+
 #### Examples
 
 Retrieve logs for `jobId` `733584788375666689` across all nodes: `http://localhost:8080/logs/733584788375666689`
@@ -1470,8 +1678,11 @@ Returns a list of logs from the requested node.
 
 #### Examples
 
-To get a list of logs from the current node: `http://localhost:5801/log`
-To get the content of a log file: `http://localhost:5801/log/job-898380162133917698.log`
+To get a list of logs from the current node: `http://localhost:8080/log`
+To get the content of a log file: `http://localhost:8080/log/job-898380162133917698.log`
+
+Log content is limited by `seatunnel.engine.http.log-response-max-size-mb` in the same way as the
+all-node endpoint above.
 
 </details>
 
@@ -1656,6 +1867,51 @@ More information about `Telemetry` can be found in the [Telemetry](telemetry.md)
 
 </details>
 
+### Get HTTP Service Status
+
+<details>
+ <summary><code>GET</code> <code><b>/http-service/status</b></code> <code>(Return HTTP service runtime status.)</code></summary>
+
+#### Response
+
+Returns the HTTP service switches, configured ports, effective connector ports, context path, and authentication mode for the current node.
+Sensitive values such as passwords, user names, and keystore or truststore paths are never returned.
+The endpoint is registered on the same servlet context as every other REST endpoint, so it is protected by the same basic authentication and mutual TLS configuration.
+
+| Field                 | Type    | Description                                                                                                                                                      |
+|-----------------------|---------|------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `httpEnabled`         | boolean | Whether the REST service is enabled on this node (`http.enable-http`).                                                                                           |
+| `httpsEnabled`        | boolean | Whether HTTPS is enabled on this node (`http.enable-https`).                                                                                                     |
+| `contextPath`         | string  | Context path the REST endpoints are served under; `/` when none is configured.                                                                                   |
+| `configuredHttpPort`  | number  | HTTP port from the configuration (`http.port`, default `8080`).                                                                                                  |
+| `configuredHttpsPort` | number  | HTTPS port from the configuration (`http.https-port`, default `8443`).                                                                                           |
+| `httpPort`            | number  | Port the active HTTP connector is bound to. It differs from `configuredHttpPort` when dynamic ports are enabled; it equals the configured port when no HTTP connector is active. |
+| `httpsPort`           | number  | Port the active HTTPS connector is bound to, with the same fallback rule as `httpPort`.                                                                           |
+| `dynamicPortEnabled`  | boolean | Whether the node may pick the next free port when the configured one is taken (`http.enable-dynamic-port`).                                                      |
+| `portRange`           | number  | Size of the port range searched when dynamic ports are enabled (`http.port-range`).                                                                              |
+| `basicAuthEnabled`    | boolean | Whether HTTP basic authentication is enforced on this node.                                                                                                      |
+| `mutualTlsEnabled`    | boolean | Whether the active HTTPS connector requires a client certificate. This reflects the effective TLS context, not merely whether a trust store is configured.         |
+
+#### Response Example
+
+```json
+{
+  "httpEnabled": true,
+  "httpsEnabled": false,
+  "contextPath": "/",
+  "configuredHttpPort": 8080,
+  "configuredHttpsPort": 8443,
+  "httpPort": 8080,
+  "httpsPort": 8443,
+  "dynamicPortEnabled": false,
+  "portRange": 100,
+  "basicAuthEnabled": false,
+  "mutualTlsEnabled": false
+}
+```
+
+</details>
+
 ### Get Job Checkpoint Overview
 
 <details>
@@ -1670,6 +1926,7 @@ More information about `Telemetry` can be found in the [Telemetry](telemetry.md)
 ```json
 {
   "jobId": "1234567890",
+  "generatedAt": 1720000006500,
   "updatedAt": 1720000000123,
   "pipelines": [
     {
@@ -1732,7 +1989,8 @@ More information about `Telemetry` can be found in the [Telemetry](telemetry.md)
 | Field | Description |
 | --- | --- |
 | `jobId` | Job ID. |
-| `updatedAt` | Latest snapshot timestamp (millisecond). |
+| `generatedAt` | When this response was produced, in epoch milliseconds, taken from the clock of the member that served it. Always present, including when there is no overview to report. Use this, not `updatedAt`, to work out how long an `inProgress` checkpoint has been running: subtract its `triggerTimestamp` from this value. That subtraction assumes member clocks are NTP-synchronised: when the master cannot be reached the request is served by another member, so the two timestamps can come from different nodes. |
+| `updatedAt` | When the overview was last written, in epoch milliseconds — that is, the time of the most recent checkpoint event (trigger, acknowledgement, completion, failure or restore). It does **not** advance while a checkpoint is simply waiting, so it is not a response timestamp and cannot be used to age an in-progress checkpoint. Absent when the monitor has nothing recorded for the job. |
 | `pipelines` | List of pipeline statistics. |
 | `pipelines[].pipelineId` | Pipeline ID. |
 | `pipelines[].counts.triggered/completed/failed/inProgress/restored` | Checkpoint statistics:<br/>- `triggered`: total triggered checkpoints.<br/>- `completed`: total successful checkpoints.<br/>- `failed`: total failed checkpoints.<br/>- `inProgress`: checkpoints currently running.<br/>- `restored`: number of restore (including savepoint) attempts. |
@@ -1827,9 +2085,20 @@ See [Realtime Observability](realtime-observability.md) for configuration and me
       "retentionMinutes": 3,
       "latestBucketStartMs": 1700000000000
     }
-  ]
+  ],
+  "collector": {
+    "pollIntervalMs": 5000,
+    "fetchTimeoutMs": 3000,
+    "lastCollectStartMs": 1700000000000,
+    "lastCollectEndMs": 1700000001200,
+    "lastRawMetricsFetchCostMs": 120,
+    "lastRawMetricsBlobs": 2,
+    "collectFailureCount": 0
+  }
 }
 ```
+
+The `collector` object reports the realtime collector lifecycle on the master (poll interval, last collection timings and the failure counter).
 
 </details>
 
@@ -1917,8 +2186,18 @@ There is no dedicated `pause`, `resume` or `delete` endpoint. Use the existing j
 | Goal                                   | How                                                                                                                                                                                                        |
 |-----------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | Pause a running job (stop now, resume later) | Call [`/stop-job`](#stop-a-job) with `isStopWithSavePoint: true`. The job stops and a savepoint of its current state is persisted.                                                                       |
-| Resume a paused job                     | Call [`/submit-job`](#submit-a-job) again with `isStartWithSavePoint: true`, the **same** `jobId` that was stopped, and the same job config. The job restores from its latest savepoint for that `jobId`. |
+| Resume a paused job                     | Call [`/submit-job`](#submit-a-job) again with `restoreMode=SAVEPOINT`, `restoreSourceJobId=<stopped-job-id>`, and the same job config. The job restores from its latest savepoint for that source job. The legacy `isStartWithSavePoint: true` with the same `jobId` remains supported. |
 | Delete a job                            | There is no delete endpoint. Stop the job with [`/stop-job`](#stop-a-job) if it is still running. Once a job reaches a finished state, its record is removed automatically after `history-job-expire-minutes` (default 1440 minutes) elapses -- see [History Job Expiry Configuration](separated-cluster-deployment.md#44-history-job-expiry-configuration). |
 
-**Note:** `isStartWithSavePoint: true` requires `jobId` to be provided in the request; submitting
-without a `jobId` in that case fails with `Please provide jobId when start with save point.`
+**Note:** `CHECKPOINT` requires `restoreSourceJobId`; `SAVEPOINT` may use `jobId` when `restoreSourceJobId` is omitted. `isStartWithSavePoint: true` remains a legacy
+shortcut and requires `jobId` to be provided in the request; submitting without a `jobId` in that
+case fails with `Please provide jobId when start with save point.`
+
+**Restore guard:** both explicit restore requests and legacy `isStartWithSavePoint=true` requests
+are refused with HTTP `400` if the source is known and has not reached an end state
+(`FINISHED`, `FAILED`, `CANCELED` or `SAVEPOINT_DONE`), for example
+`restoreSourceJobId=42 is still RUNNING; stop or cancel the source job before restoring from its checkpoint state`.
+Stop, savepoint or cancel the source job and wait for it to reach an end state before retrying.
+If the source job's checkpoint or savepoint state
+has already been cleaned up, the submission fails with
+`No checkpoint found for jobId=..., restoreMode=..., restoreSourceJobId=...`.

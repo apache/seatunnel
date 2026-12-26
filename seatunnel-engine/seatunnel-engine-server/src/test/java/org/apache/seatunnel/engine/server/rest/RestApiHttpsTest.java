@@ -50,7 +50,6 @@ import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
-import java.net.ServerSocket;
 import java.nio.file.Paths;
 import java.util.Collections;
 import java.util.Objects;
@@ -65,10 +64,10 @@ import static org.junit.Assert.assertEquals;
 public class RestApiHttpsTest extends AbstractSeaTunnelServerTest {
     private static final String SERVER_KEYSTORE_PASSWORD = "server_keystore_password";
     private static final String CLIENT_KEYSTORE_PASSWORD = "client_keystore_password";
-    private final int httpPort = randomAvailablePort();
-    private final int httpsPort = randomAvailablePort();
-    private final int httpPort2 = randomAvailablePort();
-    private final int httpsPort2 = randomAvailablePort();
+    private final int httpPort = TestUtils.getAvailablePort();
+    private final int httpsPort = TestUtils.getAvailablePort();
+    private final int httpPort2 = TestUtils.getAvailablePort();
+    private final int httpsPort2 = TestUtils.getAvailablePort();
 
     @Override
     @BeforeAll
@@ -379,15 +378,6 @@ public class RestApiHttpsTest extends AbstractSeaTunnelServerTest {
         }
         if (jobInformation.healcastInstance != null) {
             jobInformation.healcastInstance.shutdown();
-        }
-    }
-
-    private int randomAvailablePort() {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            socket.setReuseAddress(true);
-            return socket.getLocalPort();
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to allocate a free test port", e);
         }
     }
 

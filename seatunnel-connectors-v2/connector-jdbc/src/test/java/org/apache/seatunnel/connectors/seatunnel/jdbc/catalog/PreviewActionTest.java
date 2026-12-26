@@ -134,21 +134,22 @@ public class PreviewActionTest {
                                 Catalog.ActionType.DROP_DATABASE,
                                 "DROP DATABASE \"testddatabase\";",
                                 Optional.empty()));
+        // A blank schema is filled from the database name, matching the DML identifier.
         assertPreviewResult(
                 catalog,
                 Catalog.ActionType.TRUNCATE_TABLE,
-                "TRUNCATE TABLE \"null\".\"testtable\"",
+                "TRUNCATE TABLE \"testddatabase\".\"testtable\"",
                 Optional.empty());
         assertPreviewResult(
                 catalog,
                 Catalog.ActionType.DROP_TABLE,
-                "DROP TABLE \"testtable\"",
+                "DROP TABLE \"testddatabase\".\"testtable\"",
                 Optional.empty());
 
         assertPreviewResult(
                 catalog,
                 Catalog.ActionType.CREATE_TABLE,
-                "CREATE TABLE \"testtable\" (\n" + "\"test\" TEXT\n" + ")",
+                "CREATE TABLE \"testddatabase\".\"testtable\" (\n" + "\"test\" TEXT\n" + ")",
                 Optional.of(CATALOG_TABLE));
     }
 
@@ -363,7 +364,7 @@ public class PreviewActionTest {
         assertPreviewResult(
                 catalog,
                 Catalog.ActionType.DROP_TABLE,
-                "DROP TABLE testddatabase.testtable",
+                "DROP TABLE [testddatabase].[testtable]",
                 Optional.empty());
         assertPreviewResult(
                 catalog,

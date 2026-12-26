@@ -18,7 +18,9 @@
 package org.apache.seatunnel.connectors.cdc.base.source.reader.external;
 
 import org.apache.seatunnel.connectors.cdc.base.schema.SchemaChangeResolver;
+import org.apache.seatunnel.connectors.cdc.base.source.event.SnapshotSplitWatermark;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
+import org.apache.seatunnel.connectors.cdc.base.source.split.CompletedSnapshotSplitInfo;
 import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SourceRecords;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SourceSplitBase;
@@ -58,9 +60,12 @@ import java.util.concurrent.atomic.AtomicReference;
 import static io.debezium.config.CommonConnectorConfig.TRANSACTION_TOPIC;
 import static io.debezium.connector.AbstractSourceInfo.DEBEZIUM_CONNECTOR_KEY;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class IncrementalSourceStreamFetcherTest {
@@ -596,6 +601,305 @@ public class IncrementalSourceStreamFetcherTest {
 
         SourceRecord record = createDataEventWithSource();
         Assertions.assertFalse(fetcher.shouldEmit(record));
+    }
+
+    @Test
+    public void testShouldEmitRestoredTableChangesWhileAddedTableIsSnapshotting() {
+        // Restored after a savepoint that captured old_table, with new_table added to the
+        // configuration: the re-created split only carries snapshot info for new_table.
+        TableId oldTable = new TableId("testdb", "public", "old_table");
+        TableId newTable = new TableId("testdb", "public", "new_table");
+        IncrementalSplit split =
+                new IncrementalSplit(
+                        "incremental-split-0",
+                        Arrays.asList(oldTable, newTable),
+                        new TestOffset(100),
+                        null,
+                        Collections.singletonList(completedSnapshotSplitInfo(newTable, 140, 150)));
+
+        IncrementalSourceStreamFetcher fetcher = submitExactlyOnceTask(split);
+        try {
+            Assertions.assertTrue(
+                    fetcher.shouldEmit(createDataEventWithSource(oldTable, 120)),
+                    "change of the restored table between its checkpoint offset and the added table's high watermark was dropped");
+            Assertions.assertTrue(fetcher.shouldEmit(createDataEventWithSource(oldTable, 160)));
+            Assertions.assertFalse(fetcher.shouldEmit(createDataEventWithSource(newTable, 120)));
+            Assertions.assertTrue(fetcher.shouldEmit(createDataEventWithSource(newTable, 160)));
+        } finally {
+            fetcher.close();
+        }
+    }
+
+    @Test
+    public void testShouldEmitRegroupedRestoredTablesFromTheirOwnOffsets() {
+        // With incremental.parallelism > 1, table1 and table2 were read by different splits and
+        // checkpointed at 100 and 200. After the restore they share one split that starts at 100.
+        TableId table1 = new TableId("testdb", "public", "table1");
+        TableId table2 = new TableId("testdb", "public", "table2");
+        TableId newTable = new TableId("testdb", "public", "new_table");
+        IncrementalSplit split =
+                new IncrementalSplit(
+                        "incremental-split-0",
+                        Arrays.asList(table1, table2, newTable),
+                        new TestOffset(100),
+                        null,
+                        Collections.singletonList(completedSnapshotSplitInfo(newTable, 140, 150)),
+                        null,
+                        Collections.emptyMap(),
+                        Collections.singletonMap(table2, new TestOffset(200)));
+
+        IncrementalSourceStreamFetcher fetcher = submitTask(exactlyOnceTaskContext(), split);
+        try {
+            Assertions.assertTrue(fetcher.shouldEmit(createDataEventWithSource(table1, 120)));
+            Assertions.assertFalse(
+                    fetcher.shouldEmit(createDataEventWithSource(table2, 150)),
+                    "change of table2 already emitted before the checkpoint was emitted again");
+            Assertions.assertFalse(fetcher.shouldEmit(createDataEventWithSource(table2, 199)));
+            Assertions.assertTrue(fetcher.shouldEmit(createDataEventWithSource(table2, 200)));
+            Assertions.assertTrue(fetcher.shouldEmit(createDataEventWithSource(table2, 250)));
+            Assertions.assertFalse(fetcher.shouldEmit(createDataEventWithSource(newTable, 120)));
+            Assertions.assertTrue(fetcher.shouldEmit(createDataEventWithSource(newTable, 160)));
+        } finally {
+            fetcher.close();
+        }
+    }
+
+    @Test
+    public void testShouldNotEmitSnapshotRangeChangesBeforeRestoredTableOffset() {
+        // The table was checkpointed at 200 before its split entered the pure incremental phase,
+        // and is regrouped into a split that starts earlier.
+        TableId table = new TableId("testdb", "public", "table1");
+        IncrementalSplit split =
+                new IncrementalSplit(
+                        "incremental-split-0",
+                        Collections.singletonList(table),
+                        new TestOffset(100),
+                        null,
+                        Collections.singletonList(completedSnapshotSplitInfo(table, 140, 150)),
+                        null,
+                        Collections.emptyMap(),
+                        Collections.singletonMap(table, new TestOffset(200)));
+        FetchTask.Context taskContext = exactlyOnceTaskContext();
+        when(taskContext.isRecordBetween(any(), any(), any())).thenReturn(true);
+
+        IncrementalSourceStreamFetcher fetcher = submitTask(taskContext, split);
+        try {
+            Assertions.assertFalse(fetcher.shouldEmit(createDataEventWithSource(table, 170)));
+            Assertions.assertTrue(fetcher.shouldEmit(createDataEventWithSource(table, 200)));
+        } finally {
+            fetcher.close();
+        }
+    }
+
+    @Test
+    public void testShouldEmitSkipsOffsetLookupOnceTableIsInPureBinlogPhase() {
+        // A table that passed the snapshot high watermark keeps every change record, so its binlog
+        // offset is not needed anymore. Building it per record would allocate an offset map with
+        // its string values only to discard it, which is the steady state of a running incremental
+        // read.
+        TableId table = new TableId("testdb", "public", "table1");
+        IncrementalSplit split =
+                new IncrementalSplit(
+                        "incremental-split-0",
+                        Collections.singletonList(table),
+                        new TestOffset(100),
+                        null,
+                        Collections.emptyList());
+        FetchTask.Context taskContext = exactlyOnceTaskContext();
+        IncrementalSourceStreamFetcher fetcher = submitTask(taskContext, split);
+        try {
+            // Reaching the high watermark moves the table into the pure binlog phase.
+            Assertions.assertTrue(fetcher.shouldEmit(createDataEventWithSource(table, 100)));
+
+            clearInvocations(taskContext);
+            Assertions.assertTrue(fetcher.shouldEmit(createDataEventWithSource(table, 120)));
+            verify(taskContext, never()).getStreamOffset(any());
+        } finally {
+            fetcher.close();
+        }
+    }
+
+    @Test
+    public void testShouldEmitAppliesTheSplitRangeFilterOfEveryFinishedSplit() {
+        // Two finished snapshot splits of one table: [null, 10) with high watermark 100 and
+        // [10, null) with high watermark 200. The table only enters the pure binlog phase at 200,
+        // so every record before that has to reach the bounded range filter of the finished
+        // splits. A test that only observes the offset comparison cannot tell whether the range
+        // filter was consulted at all.
+        TableId table = new TableId("testdb", "public", "table1");
+        IncrementalSplit split =
+                new IncrementalSplit(
+                        "incremental-split-0",
+                        Collections.singletonList(table),
+                        new TestOffset(0),
+                        null,
+                        Arrays.asList(
+                                completedSnapshotSplitInfo(
+                                        table, "table1:0", null, new Object[] {10L}, 100),
+                                completedSnapshotSplitInfo(
+                                        table, "table1:1", new Object[] {10L}, null, 200)));
+
+        IncrementalSourceStreamFetcher fetcher = submitTask(splitRangeTaskContext(), split);
+        try {
+            // Before the first high watermark: the range filter matches split 0, but the record is
+            // not after its high watermark yet, so it stays filtered.
+            Assertions.assertFalse(
+                    fetcher.shouldEmit(createDataEventWithKey(table, 50, 9L)),
+                    "a record before the high watermark of its own split must stay filtered");
+
+            // Between the two high watermarks: the key selects the split, and only the split whose
+            // range contains the key and whose high watermark is already passed emits it.
+            Assertions.assertTrue(
+                    fetcher.shouldEmit(createDataEventWithKey(table, 150, 9L)),
+                    "key 9 belongs to [null, 10) whose high watermark 100 is already passed");
+            Assertions.assertFalse(
+                    fetcher.shouldEmit(createDataEventWithKey(table, 150, 10L)),
+                    "key 10 belongs to [10, null) whose high watermark 200 is not passed yet");
+
+            // At the max high watermark the table enters the pure binlog phase and keeps every
+            // change record regardless of the split range.
+            Assertions.assertTrue(fetcher.shouldEmit(createDataEventWithKey(table, 200, 10L)));
+        } finally {
+            fetcher.close();
+        }
+    }
+
+    private static FetchTask.Context splitRangeTaskContext() {
+        FetchTask.Context taskContext = exactlyOnceTaskContext();
+        // The real bounded-range check of the connector, so the test observes the production
+        // split key resolution and range comparison instead of a stubbed verdict.
+        when(taskContext.isRecordBetween(any(), any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            SourceRecord record = invocation.getArgument(0);
+                            Object[] splitStart = invocation.getArgument(1);
+                            Object[] splitEnd = invocation.getArgument(2);
+                            return SourceRecordUtils.splitKeyRangeContains(
+                                    SourceRecordUtils.getSplitKey(record, "id"),
+                                    splitStart,
+                                    splitEnd);
+                        });
+        return taskContext;
+    }
+
+    private static IncrementalSourceStreamFetcher submitExactlyOnceTask(IncrementalSplit split) {
+        return submitTask(exactlyOnceTaskContext(), split);
+    }
+
+    private static FetchTask.Context exactlyOnceTaskContext() {
+        FetchTask.Context taskContext = mock(FetchTask.Context.class);
+        when(taskContext.isExactlyOnce()).thenReturn(true);
+        when(taskContext.isDataChangeRecord(any())).thenReturn(true);
+        when(taskContext.getStreamOffset(any()))
+                .thenAnswer(
+                        invocation -> {
+                            SourceRecord record = invocation.getArgument(0);
+                            return new TestOffset(
+                                    Long.parseLong((String) record.sourceOffset().get("pos")));
+                        });
+        return taskContext;
+    }
+
+    private static IncrementalSourceStreamFetcher submitTask(
+            FetchTask.Context taskContext, IncrementalSplit split) {
+        FetchTask<SourceSplitBase> fetchTask = mock(FetchTask.class);
+        when(fetchTask.getSplit()).thenReturn(split);
+
+        IncrementalSourceStreamFetcher fetcher =
+                new IncrementalSourceStreamFetcher(taskContext, 0, null);
+        fetcher.submitTask(fetchTask);
+        return fetcher;
+    }
+
+    private static CompletedSnapshotSplitInfo completedSnapshotSplitInfo(
+            TableId tableId, long lowWatermark, long highWatermark) {
+        String splitId = tableId + ":0";
+        return new CompletedSnapshotSplitInfo(
+                splitId,
+                tableId,
+                null,
+                null,
+                null,
+                new SnapshotSplitWatermark(
+                        splitId, new TestOffset(lowWatermark), new TestOffset(highWatermark)));
+    }
+
+    private static CompletedSnapshotSplitInfo completedSnapshotSplitInfo(
+            TableId tableId,
+            String splitId,
+            Object[] splitStart,
+            Object[] splitEnd,
+            long highWatermark) {
+        return new CompletedSnapshotSplitInfo(
+                splitId,
+                tableId,
+                null,
+                splitStart,
+                splitEnd,
+                new SnapshotSplitWatermark(
+                        splitId, new TestOffset(0), new TestOffset(highWatermark)));
+    }
+
+    static SourceRecord createDataEventWithKey(TableId tableId, long position, long key) {
+        SourceRecord record = createDataEventWithSource(tableId, position);
+        Schema keySchema = SchemaBuilder.struct().field("id", Schema.INT64_SCHEMA).build();
+        return new SourceRecord(
+                record.sourcePartition(),
+                record.sourceOffset(),
+                record.topic(),
+                keySchema,
+                new Struct(keySchema).put("id", key),
+                record.valueSchema(),
+                record.value());
+    }
+
+    static SourceRecord createDataEventWithSource(TableId tableId, long position) {
+        Schema sourceSchema =
+                SchemaBuilder.struct()
+                        .name("io.debezium.connector.postgresql.Source")
+                        .field("db", Schema.STRING_SCHEMA)
+                        .field("schema", Schema.STRING_SCHEMA)
+                        .field("table", Schema.STRING_SCHEMA)
+                        .field(DEBEZIUM_CONNECTOR_KEY, Schema.STRING_SCHEMA)
+                        .build();
+        Struct sourceStruct = new Struct(sourceSchema);
+        sourceStruct.put("db", tableId.catalog());
+        sourceStruct.put("schema", tableId.schema());
+        sourceStruct.put("table", tableId.table());
+        sourceStruct.put(DEBEZIUM_CONNECTOR_KEY, "postgresql");
+
+        Schema valueSchema =
+                SchemaBuilder.struct()
+                        .field(Envelope.FieldName.SOURCE, sourceSchema)
+                        .field(Envelope.FieldName.OPERATION, Schema.STRING_SCHEMA)
+                        .build();
+        Struct value = new Struct(valueSchema);
+        value.put(Envelope.FieldName.SOURCE, sourceStruct);
+        value.put(Envelope.FieldName.OPERATION, "u");
+        return new SourceRecord(
+                Collections.emptyMap(),
+                Collections.singletonMap("pos", String.valueOf(position)),
+                tableId.toString(),
+                null,
+                null,
+                valueSchema,
+                value);
+    }
+
+    static class TestOffset extends Offset {
+        private static final long serialVersionUID = 1L;
+
+        private final long position;
+
+        TestOffset(long position) {
+            this.position = position;
+            this.offset = Collections.singletonMap("pos", String.valueOf(position));
+        }
+
+        @Override
+        public int compareTo(Offset o) {
+            return Long.compare(position, ((TestOffset) o).position);
+        }
     }
 
     public static class TestConnectorConfig extends CommonConnectorConfig {

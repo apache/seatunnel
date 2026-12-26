@@ -14,6 +14,7 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 
 如果你使用SeaTunnel引擎，当你下载并安装SeaTunnel引擎时，它会自动集成hadoop jar包。您可以在${SEATUNNEL_HOME}/lib下找到jar包。
 
+:::
 
 ## 主要特性
 
@@ -52,13 +53,13 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 | password                              | string  | 否    | -                                          | 未配置 `keyfile` 时需要配置。                                      |
 | keyfile                               | string  | 否    | -                                          | 用于 SFTP 公钥认证的私钥文件路径。                                    |
 | path                                  | string  | 是    | -                                          |                                                           |
-| tmp_path                              | string  | 否    | /tmp/seatunnel                             | 结果文件将首先写入临时路径，然后使用`mv`将临时目录剪切到目标目录。需要一个FTP目录。             |
+| tmp_path                              | string  | 否    | /tmp/seatunnel                             | 结果文件将首先写入临时路径，然后使用`mv`将临时目录剪切到目标目录。需要一个SFTP目录。             |
 | custom_filename                       | boolean | 否    | false                                      | 是否需要自定义文件名                                                |
 | file_name_expression                  | string  | 否    | "${transactionId}"                         | 仅在custom_filename为true时使用                                 |
 | filename_time_format                  | string  | 否    | "yyyy.MM.dd"                               | 仅在custom_filename为true时使用                                 |
 | file_format_type                      | string  | 否    | "csv"                                      |                                                           |
 | filename_extension                    | string  | 否    | -                                          | 使用自定义的文件扩展名覆盖默认的文件扩展名。例如：`.xml`、`.json`、`dat`、`.customtype` |
-| field_delimiter                       | string  | 否    | '\001' for text and ',' for csv            | 仅当file_format_type为text时使用                                |
+| field_delimiter                       | string  | 否    | '\001' for text and ',' for csv            | 仅当 file_format_type 为 text 和 csv 时使用                      |
 | row_delimiter                         | string  | 否    | "\n"                                       | 仅当file_format_type为 `text`、`csv`、`json` 时使用               |
 | have_partition                        | boolean | 否    | false                                      | 是否需要处理分区。                                                 |
 | partition_by                          | array   | 否    | -                                          | 只有在have_partition为true时才使用                                |
@@ -75,7 +76,7 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 | csv_string_quote_mode                 | enum    | 否    | MINIMAL                                    | 仅当file_format_type为csv时使用。                                |
 | xml_root_tag                          | string  | 否    | RECORDS                                    | 仅当file_format_type为xml时使用                                 |
 | xml_row_tag                           | string  | 否    | RECORD                                     | 仅当file_format_type为xml时使用                                 |
-| xml_use_attr_format                   | boolean | 否    | -                                          | 仅当file_format_type为xml时使用                                 |
+| xml_use_attr_format | boolean | 条件必填 | - | 仅当file_format_type为xml时使用。写入 `xml` 文件时必填。 |
 | single_file_mode                      | boolean | 否    | false                                      | 每个并行处理只会输出一个文件。启用此参数后，batch_size将不会生效。输出文件名没有文件块后缀。       |
 | create_empty_file_when_no_data        | boolean | 否    | false                                      | 当上游没有数据同步时，仍然会生成相应的数据文件。                                  |
 | parquet_avro_write_timestamp_as_int96 | boolean | 否    | false                                      | 仅当file_format_type为parquet时使用                             |
@@ -85,6 +86,10 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 | schema_evolution_enabled              | boolean | 否    | false                                      | 开启 Schema 演变支持，适用于 CDC 管道。为 true 时，来自上游的 ADD/DROP/RENAME/MODIFY 列事件无需重启作业即可应用到 Sink。不支持 binary 格式。 |
 | schema_save_mode                      | string  | 否    | CREATE_SCHEMA_WHEN_NOT_EXIST               | 现有目录处理方式                                                  |
 | data_save_mode                        | string  | 否    | APPEND_DATA                                | 现有数据处理方式                                                  |
+| multi_table_sink_replica              | int     | 否    | 1                                          | 多表写入时，每张表对应的 Sink Writer 副本数，最小为 1。                                      |
+| date_format                           | string  | 否    | yyyy-MM-dd                                 | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。日期类型格式，用于告知 connector 如何写出 date 值。支持格式（示例）：`yyyy-MM-dd`、`yyyy.MM.dd`、`yyyy/MM/dd`。 |
+| datetime_format                       | string  | 否    | yyyy-MM-dd HH:mm:ss                        | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间戳类型格式，用于告知 connector 如何写出 datetime 值。支持格式（示例）：`yyyy-MM-dd HH:mm:ss`、`yyyy.MM.dd HH:mm:ss`、`yyyy/MM/dd HH:mm:ss`、`yyyyMMddHHmmss`。 |
+| time_format                           | string  | 否    | HH:mm:ss                                   | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间类型格式，用于告知 connector 如何写出 time 值。支持格式（示例）：`HH:mm:ss`、`HH:mm:ss.SSS`。 |
 | merge_update_event                    | boolean | 否    | false                                      | 仅当file_format_type为canal_json、debezium_json、maxwell_json. |
 
 ### host [string]
@@ -149,7 +154,7 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 
 ### field_delimiter [string]
 
-数据行中列之间的分隔符。仅在`text`文件格式中需要。
+数据行中列之间的分隔符。仅在 `text`、`csv` 文件格式中需要。
 
 ### row_delimiter [string]
 
@@ -204,7 +209,7 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 - txt: `lzo` `none`
 - json: `lzo` `none`
 - csv: `lzo` `none`
-- orc: `lzo` `snappy` `lz4` `zlib` `none`
+- orc: `lzo` `snappy` `lz4` `zlib` `zstd` `none`
 - parquet: `lzo` `snappy` `lz4` `gzip` `brotli` `zstd` `none`
 
 提示：excel类型不支持任何压缩格式
@@ -225,9 +230,11 @@ Sink插件常用参数，请参考[Sink common Options](../common-options/sink-c
 
 编写工作簿的工作表
 
-### csv_string_quote_mode [string]
+### csv_string_quote_mode [enum]
 
 当文件格式为CSV时，CSV的字符串引用模式。
+
+ARRAY、MAP 和 ROW 列的值包含字段分隔符、引号或换行符时，在 `ALL` 和 `MINIMAL` 模式下会加引号。
 
 - ALL：所有字符串字段都将被引用。
 - MINIMAL：包含特殊字符的引号字段，如字段分隔符、引号字符或行分隔符字符串中的任何字符。
@@ -243,7 +250,7 @@ Sink插件常用参数，请参考[Sink common Options](../common-options/sink-c
 
 ### xml_use_attr_format [boolean]
 
-指定是否使用标记属性格式处理数据。
+指定是否使用标记属性格式处理数据。写入 `xml` 文件时必填。
 
 ### parquet_avro_write_timestamp_as_int96 [boolean]
 

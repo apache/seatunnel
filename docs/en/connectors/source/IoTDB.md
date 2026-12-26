@@ -48,9 +48,12 @@ The current source runs a bounded SQL query. It is suitable for batch reads and 
 | FLOAT           | FLOAT               |
 | DOUBLE          | DOUBLE              |
 | TEXT            | STRING              |
-| STRING          | STRING              |
 | time column     | BIGINT              |
 | time column     | TIMESTAMP           |
+
+The source is built on the IoTDB `0.13.x` session client, which only knows the data types listed
+above. Columns that use the `STRING`, `BLOB`, `DATE` or `TIMESTAMP` data types introduced in
+IoTDB 1.3 are not supported; store string values as `TEXT` if they need to be read by this source.
 
 ## Source Options
 
@@ -61,7 +64,7 @@ Use either a root-level `sql` and `schema` for one table, or `tables_configs` fo
 | node_urls                  | string  | yes      | -             | IoTDB cluster address, the format is `"host1:port"` or `"host1:port,host2:port"`                                  |
 | username                   | string  | yes      | -             | IoTDB user username                                                                                               |
 | password                   | string  | yes      | -             | IoTDB user password                                                                                               |
-| sql                        | string  | conditional | -          | SQL query. Required with `schema` when `tables_configs` is not configured.                                          |
+| sql                        | string  | conditional | -          | SQL query. Required with `schema` when `tables_configs` is not configured. A supplied root-level value must not be blank. |
 | tables_configs             | array   | no       | -             | Non-empty list of table configurations, each containing `sql` and `schema` with a unique, non-blank `schema.table`. |
 | schema                     | config  | conditional | -          | Required with root-level `sql`; configure inside each entry when using `tables_configs`. See [Schema Feature](../../introduction/concepts/schema-feature.md). |
 | fetch_size                 | int     | no       | -             | Number of rows fetched from IoTDB in one request.                                                                 |
@@ -70,19 +73,28 @@ Use either a root-level `sql` and `schema` for one table, or `tables_configs` fo
 | num_partitions             | int     | no       | -             | Number of time-range partitions. Use it together with `lower_bound` and `upper_bound`.                             |
 | thrift_default_buffer_size | int     | no       | -             | Initial Thrift buffer size for the IoTDB client.                                                                  |
 | thrift_max_frame_size      | int     | no       | -             | Maximum Thrift frame size for the IoTDB client.                                                                   |
+| zone_id                    | string  | no       | -             | `java.time.ZoneId` for timestamp conversion and the IoTDB client, for example `Asia/Shanghai`.                     |
 | enable_cache_leader        | boolean | no       | -             | Whether to cache the leader node in the IoTDB client.                                                             |
 | version                    | string  | no       | -             | SQL semantic version used by the client. The possible values are `V_0_12` and `V_0_13`.                           |
 | common-options             |         | no       | -             | Source plugin common parameters, please refer to [Source Common Options](../common-options/source-common-options.md) for details |
 
 The first field in `schema.fields` must describe the IoTDB time column. It can be `bigint` when you want epoch milliseconds, or `timestamp` when you want a SeaTunnel timestamp value.
 
+When the time column is mapped to `TIMESTAMP` (`LocalDateTime`), `zone_id` controls how epoch milliseconds are converted to local date and time. For example, with `zone_id = "Asia/Shanghai"`, epoch millisecond `0` is read as `1970-01-01T08:00:00`. The same option configures the IoTDB client session. If it is omitted, timestamp conversion remains in UTC and the client keeps its existing default time zone. Mapping the time column to `BIGINT` returns the original epoch milliseconds without conversion.
+
+`LocalDateTime` cannot distinguish the two occurrences of a local time during a daylight-saving overlap. The source rejects timestamps that would produce such an ambiguous value instead of discarding their original offset. For example, in `America/New_York`, both `2024-11-03T05:30:00Z` and `2024-11-03T06:30:00Z` correspond to `2024-11-03T01:30:00`.
+
+For IoTDB source-to-sink jobs using `TIMESTAMP`, configure the same `zone_id` on both sides for consistent conversion of unambiguous local times. To preserve every instant across daylight-saving transitions, map the time column to `BIGINT` and keep it as an epoch-millisecond timestamp key in the sink, or use `zone_id = "UTC"` on both sides. Using the same regional zone alone does not make overlap times reversible.
+
 ### Multiple tables
 
-All tables share the source-level connection and client options, including `node_urls`, credentials, `fetch_size`, and `version`. Configure these options only at source level. Each `tables_configs` entry defines its own SQL query, schema, and optional `lower_bound`, `upper_bound`, and `num_partitions`. Root-level SQL, schema, and time-partition options cannot be combined with `tables_configs`.
+All tables share the source-level connection and client options, including `node_urls`, credentials, `fetch_size`, `zone_id`, and `version`. Configure these options only at source level. Each `tables_configs` entry defines its own SQL query, schema, and optional `lower_bound`, `upper_bound`, and `num_partitions`. Root-level SQL, schema, and time-partition options cannot be combined with `tables_configs`.
 
 `schema.table` identifies the output table for downstream routing; it does not change the IoTDB path in the SQL. Each schema must match its query's columns in order, starting with the time column. Different entries can have different field names and types.
 
-For a table with time partitions, provide all three partition options, a positive `num_partitions`, and `lower_bound < upper_bound`. The range is inclusive at both configured bounds and is divided into non-overlapping partitions. At most one partition per timestamp is created. `upper_bound = Long.MAX_VALUE` and ranges whose inclusive size exceeds `Long.MAX_VALUE` are not supported. Without partition options, that table's SQL runs unchanged as one split. Existing root-level partition behavior is unchanged.
+For each partitioned `tables_configs` entry, set all three partition options. Before planning splits, the connector checks that `num_partitions > 0` and `lower_bound < upper_bound < Long.MAX_VALUE`. The inclusive range must contain at most `Long.MAX_VALUE` timestamps. The connector divides the range into non-overlapping partitions, at most one per timestamp. Without partition options, that table's SQL runs unchanged as one split.
+
+For equal bounds, an upper bound of `Long.MAX_VALUE`, or a wider range, configure `sql`, `schema`, and the [time partition options](#time-range-partitioning) at the root level.
 
 Per-table time partitioning supports simple SELECT projections with optional WHERE and ALIGN BY clauses. Functions in the SELECT list, subqueries, quoted expressions/identifiers, SQL comments, semicolons, GROUP BY, ORDER BY, LIMIT/OFFSET, SLIMIT/SOFFSET, FILL and INTO are rejected in this mode because adding a time predicate cannot safely preserve their semantics. Leave partition options unset to execute such queries unchanged.
 
@@ -121,30 +133,19 @@ When the SQL uses `align by device`, the second field normally describes the IoT
 
 You can use the time column as a partition key in SQL queries.
 
-#### num_partitions [int]
+If split assignment fails, the source reports the failure to the engine. The engine's retry policy determines whether the job retries or fails.
 
-the number of partitions
+### num_partitions [int]
+
+The requested number of time partitions. See [Time-Range Partitioning](#time-range-partitioning) for the root-level split rules.
 
 ### upper_bound [long]
 
-the upper bound of the time range
+The last timestamp included in the query.
 
 ### lower_bound [long]
 
-the lower bound of the time range
-
-```
-     split the time range into numPartitions parts
-     if numPartitions = 1, the whole time range will be used
-     if (upper_bound - lower_bound) < numPartitions, will use (upper_bound - lower_bound) as numPartitions
-     
-     eg: lower_bound = 1, upper_bound = 10, numPartitions = 2
-     sql = "select * from test where age > 0 and age < 10"
-     
-     split result:
-     split 1: select * from test  where (time >= 1 and time < 6)  and (  age > 0 and age < 10 )
-     split 2: select * from test  where (time >= 6 and time < 11) and (  age > 0 and age < 10 )
-```
+The first timestamp included in the query.
 
 ## Examples
 
@@ -274,10 +275,13 @@ The data format loaded to SeaTunnelRow is as follows:
 
 `lower_bound`, `upper_bound`, and `num_partitions` together let SeaTunnel split a single bounded query into multiple sub-queries, one per time partition. The partitions are distributed across the configured `parallelism`, so each sub-task owns a non-overlapping time slice.
 
-The split rule is:
+With root-level partition options, the connector throws `IotdbConnectorException` if `num_partitions <= 0` or `lower_bound > upper_bound`.
 
-- If `num_partitions = 1`, the entire range `[lower_bound, upper_bound)` is used as a single partition.
-- Otherwise the range is divided into `num_partitions` equal slices. If `upper_bound - lower_bound < num_partitions`, the connector falls back to `upper_bound - lower_bound` partitions.
+Both bounds are inclusive. Equal bounds produce one partition. Otherwise, the connector creates `min(num_partitions, upper_bound - lower_bound)` adjacent partitions. Their widths differ by at most one timestamp.
+
+Root-level partitioning supports the full range from `Long.MIN_VALUE` to `Long.MAX_VALUE`. When `upper_bound` is `Long.MAX_VALUE`, the last partition uses `time <= 9223372036854775807` to avoid overflow.
+
+For example, `lower_bound = 1`, `upper_bound = 8`, and `num_partitions = 3` produce `[1, 4)`, `[4, 7)`, and `[7, 9)`.
 
 For example, with `lower_bound = 1`, `upper_bound = 10`, and `num_partitions = 2` against the SQL `select * from test where age > 0 and age < 10`, the connector generates:
 

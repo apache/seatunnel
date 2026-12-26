@@ -30,6 +30,7 @@ import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.schema.handler.DataTypeChangeEventDispatcher;
 import org.apache.seatunnel.api.table.schema.handler.DataTypeChangeEventHandler;
+import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.IcebergTableLoader;
@@ -100,6 +101,11 @@ public class IcebergSinkWriter
 
     @Override
     public void write(SeaTunnelRow element) throws IOException {
+        if (config.isOverwriteModeEnabled() && element.getRowKind() != RowKind.INSERT) {
+            throw new IllegalArgumentException(
+                    "iceberg.table.overwrite-mode-enabled only supports INSERT rows, received "
+                            + element.getRowKind());
+        }
         tryCreateRecordWriter();
         writer.write(element, rowType);
     }
@@ -140,14 +146,43 @@ public class IcebergSinkWriter
     }
 
     @Override
-    public void abortPrepare() {}
-
-    @Override
-    public void close() throws IOException {
+    public void abortPrepare() {
         if (writer != null) {
             writer.close();
         }
-        icebergTableLoader.close();
+    }
+
+    @Override
+    public void close() throws IOException {
+        // A failing record writer must not keep the table loader, and the catalog and Hadoop
+        // resources it owns, alive for the rest of the task. Both are released, and the first
+        // failure is the one that propagates with the later ones attached as suppressed.
+        Throwable closeFailure = null;
+        if (writer != null) {
+            try {
+                writer.close();
+            } catch (Throwable t) {
+                closeFailure = t;
+            }
+        }
+        try {
+            icebergTableLoader.close();
+        } catch (Throwable t) {
+            if (closeFailure == null) {
+                closeFailure = t;
+            } else {
+                closeFailure.addSuppressed(t);
+            }
+        }
+        if (closeFailure != null) {
+            if (closeFailure instanceof IOException) {
+                throw (IOException) closeFailure;
+            }
+            if (closeFailure instanceof RuntimeException) {
+                throw (RuntimeException) closeFailure;
+            }
+            throw new IOException("Failed to close Iceberg sink writer.", closeFailure);
+        }
     }
 
     private String fieldsInfo(SeaTunnelRowType seaTunnelRowType) {
