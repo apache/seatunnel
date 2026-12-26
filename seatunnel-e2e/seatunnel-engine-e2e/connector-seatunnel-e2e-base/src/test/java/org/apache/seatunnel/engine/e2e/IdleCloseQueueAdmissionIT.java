@@ -32,6 +32,7 @@ import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
+import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
@@ -41,6 +42,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import com.hazelcast.client.config.ClientConfig;
+import com.hazelcast.cluster.Address;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
@@ -48,9 +50,11 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -445,6 +449,286 @@ public class IdleCloseQueueAdmissionIT {
             closeClientQuietly(engineClient);
             shutdownQuietly(masterNode);
             shutdownQuietly(workerNode);
+        }
+    }
+
+    /**
+     * Guards the worker-loss notification boundary for idle-closed readers: after an idle reader
+     * closes and its former worker leaves the cluster, subsequent checkpoints must skip the dead
+     * worker without restoring the pipeline, while another live reader on a surviving worker still
+     * receives its own closing completion callback and finishes cleanly.
+     */
+    @Test
+    public void testCheckpointAndSecondIdleCloseSucceedAfterClosedReaderWorkerLeaves()
+            throws Exception {
+        String testCaseName =
+                "testCheckpointAndSecondIdleCloseSucceedAfterClosedReaderWorkerLeaves";
+        String clusterName = "IdleCloseWorkerLossIT_" + System.currentTimeMillis();
+        Path output = Files.createTempDirectory("idle-close-worker-loss-output-");
+        Path clusterCheckpointDir = Files.createTempDirectory("idle-close-worker-loss-ckpt-");
+
+        DeployMode previousDeployMode = Common.getDeployMode();
+
+        HazelcastInstanceImpl masterNode = null;
+        HazelcastInstanceImpl worker1 = null;
+        HazelcastInstanceImpl worker2 = null;
+        HazelcastInstanceImpl worker3 = null;
+        SeaTunnelClient engineClient = null;
+        Long jobId = null;
+        try {
+            // Three workers x 2 fixed slots = 6 slots, matching 2 coordinators + 4 readers.
+            // With only 2 coordinators across 3 workers, at least one worker hosts only readers.
+            int workerSlots = 2;
+            SeaTunnelConfig masterConfig =
+                    getSeaTunnelConfig(clusterName, clusterCheckpointDir, workerSlots);
+            masterNode = SeaTunnelServerStarter.createMasterHazelcastInstance(masterConfig);
+            worker1 =
+                    SeaTunnelServerStarter.createWorkerHazelcastInstance(
+                            getSeaTunnelConfig(clusterName, clusterCheckpointDir, workerSlots));
+            worker2 =
+                    SeaTunnelServerStarter.createWorkerHazelcastInstance(
+                            getSeaTunnelConfig(clusterName, clusterCheckpointDir, workerSlots));
+            worker3 =
+                    SeaTunnelServerStarter.createWorkerHazelcastInstance(
+                            getSeaTunnelConfig(clusterName, clusterCheckpointDir, workerSlots));
+
+            HazelcastInstanceImpl finalMaster = masterNode;
+            Awaitility.await()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            4, finalMaster.getCluster().getMembers().size()));
+
+            Common.setDeployMode(DeployMode.CLUSTER);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(clusterName));
+            engineClient = new SeaTunnelClient(clientConfig);
+            final SeaTunnelClient finalClient = engineClient;
+
+            JobConfig jobConfig = new JobConfig();
+            jobConfig.setName(testCaseName);
+            ClientJobProxy job =
+                    engineClient
+                            .createExecutionContext(
+                                    renderJobConf(
+                                            testCaseName, "STREAMING", HOLDER_PARALLELISM, output),
+                                    jobConfig,
+                                    masterConfig)
+                            .execute();
+            jobId = job.getJobId();
+            final long finalJobId = jobId;
+
+            Awaitility.await()
+                    .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertEquals(JobStatus.RUNNING, job.getJobStatus());
+                                Assertions.assertEquals(
+                                        HOLDER_PARALLELISM * ROWS_PER_READER,
+                                        FileUtils.getFileLineNumberFromDir(output.toString()));
+                                Assertions.assertTrue(
+                                        latestCheckpointId(finalClient, finalJobId) > 0,
+                                        "baseline checkpoint must complete before idle close");
+                            });
+
+            JobMaster jobMaster = getJobMaster(finalMaster, finalJobId);
+            SubPlan subPlan = jobMaster.getPhysicalPlan().getPipelineList().get(0);
+            Set<Address> coordinatorAddresses =
+                    subPlan.getCoordinatorVertexList().stream()
+                            .map(PhysicalVertex::getCurrentExecutionAddress)
+                            .collect(Collectors.toSet());
+            List<HazelcastInstanceImpl> workers = Arrays.asList(worker1, worker2, worker3);
+            HazelcastInstanceImpl workerToRetire =
+                    workers.stream()
+                            .filter(
+                                    w ->
+                                            !coordinatorAddresses.contains(
+                                                    w.getCluster().getLocalMember().getAddress()))
+                            .findFirst()
+                            .orElseThrow(
+                                    () ->
+                                            new IllegalStateException(
+                                                    "Expected a reader-only worker"));
+            Address retiredAddress = workerToRetire.getCluster().getLocalMember().getAddress();
+
+            List<PhysicalVertex> allReaders =
+                    subPlan.getPhysicalVertexList().stream()
+                            .filter(
+                                    vertex ->
+                                            vertex.getTaskGroup().getTasks().stream()
+                                                    .anyMatch(
+                                                            SourceSeaTunnelTask.class::isInstance))
+                            .collect(Collectors.toList());
+            List<PhysicalVertex> readersOnRetiredWorker =
+                    allReaders.stream()
+                            .filter(v -> retiredAddress.equals(v.getCurrentExecutionAddress()))
+                            .collect(Collectors.toList());
+            List<PhysicalVertex> survivingReaders =
+                    allReaders.stream()
+                            .filter(v -> !retiredAddress.equals(v.getCurrentExecutionAddress()))
+                            .collect(Collectors.toList());
+            Assertions.assertFalse(
+                    readersOnRetiredWorker.isEmpty(),
+                    "reader-only worker must host at least one reader");
+            Assertions.assertTrue(
+                    survivingReaders.size() >= 2,
+                    "surviving workers must retain at least two live readers");
+
+            // 1. Idle-close every reader hosted on workerToRetire so its slots are fully released.
+            for (PhysicalVertex reader : readersOnRetiredWorker) {
+                SourceSeaTunnelTask<?, ?> sourceTask =
+                        (SourceSeaTunnelTask<?, ?>)
+                                reader.getTaskGroup().getTasks().stream()
+                                        .filter(SourceSeaTunnelTask.class::isInstance)
+                                        .findFirst()
+                                        .orElseThrow(
+                                                () ->
+                                                        new IllegalStateException(
+                                                                "Missing source reader task"));
+                jobMaster.getCheckpointManager().readyToCloseIdleTask(sourceTask.getTaskLocation());
+                Awaitility.await()
+                        .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                        .pollInterval(POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS)
+                        .untilAsserted(
+                                () ->
+                                        Assertions.assertEquals(
+                                                ExecutionState.FINISHED,
+                                                reader.getExecutionState()));
+            }
+            Awaitility.await()
+                    .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            0,
+                                            assignedSlots(workerToRetire),
+                                            "retired worker must have no live slots before"
+                                                    + " shutdown"));
+
+            long checkpointBeforeRetire = latestCheckpointId(finalClient, finalJobId);
+
+            // 2. Retire the former worker of the closed idle readers.
+            workerToRetire.shutdown();
+            if (workerToRetire == worker1) {
+                worker1 = null;
+            } else if (workerToRetire == worker2) {
+                worker2 = null;
+            } else {
+                worker3 = null;
+            }
+            Awaitility.await()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            3, finalMaster.getCluster().getMembers().size()));
+            long workerRetiredAt = System.currentTimeMillis();
+
+            // 3. A later periodic checkpoint must pass without restoring the pipeline, proving the
+            //    coordinator skips notifications for the already-closed readers on the dead worker.
+            Awaitility.await()
+                    .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertEquals(JobStatus.RUNNING, job.getJobStatus());
+                                Assertions.assertTrue(
+                                        latestCheckpointId(finalClient, finalJobId)
+                                                > checkpointBeforeRetire);
+                                Assertions.assertTrue(
+                                        latestCheckpointTriggerTimestamp(finalClient, finalJobId)
+                                                > workerRetiredAt);
+                                for (PhysicalVertex closedReader : readersOnRetiredWorker) {
+                                    Assertions.assertEquals(
+                                            ExecutionState.FINISHED,
+                                            closedReader.getExecutionState(),
+                                            "pipeline must not restore when the retired worker had"
+                                                    + " only idle-closed readers");
+                                }
+                            });
+            long checkpointAfterRetire = latestCheckpointId(finalClient, finalJobId);
+
+            // 4. Close a second live reader on a surviving worker and verify it still receives its
+            //    own closing completion callback, finishes, and releases its slot.
+            PhysicalVertex secondClosingReader = survivingReaders.get(0);
+            Address secondReaderAddress = secondClosingReader.getCurrentExecutionAddress();
+            HazelcastInstanceImpl secondReaderWorker =
+                    workers.stream()
+                            .filter(w -> w != workerToRetire)
+                            .filter(
+                                    w ->
+                                            secondReaderAddress.equals(
+                                                    w.getCluster().getLocalMember().getAddress()))
+                            .findFirst()
+                            .orElseThrow(
+                                    () ->
+                                            new IllegalStateException(
+                                                    "Missing surviving worker for second reader"));
+            int assignedBeforeSecondClose = assignedSlots(secondReaderWorker);
+            SourceSeaTunnelTask<?, ?> secondSourceTask =
+                    (SourceSeaTunnelTask<?, ?>)
+                            secondClosingReader.getTaskGroup().getTasks().stream()
+                                    .filter(SourceSeaTunnelTask.class::isInstance)
+                                    .findFirst()
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "Missing second source reader task"));
+            jobMaster
+                    .getCheckpointManager()
+                    .readyToCloseIdleTask(secondSourceTask.getTaskLocation());
+            Awaitility.await()
+                    .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertEquals(
+                                        ExecutionState.FINISHED,
+                                        secondClosingReader.getExecutionState(),
+                                        "the second idle reader must receive its closing callback"
+                                                + " and finish");
+                                Assertions.assertEquals(
+                                        assignedBeforeSecondClose - 1,
+                                        assignedSlots(secondReaderWorker),
+                                        "the second idle reader must release its slot");
+                                Assertions.assertEquals(JobStatus.RUNNING, job.getJobStatus());
+                                Assertions.assertTrue(
+                                        latestCheckpointId(finalClient, finalJobId)
+                                                > checkpointAfterRetire);
+                            });
+            long secondCloseCompletedAt = System.currentTimeMillis();
+
+            // 5. A subsequent checkpoint after the second close must also succeed.
+            Awaitility.await()
+                    .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertEquals(JobStatus.RUNNING, job.getJobStatus());
+                                Assertions.assertTrue(
+                                        latestCheckpointTriggerTimestamp(finalClient, finalJobId)
+                                                > secondCloseCompletedAt);
+                            });
+
+            cancelJobBounded(engineClient, finalJobId);
+            Awaitility.await()
+                    .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> Assertions.assertEquals(JobStatus.CANCELED, job.getJobStatus()));
+        } finally {
+            restoreDeployModeQuietly(previousDeployMode);
+            if (jobId != null && engineClient != null) {
+                cancelJobQuietly(engineClient, jobId);
+            }
+            closeClientQuietly(engineClient);
+            shutdownQuietly(masterNode);
+            shutdownQuietly(worker1);
+            shutdownQuietly(worker2);
+            shutdownQuietly(worker3);
         }
     }
 
