@@ -23,6 +23,8 @@ import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Collections;
 import java.util.HashMap;
@@ -175,11 +177,23 @@ public class FakeFactoryTest {
         Assertions.assertThrows(OptionValidationException.class, () -> validate(map));
     }
 
-    @Test
-    void nonPositiveBinaryVectorDimensionIsRejected() {
+    @ParameterizedTest
+    @ValueSource(ints = {-8, -1, 0, 7, 9})
+    void invalidBinaryVectorDimensionIsRejected(int dimension) {
         Map<String, Object> map = validBaseConfig();
-        map.put("binary.vector.dimension", 0);
-        Assertions.assertThrows(OptionValidationException.class, () -> validate(map));
+        map.put("binary.vector.dimension", dimension);
+        OptionValidationException ex =
+                Assertions.assertThrows(OptionValidationException.class, () -> validate(map));
+        Assertions.assertTrue(ex.getMessage().contains("binary.vector.dimension"), ex.getMessage());
+        Assertions.assertTrue(ex.getMessage().contains("positive multiple of 8"), ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {8, 16, 128})
+    void validBinaryVectorDimensionPassesValidation(int dimension) {
+        Map<String, Object> map = validBaseConfig();
+        map.put("binary.vector.dimension", dimension);
+        validate(map);
     }
 
     @Test

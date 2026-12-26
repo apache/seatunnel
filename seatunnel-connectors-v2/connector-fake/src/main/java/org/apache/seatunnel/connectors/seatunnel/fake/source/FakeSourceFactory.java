@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.connectors.seatunnel.fake.source;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.configuration.util.ConditionExtension;
 import org.apache.seatunnel.api.configuration.util.Conditions;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.options.ConnectorCommonOptions;
@@ -85,6 +87,19 @@ import static org.apache.seatunnel.connectors.seatunnel.fake.config.FakeSourceOp
 
 @AutoService(Factory.class)
 public class FakeSourceFactory implements TableSourceFactory, SupportSourceDryRunValidation {
+    private static final ConditionExtension<Integer> BINARY_VECTOR_DIMENSION_CONSTRAINT =
+            new ConditionExtension<Integer>() {
+                @Override
+                public String description() {
+                    return "must be a positive multiple of 8";
+                }
+
+                @Override
+                public boolean evaluate(ReadonlyConfig config, Integer value) {
+                    return value != null && value > 0 && value % 8 == 0;
+                }
+            };
+
     @Override
     public String factoryIdentifier() {
         return "FakeSource";
@@ -104,7 +119,9 @@ public class FakeSourceFactory implements TableSourceFactory, SupportSourceDryRu
                 .optional(STRING_LENGTH, Conditions.greaterOrEqual(STRING_LENGTH, 0))
                 .optional(VECTOR_DIMENSION, Conditions.greaterThan(VECTOR_DIMENSION, 0))
                 .optional(
-                        BINARY_VECTOR_DIMENSION, Conditions.greaterThan(BINARY_VECTOR_DIMENSION, 0))
+                        BINARY_VECTOR_DIMENSION,
+                        Conditions.extension(
+                                BINARY_VECTOR_DIMENSION, BINARY_VECTOR_DIMENSION_CONSTRAINT))
                 .optional(
                         TINYINT_MIN,
                         TINYINT_MAX,

@@ -255,7 +255,8 @@ public class FakeSourceOptions {
             Options.key("binary.vector.dimension")
                     .intType()
                     .defaultValue(8)
-                    .withDescription("The binary vector dimension , must be multiple of 8");
+                    .withDescription(
+                            "The binary vector dimension must be a positive multiple of 8");
 
     public static final Option<FakeMode> STRING_FAKE_MODE =
             Options.key("string.fake.mode")
