@@ -31,6 +31,7 @@ import org.apache.seatunnel.format.json.JsonDeserializationSchema;
 import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpGet;
+import org.apache.http.client.utils.DateUtils;
 import org.apache.http.client.utils.URIBuilder;
 import org.apache.http.impl.DefaultConnectionReuseStrategy;
 import org.apache.http.impl.client.CloseableHttpClient;
@@ -39,11 +40,16 @@ import org.apache.http.impl.client.HttpClients;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.text.ParsePosition;
+import java.text.SimpleDateFormat;
+import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
-import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
+import java.util.Date;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
+import java.util.TimeZone;
 
 final class PipedriveSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> {
     private static final int MAX_PAGE_BYTES = 32 * 1024 * 1024;
@@ -192,13 +198,17 @@ final class PipedriveSourceReader extends AbstractSingleSplitReader<SeaTunnelRow
                                 + MAX_CURSOR_LENGTH
                                 + " UTF-16 code units");
             }
+            if (!StandardCharsets.UTF_8.newEncoder().canEncode(cursor)) {
+                throw new IOException("Pipedrive next_cursor must be valid Unicode");
+            }
+            if (seen.contains(cursor)) {
+                throw new IOException("Pipedrive deals pagination repeated a cursor");
+            }
             if (seen.size() >= MAX_CURSORS || totalLength + cursor.length() > MAX_TOTAL_LENGTH) {
                 throw new IOException(
                         "Pipedrive cursor history limit exceeded; narrow the update time range");
             }
-            if (!seen.add(cursor)) {
-                throw new IOException("Pipedrive deals pagination repeated a cursor");
-            }
+            seen.add(cursor);
             totalLength += cursor.length();
         }
     }
@@ -348,17 +358,31 @@ final class PipedriveSourceReader extends AbstractSingleSplitReader<SeaTunnelRow
             if (value.matches("[0-9]+")) {
                 return 60001;
             }
-            try {
-                long millis =
-                        ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME)
-                                        .toInstant()
-                                        .toEpochMilli()
-                                - System.currentTimeMillis();
-                return Math.max(0, millis);
-            } catch (DateTimeParseException ignored) {
-                return fallback;
-            }
+            return httpDateDelay(value, fallback);
         }
+    }
+
+    /** Accept all three HTTP date formats, but never a valid prefix of a malformed header. */
+    private static long httpDateDelay(String value, long fallback) {
+        String pattern;
+        int comma = value.indexOf(',');
+        if (comma < 0) {
+            pattern = DateUtils.PATTERN_ASCTIME;
+        } else {
+            pattern = comma == 3 ? DateUtils.PATTERN_RFC1123 : DateUtils.PATTERN_RFC1036;
+        }
+        SimpleDateFormat format = new SimpleDateFormat(pattern, Locale.US);
+        format.setTimeZone(TimeZone.getTimeZone("GMT"));
+        format.setLenient(false);
+        ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
+        // RFC 850 two-digit years must not resolve more than 50 years into the future.
+        format.set2DigitYearStart(Date.from(now.minusYears(50).toInstant()));
+        ParsePosition position = new ParsePosition(0);
+        Date date = format.parse(value, position);
+        if (date == null || position.getIndex() != value.length()) {
+            return fallback;
+        }
+        return Math.max(0, date.getTime() - now.toInstant().toEpochMilli());
     }
 
     private void ensureOpen() throws IOException {

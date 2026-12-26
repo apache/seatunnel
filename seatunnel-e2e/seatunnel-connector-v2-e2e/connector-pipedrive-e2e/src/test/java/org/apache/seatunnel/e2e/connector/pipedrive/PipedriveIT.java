@@ -46,7 +46,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 class PipedriveIT extends TestSuiteBase implements TestResource {
-    private static final String FIRST_CURSOR = "opaque+/= &?";
+    private static final String FIRST_CURSOR = "opaque+/= &?\uD840\uDC00";
     private static final String LAST_CURSOR = "last-page";
     private HttpServer server;
     private final AtomicInteger requests = new AtomicInteger();

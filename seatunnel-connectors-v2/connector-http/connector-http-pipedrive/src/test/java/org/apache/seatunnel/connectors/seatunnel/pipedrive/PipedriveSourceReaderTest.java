@@ -46,9 +46,13 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -146,7 +150,7 @@ class PipedriveSourceReaderTest {
                         "2026-01-01T01:00:00+01:00",
                         "updated_until",
                         "2026-02-01T00:00:00Z"));
-        String cursor = "opaque+/= &?";
+        String cursor = "opaque+/= &?\uD840\uDC00";
         server.enqueue(new MockResponse().setBody(page(cursor, deal(1), deal(2))));
         server.enqueue(new MockResponse().setBody(page(null, "{\"id\":3}")));
         reader.pollNext(output);
@@ -481,6 +485,17 @@ class PipedriveSourceReaderTest {
     }
 
     @Test
+    void rejectsUnpairedSurrogateBeforeEmittingItsPage() {
+        server.enqueue(new MockResponse().setBody(page("\\uD800", deal(1))));
+        server.enqueue(new MockResponse().setBody(page(null, deal(2))));
+        IOException error = assertThrows(IOException.class, () -> reader.pollNext(output));
+        assertTrue(error.getMessage().contains("next_cursor"));
+        assertTrue(rows.isEmpty());
+        assertEquals(1, server.getRequestCount());
+        verify(context, never()).signalNoMoreElement();
+    }
+
+    @Test
     void rejectsOversizedCursorBeforeEmittingItsPage() {
         server.enqueue(new MockResponse().setBody(page("a".repeat(4096), deal(1))));
         server.enqueue(new MockResponse().setBody(page("b".repeat(4097), deal(2))));
@@ -500,6 +515,8 @@ class PipedriveSourceReaderTest {
         }
         IOException error = assertThrows(IOException.class, () -> history.record("next"));
         assertTrue(error.getMessage().contains("cursor history limit exceeded"));
+        IOException cycle = assertThrows(IOException.class, () -> history.record("0"));
+        assertTrue(cycle.getMessage().contains("repeated a cursor"));
     }
 
     @Test
@@ -537,31 +554,40 @@ class PipedriveSourceReaderTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"3600", "99999999999999999999999999999999", "future-http-date"})
+    @ValueSource(
+            strings = {
+                "3600",
+                "99999999999999999999999999999999",
+                "EEE, dd MMM uuuu HH:mm:ss 'GMT'",
+                "EEEE, dd-MMM-yy HH:mm:ss 'GMT'",
+                "EEE MMM  d HH:mm:ss uuuu"
+            })
     void longRetryAfterFailsWithoutRetryingEarly(String retryAfter) throws Exception {
-        if ("future-http-date".equals(retryAfter)) {
+        if (retryAfter.startsWith("EEE")) {
             retryAfter =
-                    java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC)
-                            .plusDays(1)
-                            .format(java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME);
+                    ZonedDateTime.now(ZoneOffset.UTC)
+                            .plusMonths(2)
+                            .withDayOfMonth(1)
+                            .format(DateTimeFormatter.ofPattern(retryAfter, Locale.US));
         }
         replaceReader(Map.of("retry", 2));
         server.enqueue(
                 new MockResponse().setResponseCode(429).setHeader("Retry-After", retryAfter));
+        server.enqueue(new MockResponse().setBody(page(null)));
         IOException error = assertThrows(IOException.class, () -> reader.pollNext(output));
         assertTrue(error.getMessage().contains("Retry-After"));
         assertEquals(1, server.getRequestCount());
     }
 
-    @Test
-    void retryAfterHttpDateAndMalformedHeader() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"not-a-date", "Fri, 01 Jan 2038 00:00:00 GMT garbage"})
+    void retryAfterHttpDateAndMalformedHeader(String malformed) throws Exception {
         replaceReader(Map.of("retry", 2));
         server.enqueue(
                 new MockResponse()
                         .setResponseCode(429)
                         .setHeader("Retry-After", "Wed, 21 Oct 2015 07:28:00 GMT"));
-        server.enqueue(
-                new MockResponse().setResponseCode(503).setHeader("Retry-After", "not-a-date"));
+        server.enqueue(new MockResponse().setResponseCode(503).setHeader("Retry-After", malformed));
         server.enqueue(new MockResponse().setBody(page(null)));
         reader.pollNext(output);
         assertEquals(3, server.getRequestCount());
