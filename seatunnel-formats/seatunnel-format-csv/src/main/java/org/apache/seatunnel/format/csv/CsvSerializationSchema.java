@@ -205,9 +205,37 @@ public class CsvSerializationSchema implements SerializationSchema {
         Object[] fields = element.getFields();
         String[] strings = new String[fields.length];
         for (int i = 0; i < fields.length; i++) {
-            strings[i] = convert(fields[i], seaTunnelRowType.getFieldType(i), 0);
+            SeaTunnelDataType<?> fieldType = seaTunnelRowType.getFieldType(i);
+            strings[i] = convert(fields[i], fieldType, 0);
+            if (fields[i] != null && isNestedType(fieldType)) {
+                strings[i] = quoteIfNeeded(strings[i], separators[0]);
+            }
         }
         return String.join(separators[0], strings).getBytes(charset);
+    }
+
+    private static boolean isNestedType(SeaTunnelDataType<?> fieldType) {
+        switch (fieldType.getSqlType()) {
+            case ARRAY:
+            case MAP:
+            case ROW:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * Quotes a serialized value that contains the separator, a quote or a line break, so that it is
+     * read back as one field. Any character of a multi-character separator counts as a match.
+     */
+    private String quoteIfNeeded(String value, String separator) {
+        String specialChars = separator + "\"\r\n";
+        if (quoteMode == CsvStringQuoteMode.NONE
+                || value.chars().noneMatch(c -> specialChars.indexOf(c) >= 0)) {
+            return value;
+        }
+        return '"' + value.replace("\"", "\"\"") + '"';
     }
 
     private String convert(Object field, SeaTunnelDataType<?> fieldType, int level) {
@@ -279,11 +307,13 @@ public class CsvSerializationSchema implements SerializationSchema {
                 Object[] fields = ((SeaTunnelRow) field).getFields();
                 String[] strings = new String[fields.length];
                 for (int i = 0; i < fields.length; i++) {
-                    strings[i] =
+                    String value =
                             convert(
                                     fields[i],
                                     ((SeaTunnelRowType) fieldType).getFieldType(i),
                                     level + 1);
+                    // The reader parses the fields of a ROW as CSV, unlike ARRAY and MAP elements.
+                    strings[i] = quoteIfNeeded(value, separators[level + 1]);
                 }
                 return String.join(separators[level + 1], strings);
             default:
