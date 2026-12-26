@@ -129,7 +129,7 @@ sink {
 
 创建新数据库时透传给 Paimon Catalog（`Catalog#createDatabase(name, ignoreIfExists, properties)`）的数据库属性。仅在目标数据库不存在且触发自动建库时生效，**不会**修改已存在的数据库。
 
-SeaTunnel 不维护键名白名单：任意非空白键与非 null 值都会原样透传给底层 Paimon Catalog（例如 `comment`、`owner`、`location`、`table-default.*` 或自定义 Hive Metastore `DBPROPERTIES`）。空白键与 null 值会在配置校验阶段被拒绝。
+SeaTunnel 不维护键名白名单：任意合法键值对都会原样透传给底层 Paimon Catalog（例如 `comment`、`owner`、`location`、`table-default.*` 或自定义 Hive Metastore `DBPROPERTIES`）。空白键、包含首尾空白的键、null 值以及空白的 `owner` 值会在配置校验阶段被拒绝。在 HOCON 配置中，包含 `.` 的键名需要使用双引号包裹（例如 `"table-default.file.format" = "parquet"`）。
 
 当 `catalog_type` 为 `hive` 且 `paimon.database.props` 中未显式设置 `owner` 时，若已加载的 Hadoop 配置（`paimon.hadoop.conf`、`paimon.hadoop.conf-path` 或 `hdfs_site_path`）中包含非空白的 `hadoop_user_name`，SeaTunnel 会自动将其填充为 `owner`。在 `paimon.database.props` 中显式配置的 `owner` 优先级高于 `hadoop_user_name`。
 

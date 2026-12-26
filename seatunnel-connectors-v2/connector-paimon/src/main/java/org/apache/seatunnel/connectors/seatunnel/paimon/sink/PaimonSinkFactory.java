@@ -72,9 +72,13 @@ public class PaimonSinkFactory implements TableSinkFactory {
                         PaimonSinkOptions.PRIMARY_KEYS,
                         PaimonSinkOptions.PARTITION_KEYS,
                         PaimonSinkOptions.WRITE_PROPS,
-                        PaimonSinkOptions.DATABASE_PROPS,
                         PaimonSinkOptions.BRANCH,
                         SinkConnectorCommonOptions.MULTI_TABLE_SINK_REPLICA)
+                .optional(
+                        PaimonSinkOptions.DATABASE_PROPS,
+                        Conditions.extension(
+                                PaimonSinkOptions.DATABASE_PROPS,
+                                PaimonDatabasePropsConditionExtension.INSTANCE))
                 .optional(
                         SinkConnectorCommonOptions.TABLE_OPTIONS,
                         Conditions.extension(

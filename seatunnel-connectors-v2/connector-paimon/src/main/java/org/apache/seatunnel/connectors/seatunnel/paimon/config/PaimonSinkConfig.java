@@ -29,6 +29,7 @@ import org.apache.seatunnel.connectors.seatunnel.paimon.exception.PaimonConnecto
 import org.apache.seatunnel.connectors.seatunnel.paimon.exception.PaimonConnectorException;
 
 import org.apache.paimon.CoreOptions;
+import org.apache.paimon.catalog.Catalog;
 
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -127,8 +128,9 @@ public class PaimonSinkConfig extends PaimonConfig {
     }
 
     /**
-     * Validates {@code paimon.database.props}, rejecting blank keys and null values while allowing
-     * arbitrary catalog database property keys to pass through.
+     * Validates {@code paimon.database.props}, rejecting blank keys, keys with leading/trailing
+     * whitespace, null values, and blank {@code owner} values while allowing arbitrary catalog
+     * database property keys to pass through.
      */
     public static Map<String, String> validateDatabaseProps(Map<String, String> databaseProps) {
         if (databaseProps == null || databaseProps.isEmpty()) {
@@ -136,19 +138,33 @@ public class PaimonSinkConfig extends PaimonConfig {
         }
         Map<String, String> validated = new LinkedHashMap<>();
         for (Map.Entry<String, String> entry : databaseProps.entrySet()) {
-            if (StringUtils.isBlank(entry.getKey())) {
+            String key = entry.getKey();
+            if (StringUtils.isBlank(key)) {
                 throw new SeaTunnelRuntimeException(
                         SeaTunnelAPIErrorCode.CONFIG_VALIDATION_FAILED,
-                        "paimon.database.props contains a blank property key for Paimon sink.");
+                        "paimon.database.props contains a blank property key.");
             }
-            if (entry.getValue() == null) {
+            if (!key.equals(key.trim())) {
                 throw new SeaTunnelRuntimeException(
                         SeaTunnelAPIErrorCode.CONFIG_VALIDATION_FAILED,
                         String.format(
-                                "paimon.database.props property '%s' has null value for Paimon sink.",
-                                entry.getKey()));
+                                "paimon.database.props property key '%s' must not have leading or trailing whitespace.",
+                                key));
             }
-            validated.put(entry.getKey(), entry.getValue());
+            String value = entry.getValue();
+            if (value == null) {
+                throw new SeaTunnelRuntimeException(
+                        SeaTunnelAPIErrorCode.CONFIG_VALIDATION_FAILED,
+                        String.format("paimon.database.props property '%s' has null value.", key));
+            }
+            if (Catalog.OWNER_PROP.equals(key) && StringUtils.isBlank(value)) {
+                throw new SeaTunnelRuntimeException(
+                        SeaTunnelAPIErrorCode.CONFIG_VALIDATION_FAILED,
+                        String.format(
+                                "paimon.database.props property '%s' must not be blank.",
+                                Catalog.OWNER_PROP));
+            }
+            validated.put(key, value);
         }
         return validated;
     }

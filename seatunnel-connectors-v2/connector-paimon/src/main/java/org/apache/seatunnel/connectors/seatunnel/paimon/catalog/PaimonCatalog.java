@@ -74,14 +74,16 @@ public class PaimonCatalog implements Catalog, PaimonTable {
     private final String catalogName;
     private final ReadonlyConfig readonlyConfig;
     private final PaimonCatalogLoader paimonCatalogLoader;
+    private final Map<String, String> databaseProps;
     private org.apache.paimon.catalog.Catalog catalog;
 
     public PaimonCatalog(String catalogName, ReadonlyConfig readonlyConfig) {
         this.readonlyConfig = readonlyConfig;
         this.catalogName = catalogName;
         this.paimonCatalogLoader = new PaimonCatalogLoader(new PaimonConfig(readonlyConfig));
-        PaimonSinkConfig.validateDatabaseProps(
-                readonlyConfig.get(PaimonSinkOptions.DATABASE_PROPS));
+        this.databaseProps =
+                PaimonSinkConfig.validateDatabaseProps(
+                        readonlyConfig.get(PaimonSinkOptions.DATABASE_PROPS));
     }
 
     @Override
@@ -225,10 +227,7 @@ public class PaimonCatalog implements Catalog, PaimonTable {
     }
 
     private Map<String, String> buildDatabaseProperties() {
-        Map<String, String> props =
-                new LinkedHashMap<>(
-                        PaimonSinkConfig.validateDatabaseProps(
-                                readonlyConfig.get(PaimonSinkOptions.DATABASE_PROPS)));
+        Map<String, String> props = new LinkedHashMap<>(this.databaseProps);
         if (readonlyConfig.get(PaimonBaseOptions.CATALOG_TYPE) == PaimonCatalogEnum.HIVE
                 && !props.containsKey(org.apache.paimon.catalog.Catalog.OWNER_PROP)) {
             String hadoopUserName = paimonCatalogLoader.getHadoopUserName();

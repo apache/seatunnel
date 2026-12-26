@@ -26,6 +26,7 @@ import org.apache.seatunnel.api.table.factory.CatalogFactory;
 import org.apache.seatunnel.api.table.factory.Factory;
 import org.apache.seatunnel.connectors.seatunnel.paimon.config.PaimonBaseOptions;
 import org.apache.seatunnel.connectors.seatunnel.paimon.config.PaimonSinkOptions;
+import org.apache.seatunnel.connectors.seatunnel.paimon.sink.PaimonDatabasePropsConditionExtension;
 import org.apache.seatunnel.connectors.seatunnel.paimon.sink.PaimonTableOptionsConditionExtension;
 
 import com.google.auto.service.AutoService;
@@ -71,8 +72,12 @@ public class PaimonCatalogFactory implements CatalogFactory {
                         PaimonSinkOptions.PRIMARY_KEYS,
                         PaimonSinkOptions.PARTITION_KEYS,
                         PaimonSinkOptions.WRITE_PROPS,
-                        PaimonSinkOptions.DATABASE_PROPS,
                         PaimonSinkOptions.BRANCH)
+                .optional(
+                        PaimonSinkOptions.DATABASE_PROPS,
+                        Conditions.extension(
+                                PaimonSinkOptions.DATABASE_PROPS,
+                                PaimonDatabasePropsConditionExtension.INSTANCE))
                 .optional(
                         SinkConnectorCommonOptions.TABLE_OPTIONS,
                         Conditions.extension(
