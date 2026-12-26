@@ -18,7 +18,11 @@
 package org.apache.seatunnel.connectors.seatunnel.hive.source.split;
 
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.connectors.seatunnel.file.config.FileFormat;
+import org.apache.seatunnel.connectors.seatunnel.file.source.split.DefaultFileSplitStrategy;
 import org.apache.seatunnel.connectors.seatunnel.file.source.split.FileSourceSplit;
+import org.apache.seatunnel.connectors.seatunnel.file.source.split.FileSplitStrategy;
+import org.apache.seatunnel.connectors.seatunnel.file.source.split.FileSplitStrategyFactory;
 import org.apache.seatunnel.connectors.seatunnel.file.source.state.FileSourceState;
 import org.apache.seatunnel.connectors.seatunnel.hive.source.config.HiveSourceConfig;
 import org.apache.seatunnel.connectors.seatunnel.hive.source.config.MultipleTableHiveSourceConfig;
@@ -27,7 +31,9 @@ import org.apache.commons.collections4.CollectionUtils;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.Closeable;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -45,7 +51,7 @@ public class MultipleTableHiveSourceSplitEnumerator
     private final SourceSplitEnumerator.Context<FileSourceSplit> context;
     private final Set<FileSourceSplit> allSplit;
     private final Set<FileSourceSplit> assignedSplit;
-    private final Map<String, List<String>> filePathMap;
+    private final Map<String, HiveSourceConfig> tableConfigs;
     private final AtomicInteger assignCount = new AtomicInteger(0);
     private final Object lock = new Object();
 
@@ -53,7 +59,7 @@ public class MultipleTableHiveSourceSplitEnumerator
             SourceSplitEnumerator.Context<FileSourceSplit> context,
             MultipleTableHiveSourceConfig multipleTableLocalFileSourceConfig) {
         this.context = context;
-        this.filePathMap =
+        this.tableConfigs =
                 multipleTableLocalFileSourceConfig.getHiveSourceConfigs().stream()
                         .collect(
                                 Collectors.toMap(
@@ -63,7 +69,7 @@ public class MultipleTableHiveSourceSplitEnumerator
                                                         .getTableId()
                                                         .toTablePath()
                                                         .toString(),
-                                        HiveSourceConfig::getFilePaths));
+                                        config -> config));
         this.assignedSplit = new HashSet<>();
         this.allSplit = new TreeSet<>(Comparator.comparing(FileSourceSplit::splitId));
     }
@@ -78,11 +84,22 @@ public class MultipleTableHiveSourceSplitEnumerator
 
     @Override
     public void open() {
-        for (Map.Entry<String, List<String>> filePathEntry : filePathMap.entrySet()) {
-            String tableId = filePathEntry.getKey();
-            List<String> filePaths = filePathEntry.getValue();
-            for (String filePath : filePaths) {
-                allSplit.add(new FileSourceSplit(tableId, filePath));
+        for (Map.Entry<String, HiveSourceConfig> entry : tableConfigs.entrySet()) {
+            HiveSourceConfig config = entry.getValue();
+            FileSplitStrategy strategy =
+                    config.getFileFormat() == FileFormat.PARQUET
+                            ? FileSplitStrategyFactory.initFileSplitStrategy(
+                                    config.getFileSplitConfig(), config.getHadoopConf())
+                            : new DefaultFileSplitStrategy();
+            // Own the footer reader only during enumeration, including after a split failure.
+            try (Closeable ignored =
+                    strategy instanceof Closeable ? (Closeable) strategy : () -> {}) {
+                for (String filePath : config.getFilePaths()) {
+                    allSplit.addAll(strategy.split(entry.getKey(), filePath));
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException(
+                        "Failed to close Hive file split strategy for " + entry.getKey(), e);
             }
         }
     }
@@ -93,6 +110,7 @@ public class MultipleTableHiveSourceSplitEnumerator
             return;
         }
         allSplit.addAll(splits);
+        assignedSplit.removeAll(splits);
         assignSplit(subtaskId);
     }
 
@@ -110,7 +128,7 @@ public class MultipleTableHiveSourceSplitEnumerator
     @Override
     public FileSourceState snapshotState(long checkpointId) {
         synchronized (lock) {
-            return new FileSourceState(assignedSplit);
+            return new FileSourceState(new HashSet<>(assignedSplit));
         }
     }
 
@@ -123,7 +141,9 @@ public class MultipleTableHiveSourceSplitEnumerator
         List<FileSourceSplit> currentTaskSplits = new ArrayList<>();
         if (context.currentParallelism() == 1) {
             // if parallelism == 1, we should assign all the splits to reader
-            currentTaskSplits.addAll(allSplit);
+            allSplit.stream()
+                    .filter(split -> !assignedSplit.contains(split))
+                    .forEach(currentTaskSplits::add);
         } else {
             // if parallelism > 1, according to polling strategy to determine whether to
             // allocate the current task
@@ -131,7 +151,7 @@ public class MultipleTableHiveSourceSplitEnumerator
             for (FileSourceSplit fileSourceSplit : allSplit) {
                 int splitOwner =
                         getSplitOwner(assignCount.getAndIncrement(), context.currentParallelism());
-                if (splitOwner == taskId) {
+                if (splitOwner == taskId && !assignedSplit.contains(fileSourceSplit)) {
                     currentTaskSplits.add(fileSourceSplit);
                 }
             }

@@ -91,7 +91,7 @@ sink {
 }
 ```
 
-如果你需要更多 transform 能力，继续查看 [Transforms 目录](../transforms) 和 [Transform 通用参数](../transforms/common-options/common-options.md)。
+如果你需要更多 transform 能力，继续查看 [Transforms 目录](../transforms/overview.md) 和 [Transform 通用参数](../transforms/common-options/common-options.md)。
 
 ## 从源码仓库运行示例
 
@@ -110,5 +110,5 @@ sink {
 
 - [Flink 引擎快速开始](../getting-started/locally/quick-start-flink.md)
 - [Flink 转换层](../architecture/api-design/flink-translation-layer.md)
-- [Transforms 目录](../transforms)
+- [Transforms 目录](../transforms/overview.md)
 - 如果你还想和默认引擎对比，可回看 [SeaTunnel Engine](./zeta/about.md)
