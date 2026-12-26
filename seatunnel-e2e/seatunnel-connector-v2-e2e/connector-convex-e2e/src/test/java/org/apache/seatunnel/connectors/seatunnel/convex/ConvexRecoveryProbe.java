@@ -78,6 +78,14 @@ public final class ConvexRecoveryProbe {
             zero(config, options);
             return;
         }
+        require(
+                new ConvexSource(config)
+                                .getProducedCatalogTables()
+                                .get(0)
+                                .getTableSchema()
+                                .indexOf("change_timestamp_ns")
+                        == 3,
+                "nanosecond timestamp follows the three text identifiers");
         Rows before = new Rows();
         ConvexSplit saved;
         try (ConvexReader reader = opened(config, new Context())) {
