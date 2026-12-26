@@ -166,7 +166,7 @@ sh bin/seatunnel.sh --master local --config $SEATUNNEL_HOME/config/v2.batch.conf
 ./bin/seatunnel.sh -j <jobId>
 ```
 
-该命令会输出指定作业的状态信息
+该命令返回查询时看到的作业状态。例如，作业正在等待资源时，如果有新的 Worker 加入集群，本次查询可能仍显示 `PENDING`，稍后再次查询可能显示 `RUNNING`。
 
 ## 获取正在运行的作业监控信息
 

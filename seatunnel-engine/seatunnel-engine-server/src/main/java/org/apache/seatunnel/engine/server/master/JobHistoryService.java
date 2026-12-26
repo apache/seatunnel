@@ -318,10 +318,11 @@ public class JobHistoryService implements AutoCloseable {
 
     // Get detailed status of a single job
     public JobState getJobDetailState(Long jobId) {
-        if (pendingJobInfoMap.containsKey(jobId)) {
-            // return pending job state
+        // Admission and completion can remove an entry between a containsKey check and get.
+        PendingJobInfo pendingJob = pendingJobInfoMap.get(jobId);
+        if (pendingJob != null) {
             JobImmutableInformation jobImmutableInformation =
-                    pendingJobInfoMap.get(jobId).getJobMaster().getJobImmutableInformation();
+                    pendingJob.getJobMaster().getJobImmutableInformation();
             return new JobState(
                     jobId,
                     jobImmutableInformation.getJobName(),
@@ -332,8 +333,9 @@ public class JobHistoryService implements AutoCloseable {
                     null,
                     null);
         }
-        return runningJobMasterMap.containsKey(jobId)
-                ? toJobStateMapper(runningJobMasterMap.get(jobId), false)
+        JobMaster runningMaster = runningJobMasterMap.get(jobId);
+        return runningMaster != null
+                ? toJobStateMapper(runningMaster, false)
                 : finishedJobStateImap.getOrDefault(jobId, null);
     }
 
