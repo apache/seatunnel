@@ -430,9 +430,11 @@ the reader is running, so a process crash or node loss can leave an inactive `*_
 After confirming that no live reader owns it, drop such an orphaned slot manually to release retained
 WAL.
 
-When restoring from a checkpoint, the configured streaming slot must still exist. SeaTunnel fails
-the restore instead of recreating a missing slot, because a new slot can have a later
-`confirmed_flush_lsn` and silently skip WAL that the checkpoint still needs.
+For an exactly-once initial job, keep the original streaming slot and its WAL through the
+handoff and across restarts. Recovery stops if the slot is missing or its reported position
+is ahead of the required replay point. A new slot with the same name cannot recover discarded
+WAL. Restore the original slot state or take a new initial snapshot without the old checkpoint
+and reconcile the sink.
 
 The snapshot enumerator does not drop the configured streaming slot: an initial job keeps using that
 slot in its incremental phase. To ask Debezium's incremental reader to drop the configured slot on a

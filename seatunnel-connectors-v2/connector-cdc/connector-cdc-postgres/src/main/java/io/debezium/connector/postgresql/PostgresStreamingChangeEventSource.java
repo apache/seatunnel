@@ -20,6 +20,7 @@ package io.debezium.connector.postgresql;
 import org.apache.kafka.connect.errors.ConnectException;
 
 import org.postgresql.core.BaseConnection;
+import org.postgresql.replication.PGReplicationStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -27,11 +28,13 @@ import io.debezium.DebeziumException;
 import io.debezium.connector.postgresql.connection.LogicalDecodingMessage;
 import io.debezium.connector.postgresql.connection.Lsn;
 import io.debezium.connector.postgresql.connection.PostgresConnection;
+import io.debezium.connector.postgresql.connection.PostgresReplicationConnection;
 import io.debezium.connector.postgresql.connection.ReplicationConnection;
 import io.debezium.connector.postgresql.connection.ReplicationMessage.Operation;
 import io.debezium.connector.postgresql.connection.ReplicationStream;
 import io.debezium.connector.postgresql.connection.WalPositionLocator;
 import io.debezium.connector.postgresql.connection.WalProgressAwareReplicationStream;
+import io.debezium.connector.postgresql.spi.SlotState;
 import io.debezium.connector.postgresql.spi.Snapshotter;
 import io.debezium.heartbeat.Heartbeat;
 import io.debezium.pipeline.ErrorHandler;
@@ -42,11 +45,13 @@ import io.debezium.util.DelayStrategy;
 import io.debezium.util.ElapsedTimeStrategy;
 import io.debezium.util.Threads;
 
+import java.lang.reflect.Field;
 import java.sql.SQLException;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /**
  * Debezium 1.9.8 streaming implementation with the DBZ-5915/DBZ-6204 resume operation passed
@@ -156,24 +161,29 @@ public class PostgresStreamingChangeEventSource
         // instead of the last position in the database
         boolean hasStartLsnStoredInContext = offsetContext != null;
 
-        if (!hasStartLsnStoredInContext) {
+        if (!hasStartLsnStoredInContext && !requiresRetainedWal()) {
             offsetContext =
                     PostgresOffsetContext.initialContext(connectorConfig, connection, clock);
         }
 
+        // Do not apply slot.drop.on.stop to a slot we could not validate as ours.
+        boolean slotValidated = !requiresRetainedWal();
         try {
             final WalPositionLocator walPosition;
+            if (!hasStartLsnStoredInContext && requiresRetainedWal()) {
+                throw new DebeziumException(
+                        "Missing PostgreSQL WAL position for initial snapshot handoff");
+            }
 
             if (hasStartLsnStoredInContext) {
                 // start streaming from the last recorded position in the offset
-                final Lsn lsn =
-                        offsetContext.lastCompletelyProcessedLsn() != null
-                                ? offsetContext.lastCompletelyProcessedLsn()
-                                : offsetContext.lsn();
+                final Lsn lsn = requiredStartLsn(offsetContext);
                 LOGGER.info("Retrieved latest position from stored offset '{}'", lsn);
                 walPosition = createWalPositionLocator(offsetContext, lsn);
                 replicationStream.compareAndSet(
                         null, replicationConnection.startStreaming(lsn, walPosition));
+                validateActiveSlot(lsn);
+                slotValidated = true;
             } else {
                 LOGGER.info(
                         "No previous LSN found in Kafka, streaming from the latest xlogpos or flushed LSN...");
@@ -213,10 +223,13 @@ public class PostgresStreamingChangeEventSource
                 }
                 walPosition.enableFiltering();
                 stream.stopKeepAlive();
+                slotValidated = !requiresRetainedWal();
                 replicationConnection.reconnect();
                 replicationStream.set(
                         replicationConnection.startStreaming(
                                 walPosition.getLastEventStoredLsn(), walPosition));
+                validateActiveSlot(walPosition.getLastEventStoredLsn());
+                slotValidated = true;
                 stream = this.replicationStream.get();
                 stream.startKeepAlive(
                         Threads.newSingleThreadExecutor(
@@ -242,15 +255,68 @@ public class PostgresStreamingChangeEventSource
                 // close the connection - this should also disconnect the current stream even if
                 // it's blocking
                 try {
-                    if (!isInPreSnapshotCatchUpStreaming(offsetContext)) {
+                    if (offsetContext != null && !isInPreSnapshotCatchUpStreaming(offsetContext)) {
                         connection.commit();
                     }
-                    replicationConnection.close();
+                } catch (SQLException e) {
+                    LOGGER.debug("Cannot commit the metadata connection before shutdown", e);
+                }
+                try {
+                    if (!slotValidated
+                            && replicationConnection instanceof PostgresReplicationConnection) {
+                        ((PostgresReplicationConnection) replicationConnection).close(false);
+                    } else {
+                        replicationConnection.close();
+                    }
                 } catch (Exception e) {
                     LOGGER.debug("Exception while closing the connection", e);
                 }
                 replicationStream.set(null);
             }
+        }
+    }
+
+    /** Only the strict initial handoff requires WAL retained by the enumerator's slot. */
+    protected boolean requiresRetainedWal() {
+        return false;
+    }
+
+    /** The last event can be ahead of the last fully processed position on recovery. */
+    static Lsn requiredStartLsn(PostgresOffsetContext offsetContext) {
+        Lsn processed = offsetContext.lastCompletelyProcessedLsn();
+        return processed != null ? processed : offsetContext.lsn();
+    }
+
+    /**
+     * Check while holding the slot, before consuming any messages. Checking only at enumeration
+     * would miss a slot advanced or replaced before START_REPLICATION or during a reconnect.
+     */
+    private void validateActiveSlot(Lsn start) throws SQLException {
+        if (requiresRetainedWal()) {
+            String slot = connectorConfig.slotName();
+            SlotState state =
+                    connection.getReplicationSlotState(
+                            slot, connectorConfig.plugin().getPostgresPluginName());
+            validateSlotPosition(slot, state, start);
+        }
+    }
+
+    /** PostgreSQL silently starts at the later of the requested and confirmed positions. */
+    static void validateSlotPosition(String slot, SlotState state, Lsn start) {
+        Lsn confirmed = state == null ? null : state.slotLastFlushedLsn();
+        if (confirmed == null
+                || !confirmed.isValid()
+                || start == null
+                || !start.isValid()
+                || confirmed.compareTo(start) > 0) {
+            throw new DebeziumException(
+                    "PostgreSQL streaming slot '"
+                            + slot
+                            + "' cannot guarantee WAL at required LSN "
+                            + start
+                            + " (slot position: "
+                            + confirmed
+                            + "). Restore the original slot state or take a new initial snapshot.");
         }
     }
 
@@ -282,6 +348,8 @@ public class PostgresStreamingChangeEventSource
             final ReplicationStream stream)
             throws SQLException, InterruptedException {
         LOGGER.info("Processing messages");
+        Lsn stop = offsetContext.getStreamingStoppingLsn();
+        Supplier<Lsn> received = stop == null ? null : receivedWalPosition(stream);
         int noMessageIterations = 0;
         while (context.isRunning() && !hasCompletelyProcessedStopLsn(offsetContext)) {
 
@@ -397,7 +465,9 @@ public class PostgresStreamingChangeEventSource
                 }
                 noMessageIterations++;
                 if (noMessageIterations >= THROTTLE_NO_MESSAGE_BEFORE_PAUSE) {
-                    if (hasReceivedStopLsn(stream, offsetContext)) {
+                    // Only consult keepalive progress after draining pending decoded messages.
+                    Lsn position = received == null ? null : received.get();
+                    if (position != null && position.compareTo(stop) >= 0) {
                         LOGGER.info(
                                 "Replication stream received bounded stopping LSN {}",
                                 offsetContext.getStreamingStoppingLsn());
@@ -426,55 +496,29 @@ public class PostgresStreamingChangeEventSource
     }
 
     /**
-     * Returns whether the client has received server WAL through the bounded stopping LSN.
-     *
-     * <p>A logical decoder can emit no record when WAL belongs only to another database. A server
-     * keepalive still carries the decoded WAL end. OpenGauss exposes that value directly from its
-     * driver wrapper; PostgreSQL reports the same client-received position as the WAL sender's
-     * write position after pgjdbc sends its status update.
+     * Debezium 1.9.8 exposes only decoded message positions. For bounded reads we also need
+     * keepalive progress when all remaining WAL belongs to another database. Resolve the one
+     * captured pgjdbc stream once per split, without relying on a compiler-generated field name or
+     * requiring access to pg_stat_replication. Fail closed if the adapter changes.
      */
-    private boolean hasReceivedStopLsn(
-            ReplicationStream stream, PostgresOffsetContext offsetContext) throws SQLException {
-        Lsn stoppingLsn = offsetContext.getStreamingStoppingLsn();
-        if (stoppingLsn == null) {
-            return false;
-        }
-
-        Lsn receivedLsn;
+    static Supplier<Lsn> receivedWalPosition(ReplicationStream stream) {
         if (stream instanceof WalProgressAwareReplicationStream) {
-            receivedLsn = ((WalProgressAwareReplicationStream) stream).lastReceivedWalLsn();
-        } else {
-            // Debezium's PostgreSQL stream delegates flushLsn() to pgjdbc's
-            // forceUpdateStatus(). Acknowledging only the last completely processed position is
-            // safe and makes pgjdbc report its raw lastReceiveLSN immediately, instead of waiting
-            // for the asynchronous keep-alive interval. The server exposes that receive position
-            // as the WAL sender's write_lsn.
-            stream.flushLsn(lastCompletelyProcessedLsn);
-            receivedLsn = readPostgresClientReceivedLsn();
+            return ((WalProgressAwareReplicationStream) stream)::lastReceivedWalLsn;
         }
-        return receivedLsn != null && receivedLsn.compareTo(stoppingLsn) >= 0;
-    }
-
-    /** Reads the latest WAL position pgjdbc has reported as received for this logical slot. */
-    private Lsn readPostgresClientReceivedLsn() throws SQLException {
-        int serverMajorVersion = connection.connection().getMetaData().getDatabaseMajorVersion();
-        String writeLsnColumn = serverMajorVersion >= 10 ? "write_lsn" : "write_location";
-        String query =
-                "SELECT r."
-                        + writeLsnColumn
-                        + "::text FROM pg_catalog.pg_replication_slots s "
-                        + "JOIN pg_catalog.pg_stat_replication r ON r.pid = s.active_pid "
-                        + "WHERE s.slot_name = ?";
-        return connection.prepareQueryAndMap(
-                query,
-                statement -> statement.setString(1, connectorConfig.slotName()),
-                resultSet -> {
-                    if (!resultSet.next()) {
-                        return null;
-                    }
-                    String receivedLsn = resultSet.getString(1);
-                    return receivedLsn == null ? null : Lsn.valueOf(receivedLsn);
-                });
+        for (Field field : stream.getClass().getDeclaredFields()) {
+            if (field.getType() == PGReplicationStream.class) {
+                try {
+                    field.setAccessible(true);
+                    PGReplicationStream driver = (PGReplicationStream) field.get(stream);
+                    return () -> Lsn.valueOf(driver.getLastReceiveLSN());
+                } catch (IllegalAccessException | RuntimeException e) {
+                    throw new DebeziumException(
+                            "Cannot access PostgreSQL backfill WAL progress", e);
+                }
+            }
+        }
+        throw new DebeziumException(
+                "No PostgreSQL WAL progress available for " + stream.getClass().getName());
     }
 
     private void searchWalPosition(

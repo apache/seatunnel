@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.connectors.seatunnel.cdc.postgres.source.reader.wal;
 
+import org.apache.seatunnel.connectors.cdc.base.option.StartupMode;
 import org.apache.seatunnel.connectors.cdc.base.relational.JdbcSourceEventDispatcher;
 import org.apache.seatunnel.connectors.cdc.base.source.reader.external.FetchTask;
 import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
@@ -74,7 +75,17 @@ public class PostgresWalFetchTask implements FetchTask<SourceSplitBase> {
                         Clock.SYSTEM,
                         sourceFetchContext.getDatabaseSchema(),
                         sourceFetchContext.getTaskContext(),
-                        sourceFetchContext.getReplicationConnection());
+                        sourceFetchContext.getReplicationConnection()) {
+                    @Override
+                    protected boolean requiresRetainedWal() {
+                        return sourceFetchContext.isExactlyOnce()
+                                && sourceFetchContext
+                                                .getSourceConfig()
+                                                .getStartupConfig()
+                                                .getStartupMode()
+                                        == StartupMode.INITIAL;
+                    }
+                };
 
         offsetContext = sourceFetchContext.getOffsetContext();
 
@@ -84,8 +95,16 @@ public class PostgresWalFetchTask implements FetchTask<SourceSplitBase> {
         log.info(
                 "Start streaming change event source for postgres wal split: {}",
                 split.getStartupOffset().toString());
-        streamingChangeEventSource.execute(
-                changeEventSourceContext, sourceFetchContext.getPartition(), offsetContext);
+        try {
+            streamingChangeEventSource.execute(
+                    changeEventSourceContext, sourceFetchContext.getPartition(), offsetContext);
+        } finally {
+            // The streaming source owns close, including preserving an unverified slot.
+            // A second close from the fetch context could apply slot.drop.on.stop again.
+            if (sourceFetchContext.getSnapshotter().shouldStream()) {
+                sourceFetchContext.releaseReplicationConnection();
+            }
+        }
 
         Throwable producerThrowable = sourceFetchContext.getErrorHandler().getProducerThrowable();
         if (producerThrowable != null) {

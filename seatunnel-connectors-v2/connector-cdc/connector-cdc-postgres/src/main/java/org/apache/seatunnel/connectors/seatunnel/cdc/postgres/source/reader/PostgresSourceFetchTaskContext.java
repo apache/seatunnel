@@ -22,6 +22,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.connectors.cdc.base.config.JdbcSourceConfig;
 import org.apache.seatunnel.connectors.cdc.base.dialect.JdbcDataSourceDialect;
+import org.apache.seatunnel.connectors.cdc.base.option.StartupMode;
 import org.apache.seatunnel.connectors.cdc.base.relational.JdbcSourceEventDispatcher;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
 import org.apache.seatunnel.connectors.cdc.base.source.reader.external.JdbcSourceFetchTaskContext;
@@ -232,6 +233,18 @@ public class PostgresSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
                     initSnapshotter(snapshotter, connectorConfig, offsetState, dataConnection);
 
             if (snapshotter.shouldStream()) {
+                // The enumerator created the persistent slot before LOW. A replacement here
+                // could silently skip the WAL between the snapshot and the incremental reader.
+                if (sourceSplitBase.isIncrementalSplit()
+                        && isExactlyOnce()
+                        && getSourceConfig().getStartupConfig().getStartupMode()
+                                == StartupMode.INITIAL
+                        && slotInfo == null) {
+                    throw new DebeziumException(
+                            "Cannot verify PostgreSQL streaming slot '"
+                                    + connectorConfig.getConfig().getString(SLOT_NAME)
+                                    + "'. Restore the original slot or take a new initial snapshot.");
+                }
                 // we need to create the slot before we start streaming if it doesn't exist
                 // otherwise we can't stream back changes happening while the snapshot is taking
                 // place
@@ -583,8 +596,8 @@ public class PostgresSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
     }
 
     /**
-     * Clears the reference after Debezium has closed the bounded WAL reader's temporary replication
-     * connection.
+     * Clears the reference after the WAL reader has closed its connection so context cleanup cannot
+     * apply the slot deletion policy a second time.
      */
     public void releaseReplicationConnection() {
         this.replicationConnection = null;

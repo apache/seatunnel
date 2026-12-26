@@ -5,6 +5,12 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### PostgreSQL CDC and OpenGauss CDC: replication slots for exactly-once initial snapshots
+
+- With `startup.mode = initial` and `exactly_once = true`, reserve one streaming slot plus one backfill slot per concurrent snapshot reader. For parallelism N, allow at least N+1 slots in `max_replication_slots` in addition to other consumers.
+- Keep the original streaming slot and its WAL across upgrades and restarts. A missing slot or a position ahead of the required replay point stops recovery. Recreating the same name does not recover WAL. If the original history is unavailable, start a fresh initial snapshot without the old checkpoint and reconcile the sink.
+- After a crash, check for inactive `*_st_backfill_*` slots retaining WAL. Remove only confirmed orphans, never the streaming slot needed for recovery.
+
 ### IoTDB and IoTDBv2: `zone_id` applies to timestamp conversion
 
 - **Behavior change**: An explicit sink `zone_id` now controls conversion of SeaTunnel `TIMESTAMP` (`LocalDateTime`) values to epoch milliseconds as well as the IoTDB client session. Previously, conversion always used UTC even when a different client time zone was configured. This affects the timestamp key in both connectors and the table-model TIME and TIMESTAMP FIELD columns in IoTDBv2. Both sources now accept the optional `zone_id` to convert epoch milliseconds to `TIMESTAMP` using the same zone and configure the client session.
