@@ -497,6 +497,22 @@ public class PaimonSinkCDCIT extends AbstractPaimonIT implements TestResource {
                 container.executeJob("/fake_sink_paimon_truncate_with_local_case1.conf");
         Assertions.assertEquals(0, writeResult.getExitCode());
 
+        // The container writes the table directory as root, while this test creates tag/branch
+        // metadata from the host runner user. Relax permissions on the bind-mounted database dir
+        // so Linux CI runners can write tag/ and branch/ subdirectories before DROP_DATA runs.
+        container.executeExtraCommands(
+                runtime -> {
+                    Container.ExecResult chmodResult =
+                            runtime.execInContainer(
+                                    "chmod",
+                                    "-R",
+                                    "a+rwX",
+                                    "/tmp/seatunnel_mnt/"
+                                            + NAMESPACE
+                                            + "/seatunnel_namespace10.db");
+                    Assertions.assertEquals(0, chmodResult.getExitCode(), chmodResult.getStderr());
+                });
+
         AtomicLong schemaIdBeforeTruncate = new AtomicLong();
         AtomicLong snapshotIdBeforeTruncate = new AtomicLong();
         String retainedTag = "before_drop_data";
