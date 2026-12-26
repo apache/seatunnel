@@ -98,6 +98,7 @@ public class RestConstant {
     public static final String REST_URL_RUNNING_THREADS = "/running-threads";
     public static final String REST_URL_SYSTEM_MONITORING_INFORMATION =
             "/system-monitoring-information";
+    public static final String REST_URL_HAZELCAST_MONITOR = "/monitoring/hazelcast";
     public static final String REST_URL_WORKER_RESOURCES = "/resource/workers";
     public static final String REST_URL_SUBMIT_JOB = "/submit-job";
 

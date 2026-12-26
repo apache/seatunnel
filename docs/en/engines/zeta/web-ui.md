@@ -142,6 +142,30 @@ out of tags.
 Connector configuration rules and HTTP service status are available via the
 [REST API](./rest-api-v2.md), not the Monitoring page.
 
+### Hazelcast
+
+Open **Monitoring → Hazelcast** (`#/operations/hazelcast`) for a read-only snapshot.
+This view alone calls `GET /monitoring/hazelcast`. It returns the server clock (`now`, epoch
+milliseconds) and `members`, each with an address and either a sample or an error. The list
+reflects the serving member's view, not an independent inventory of every network partition.
+Requests share the health metrics deadline. The HTTP member reuses responses for five seconds;
+each member reuses its own sample for 30 seconds. Refreshing is not guaranteed to produce a new
+observation. Optional 30-second polling pauses when hidden or inspecting details.
+
+- **Members and partitions:** compare reported master addresses, times, membership and local
+  safety. Only a sampled, undisputed master supplies cluster safety, migration and topology
+  counters. Counters belong to that process. A change between samples is not a measurement of
+  failover duration. Zeta coordinator activation is a separate signal.
+- **IMap state stores:** compare owned entries, backups and estimated heap by store and member.
+  No keys or values are returned. Incomplete sums are subtotals. If master views disagree,
+  select a member instead of combining the views.
+- **Executors:** examine queues, capacity and completed work. Deltas require two distinct
+  samples for the same address, UUID and executor with a nondecreasing counter. Queueing
+  without progress warrants investigation but does not prove a deadlock.
+
+Samples older than 90 seconds are excluded. A timeout, an unavailable member (including an
+older version without this operation), or a changed UUID is not evidence of a member leaving.
+
 ## Light and Dark Mode
 
 The Web UI has a light and a dark mode. The sun/moon button in the header, next to the language selector, switches between them. It is a toggle button: its accessible name is "Dark mode" (localized with the interface language) and its pressed state tells screen readers whether dark mode is on.

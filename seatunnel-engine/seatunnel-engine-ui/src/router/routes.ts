@@ -54,6 +54,12 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/managers')
       },
       {
+        path: 'operations/hazelcast',
+        name: 'hazelcast',
+        meta: { title: 'operations', showSide: true, activeSide: 'operations' },
+        component: () => import('@/views/managers/hazelcast')
+      },
+      {
         path: 'managers/workers',
         name: 'managers-workers',
         redirect: (to) => ({ name: 'operations', query: { ...to.query, role: 'worker' } })

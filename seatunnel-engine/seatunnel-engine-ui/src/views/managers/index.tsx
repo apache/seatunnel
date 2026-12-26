@@ -655,6 +655,12 @@ export default defineComponent({
                   default: () => t('managers.refresh')
                 }}
               </NButton>
+              <NButton
+                type="primary"
+                onClick={() => void router.push({ name: 'hazelcast', query: route.query })}
+              >
+                Hazelcast
+              </NButton>
             </NSpace>
           </NSpace>
           <dl
