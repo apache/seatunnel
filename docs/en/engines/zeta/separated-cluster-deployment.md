@@ -751,9 +751,12 @@ still unresolved. Each task group receives a three-state outcome (`OWNED`, `REVO
 `RETRYABLE`): unresolved lookups during master-switch recovery or transient per-job errors return
 `RETRYABLE` so the child never renews on unknown yet may retry within its remaining budget, while
 confirmed revocations return `REVOKED` and halt the child immediately.
-The child allows at most five seconds or half the worker's Hazelcast heartbeat timeout,
-whichever is shorter. It measures from the start of the request. A late reply cannot restart
-an expired child. Prolonged GC, IPC congestion or a slow master can also force recovery.
+The child measures both deadlines from the start of the last confirmed request. After five
+seconds without renewal it blocks new operations at the lease checks below. Only a successful
+ownership check requested after the write deadline can resume them. A reply queued across the
+deadline is discarded. At 15 seconds without renewal the child exits. Both deadlines are capped
+at half the worker's Hazelcast heartbeat timeout, so short heartbeat timeouts can leave no
+recovery window. Loss of the worker pipe still terminates the child immediately.
 In production, prefer separated master/worker roles (three or more masters) and run matching
 releases on masters, workers and job JVMs.
 

@@ -173,6 +173,11 @@ public final class JobProcessManager implements AutoCloseable {
     private final Executor executor;
     private final JobProcessCgroup limits;
     private final JobProcessOwnershipBatcher ownershipBatcher;
+    // A slow ownership check can block writes but must not consume the entire recovery window.
+    private final long leaseMillis;
+    // Passed to JobProcessMain. Even a frozen worker cannot keep a child alive past this
+    // interval without a confirmed renewal. Never exceed half the membership timeout.
+    private final long haltMillis;
     private final LaunchHook launchHook;
     /** Guarded by {@code this}: set on {@link #close()} to block new deployments and launches. */
     private boolean stopped;
@@ -202,11 +207,12 @@ public final class JobProcessManager implements AutoCloseable {
         this.config = config;
         this.executor = executor;
         this.launchHook = launchHook == null ? jobId -> {} : launchHook;
-        long leaseTimeoutMs =
+        haltMillis =
                 Math.min(
-                        5000L,
+                        15_000L,
                         node.getProperties().getMillis(ClusterProperty.MAX_NO_HEARTBEAT_SECONDS)
                                 / 2);
+        leaseMillis = JobProcessLease.writeMillis(haltMillis);
         // Pass the underlying Hazelcast InvocationFuture directly (no wrapper orTimeout) so the
         // batcher keeps inFlight held until the physical transport RPC actually completes.
         this.ownershipBatcher =
@@ -214,7 +220,7 @@ public final class JobProcessManager implements AutoCloseable {
                         groups ->
                                 NodeEngineUtil.sendOperationToMasterNode(
                                         node, new CheckTaskGroupOwnershipOperation(groups)),
-                        Math.max(1000L, leaseTimeoutMs));
+                        Math.max(1000L, leaseMillis));
     }
 
     /** Sample outside the registry monitor. Never perform filesystem IO on the renewal path. */
@@ -1301,13 +1307,6 @@ public final class JobProcessManager implements AutoCloseable {
         private final boolean localMaster =
                 node.getThisAddress().equals(node.getMasterAddress())
                         && config.getClusterRole() != EngineConfig.ClusterRole.WORKER;
-        /** Child lease validity budget in milliseconds (passed to {@link JobProcessMain}). */
-        private final long leaseMillis =
-                Math.min(
-                        5000L,
-                        node.getProperties().getMillis(ClusterProperty.MAX_NO_HEARTBEAT_SECONDS)
-                                / 2);
-
         private volatile Map<TaskLocation, SeaTunnelMetricsContext> metrics = Map.of();
         private volatile Map<TaskLocation, String> taskNames = Map.of();
         private final Map<TaskGroupLocation, Deployment> groups = new HashMap<>();
@@ -1348,7 +1347,7 @@ public final class JobProcessManager implements AutoCloseable {
                                     System.getProperty("java.class.path")),
                             JobProcessMain.class.getName(),
                             Long.toString(jobId),
-                            Long.toString(leaseMillis));
+                            Long.toString(haltMillis));
             for (String key :
                     List.of(
                             "file.encoding",

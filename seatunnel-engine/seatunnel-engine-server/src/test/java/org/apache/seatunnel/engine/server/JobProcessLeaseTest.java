@@ -30,12 +30,16 @@ import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class JobProcessLeaseTest {
@@ -47,6 +51,58 @@ class JobProcessLeaseTest {
         assertFalse(lease.renew(100, 120));
         assertFalse(lease.renew(119, 200));
         assertTrue(lease.remaining(200) < 0);
+    }
+
+    @Test
+    void staleResponsesNeverExtendEitherDeadline() {
+        JobProcessLease lease = new JobProcessLease(100, 300, 0, () -> {});
+        assertFalse(lease.renew(99, 100));
+        assertFalse(lease.renew(100, 200));
+        assertFalse(lease.renew(299, 300));
+        assertEquals(-200, lease.remaining(300));
+        assertTrue(new JobProcessLease(100, 300, 0, () -> {}).renew(100, 199));
+        assertEquals(2000, JobProcessLease.writeMillis(2000));
+        assertEquals(5000, JobProcessLease.writeMillis(15000));
+    }
+
+    @Test
+    @Timeout(10)
+    void expiredWriterWaitsForFreshOwnership() throws Exception {
+        long duration = TimeUnit.SECONDS.toNanos(2);
+        long start = System.nanoTime();
+        JobProcessLease lease =
+                new JobProcessLease(duration, 4 * duration, start - duration, () -> {});
+        CountDownLatch started = new CountDownLatch(1);
+        FutureTask<Void> writer =
+                new FutureTask<>(
+                        () -> {
+                            started.countDown();
+                            lease.awaitPermission();
+                            return null;
+                        });
+        Thread thread = new Thread(writer);
+        thread.start();
+        try {
+            assertTrue(started.await(2, TimeUnit.SECONDS));
+            assertFalse(lease.renew(start - 1, start));
+            assertThrows(TimeoutException.class, () -> writer.get(100, TimeUnit.MILLISECONDS));
+            long sent = System.nanoTime();
+            assertTrue(lease.renew(sent, System.nanoTime()));
+            writer.get(2, TimeUnit.SECONDS);
+        } finally {
+            writer.cancel(true);
+            thread.join(2000);
+        }
+    }
+
+    @Test
+    void suspendedWriterCannotOutliveHardDeadlineEvenBeforeWatchdogRuns() {
+        AtomicBoolean terminated = new AtomicBoolean();
+        JobProcessLease lease =
+                new JobProcessLease(100, 300, System.nanoTime() - 300, () -> terminated.set(true));
+        assertThrows(CancellationException.class, lease::awaitPermission);
+        assertTrue(terminated.get());
+        assertThrows(CancellationException.class, lease::awaitPermission);
     }
 
     @Test
@@ -81,6 +137,7 @@ class JobProcessLeaseTest {
         assertTrue(terminated.get());
         Mockito.verify(channel).request("lease");
         assertTrue(lease.remaining(System.nanoTime()) > 0);
+        assertThrows(CancellationException.class, lease::awaitPermission);
     }
 
     @Test

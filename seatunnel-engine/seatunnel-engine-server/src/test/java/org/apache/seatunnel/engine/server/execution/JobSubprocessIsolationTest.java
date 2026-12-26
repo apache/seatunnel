@@ -113,6 +113,22 @@ class JobSubprocessIsolationTest {
         Process worker = TestUtils.startWorker(builder);
         List<ProcessHandle> jobs = List.of();
         try {
+            if (protect) {
+                Path paused = output.resolve("after-oom");
+                await().atMost(120, TimeUnit.SECONDS)
+                        .failFast("Worker exited", () -> !worker.isAlive())
+                        .until(() -> Files.exists(paused));
+                // Freeze the worker, including the IPC reader, past the write lease.
+                String pid = Long.toString(worker.pid());
+                assertEquals(0, new ProcessBuilder("/bin/kill", "-STOP", pid).start().waitFor());
+                try {
+                    TimeUnit.SECONDS.sleep(8);
+                } finally {
+                    assertEquals(
+                            0, new ProcessBuilder("/bin/kill", "-CONT", pid).start().waitFor());
+                    Files.createFile(output.resolve("resumed"));
+                }
+            }
             Path proof = output.resolve("recovered");
             await().atMost(120, TimeUnit.SECONDS)
                     .failFast("Worker exited", () -> !worker.isAlive())
@@ -382,6 +398,14 @@ class JobSubprocessIsolationTest {
                                     .isGroupActive(new TaskGroupLocation(101, 1, 1)));
                 } finally {
                     Files.delete(blocker);
+                }
+                // Release the artificial rmdir blocker before pausing the worker. Its
+                // independent cleanup deadline includes wall time spent in SIGSTOP.
+                if (protect) {
+                    Files.createFile(output.resolve("after-oom"));
+                    await().atMost(25, TimeUnit.SECONDS)
+                            .until(() -> Files.exists(output.resolve("resumed")));
+                    assertTrue(b.isAlive(), "Healthy sibling exited during worker pause");
                 }
                 await().atMost(10, TimeUnit.SECONDS)
                         .until(
