@@ -196,11 +196,11 @@ public class PhysicalVertex {
         // Because the state may be RUNNING when the cluster is restarted, but the Task no longer
         // exists.
         if (ExecutionState.RUNNING.equals(currExecutionState)) {
-            if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
+            if (!checkTaskGroupIsExecuting(taskGroupLocation, true)) {
                 updateTaskState(ExecutionState.FAILING);
             }
         } else if (ExecutionState.DEPLOYING.equals(currExecutionState)) {
-            if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
+            if (!checkTaskGroupIsExecuting(taskGroupLocation, true)) {
                 updateTaskState(ExecutionState.FAILING);
             }
         }
@@ -212,7 +212,8 @@ public class PhysicalVertex {
         stateProcess();
     }
 
-    private boolean checkTaskGroupIsExecuting(TaskGroupLocation taskGroupLocation) {
+    private boolean checkTaskGroupIsExecuting(
+            TaskGroupLocation taskGroupLocation, boolean restoring) {
         IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
         SlotProfile slotProfile =
@@ -236,7 +237,7 @@ public class PhysicalVertex {
                             .createInvocationBuilder(
                                     SeaTunnelServer.SERVICE_NAME,
                                     new CheckTaskGroupIsExecutingOperation(
-                                            taskGroupLocation, hasCdcSource()),
+                                            taskGroupLocation, restoring && hasCdcSource()),
                                     worker)
                             .invoke();
             try {
@@ -481,9 +482,9 @@ public class PhysicalVertex {
     }
 
     private void noticeTaskExecutionServiceCancel() {
-        // Check whether the node exists, and whether the Task on the node exists. If there is no
-        // direct update state
-        if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
+        // Cancellation only needs liveness. A worker that cannot decode the recovery probe
+        // may still be running the task and must receive the cancel request.
+        if (!checkTaskGroupIsExecuting(taskGroupLocation, false)) {
             updateTaskState(ExecutionState.CANCELED);
             return;
         }

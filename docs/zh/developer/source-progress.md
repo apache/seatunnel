@@ -280,6 +280,8 @@ if (metrics != null) {
 - 该契约是实验性的，在第二类 Source 接入之前可能变化。
 - 目前没有 Connector 实现它。`connector-cdc-base` 是计划中的第一个实现；没有批处理 Connector 报告
   进度。
+- 所有 Master 和 Worker 应使用同一版本的 Zeta。如果无法解析进度请求或报告，进度采集可能失败，
+  而作业仍可能继续传输数据。缺少报告并不表示数据源处于空闲状态。请参阅[统一升级指南](../introduction/concepts/incompatible-changes.md)。
 - Zeta 按 `job-metrics-backup-interval` 采集 Reader 的指标，按 `print-execution-info-interval`
   采集 Enumerator 的指标。协调器先核对当前部署的任务、工作节点和执行尝试，再保留最新报告。
   任一坐标值超过 65,536 个 UTF-16 代码单元时，传输的位置标记为 `UNAVAILABLE`，不影响同批其他报告。

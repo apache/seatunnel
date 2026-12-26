@@ -310,6 +310,9 @@ the two shapes are fixed, an engine transports them without loading connector cl
 - The contract is experimental and may change until a second source family has adopted it.
 - No connector implements it yet. `connector-cdc-base` is the first planned implementation; no
   batch connector reports progress.
+- Use the same Zeta version on all masters and workers. If a progress request or report
+  cannot be decoded, collection can fail while records continue to flow. A missing report
+  does not mean the source is idle. Follow the [coordinated upgrade guidance](../introduction/concepts/incompatible-changes.md).
 - Zeta samples readers at `job-metrics-backup-interval` and enumerators at
   `print-execution-info-interval`. The coordinator checks the task, worker and execution
   attempt against the active deployment before retaining the latest report. A coordinate over 65,536 UTF-16 code

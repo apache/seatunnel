@@ -5,6 +5,18 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta source progress requires a coordinated upgrade
+
+Older masters cannot decode reader reports from newer workers. Older workers cannot decode
+enumerator requests or the execution attempt check used during master failover. A running
+job can keep delivering records even when progress reports are missing or stale. Do not rely
+on failover with mixed versions.
+
+Before upgrading or rolling back any member, stop the jobs and verify that their tasks have
+stopped on the workers. Install the same version on all masters, including standby masters,
+and workers before resuming jobs. Progress reports are separate from checkpoint state.
+This change leaves the checkpoint format unchanged.
+
 ### IoTDB and IoTDBv2: `zone_id` applies to timestamp conversion
 
 - **Behavior change**: An explicit sink `zone_id` now controls conversion of SeaTunnel `TIMESTAMP` (`LocalDateTime`) values to epoch milliseconds as well as the IoTDB client session. Previously, conversion always used UTC even when a different client time zone was configured. This affects the timestamp key in both connectors and the table-model TIME and TIMESTAMP FIELD columns in IoTDBv2. Both sources now accept the optional `zone_id` to convert epoch milliseconds to `TIMESTAMP` using the same zone and configure the client session.
