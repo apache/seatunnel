@@ -99,6 +99,7 @@ The following table lists the field data type mapping from SeaTunnel data type t
 > 3. SeaTunnel `STRING` values are always written as BSON `String`. They are not converted to
 >    `ObjectId` on write — even for the `_id` field. To work with Extended JSON values, encode the
 >    value as `{"_value": <extended-json>}` (see the source `Data Type Mapping` section).
+> 4. The sink preserves the signed `TINYINT` range (`-128` to `127`) when writing BSON `Int32` values.
 
 ## Sink Options
 
@@ -368,6 +369,11 @@ sink {
 ```
 
 ### CDC Changelog Sink
+
+Keep every `primary-key` column in upstream projections. For example, with `primary-key = ["tenant_id", "id"]`,
+select both `tenant_id` and `id`. With `upsert-enable = true`, the sink checks the input schema at creation.
+For any upsert, update or delete, the sink rejects the write and names the missing column if a key is absent.
+An explicit BSON `null` counts as a present field. Plain inserts with `upsert-enable = false` require no key.
 
 When the upstream is a changelog source, configure `upsert-enable = true` and `primary-key` so `UPDATE` and
 `DELETE` events map to existing documents instead of being inserted as duplicates. The sink also exposes
