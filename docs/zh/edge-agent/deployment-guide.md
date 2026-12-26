@@ -98,7 +98,7 @@ sink {
 
 :::caution
 
-启动 Agent 前，先确认边缘主机可访问 Engine 监听端口。RAW/PACKET 模式与 Sink 替换见[输出配置指南](output-configuration.md)，线协议见 [EdgeSocket Source](../connectors/source/EdgeSocket.md)。
+启动 Agent 前，先确认边缘主机可访问 Engine 监听端口。RAW/PACKET 模式见[输出配置指南](output-configuration.md)，线协议见 [EdgeSocket Source](../connectors/source/EdgeSocket.md)。
 
 :::
 
