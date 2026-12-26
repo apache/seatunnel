@@ -26,6 +26,7 @@ import org.apache.seatunnel.engine.client.job.JobClient;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
@@ -34,15 +35,19 @@ import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 /**
  * End-to-end regression coverage for the client-side checkpoint-restore precondition: a restore
@@ -81,8 +86,18 @@ public class ClientCheckpointRestoreMissingDataIT {
     private static final long STATE_TIMEOUT_SECONDS = 120;
 
     @Test
-    public void testClientCheckpointRestoreFailsWhenSourceCheckpointsWereDeleted()
+    public void testClientCheckpointRestoreFailsWhenSourceCheckpointsWereDeleted(
+            @TempDir Path namespace) throws Exception {
+        assertRestoreRejected(namespace, false);
+    }
+
+    @Test
+    public void testRestoreRejectsCheckpointOnlyPresentInBackupSubdirectory(@TempDir Path namespace)
             throws Exception {
+        assertRestoreRejected(namespace, true);
+    }
+
+    private void assertRestoreRejected(Path namespace, boolean includeBackup) throws Exception {
         String testClusterName =
                 "ClientCheckpointRestoreMissingDataIT_" + System.currentTimeMillis();
         HazelcastInstanceImpl node1 = null;
@@ -97,6 +112,11 @@ public class ClientCheckpointRestoreMissingDataIT {
             // The REST endpoint is irrelevant for the client path and would only contend for the
             // fixed port with other tests.
             clusterConfig.getEngineConfig().getHttpConfig().setEnabled(false);
+
+            CheckpointStorageConfig storage =
+                    clusterConfig.getEngineConfig().getCheckpointConfig().getStorage();
+            storage.setStorage("localfile");
+            storage.getStoragePluginConfig().put("namespace", namespace.toString());
 
             ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
             clientConfig.setClusterName(TestUtils.getClusterName(testClusterName));
@@ -129,6 +149,24 @@ public class ClientCheckpointRestoreMissingDataIT {
                     checkpoint.getCheckpointId() > 0,
                     "Expected a completed checkpoint before cancelling the job");
 
+            Path jobDirectory = namespace.resolve(String.valueOf(sourceJobId));
+            Path backup = null;
+            if (includeBackup) {
+                String suffix =
+                        "-"
+                                + checkpoint.getPipelineId()
+                                + "-"
+                                + checkpoint.getCheckpointId()
+                                + ".ser";
+                try (Stream<Path> files = Files.list(jobDirectory)) {
+                    Path file =
+                            files.filter(path -> path.getFileName().toString().endsWith(suffix))
+                                    .findFirst()
+                                    .orElseThrow(AssertionError::new);
+                    backup = Files.copy(file, namespace.resolve(file.getFileName()));
+                }
+            }
+
             // retain-after-job-cancelled defaults to false, so cancellation must delete the
             // checkpoint data of this job.
             engineClient.cancelJob(sourceJobId);
@@ -139,6 +177,12 @@ public class ClientCheckpointRestoreMissingDataIT {
                             + "from it can no longer succeed",
                     sourceJobId);
 
+            // A backup in a subdirectory is outside the per-pipeline recovery path. It must
+            // not make the client submit a job that would start without its checkpoint state.
+            if (backup != null) {
+                Path archive = Files.createDirectories(jobDirectory.resolve("backup"));
+                Files.move(backup, archive.resolve(backup.getFileName()));
+            }
             long restoreJobId = jobClient.getNewJobId();
             JobConfig restoreJobConfig = new JobConfig();
             restoreJobConfig.setName(JOB_NAME + "_restore");

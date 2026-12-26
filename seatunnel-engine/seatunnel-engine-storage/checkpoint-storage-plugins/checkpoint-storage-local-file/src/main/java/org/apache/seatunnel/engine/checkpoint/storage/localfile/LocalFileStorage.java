@@ -121,7 +121,8 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
 
         Collection<File> fileList;
         try {
-            fileList = FileUtils.listFiles(filePath, FILE_EXTENSIONS, true);
+            // Restore planning must see the same files as per-pipeline recovery.
+            fileList = FileUtils.listFiles(filePath, FILE_EXTENSIONS, false);
         } catch (Exception e) {
             throw new CheckpointStorageException(
                     "Failed to get all checkpoints for job " + jobId, e);
