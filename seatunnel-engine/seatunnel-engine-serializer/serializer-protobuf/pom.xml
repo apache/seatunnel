@@ -30,6 +30,10 @@
     <artifactId>serializer-protobuf</artifactId>
     <name>SeaTunnel : Engine : Serializer : Protobuf</name>
 
+    <properties>
+        <engine.contract.check.phase>validate</engine.contract.check.phase>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
@@ -45,5 +49,4 @@
             <artifactId>protostuff-runtime</artifactId>
         </dependency>
     </dependencies>
-
 </project>

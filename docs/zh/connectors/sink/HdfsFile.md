@@ -34,7 +34,9 @@ import ChangeLog from '../changelog/connector-file-hadoop.md';
   - [x] debezium_json
   - [x] maxwell_json
 - [x] 压缩编解码器
-  - [x] lzo
+  - [x] `text`/`json`/`csv`：lzo、none
+  - [x] `orc`：lzo、none、snappy、lz4、zstd、zlib
+  - [x] `parquet`：lzo、none、snappy、lz4、zstd、gzip、brotli
 - [ ] [定时刷新](../../introduction/concepts/connector-v2-features.md)
 
 ## 描述
@@ -82,7 +84,7 @@ import ChangeLog from '../changelog/connector-file-hadoop.md';
 | csv_string_quote_mode            | enum    | 否    | MINIMAL                                    | 仅在文件格式为 CSV 时使用。                                                                                                                                                                                                                                                                                 |
 | xml_root_tag                     | string  | 否    | RECORDS                                    | 仅在 file_format 为 xml 时使用，指定 XML 文件中根元素的标签名称。                                                                                                                                                                                                                                                     |
 | xml_row_tag                      | string  | 否    | RECORD                                     | 仅在 file_format 为 xml 时使用，指定 XML 文件中数据行的标签名称。                                                                                                                                                                                                                                                     |
-| xml_use_attr_format              | boolean | 否    | -                                          | 仅在 file_format 为 xml 时使用，指定是否使用标签属性格式处理数据。                                                                                                                                                                                                                                                       |
+| xml_use_attr_format | boolean | 条件必填 | - | 仅在 file_format 为 xml 时使用，指定是否使用标签属性格式处理数据。写入 `xml` 文件时必填。 |
 | enable_header_write              | boolean | 否    | false                                      | 仅在 file_format_type 为 text,csv 时使用。<br/> false:不写入表头,true:写入表头。                                                                                                                                                                                                                                  |
 | parquet_avro_write_timestamp_as_int96 | boolean | 否 | false                                 | 仅在 file_format 为 parquet 时使用。                                                                                                                                                                                                                                                                    |
 | parquet_avro_write_fixed_as_int96 | array   | 否    | -                                          | 仅在 file_format 为 parquet 时使用。                                                                                                                                                                                                                                                                    |
@@ -95,7 +97,7 @@ import ChangeLog from '../changelog/connector-file-hadoop.md';
 | schema_save_mode                 | string  | 否    | CREATE_SCHEMA_WHEN_NOT_EXIST               | 现有目录处理方式                                                                                                                                                                                                                                                                                         |
 | data_save_mode                   | string  | 否    | APPEND_DATA                                | 现有数据处理方式                                                                                                                                                                                                                                                                                         |
 | multi_table_sink_replica         | int     | 否    | 1                                          | 多表写入时，每张表对应的 Sink Writer 副本数。                                                                                                                                                                                                                                                             |
-| merge_update_event               | boolean | 否    | false                                      | 仅当 file_format_type 为 canal_json、debezium_json 或 maxwell_json 时使用。设为 true 时，UPDATE_AFTER 和 UPDATE_BEFORE 事件会合并为 UPDATE 事件数据 |                                                                                                                                                                                                                                        |
+| merge_update_event               | boolean | 否    | false                                      | 仅当 file_format_type 为 canal_json、debezium_json 或 maxwell_json 时使用。设为 true 时，UPDATE_AFTER 和 UPDATE_BEFORE 事件会合并为 UPDATE 事件数据                                                                                                                                                                                                                                        |
 
 ### 提示
 
@@ -273,6 +275,8 @@ HdfsFile {
 ### csv_string_quote_mode [enum]
 
 当文件格式为 CSV 时，CSV 的字符串引号模式。
+
+ARRAY、MAP 和 ROW 列的值包含字段分隔符、引号或换行符时，在 `ALL` 和 `MINIMAL` 模式下会加引号。
 
 - ALL：所有字符串字段都会加引号。
 - MINIMAL：仅为包含特殊字符（如字段分隔符、引号字符或行分隔符字符串中的任何字符）的字段加引号。

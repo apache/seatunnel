@@ -19,106 +19,206 @@ package org.apache.seatunnel.connectors.seatunnel.slack.source;
 
 import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.configuration.util.ConfigValidator;
+import org.apache.seatunnel.api.configuration.util.OptionRule;
+import org.apache.seatunnel.api.options.EnvCommonOptions;
+import org.apache.seatunnel.api.options.MultiTableCommonOptions;
+import org.apache.seatunnel.api.options.MultiTableFailurePolicy;
+import org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated;
+import org.apache.seatunnel.connectors.seatunnel.slack.config.SlackSourceOptions;
+import org.apache.seatunnel.connectors.seatunnel.slack.exception.SlackConnectorException;
 
 import java.io.Serializable;
-import java.math.BigDecimal;
 import java.net.URI;
-import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
-import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
-/**
- * Validates bounded Slack history settings and freezes the upper window. Existing sink options
- * retain their independent validation and defaults.
- */
-public final class SlackSourceConfig implements Serializable {
+final class SlackSourceConfig implements Serializable {
+    private static final long serialVersionUID = 1L;
+
+    enum Resource {
+        CONVERSATIONS("conversations", "conversations.list"),
+        USERS("users", "users.list");
+
+        final String optionValue;
+        final String apiMethod;
+
+        Resource(String optionValue, String apiMethod) {
+            this.optionValue = optionValue;
+            this.apiMethod = apiMethod;
+        }
+
+        static Resource from(String value) {
+            if (value != null) {
+                for (Resource resource : values()) {
+                    if (resource.optionValue.equals(value)) {
+                        return resource;
+                    }
+                }
+            }
+            throw failure("resource must be 'conversations' or 'users'");
+        }
+    }
+
+    private static final Set<String> VALID_CONVERSATION_TYPES =
+            Collections.unmodifiableSet(
+                    new HashSet<>(
+                            Arrays.asList("public_channel", "private_channel", "mpim", "im")));
+
     final String token;
-    final List<String> channels;
-    final String apiRoot;
+    final Resource resource;
+    final String types;
+    final boolean excludeArchived;
+    final boolean includeRawJson;
+    final String endpoint;
     final int pageSize;
-    final String oldest;
-    final String latest;
-    final int timeout;
-    final int retries;
-    final int backoff;
-    final int maxDelay;
-    final int maxBytes;
     final int maxPages;
+    final int retries;
+    final int retryDelay;
+    final int timeout;
+    final int maxBytes;
 
-    /**
-     * Validates source-only settings and freezes an omitted latest boundary before reader creation.
-     * Exact decimal strings remain unchanged in API requests and checkpoint state.
-     */
-    public SlackSourceConfig(ReadonlyConfig config) {
-        token = config.get(SlackSourceOptions.TOKEN);
-        require(
-                token != null
-                        && !token.trim().isEmpty()
-                        && !token.contains("\r")
-                        && !token.contains("\n"),
-                "token");
-        channels = new ArrayList<>(config.get(SlackSourceOptions.CHANNELS));
-        require(!channels.isEmpty() && channels.size() <= 10000, "channel_ids");
-        for (String channel : channels) {
-            require(channel != null && channel.matches("[A-Za-z0-9]+"), "channel_ids");
+    @SuppressWarnings("unchecked")
+    static void validateOptions(ReadonlyConfig options, OptionRule rule) {
+        if (get(options, MultiTableCommonOptions.MULTI_TABLE_FAILURE_POLICY)
+                != MultiTableFailurePolicy.FAIL_FAST) {
+            throw failure("Slack source supports only multi_table.failure_policy=FAIL_FAST");
         }
-        require(new HashSet<>(channels).size() == channels.size(), "channel_ids");
-        apiRoot = config.get(SlackSourceOptions.API_ROOT);
+        Map<String, Object> validation = new HashMap<>(options.getSourceMap());
+        validation.remove(MultiTableCommonOptions.MULTI_TABLE_FAILURE_POLICY.key());
+        if (validation.get("multi_table") instanceof Map) {
+            Map<String, Object> nested =
+                    new HashMap<>((Map<String, Object>) validation.get("multi_table"));
+            nested.remove("failure_policy");
+            if (nested.isEmpty()) {
+                validation.remove("multi_table");
+            } else {
+                validation.put("multi_table", nested);
+            }
+        }
+        ConfigValidator.validateUnknownKeys(ReadonlyConfig.fromMap(validation), rule, "Slack");
+        if (options.getSourceMap().containsKey("schema")) {
+            throw failure("Slack source uses a fixed schema");
+        }
+        if (get(options, EnvCommonOptions.PARALLELISM) != 1) {
+            throw failure("Slack source requires parallelism=1");
+        }
+    }
+
+    SlackSourceConfig(ReadonlyConfig options) {
+        validateOptions(options, SlackSourceFactory.discoveryRule());
+        token = get(options, SlackSourceOptions.TOKEN);
+        if (token == null || token.length() > 8192 || !token.matches("[A-Za-z0-9._~+/-]+=*")) {
+            throw failure("Invalid token (value withheld)");
+        }
+        boolean mock = get(options, SlackSourceOptions.MOCK_MODE);
+        if (mock && !token.equals("mock-token")) {
+            throw failure("mock_mode requires token=mock-token");
+        }
+        resource = Resource.from(get(options, SlackSourceOptions.RESOURCE));
+        types = validateTypes(get(options, SlackSourceOptions.TYPES));
+        excludeArchived = Boolean.TRUE.equals(get(options, SlackSourceOptions.EXCLUDE_ARCHIVED));
+        includeRawJson = Boolean.TRUE.equals(get(options, SlackSourceOptions.INCLUDE_RAW_JSON));
+        String baseUrl = validateBaseUrl(get(options, SlackSourceOptions.API_BASE_URL), mock);
+        endpoint = baseUrl + "/" + resource.apiMethod;
+        pageSize = range(get(options, SlackSourceOptions.PAGE_SIZE), 1, 1000, "page_size");
+        maxPages = range(get(options, SlackSourceOptions.MAX_PAGES), 1, 100000, "max_pages");
+        retries = range(get(options, SlackSourceOptions.MAX_RETRIES), 0, 5, "max_retries");
+        retryDelay =
+                range(get(options, SlackSourceOptions.RETRY_DELAY_MS), 1, 60000, "retry_delay_ms");
+        timeout =
+                range(
+                        get(options, SlackSourceOptions.REQUEST_TIMEOUT_MS),
+                        1,
+                        120000,
+                        "request_timeout_ms");
+        maxBytes =
+                range(
+                        get(options, SlackSourceOptions.MAX_RESPONSE_BYTES),
+                        1024,
+                        16777216,
+                        "max_response_bytes");
+    }
+
+    private static <T> T get(ReadonlyConfig config, Option<T> option) {
         try {
-            URI uri = URI.create(apiRoot);
-            require(
-                    ("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))
-                            && uri.getHost() != null
-                            && uri.getUserInfo() == null
-                            && uri.getQuery() == null
-                            && uri.getFragment() == null
-                            && apiRoot.endsWith("/"),
-                    "api_root");
-        } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("Invalid Slack source option: api_root");
+            return config.get(option);
+        } catch (RuntimeException e) {
+            throw failure("Invalid option " + option.key() + " (value withheld)");
         }
-        pageSize = bounded(config, SlackSourceOptions.PAGE_SIZE, 1, 999);
-        timeout = bounded(config, SlackSourceOptions.TIMEOUT, 1, 300000);
-        retries = bounded(config, SlackSourceOptions.RETRIES, 0, 10);
-        maxDelay = bounded(config, SlackSourceOptions.MAX_DELAY, 1, 300000);
-        backoff = bounded(config, SlackSourceOptions.BACKOFF, 1, maxDelay);
-        maxBytes = bounded(config, SlackSourceOptions.MAX_BYTES, 1, 67108864);
-        maxPages = bounded(config, SlackSourceOptions.MAX_PAGES, 1, 100000);
-        oldest = config.getOptional(SlackSourceOptions.OLDEST).orElse(null);
-        latest =
-                config.getOptional(SlackSourceOptions.LATEST)
-                        .orElseGet(
-                                () ->
-                                        BigDecimal.valueOf(System.currentTimeMillis(), 3)
-                                                .toPlainString());
-        if (oldest != null) {
-            validateTimestamp(oldest, "oldest");
-        }
-        validateTimestamp(latest, "latest");
-        require(
-                oldest == null || new BigDecimal(oldest).compareTo(new BigDecimal(latest)) < 0,
-                "oldest/latest");
     }
 
-    /**
-     * Validates configured, restored and provider timestamp strings without narrowing precision.
-     * Frozen windows and message identifiers retain the same exact representation across copies.
-     */
-    static void validateTimestamp(String value, String key) {
-        require(
-                value != null && value.length() <= 40 && value.matches("[0-9]+(?:\\.[0-9]+)?"),
-                key);
+    private static String validateTypes(String value) {
+        if (value == null || value.trim().isEmpty()) {
+            throw failure("types must not be blank");
+        }
+        String normalized =
+                Arrays.stream(value.split(","))
+                        .map(String::trim)
+                        .filter(s -> !s.isEmpty())
+                        .collect(Collectors.joining(","));
+        if (normalized.isEmpty()) {
+            throw failure("types must not be blank");
+        }
+        for (String part : normalized.split(",")) {
+            if (!VALID_CONVERSATION_TYPES.contains(part)) {
+                throw failure(
+                        "Invalid types entry '"
+                                + part
+                                + "'; allowed: public_channel, private_channel, mpim, im");
+            }
+        }
+        return normalized;
     }
 
-    private static int bounded(ReadonlyConfig config, Option<Integer> option, int min, int max) {
-        int value = config.get(option);
-        require(value >= min && value <= max, option.key());
+    private static String validateBaseUrl(String value, boolean mock) {
+        try {
+            URI uri = URI.create(value);
+            if (uri.getHost() == null
+                    || uri.getPort() == 0
+                    || uri.getPort() > 65535
+                    || uri.getRawUserInfo() != null
+                    || uri.getRawQuery() != null
+                    || uri.getRawFragment() != null
+                    || !("https".equals(uri.getScheme())
+                            || (mock && "http".equals(uri.getScheme())))) {
+                throw new IllegalArgumentException();
+            }
+            String path = uri.getRawPath();
+            if (path != null && path.endsWith("/")) {
+                path = path.substring(0, path.length() - 1);
+            }
+            if (path != null && !path.isEmpty() && !"/api".equals(path)) {
+                throw new IllegalArgumentException();
+            }
+            StringBuilder clean = new StringBuilder();
+            clean.append(uri.getScheme()).append("://").append(uri.getHost());
+            if (uri.getPort() != -1) {
+                clean.append(":").append(uri.getPort());
+            }
+            if (path != null && !path.isEmpty()) {
+                clean.append(path);
+            }
+            return clean.toString();
+        } catch (RuntimeException e) {
+            throw failure(
+                    "api_base_url must be an HTTPS Slack API base URL (e.g. https://slack.com/api) without user info, query or fragment");
+        }
+    }
+
+    private static int range(int value, int min, int max, String name) {
+        if (value < min || value > max) {
+            throw failure(name + " must be between " + min + " and " + max);
+        }
         return value;
     }
 
-    private static void require(boolean condition, String key) {
-        if (!condition) {
-            throw new IllegalArgumentException("Invalid Slack source option: " + key);
-        }
+    static SlackConnectorException failure(String message) {
+        return new SlackConnectorException(CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT, message);
     }
 }

@@ -24,17 +24,15 @@ import org.apache.seatunnel.api.table.connector.TableSource;
 import org.apache.seatunnel.api.table.factory.Factory;
 import org.apache.seatunnel.api.table.factory.TableSourceFactory;
 import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
+import org.apache.seatunnel.connectors.seatunnel.slack.config.SlackSourceOptions;
 
 import com.google.auto.service.AutoService;
 
 import java.io.Serializable;
 
-/**
- * Registers Slack Source in the existing connector artifact. Existing Slack Sink options, factory
- * registration and behavior remain independent.
- */
 @AutoService(Factory.class)
 public class SlackSourceFactory implements TableSourceFactory {
+
     @Override
     public String factoryIdentifier() {
         return "Slack";
@@ -43,26 +41,71 @@ public class SlackSourceFactory implements TableSourceFactory {
     @Override
     public OptionRule optionRule() {
         return OptionRule.builder()
-                .required(SlackSourceOptions.TOKEN, SlackSourceOptions.CHANNELS)
+                .required(SlackSourceOptions.TOKEN)
                 .optional(
-                        SlackSourceOptions.API_ROOT,
+                        SlackSourceOptions.RESOURCE,
+                        SlackSourceOptions.TYPES,
+                        SlackSourceOptions.EXCLUDE_ARCHIVED,
+                        SlackSourceOptions.API_BASE_URL,
                         SlackSourceOptions.PAGE_SIZE,
-                        SlackSourceOptions.OLDEST,
-                        SlackSourceOptions.LATEST,
-                        SlackSourceOptions.TIMEOUT,
-                        SlackSourceOptions.RETRIES,
-                        SlackSourceOptions.BACKOFF,
-                        SlackSourceOptions.MAX_DELAY,
-                        SlackSourceOptions.MAX_BYTES,
-                        SlackSourceOptions.MAX_PAGES)
+                        SlackSourceOptions.MAX_PAGES,
+                        SlackSourceOptions.MAX_RETRIES,
+                        SlackSourceOptions.RETRY_DELAY_MS,
+                        SlackSourceOptions.REQUEST_TIMEOUT_MS,
+                        SlackSourceOptions.MAX_RESPONSE_BYTES,
+                        SlackSourceOptions.INCLUDE_RAW_JSON,
+                        SlackSourceOptions.MOCK_MODE,
+                        SlackHistorySourceOptions.CHANNELS,
+                        SlackHistorySourceOptions.API_ROOT,
+                        SlackHistorySourceOptions.OLDEST,
+                        SlackHistorySourceOptions.LATEST,
+                        SlackHistorySourceOptions.BACKOFF,
+                        SlackHistorySourceOptions.MAX_DELAY,
+                        SlackHistorySourceOptions.MAX_PAGES)
+                .build();
+    }
+
+    static OptionRule discoveryRule() {
+        return OptionRule.builder()
+                .required(SlackSourceOptions.TOKEN)
+                .optional(
+                        SlackSourceOptions.RESOURCE,
+                        SlackSourceOptions.TYPES,
+                        SlackSourceOptions.EXCLUDE_ARCHIVED,
+                        SlackSourceOptions.API_BASE_URL,
+                        SlackSourceOptions.PAGE_SIZE,
+                        SlackSourceOptions.MAX_PAGES,
+                        SlackSourceOptions.MAX_RETRIES,
+                        SlackSourceOptions.RETRY_DELAY_MS,
+                        SlackSourceOptions.REQUEST_TIMEOUT_MS,
+                        SlackSourceOptions.MAX_RESPONSE_BYTES,
+                        SlackSourceOptions.INCLUDE_RAW_JSON,
+                        SlackSourceOptions.MOCK_MODE)
+                .build();
+    }
+
+    static OptionRule historyRule() {
+        return OptionRule.builder()
+                .required(SlackHistorySourceOptions.TOKEN, SlackHistorySourceOptions.CHANNELS)
+                .optional(
+                        SlackHistorySourceOptions.API_ROOT,
+                        SlackHistorySourceOptions.PAGE_SIZE,
+                        SlackHistorySourceOptions.OLDEST,
+                        SlackHistorySourceOptions.LATEST,
+                        SlackHistorySourceOptions.TIMEOUT,
+                        SlackHistorySourceOptions.RETRIES,
+                        SlackHistorySourceOptions.BACKOFF,
+                        SlackHistorySourceOptions.MAX_DELAY,
+                        SlackHistorySourceOptions.MAX_BYTES,
+                        SlackHistorySourceOptions.MAX_PAGES)
                 .build();
     }
 
     @Override
+    @SuppressWarnings("unchecked")
     public <T, SplitT extends SourceSplit, StateT extends Serializable>
             TableSource<T, SplitT, StateT> createSource(TableSourceFactoryContext context) {
-        SlackSourceConfig config = new SlackSourceConfig(context.getOptions());
-        return () -> (SeaTunnelSource<T, SplitT, StateT>) new SlackSource(config);
+        return () -> (SeaTunnelSource<T, SplitT, StateT>) new SlackSource(context.getOptions());
     }
 
     @Override
