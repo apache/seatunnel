@@ -106,6 +106,7 @@ public class DatabendSourceReader extends AbstractSingleSplitReader<SeaTunnelRow
             } else {
                 log.info("Using provided row type: {}", rowType);
             }
+            DatabendUtil.checkBinaryOutputFormat(connection, rowType);
 
             hasNext = resultSet.next();
             log.info("Initial resultSet.next() returned: {}", hasNext);
