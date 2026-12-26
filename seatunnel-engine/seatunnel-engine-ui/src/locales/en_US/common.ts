@@ -24,4 +24,5 @@ export default {
   commit: 'Commit',
   language: 'Language',
   darkMode: 'Dark mode',
+  pendingJobs: 'Pending'
 }
