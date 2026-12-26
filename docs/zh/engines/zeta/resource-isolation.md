@@ -15,7 +15,7 @@ SeaTunnel支持对每个实例添加`tag`, 然后在提交任务时可以在配�
       cluster-name: seatunnel
       network:
         rest-api:
-          enabled: true
+          enabled: false
           endpoint-groups:
             CLUSTER_WRITE:
               enabled: true

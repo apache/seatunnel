@@ -45,6 +45,21 @@ Overview 打开且作业运行时，页面每 2 秒轮询上述两个接口。�
 
 图表数据不落盘。
 
+### Worker 侧指标推送周期
+
+Worker 按固定周期把本地任务指标推送到这些接口背后的集群 IMap 中。该周期由 `seatunnel.yaml` 中
+`seatunnel.engine` 下的 `job-metrics-backup-interval`（秒，默认 `10`）控制：
+
+```yaml
+seatunnel:
+  engine:
+    # 每个 worker 持久化本地任务指标的周期（秒），默认 10
+    job-metrics-backup-interval: 10
+```
+
+REST 轮询间隔决定 UI 多久重新读取最新快照；该选项决定 worker 多久产生一份新快照。调小该值可以让图表更实时，
+但会增加节点间的指标传输开销。修改后需重启 worker 才能生效。
+
 ## 共享拉取与图表合约
 
 后续可观测页面（例如运行时执行图 [#11351](https://github.com/apache/seatunnel/issues/11351)、反压诊断 [#11352](https://github.com/apache/seatunnel/issues/11352)）应复用下列积木，不要再开一条轮询或第二套图库。

@@ -38,6 +38,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.testcontainers.containers.GenericContainer;
@@ -51,6 +53,7 @@ import java.io.ObjectOutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -140,6 +143,54 @@ class InfluxDBMultiTableSourceIT {
                         .collect(Collectors.toList());
         Assertions.assertEquals(Arrays.asList("[false, normal]", "[true, high]"), alerts);
         Assertions.assertFalse(rows.stream().anyMatch(r -> "empty".equals(r.getTableId())));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void restoresOnlyTheFailedAssignmentAndReadsEachRowOnce(boolean readerReceivedSplit)
+            throws Exception {
+        InfluxDBSource source = source("tables_configs=[" + TEMPERATURE + "]");
+        SourceSplitEnumerator.Context<InfluxDBSourceSplit> context =
+                Mockito.mock(SourceSplitEnumerator.Context.class);
+        Mockito.when(context.currentParallelism()).thenReturn(2);
+        Mockito.when(context.registeredReaders())
+                .thenReturn(new LinkedHashSet<>(Arrays.asList(0, 1)));
+        Mockito.doThrow(new IllegalStateException("Split delivery failed"))
+                .doNothing()
+                .when(context)
+                .assignSplit(Mockito.eq(1), Mockito.anyList());
+
+        InfluxDBSourceState state;
+        try (SourceSplitEnumerator<InfluxDBSourceSplit, InfluxDBSourceState> enumerator =
+                source.createEnumerator(context)) {
+            enumerator.open();
+            Assertions.assertThrows(IllegalStateException.class, enumerator::run);
+            Mockito.verify(context, Mockito.never()).signalNoMoreSplits(Mockito.anyInt());
+            state = roundTrip(enumerator.snapshotState(1L));
+        }
+        try (SourceSplitEnumerator<InfluxDBSourceSplit, InfluxDBSourceState> restored =
+                source.restoreEnumerator(context, state)) {
+            restored.open();
+            if (readerReceivedSplit) {
+                // Delivery succeeded but the acknowledgement was lost. Both sides saved the split.
+                restored.addSplitsBack(roundTrip(state.getPendingSplit().get(1)), 1);
+            }
+            restored.run();
+        }
+        Mockito.verify(context).signalNoMoreSplits(0);
+        Mockito.verify(context).signalNoMoreSplits(1);
+
+        ArgumentCaptor<List<InfluxDBSourceSplit>> splits = ArgumentCaptor.forClass(List.class);
+        Mockito.verify(context).assignSplit(Mockito.eq(0), splits.capture());
+        List<SeaTunnelRow> rows = read(source, splits.getValue());
+        Mockito.verify(context, Mockito.times(2)).assignSplit(Mockito.eq(1), splits.capture());
+        rows.addAll(read(source, splits.getValue()));
+        Assertions.assertEquals(
+                Arrays.asList(0, 1, 2, 3, 4),
+                rows.stream()
+                        .map(row -> (Integer) row.getField(1))
+                        .sorted()
+                        .collect(Collectors.toList()));
     }
 
     @Test

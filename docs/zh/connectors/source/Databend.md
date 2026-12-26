@@ -63,6 +63,11 @@ SQL 语句。连接器在批处理模式下执行查询，并把每一行结果�
 | TIMESTAMP | TIMESTAMP |
 | DATE | DATE |
 | BINARY | BYTES |
+| VARBINARY | BYTES |
+
+### BINARY 和 VARBINARY 值
+
+databend-jdbc 按服务端设置 `binary_output_format` 的格式以文本返回 `BINARY` 或 `VARBINARY` 值，Source 按十六进制（默认格式）解码该文本。当查询读取这类列时，Source 会先检查该设置。如果它不是 `hex`（例如 `base64` 或 `utf-8`），作业会在读取任何数据行之前报错停止，因为部分 base64 和 utf-8 文本同时也是合法的十六进制，会被解码为其他字节。如果服务端或用户的默认值不是 `hex`，请在 `url` 中加入 `session_settings=binary_output_format=hex`，例如 `jdbc:databend://localhost:8000/default?ssl=false&session_settings=binary_output_format=hex`。在该设置出现之前发布的服务端版本不做检查。
 
 ## 源选项
 
