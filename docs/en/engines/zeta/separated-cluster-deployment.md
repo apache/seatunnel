@@ -666,7 +666,11 @@ successful deployment accounts for the new JVM. Existing jobs can still renew le
 With protection enabled, a container-aware JVM can report a lower memory limit than
 the node even without a writable job cgroup. The worker uses the smallest available
 memory and highest memory utilization across the node, this container and any
-configured cgroup ancestors. In Kubernetes, the worker and its children normally
+configured cgroup ancestors. When a job cgroup root is configured, the worker
+also checks CPU usage at that root and each visible ancestor with a finite CPU quota.
+It compares the change in `cpu.stat` usage between heartbeats with the CPU time allowed
+by `cpu.max` and uses the highest load across these groups and the JVM readings.
+In Kubernetes, the worker and its children normally
 share the worker container's limits. `SYSTEM_LOAD` uses the latest valid protection
 sample for both CPU and memory.
 

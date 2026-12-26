@@ -66,6 +66,7 @@ final class WorkerLoadProtection {
     private String pressure;
     private long lastGcMillis = -1;
     private boolean sampleFailed;
+    private Map<Path, CpuSample> previousCpu = Map.of();
 
     WorkerLoadProtection(EngineConfig config) {
         this(config, new Object());
@@ -156,13 +157,22 @@ final class WorkerLoadProtection {
                 available = Math.min(available, headroom(limitBytes, free));
                 used = Math.max(used, 1.0 - (double) free / limitBytes);
             }
+            double quotaLoad = 0;
             if (!config.getJobProcessCgroupRoot().isEmpty()) {
+                Map<Path, CpuSample> currentCpu = new HashMap<>();
                 Path root = Path.of(config.getJobProcessCgroupRoot()).toRealPath();
                 for (Path path = root;
                         path != null
                                 && (path.equals(root)
                                         || Files.exists(path.resolve("cgroup.controllers")));
                         path = path.getParent()) {
+                    if (trigger == Trigger.HEARTBEAT) {
+                        CpuSample cpu = CpuSample.read(path);
+                        if (cpu != null) {
+                            currentCpu.put(path, cpu);
+                            quotaLoad = Math.max(quotaLoad, cpu.loadSince(previousCpu.get(path)));
+                        }
+                    }
                     Path max = path.resolve("memory.max");
                     if (Files.notExists(max) && !path.equals(root)) {
                         continue;
@@ -175,6 +185,9 @@ final class WorkerLoadProtection {
                                 Math.min(available, headroom(bytes, Math.max(0, bytes - current)));
                         used = Math.max(used, bytes == 0 ? 1 : (double) current / bytes);
                     }
+                }
+                if (trigger == Trigger.HEARTBEAT) {
+                    previousCpu = currentCpu;
                 }
                 for (Path leaf : leaves.values()) {
                     try {
@@ -236,7 +249,7 @@ final class WorkerLoadProtection {
             boolean gcPressure = lastGcMillis >= 0 && gc - lastGcMillis >= 1000;
             lastGcMillis = gc;
             update(
-                    Math.max(cpu, processCpu),
+                    Math.max(quotaLoad, Math.max(cpu, processCpu)),
                     heap,
                     used,
                     diskUsed,
@@ -250,11 +263,67 @@ final class WorkerLoadProtection {
                 log.warn("Pausing new worker allocations: cannot sample load", ex);
             }
             sampleFailed = true;
+            if (trigger == Trigger.HEARTBEAT) {
+                previousCpu = Map.of();
+            }
             high = 0;
             synchronized (publicationLock) {
                 latest = null;
             }
             low = 0;
+        }
+    }
+
+    // A worker can live in an unlimited control group alongside the delegated jobs.
+    // Calculate the fraction of each shared quota from two heartbeats on that same group.
+    private static final class CpuSample {
+        private final long nanos;
+        private final long micros;
+        private final double cores;
+
+        private CpuSample(long micros, double cores) {
+            this.nanos = System.nanoTime();
+            this.micros = micros;
+            this.cores = cores;
+        }
+
+        private static CpuSample read(Path path) throws IOException {
+            Path max = path.resolve("cpu.max");
+            if (Files.notExists(max)) {
+                return null;
+            }
+            String[] fields = Files.readString(max).trim().split("\\s+");
+            if ("max".equals(fields[0])) {
+                return null;
+            }
+            if (fields.length != 2) {
+                throw new IOException("Invalid CPU quota in " + max);
+            }
+            long quota = Long.parseLong(fields[0]);
+            long period = Long.parseLong(fields[1]);
+            if (quota <= 0 || period <= 0) {
+                throw new IOException("Invalid CPU quota in " + max);
+            }
+            for (String line : Files.readAllLines(path.resolve("cpu.stat"))) {
+                if (line.startsWith("usage_usec ")) {
+                    long usage = Long.parseLong(line.substring("usage_usec ".length()).trim());
+                    if (usage >= 0) {
+                        return new CpuSample(usage, (double) quota / period);
+                    }
+                }
+            }
+            throw new IOException("Missing CPU usage in " + path);
+        }
+
+        private double loadSince(CpuSample previous) {
+            if (previous == null
+                    || cores != previous.cores
+                    || micros < previous.micros
+                    || nanos <= previous.nanos) {
+                return 0;
+            }
+            return Math.min(
+                    1, (micros - previous.micros) * 1000.0 / (nanos - previous.nanos) / cores);
         }
     }
 

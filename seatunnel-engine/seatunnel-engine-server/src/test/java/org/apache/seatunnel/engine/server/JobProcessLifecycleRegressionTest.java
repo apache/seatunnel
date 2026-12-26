@@ -390,6 +390,41 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
     }
 
     @Test
+    void heartbeatIncludesCpuQuotaAboveDelegatedJobs(@TempDir Path parent) throws Exception {
+        Path jobs = Files.createDirectory(parent.resolve("jobs"));
+        Files.writeString(jobs.resolve("memory.max"), "max");
+        Files.writeString(jobs.resolve("cpu.max"), "max 100000");
+        Files.writeString(parent.resolve("cgroup.controllers"), "cpu memory");
+        Files.writeString(parent.resolve("cpu.max"), "50000 100000");
+        Path stat = Files.writeString(parent.resolve("cpu.stat"), "usage_usec 0\n");
+        EngineConfig config = new EngineConfig();
+        config.setWorkerLoadEnabled(true);
+        config.setWorkerLoadMaxSystemMemoryUsage(1);
+        config.setWorkerLoadMaxDiskUsage(1);
+        config.setJobProcessCgroupRoot(jobs.toString());
+        WorkerLoadProtection gate = new WorkerLoadProtection(config);
+        OperatingSystemMXBean os = Mockito.mock(OperatingSystemMXBean.class);
+        Mockito.when(os.getSystemCpuLoad()).thenReturn(.3);
+        try (MockedStatic<ManagementFactory> factory =
+                Mockito.mockStatic(ManagementFactory.class)) {
+            factory.when(() -> ManagementFactory.getPlatformMXBean(OperatingSystemMXBean.class))
+                    .thenReturn(os);
+            gate.sample(Map.of(), WorkerLoadProtection.Trigger.HEARTBEAT);
+            for (int i = 1; i <= 3; i++) {
+                // Saturate the quota even on slow CI. A launch refresh must not consume the delta.
+                Files.writeString(stat, "user_usec 1\nusage_usec " + i * 60000000L + "\n");
+                gate.sample(Map.of(), WorkerLoadProtection.Trigger.LAUNCH);
+                gate.sample(Map.of(), WorkerLoadProtection.Trigger.HEARTBEAT);
+                assertEquals(1.0, gate.systemLoad().getCpuPercentage());
+            }
+            assertEquals("CPU load", gate.busy());
+            Files.writeString(stat, "user_usec 1\n");
+            gate.sample(Map.of(), WorkerLoadProtection.Trigger.HEARTBEAT);
+            assertNull(gate.systemLoad());
+        }
+    }
+
+    @Test
     void disappearingCgroupDoesNotInvalidateWorkerLoad(@TempDir Path directory) throws Exception {
         EngineConfig config = new EngineConfig();
         config.setWorkerLoadEnabled(true);
