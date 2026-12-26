@@ -152,4 +152,4 @@ Transform 体系主要围绕下面这些契约构建：
 3. 再读 [核心 API 设计](./core-api-design.md)
 4. 再读 [CDC Pipeline 架构概览](./cdc-pipeline-architecture.md)
 5. 再读 [插件发现与类加载](./plugin-discovery-and-class-loading.md)
-6. 最后按需回到 [Transforms 目录](../transforms)
+6. 最后按需回到 [Transforms 目录](../transforms/overview.md)

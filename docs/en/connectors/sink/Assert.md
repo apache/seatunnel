@@ -59,7 +59,7 @@ Assert is a sink connector used to validate pipeline output. It checks row count
 | rules.table-names                                                                              | ConfigList                                      | no       | -       |
 | rules.tables_configs                                                                           | ConfigList                                      | no       | -       |
 | rules.tables_configs.table_path                                                                | String                                          | no       | -       |
-| multi_table_sink_replica                                                                       | int                                             | no       | -       |
+| multi_table_sink_replica                                                                       | int                                             | no       | 1       |
 | common-options                                                                                 |                                                 | no       | -       |
 
 Only `rules` is required by the connector. The nested rule blocks are optional, but at least one meaningful rule should be configured; otherwise the sink has nothing to validate.
@@ -81,6 +81,8 @@ field name（string）
 Field type declarations should adhere to this [guide](../../introduction/concepts/schema-feature.md#how-to-declare-type-supported).
 
 This option is optional. If it is not configured, the connector checks a field value against the actual field type of the incoming row (the upstream schema), so you do not have to repeat the type declaration. If it is configured, the field value must match the declared type; a mismatch makes the row fail the rule and the job fails. In both cases the type check only applies to non-null values, and the rules in `field_value` are always evaluated with the field type of the incoming row. Whether a null value is allowed is decided by the `NOT_NULL` and `NULL` rules in `field_value`.
+
+A non-null nested `ROW` must have exactly the declared number of fields. Assert checks each field recursively by position. Missing or extra fields cause the rule to fail.
 
 ### field_value [ConfigList]
 
