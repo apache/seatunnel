@@ -260,6 +260,9 @@ public abstract class AbstractResourceManager implements ResourceManager {
                         + "Node Address: "
                         + event.getMember().getAddress());
         Address workerAddress = event.getMember().getAddress();
+        if (slotAllocationStrategy instanceof SystemLoadStrategy) {
+            ((SystemLoadStrategy) slotAllocationStrategy).removeWorkerLoad(workerAddress);
+        }
         registerWorker.remove(workerAddress);
         releaseFixedSlotReservationsForWorker(workerAddress);
     }

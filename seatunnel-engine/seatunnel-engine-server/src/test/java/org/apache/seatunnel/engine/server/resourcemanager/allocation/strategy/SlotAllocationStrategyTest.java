@@ -19,6 +19,9 @@ package org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy;
 
 import org.apache.seatunnel.shade.com.google.common.collect.EvictingQueue;
 
+import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.StandaloneResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAssignedProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
@@ -28,6 +31,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.internal.services.MembershipServiceEvent;
+import com.hazelcast.spi.impl.NodeEngine;
 
 import java.net.UnknownHostException;
 import java.util.ArrayList;
@@ -44,6 +49,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -219,6 +225,36 @@ class SlotAllocationStrategyTest {
 
         strategy.setWorkerAssignedSlots(null);
         assertNull(strategy.getWorkerAssignedSlots());
+    }
+
+    @Test
+    void replacementWorkerDoesNotInheritPreviousLoadAtTheSameAddress() {
+        EngineConfig config = new EngineConfig();
+        config.getSlotServiceConfig().setAllocateStrategy(AllocateStrategy.SYSTEM_LOAD);
+        StandaloneResourceManager manager =
+                new StandaloneResourceManager(mock(NodeEngine.class), config);
+        try {
+            SystemLoadStrategy strategy = (SystemLoadStrategy) manager.getSlotAllocationStrategy();
+            strategy.updateWorkerLoad(workerOneAddress, new SystemLoadInfo(0.1, 0.1));
+            strategy.updateWorkerLoad(workerTwoAddress, new SystemLoadInfo(0.5, 0.5));
+            manager.getRegisterWorker().put(workerOneAddress, workerOne);
+            manager.getRegisterWorker().put(workerTwoAddress, workerTwo);
+            assertSame(workerOne, strategy.selectWorker(workers, JOB_ONE).orElseThrow());
+
+            MembershipServiceEvent event = mock(MembershipServiceEvent.class, RETURNS_DEEP_STUBS);
+            when(event.getMember().getAddress()).thenReturn(workerOneAddress);
+            manager.memberRemoved(event);
+
+            // The replacement has no load sample yet. Prefer the surviving worker until it does.
+            WorkerProfile replacement = worker(workerOneAddress);
+            manager.getRegisterWorker().put(workerOneAddress, replacement);
+            List<WorkerProfile> candidates = Arrays.asList(replacement, workerTwo);
+            assertSame(workerTwo, strategy.selectWorker(candidates, JOB_TWO).orElseThrow());
+            strategy.updateWorkerLoad(workerOneAddress, new SystemLoadInfo(0.1, 0.1));
+            assertSame(replacement, strategy.selectWorker(candidates, JOB_TWO).orElseThrow());
+        } finally {
+            manager.close();
+        }
     }
 
     @Test
