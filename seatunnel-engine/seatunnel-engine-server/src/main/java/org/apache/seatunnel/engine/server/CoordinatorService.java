@@ -1174,6 +1174,21 @@ public class CoordinatorService {
             throw new SeaTunnelEngineException(String.format("Job id %s init failed", jobId), e);
         }
 
+        if (JobStatus.CANCELING.equals(jobState)) {
+            // A master switch while a cancellation is in flight must not turn the job back into
+            // an ordinary PENDING restore: that would discard the persisted cancellation intent
+            // and could deploy a new execution while the retained worker tasks still own slots.
+            runningJobMasterMap.put(jobId, jobMaster);
+            jobMaster
+                    .getJobMasterCompleteFuture()
+                    .whenComplete((result, error) -> runningJobMasterMap.remove(jobId, jobMaster));
+            jobMaster.getPhysicalPlan().resumeCancellationAfterMasterSwitch();
+            logger.info(
+                    String.format(
+                            "The restored job keeps its persisted cancellation, JobId: %s", jobId));
+            return;
+        }
+
         PendingJobInfo pendingJobInfo = new PendingJobInfo(PendingSourceState.RESTORE, jobMaster);
         try {
             pendingJobQueue.put(pendingJobInfo);

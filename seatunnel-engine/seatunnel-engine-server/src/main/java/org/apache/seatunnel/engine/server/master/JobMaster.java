@@ -1028,12 +1028,19 @@ public class JobMaster {
         }
     }
 
-    public void releasePipelineResource(SubPlan subPlan) {
+    /**
+     * Releases the persisted slot ownership of a pipeline.
+     *
+     * @return {@code true} when the pipeline no longer owns any slot allocation, including when it
+     *     had nothing to release; {@code false} when the retrying release failed and the ownership
+     *     record was deliberately kept so the caller can retry reclamation
+     */
+    public boolean releasePipelineResource(SubPlan subPlan) {
         try {
             Map<TaskGroupLocation, SlotProfile> taskGroupLocationSlotProfileMap =
                     ownedSlotProfilesIMap.get(subPlan.getPipelineLocation());
             if (taskGroupLocationSlotProfileMap == null) {
-                return;
+                return true;
             }
             List<SlotProfile> alreadyReleased = new ArrayList<>();
             if (releasedSlotWhenTaskGroupFinished.containsKey(subPlan.getPipelineId())) {
@@ -1063,11 +1070,15 @@ public class JobMaster {
                             true,
                             exception -> ExceptionUtil.isOperationNeedRetryException(exception),
                             Constant.OPERATION_RETRY_SLEEP));
+            return true;
         } catch (Exception e) {
             LOGGER.warning(
                     String.format(
                             "release the pipeline %s resource failed, with exception: %s ",
                             subPlan.getPipelineFullName(), ExceptionUtils.getMessage(e)));
+            // Keep the ownership map entry intact: the live Worker may still hold the slot, so
+            // the pending-cancellation retry needs the exact allocation identity.
+            return false;
         }
     }
 

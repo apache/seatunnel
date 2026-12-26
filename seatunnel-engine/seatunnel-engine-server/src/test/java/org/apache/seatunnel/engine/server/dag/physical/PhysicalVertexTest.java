@@ -82,6 +82,14 @@ class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest>
     }
 
     @Test
+    void shouldOnlyTreatAnExplicitNegativeLivenessAnswerAsNotExecuting() {
+        // A null answer means the liveness check itself failed; the cancel must still be sent.
+        Assertions.assertTrue(PhysicalVertex.isExplicitlyNotExecuting(Boolean.FALSE));
+        Assertions.assertFalse(PhysicalVertex.isExplicitlyNotExecuting(Boolean.TRUE));
+        Assertions.assertFalse(PhysicalVertex.isExplicitlyNotExecuting(null));
+    }
+
+    @Test
     void shouldRejectFinishedNonSourceTaskGroupAsRecoverable() {
         Task transformTask = mock(Task.class);
         when(transformTask.getTaskID()).thenReturn(31L);
