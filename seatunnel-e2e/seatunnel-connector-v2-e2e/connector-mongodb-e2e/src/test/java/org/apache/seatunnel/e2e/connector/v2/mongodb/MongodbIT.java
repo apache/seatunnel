@@ -34,6 +34,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.config.MongodbBaseOptions;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.config.MongodbSinkOptions;
+import org.apache.seatunnel.connectors.seatunnel.mongodb.exception.MongodbConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.serde.RowDataDocumentSerializer;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.serde.RowDataToBsonConverters;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.sink.MongoKeyExtractor;
@@ -332,6 +333,56 @@ public class MongodbIT extends AbstractMongodbIT {
                                 null, ReadonlyConfig.fromMap(config), getClass().getClassLoader()));
     }
 
+    @Test
+    @Timeout(60)
+    public void testMissingCompositeKeyPreservesExistingDocument() throws IOException {
+        String name = "missing_composite_key";
+        String uri =
+                String.format(
+                        "mongodb://%s:%d",
+                        mongodbContainer.getHost(), mongodbContainer.getMappedPort(MONGODB_PORT));
+        Map<String, Object> config = sinkDryRunConfig(uri, name);
+        config.put(MongodbSinkOptions.PRIMARY_KEY.key(), Arrays.asList("tenant_id", "c_int"));
+        // With upsert disabled, the writer checks the key only for updates and deletes.
+        config.put(MongodbSinkOptions.UPSERT_ENABLE.key(), false);
+        TableSinkFactoryContext context =
+                new TableSinkFactoryContext(
+                        getCatalogTable(name),
+                        ReadonlyConfig.fromMap(config),
+                        getClass().getClassLoader());
+        MongodbSink sink = (MongodbSink) new MongodbSinkFactory().createSink(context).createSink();
+        MongoCollection<Document> collection =
+                client.getDatabase(MONGODB_DATABASE).getCollection(name);
+        Document original =
+                new Document("_id", "existing")
+                        .append("tenant_id", 2)
+                        .append("c_int", 7L)
+                        .append("score", 100);
+        try {
+            collection.insertOne(original);
+            SinkWriter<SeaTunnelRow, MongodbCommitInfo, DocumentBulk> writer =
+                    sink.createWriter(new DefaultSinkWriterContext(0, 1));
+            try {
+                for (RowKind kind : Arrays.asList(RowKind.UPDATE_AFTER, RowKind.DELETE)) {
+                    SeaTunnelRow row = createRow(kind, 7L, "other tenant", 900);
+                    MongodbConnectorException failure =
+                            Assertions.assertThrows(
+                                    MongodbConnectorException.class, () -> writer.write(row));
+                    Assertions.assertTrue(failure.getMessage().contains("tenant_id"));
+                    writer.prepareCommit();
+                    Assertions.assertEquals(
+                            Collections.singletonList(original),
+                            collection.find().into(new ArrayList<>()),
+                            kind.name());
+                }
+            } finally {
+                writer.close();
+            }
+        } finally {
+            collection.drop();
+        }
+    }
+
     @TestTemplate
     public void testMongodbSourceAndSink(TestContainer container)
             throws IOException, InterruptedException {
@@ -507,6 +558,55 @@ public class MongodbIT extends AbstractMongodbIT {
         clearData(MONGODB_SPLIT_RESULT_TABLE);
     }
 
+    /**
+     * Splits of a split key whose values have several BSON types, or are missing, null or NaN, must
+     * read every document once. A range of the split key matches only values of the type of its
+     * bound, so splits between bounds of two types read nothing, and a sampled document without the
+     * key made a split without bounds that read the whole collection again. A match query on the
+     * split key must hold in every split, and a dotted split key names a field of an embedded
+     * document.
+     */
+    @TestTemplate
+    public void testMongodbSourceSplitKeyOfSeveralTypes(TestContainer container)
+            throws IOException, InterruptedException {
+        List<Integer> all =
+                TEST_SPLIT_KEY_TYPES_DATASET.stream()
+                        .map(d -> d.getInteger("c_id"))
+                        .collect(Collectors.toList());
+        assertSplitKeyTypesJobReads(
+                container, "/splitIT/mongodb_split_key_types_source_to_mongodb.conf", all);
+        assertSplitKeyTypesJobReads(
+                container, "/splitIT/mongodb_split_id_types_source_to_mongodb.conf", all);
+        assertSplitKeyTypesJobReads(
+                container, "/splitIT/mongodb_split_nested_key_source_to_mongodb.conf", all);
+        List<Integer> matched =
+                TEST_SPLIT_KEY_TYPES_DATASET.stream()
+                        .filter(d -> d.get("c_key") instanceof Integer)
+                        .filter(d -> d.getInteger("c_key") >= 150)
+                        .map(d -> d.getInteger("c_id"))
+                        .collect(Collectors.toList());
+        assertSplitKeyTypesJobReads(
+                container, "/splitIT/mongodb_split_key_match_source_to_mongodb.conf", matched);
+    }
+
+    private void assertSplitKeyTypesJobReads(
+            TestContainer container, String config, List<Integer> expectedIds)
+            throws IOException, InterruptedException {
+        try {
+            Container.ExecResult result = container.executeJob(config);
+            Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+            List<Integer> readIds = new ArrayList<>();
+            client.getDatabase(MONGODB_DATABASE)
+                    .getCollection(MONGODB_SPLIT_KEY_TYPES_RESULT_TABLE)
+                    .find()
+                    .forEach(d -> readIds.add(d.getInteger("c_id")));
+            Collections.sort(readIds);
+            Assertions.assertEquals(expectedIds, readIds, config);
+        } finally {
+            clearData(MONGODB_SPLIT_KEY_TYPES_RESULT_TABLE);
+        }
+    }
+
     @TestTemplate
     public void testCompatibleParameters(TestContainer container)
             throws IOException, InterruptedException {
@@ -575,11 +675,14 @@ public class MongodbIT extends AbstractMongodbIT {
                 client.getDatabase(MONGODB_DATABASE)
                         .getCollection(collectionOneStr, BsonDocument.class);
         Assertions.assertEquals(1, collectionOne.countDocuments());
+        Assertions.assertEquals(
+                -128, collectionOne.find().first().getInt32("val_tinyint").getValue());
         String collectionTwoStr = "testDatabase2_testSchema2_testTable2_check";
         MongoCollection<BsonDocument> collectionTwo =
                 client.getDatabase(MONGODB_DATABASE)
                         .getCollection(collectionTwoStr, BsonDocument.class);
         Assertions.assertEquals(1, collectionTwo.countDocuments());
+        Assertions.assertEquals(1, collectionTwo.find().first().getInt32("val_tinyint").getValue());
         clearData(collectionOneStr);
         clearData(collectionTwoStr);
     }
