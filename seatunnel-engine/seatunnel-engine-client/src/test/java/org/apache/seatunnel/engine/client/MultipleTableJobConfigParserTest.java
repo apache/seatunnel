@@ -27,12 +27,14 @@ import org.apache.seatunnel.api.common.multitable.MultiTableFailedTable;
 import org.apache.seatunnel.api.common.multitable.MultiTableFailureHelper;
 import org.apache.seatunnel.api.common.multitable.MultiTableFailurePhase;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.metadata.MetadataConfig;
 import org.apache.seatunnel.api.sink.multitablesink.MultiTableSink;
 import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.api.source.SupportParallelismInfer;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
@@ -42,8 +44,11 @@ import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.core.starter.utils.ConfigBuilder;
+import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.common.config.DryRunSampleConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
+import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.ParallelismInferConfig;
 import org.apache.seatunnel.engine.common.exception.JobDefineCheckException;
 import org.apache.seatunnel.engine.common.loader.SeaTunnelChildFirstClassLoader;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
@@ -54,12 +59,16 @@ import org.apache.seatunnel.engine.core.parse.MultipleTableJobConfigParser;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import scala.Tuple2;
 
 import java.io.IOException;
 import java.io.Serializable;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Collection;
@@ -68,8 +77,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import java.util.function.IntSupplier;
 
 public class MultipleTableJobConfigParserTest {
 
@@ -526,6 +537,416 @@ public class MultipleTableJobConfigParserTest {
         Assertions.assertTrue(failedTable.getMessageSummary().contains("metadata read failed"));
     }
 
+    @Test
+    public void testParallelismInferenceDisabledByDefaultDoesNotInvokeSource() {
+        Common.setDeployMode(DeployMode.CLIENT);
+        Config config = buildParallelismInferConfig("", "");
+        AtomicInteger calls = new AtomicInteger();
+        List<Action> sinkActions =
+                parseWithInferSource(
+                        config,
+                        new ParallelismInferConfig(),
+                        new TestInferableSeaTunnelSource(
+                                () -> {
+                                    calls.incrementAndGet();
+                                    return 6;
+                                }));
+        Assertions.assertEquals(0, calls.get());
+        Assertions.assertEquals(1, sinkActions.get(0).getParallelism());
+        Assertions.assertEquals(1, sinkActions.get(0).getUpstream().get(0).getParallelism());
+    }
+
+    @Test
+    public void testParallelismInferenceEnabledViaEnvPropagatesToTransformAndSink() {
+        Common.setDeployMode(DeployMode.CLIENT);
+        Config config =
+                buildParallelismInferConfigWithTransform(
+                        "parallelism.infer.enabled = true\nparallelism.infer.max-parallelism = 10");
+        AtomicInteger calls = new AtomicInteger();
+        List<Action> sinkActions =
+                parseWithInferSource(
+                        config,
+                        new ParallelismInferConfig(),
+                        new TestInferableSeaTunnelSource(
+                                () -> {
+                                    calls.incrementAndGet();
+                                    return 6;
+                                }));
+        Assertions.assertEquals(1, calls.get());
+        Action sink = sinkActions.get(0);
+        Action transform = sink.getUpstream().get(0);
+        Action source = transform.getUpstream().get(0);
+        Assertions.assertEquals(6, source.getParallelism());
+        Assertions.assertEquals(6, transform.getParallelism());
+        Assertions.assertEquals(6, sink.getParallelism());
+    }
+
+    @Test
+    public void testParallelismInferenceCappedByMaxParallelism() {
+        Common.setDeployMode(DeployMode.CLIENT);
+        Config config =
+                buildParallelismInferConfig(
+                        "parallelism.infer.enabled = true\nparallelism.infer.max-parallelism = 3",
+                        "");
+        List<Action> sinkActions =
+                parseWithInferSource(
+                        config,
+                        new ParallelismInferConfig(),
+                        new TestInferableSeaTunnelSource(() -> 8));
+        Assertions.assertEquals(3, sinkActions.get(0).getUpstream().get(0).getParallelism());
+        Assertions.assertEquals(3, sinkActions.get(0).getParallelism());
+    }
+
+    @Test
+    public void testParallelismInferenceEnvAndServerPriority() {
+        Common.setDeployMode(DeployMode.CLIENT);
+        ParallelismInferConfig serverEnabled = new ParallelismInferConfig();
+        serverEnabled.setEnabled(true);
+        serverEnabled.setMaxParallelism(5);
+
+        // No env override -> falls back to server config (enabled=true, max=5)
+        List<Action> serverFallback =
+                parseWithInferSource(
+                        buildParallelismInferConfig("", ""),
+                        serverEnabled,
+                        new TestInferableSeaTunnelSource(() -> 9));
+        Assertions.assertEquals(5, serverFallback.get(0).getUpstream().get(0).getParallelism());
+
+        // Env enabled=false overrides server enabled=true
+        AtomicInteger disabledCalls = new AtomicInteger();
+        List<Action> envDisablesServer =
+                parseWithInferSource(
+                        buildParallelismInferConfig("parallelism.infer.enabled = false", ""),
+                        serverEnabled,
+                        new TestInferableSeaTunnelSource(
+                                () -> {
+                                    disabledCalls.incrementAndGet();
+                                    return 9;
+                                }));
+        Assertions.assertEquals(0, disabledCalls.get());
+        Assertions.assertEquals(1, envDisablesServer.get(0).getUpstream().get(0).getParallelism());
+
+        // Env enabled=true overrides server enabled=false
+        ParallelismInferConfig serverDisabled = new ParallelismInferConfig();
+        serverDisabled.setEnabled(false);
+        serverDisabled.setMaxParallelism(50);
+        List<Action> envEnablesServer =
+                parseWithInferSource(
+                        buildParallelismInferConfig(
+                                "parallelism.infer.enabled = true\nparallelism.infer.max-parallelism = 4",
+                                ""),
+                        serverDisabled,
+                        new TestInferableSeaTunnelSource(() -> 9));
+        Assertions.assertEquals(4, envEnablesServer.get(0).getUpstream().get(0).getParallelism());
+    }
+
+    @Test
+    public void testExplicitParallelismOverridesInferenceWithoutCallingSource() {
+        Common.setDeployMode(DeployMode.CLIENT);
+        AtomicInteger calls = new AtomicInteger();
+        TestInferableSeaTunnelSource source =
+                new TestInferableSeaTunnelSource(
+                        () -> {
+                            calls.incrementAndGet();
+                            return 8;
+                        });
+
+        // Explicit env.parallelism takes precedence
+        List<Action> envExplicit =
+                parseWithInferSource(
+                        buildParallelismInferConfig(
+                                "parallelism = 2\nparallelism.infer.enabled = true", ""),
+                        new ParallelismInferConfig(),
+                        source);
+        Assertions.assertEquals(0, calls.get());
+        Assertions.assertEquals(2, envExplicit.get(0).getUpstream().get(0).getParallelism());
+
+        // Explicit source.parallelism takes precedence
+        List<Action> sourceExplicit =
+                parseWithInferSource(
+                        buildParallelismInferConfig(
+                                "parallelism.infer.enabled = true", "parallelism = 3"),
+                        new ParallelismInferConfig(),
+                        source);
+        Assertions.assertEquals(0, calls.get());
+        Assertions.assertEquals(3, sourceExplicit.get(0).getUpstream().get(0).getParallelism());
+    }
+
+    @Test
+    public void testParallelismInferenceFallbacksValidationAndDryRun() {
+        Common.setDeployMode(DeployMode.CLIENT);
+        Config enabledConfig = buildParallelismInferConfig("parallelism.infer.enabled = true", "");
+
+        // Non-positive inferred value falls back to 1
+        List<Action> zeroResult =
+                parseWithInferSource(
+                        enabledConfig,
+                        new ParallelismInferConfig(),
+                        new TestInferableSeaTunnelSource(() -> 0));
+        Assertions.assertEquals(1, zeroResult.get(0).getUpstream().get(0).getParallelism());
+
+        // Exception during inference falls back to 1
+        List<Action> failedInfer =
+                parseWithInferSource(
+                        enabledConfig,
+                        new ParallelismInferConfig(),
+                        new TestInferableSeaTunnelSource(
+                                () -> {
+                                    throw new RuntimeException("metadata unavailable");
+                                }));
+        Assertions.assertEquals(1, failedInfer.get(0).getUpstream().get(0).getParallelism());
+
+        // Source not implementing SupportParallelismInfer uses default 1
+        List<Action> nonInferable =
+                parseWithInferSource(
+                        enabledConfig, new ParallelismInferConfig(), new TestSeaTunnelSource());
+        Assertions.assertEquals(1, nonInferable.get(0).getUpstream().get(0).getParallelism());
+
+        // Non-positive env max-parallelism fails fast at parser construction
+        Config invalidMaxConfig =
+                buildParallelismInferConfig(
+                        "parallelism.infer.enabled = true\nparallelism.infer.max-parallelism = 0",
+                        "");
+        JobConfig jobConfig = new JobConfig();
+        jobConfig.setJobContext(new JobContext());
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        new MultipleTableJobConfigParser(
+                                invalidMaxConfig,
+                                new IdGenerator(),
+                                jobConfig,
+                                Collections.emptyList(),
+                                false,
+                                Collections.emptyList(),
+                                new MetadataConfig(),
+                                new ParallelismInferConfig()));
+
+        // Dry-run sample mode forces parallelism=1 without calling inferParallelism()
+        AtomicInteger dryRunCalls = new AtomicInteger();
+        JobConfig dryRunJobConfig = new JobConfig();
+        dryRunJobConfig.setJobContext(new JobContext());
+        DryRunSampleConfig.configure(dryRunJobConfig, 10, false);
+        MultipleTableJobConfigParser dryRunParser =
+                new MultipleTableJobConfigParser(
+                        enabledConfig,
+                        new IdGenerator(),
+                        dryRunJobConfig,
+                        Collections.emptyList(),
+                        false,
+                        Collections.emptyList(),
+                        new MetadataConfig(),
+                        new ParallelismInferConfig()) {
+                    @Override
+                    protected Tuple2<
+                                    SeaTunnelSource<Object, SourceSplit, Serializable>,
+                                    List<CatalogTable>>
+                            createAndPrepareSource(
+                                    int configIndex,
+                                    ReadonlyConfig readonlyConfig,
+                                    ClassLoader classLoader,
+                                    String factoryId,
+                                    Function<PluginIdentifier, SeaTunnelSource>
+                                            fallbackCreateSource) {
+                        return new Tuple2<>(
+                                new TestInferableSeaTunnelSource(
+                                        () -> {
+                                            dryRunCalls.incrementAndGet();
+                                            return 6;
+                                        }),
+                                Collections.singletonList(mockCatalogTable("table1")));
+                    }
+                };
+        List<Action> dryRunSinks = dryRunParser.parse(null).getLeft();
+        Assertions.assertEquals(0, dryRunCalls.get());
+        Assertions.assertEquals(1, dryRunSinks.get(0).getUpstream().get(0).getParallelism());
+        Assertions.assertEquals(1, dryRunSinks.get(0).getParallelism());
+    }
+
+    @Test
+    public void testInferParallelismPropagatesCancellationInsteadOfFallback() {
+        Config config = buildParallelismInferConfig("  parallelism.infer.enabled = true", "");
+        Assertions.assertThrows(
+                CancellationException.class,
+                () ->
+                        parseWithInferSource(
+                                config,
+                                new ParallelismInferConfig(),
+                                new TestInferableSeaTunnelSource(
+                                        () -> {
+                                            throw new CancellationException("submission cancelled");
+                                        })));
+    }
+
+    @Test
+    public void testClientJobExecutionEnvironmentReadsLocalConfigAndSupportsEnvOverride()
+            throws IOException {
+        Path noInferEnvJob = Files.createTempFile("client-infer-default-", ".conf");
+        Path overrideEnableJob = Files.createTempFile("client-infer-override-on-", ".conf");
+        Path overrideDisableJob = Files.createTempFile("client-infer-override-off-", ".conf");
+        try {
+            Files.write(
+                    noInferEnvJob,
+                    ("env {\n  job.mode = \"BATCH\"\n}\n"
+                                    + "source { FakeSource { row.num = 1 } }\n"
+                                    + "sink { Console {} }\n")
+                            .getBytes(StandardCharsets.UTF_8));
+            Files.write(
+                    overrideEnableJob,
+                    ("env {\n"
+                                    + "  job.mode = \"BATCH\"\n"
+                                    + "  parallelism.infer.enabled = true\n"
+                                    + "  parallelism.infer.max-parallelism = 3\n"
+                                    + "}\n"
+                                    + "source { FakeSource { row.num = 1 } }\n"
+                                    + "sink { Console {} }\n")
+                            .getBytes(StandardCharsets.UTF_8));
+            Files.write(
+                    overrideDisableJob,
+                    ("env {\n"
+                                    + "  job.mode = \"BATCH\"\n"
+                                    + "  parallelism.infer.enabled = false\n"
+                                    + "}\n"
+                                    + "source { FakeSource { row.num = 1 } }\n"
+                                    + "sink { Console {} }\n")
+                            .getBytes(StandardCharsets.UTF_8));
+
+            SeaTunnelConfig localEnabledConfig = new SeaTunnelConfig();
+            localEnabledConfig.getEngineConfig().getParallelismInferConfig().setEnabled(true);
+            localEnabledConfig.getEngineConfig().getParallelismInferConfig().setMaxParallelism(5);
+
+            MultipleTableJobConfigParser cliDefaultParser =
+                    createClientParser(noInferEnvJob, localEnabledConfig);
+            Assertions.assertEquals(
+                    5,
+                    cliDefaultParser.getParallelism(
+                            ReadonlyConfig.fromMap(Collections.emptyMap()),
+                            new TestInferableSeaTunnelSource(() -> 8)));
+
+            MultipleTableJobConfigParser cliOverrideDisableParser =
+                    createClientParser(overrideDisableJob, localEnabledConfig);
+            Assertions.assertEquals(
+                    1,
+                    cliOverrideDisableParser.getParallelism(
+                            ReadonlyConfig.fromMap(Collections.emptyMap()),
+                            new TestInferableSeaTunnelSource(() -> 8)));
+
+            SeaTunnelConfig localDisabledConfig = new SeaTunnelConfig();
+            localDisabledConfig.getEngineConfig().getParallelismInferConfig().setEnabled(false);
+
+            MultipleTableJobConfigParser cliOverrideEnableParser =
+                    createClientParser(overrideEnableJob, localDisabledConfig);
+            Assertions.assertEquals(
+                    3,
+                    cliOverrideEnableParser.getParallelism(
+                            ReadonlyConfig.fromMap(Collections.emptyMap()),
+                            new TestInferableSeaTunnelSource(() -> 8)));
+        } finally {
+            Files.deleteIfExists(noInferEnvJob);
+            Files.deleteIfExists(overrideEnableJob);
+            Files.deleteIfExists(overrideDisableJob);
+        }
+    }
+
+    private MultipleTableJobConfigParser createClientParser(
+            Path jobFile, SeaTunnelConfig localSeaTunnelConfig) {
+        class ExposedClientJobExecutionEnvironment extends ClientJobExecutionEnvironment {
+            ExposedClientJobExecutionEnvironment() {
+                super(
+                        new JobConfig(),
+                        jobFile.toString(),
+                        Collections.emptyList(),
+                        Mockito.mock(SeaTunnelHazelcastClient.class),
+                        localSeaTunnelConfig,
+                        1L);
+            }
+
+            MultipleTableJobConfigParser exposedParser() {
+                return getJobConfigParser();
+            }
+        }
+        return new ExposedClientJobExecutionEnvironment().exposedParser();
+    }
+
+    private Config buildParallelismInferConfig(String envExtra, String sourceExtra) {
+        return ConfigFactory.parseString(
+                "env {\n"
+                        + "  job.mode = \"BATCH\"\n"
+                        + envExtra
+                        + "\n}\n"
+                        + "source {\n"
+                        + "  FakeSource {\n"
+                        + "    plugin_output = \"fake\"\n"
+                        + "    row.num = 10\n"
+                        + "    schema = { fields { name = \"string\" } }\n"
+                        + sourceExtra
+                        + "\n  }\n"
+                        + "}\n"
+                        + "sink {\n"
+                        + "  Console { plugin_input = \"fake\" }\n"
+                        + "}\n");
+    }
+
+    private Config buildParallelismInferConfigWithTransform(String envExtra) {
+        return ConfigFactory.parseString(
+                "env {\n"
+                        + "  job.mode = \"BATCH\"\n"
+                        + envExtra
+                        + "\n}\n"
+                        + "source {\n"
+                        + "  FakeSource {\n"
+                        + "    plugin_output = \"fake\"\n"
+                        + "    row.num = 10\n"
+                        + "    schema = { fields { name = \"string\" } }\n"
+                        + "  }\n"
+                        + "}\n"
+                        + "transform {\n"
+                        + "  Copy {\n"
+                        + "    plugin_input = \"fake\"\n"
+                        + "    plugin_output = \"copied\"\n"
+                        + "    src_field = \"name\"\n"
+                        + "    dest_field = \"name_copy\"\n"
+                        + "  }\n"
+                        + "}\n"
+                        + "sink {\n"
+                        + "  Console { plugin_input = \"copied\" }\n"
+                        + "}\n");
+    }
+
+    private List<Action> parseWithInferSource(
+            Config config,
+            ParallelismInferConfig inferConfig,
+            SeaTunnelSource<Object, SourceSplit, Serializable> source) {
+        JobConfig jobConfig = new JobConfig();
+        jobConfig.setJobContext(new JobContext());
+        MultipleTableJobConfigParser parser =
+                new MultipleTableJobConfigParser(
+                        config,
+                        new IdGenerator(),
+                        jobConfig,
+                        Collections.emptyList(),
+                        false,
+                        Collections.emptyList(),
+                        new MetadataConfig(),
+                        inferConfig) {
+                    @Override
+                    protected Tuple2<
+                                    SeaTunnelSource<Object, SourceSplit, Serializable>,
+                                    List<CatalogTable>>
+                            createAndPrepareSource(
+                                    int configIndex,
+                                    ReadonlyConfig readonlyConfig,
+                                    ClassLoader classLoader,
+                                    String factoryId,
+                                    Function<PluginIdentifier, SeaTunnelSource>
+                                            fallbackCreateSource) {
+                        return new Tuple2<>(
+                                source, Collections.singletonList(mockCatalogTable("table1")));
+                    }
+                };
+        return parser.parse(null).getLeft();
+    }
+
     private CatalogTable mockCatalogTable(String tableName) {
         return CatalogTable.of(
                 TableIdentifier.of(
@@ -538,6 +959,42 @@ public class MultipleTableJobConfigParserTest {
                 Collections.emptyMap(),
                 Collections.emptyList(),
                 "");
+    }
+
+    private static class TestInferableSeaTunnelSource extends TestSeaTunnelSource
+            implements SupportParallelismInfer {
+        private final IntSupplier inferSupplier;
+
+        private TestInferableSeaTunnelSource(IntSupplier inferSupplier) {
+            this.inferSupplier = inferSupplier;
+        }
+
+        @Override
+        public List<CatalogTable> getProducedCatalogTables() {
+            return Collections.singletonList(
+                    CatalogTable.of(
+                            TableIdentifier.of(
+                                    "test_catalog",
+                                    TablePath.of("test_db", "test_schema", "table1")),
+                            TableSchema.builder()
+                                    .column(
+                                            PhysicalColumn.of(
+                                                    "name",
+                                                    BasicType.STRING_TYPE,
+                                                    0L,
+                                                    true,
+                                                    null,
+                                                    null))
+                                    .build(),
+                            Collections.emptyMap(),
+                            Collections.emptyList(),
+                            ""));
+        }
+
+        @Override
+        public int inferParallelism() {
+            return inferSupplier.getAsInt();
+        }
     }
 
     private static class TestSeaTunnelSource
