@@ -75,6 +75,7 @@ connector-mem0
 connector-http-aws-cloudtrail
 connector-http-asana
 connector-http-datadog
+connector-http-apify-dataset
 connector-http-intercom
 connector-http-typeform
 connector-http-matomo
