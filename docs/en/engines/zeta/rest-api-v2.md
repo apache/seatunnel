@@ -2064,6 +2064,125 @@ Checkpoint metadata fields:
 
 ------------------------------------------------------------------------------------------
 
+### Get Cluster Election Overview
+
+<details>
+ <summary><code>GET</code> <code><b>/cluster/election</b></code> <code>(Return master election and coordinator failover overview of the serving node.)</code></summary>
+
+Each cluster member serves its own local, non-blocking view so monitoring systems can poll all master nodes to detect no-master (`sum(activeMasterCount) == 0`), split-brain (`sum(activeMasterCount) > 1`), master count degradation (`totalMasterCount`), stuck coordinator activation, and slow failover job restoration. Worker-only nodes with Jetty HTTP enabled also serve this endpoint locally (`activeMasterCount: 0`, `coordinatorActive: false`, and empty `latestActivation` / `latestJobRestore` objects).
+
+#### Response Example
+
+```json
+{
+  "generatedAt": 1734699942000,
+  "activeMasterCount": 1,
+  "totalMasterCount": 3,
+  "coordinatorActive": true,
+  "masterAddress": "10.0.0.1:5801",
+  "masterChanges": 1,
+  "latestActivation": {
+    "status": "SUCCEEDED",
+    "startTimestamp": 1734699940000,
+    "completedTimestamp": 1734699940320,
+    "durationMillis": 320
+  },
+  "latestJobRestore": {
+    "status": "COMPLETED",
+    "startTimestamp": 1734699940325,
+    "completedTimestamp": 1734699941800,
+    "durationMillis": 1475,
+    "restoredJobCount": 4,
+    "failedJobCount": 0
+  },
+  "inProgress": {
+    "activating": false,
+    "jobRestoring": false
+  },
+  "history": [
+    {
+      "eventType": "JOB_RESTORE_COMPLETED",
+      "timestamp": 1734699941800,
+      "masterAddress": "10.0.0.1:5801",
+      "durationMillis": 1475,
+      "restoredJobCount": 4,
+      "failedJobCount": 0
+    }
+  ]
+}
+```
+</details>
+
+#### Field Description
+
+| Field | Description |
+| --- | --- |
+| `generatedAt` | Timestamp in epoch milliseconds when the serving node generated this response. Subtract `inProgress.activationStartTimestamp` or `inProgress.jobRestoreStartTimestamp` from `generatedAt` to measure in-progress duration without client-server clock skew. |
+| `activeMasterCount` | `1` if the serving node is currently the active Hazelcast master, otherwise `0` (sum across all master nodes: `1` healthy, `0` no-master, `> 1` split-brain). |
+| `totalMasterCount` | Number of online master-eligible (non-lite) members currently visible in the cluster. |
+| `coordinatorActive` | Whether the local `CoordinatorService` has completed activation and is actively serving as coordinator (`false` on standby masters, worker nodes, or during activation retries). |
+| `masterAddress` | Current master address (`host:port`) observed by this node, or `null` when unknown. |
+| `masterChanges` | Cumulative count of observed master address transitions on this node. |
+| `latestActivation` | Most recent coordinator activation result (`status`, `startTimestamp`, `completedTimestamp`, `durationMillis`, optional `failureReason`), or `{}` before any activation occurs on this node. |
+| `latestJobRestore` | Most recent master-switch job restore result (`status`, `startTimestamp`, `completedTimestamp`, `durationMillis`, `restoredJobCount`, `failedJobCount`, optional `failureReason`), or `{}` before any restore completes on this node. |
+| `inProgress` | Ongoing failover flags (`activating`, `jobRestoring`) and their start timestamps (`activationStartTimestamp`, `jobRestoreStartTimestamp`) when active. |
+| `history` | Latest-first ring buffer of recent election events (default max `32`). |
+
+### Get Cluster Election History
+
+<details>
+ <summary><code>GET</code> <code><b>/cluster/election/history</b></code> <code>(Return recent election and coordinator failover events observed by the serving node.)</code></summary>
+
+#### Query Parameters
+
+| Name | Description |
+| --- | --- |
+| `limit` | Optional max number of records to return (default `20`, must be positive; capped by the in-memory ring-buffer size of `32`). Non-numeric or non-positive values return HTTP `400`. |
+| `eventType` | Optional case-insensitive filter: `MASTER_CHANGED`, `ACTIVATION_SUCCEEDED`, `ACTIVATION_FAILED`, `STEPPED_DOWN`, `JOB_RESTORE_COMPLETED`, `JOB_RESTORE_FAILED`. Unknown values return HTTP `400`. |
+
+#### Response Example
+
+```json
+[
+  {
+    "eventType": "JOB_RESTORE_COMPLETED",
+    "timestamp": 1734699941800,
+    "masterAddress": "10.0.0.1:5801",
+    "durationMillis": 1475,
+    "restoredJobCount": 4,
+    "failedJobCount": 0
+  },
+  {
+    "eventType": "ACTIVATION_SUCCEEDED",
+    "timestamp": 1734699940320,
+    "masterAddress": "10.0.0.1:5801",
+    "durationMillis": 320
+  },
+  {
+    "eventType": "MASTER_CHANGED",
+    "timestamp": 1734699939950,
+    "previousMasterAddress": "10.0.0.2:5801",
+    "masterAddress": "10.0.0.1:5801"
+  }
+]
+```
+</details>
+
+#### Field Description
+
+| Field | Description |
+| --- | --- |
+| `eventType` | Event type (`MASTER_CHANGED`, `ACTIVATION_SUCCEEDED`, `ACTIVATION_FAILED`, `STEPPED_DOWN`, `JOB_RESTORE_COMPLETED`, or `JOB_RESTORE_FAILED`). |
+| `timestamp` | Event timestamp in epoch milliseconds. |
+| `previousMasterAddress` | Previous master address (`host:port`), present on `MASTER_CHANGED` events. |
+| `masterAddress` | Current master address (`host:port`) observed when the event was recorded, optional. |
+| `durationMillis` | Operation duration in milliseconds, present on activation and job-restore events. |
+| `restoredJobCount` | Count of running jobs actually restored and re-enqueued, present on job-restore events. |
+| `failedJobCount` | Count of jobs that failed to restore, present on job-restore events. |
+| `failureReason` | Failure summary, present on `ACTIVATION_FAILED` and `JOB_RESTORE_FAILED` events. |
+
+------------------------------------------------------------------------------------------
+
 ### Get Job Realtime Observability Metrics
 
 These APIs are used by the Web UI realtime metrics view. They do not depend on Telemetry and do not write historical data to disk. The master only keeps recent in-memory buckets.
