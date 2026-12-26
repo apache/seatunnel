@@ -74,6 +74,7 @@ connector-http-base
 connector-mem0
 connector-http-aws-cloudtrail
 connector-http-asana
+connector-http-gong
 connector-http-datadog
 connector-http-intercom
 connector-http-typeform

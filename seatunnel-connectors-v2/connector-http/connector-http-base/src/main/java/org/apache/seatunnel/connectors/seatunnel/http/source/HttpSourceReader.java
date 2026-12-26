@@ -146,9 +146,14 @@ public class HttpSourceReader extends AbstractSingleSplitReader<SeaTunnelRow> {
         }
     }
 
+    /** Subclasses may override to customize the client, e.g. to pace every wire attempt. */
+    protected HttpClientProvider createHttpClientProvider() {
+        return new HttpClientProvider(httpParameter);
+    }
+
     @Override
     public void open() {
-        httpClient = new HttpClientProvider(httpParameter);
+        httpClient = createHttpClientProvider();
     }
 
     @Override
