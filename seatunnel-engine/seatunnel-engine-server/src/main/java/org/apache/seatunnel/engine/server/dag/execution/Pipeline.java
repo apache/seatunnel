@@ -18,12 +18,11 @@
 package org.apache.seatunnel.engine.server.dag.execution;
 
 import org.apache.seatunnel.engine.core.dag.actions.Action;
-import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
 import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 public class Pipeline {
 
@@ -53,18 +52,10 @@ public class Pipeline {
     }
 
     public Map<ActionStateKey, Integer> getActions() {
-        Map<ActionStateKey, Integer> actions = new HashMap<>();
-        for (ExecutionVertex vertex : vertexes.values()) {
-            Action action = vertex.getAction();
-            actions.put(ActionStateKey.of(action), action.getParallelism());
-            if (action instanceof SinkAction
-                    && ((SinkAction<?, ?, ?, ?>) action)
-                            .getSink()
-                            .getCommitInfoSerializer()
-                            .isPresent()) {
-                actions.put(ActionStateKey.ofCommitter(action), action.getParallelism());
-            }
-        }
-        return actions;
+        return vertexes.values().stream()
+                .map(ExecutionVertex::getAction)
+                .collect(
+                        Collectors.toMap(
+                                action -> ActionStateKey.of(action), Action::getParallelism));
     }
 }

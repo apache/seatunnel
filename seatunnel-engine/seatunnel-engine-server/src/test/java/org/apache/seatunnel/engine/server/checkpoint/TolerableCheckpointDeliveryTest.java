@@ -83,9 +83,11 @@ import static org.awaitility.Awaitility.await;
 
 /**
  * End-to-end Zeta engine tests verifying that when {@code checkpoint.tolerable-failed-checkpoints}
- * tolerates a checkpoint timeout after a 2PC sink has already prepared a transaction, the prepared
- * transaction is carried forward, committed in checkpoint-ID order on the next successful
- * checkpoint, and yields exact downstream rows after a subsequent pipeline restore.
+ * tolerates a checkpoint timeout after a {@link SinkAggregatedCommitter}-backed 2PC sink has
+ * prepared a transaction, the prepared transaction is carried forward, committed in checkpoint-ID
+ * order on the next successful checkpoint, and yields exact downstream rows across both crash
+ * windows; and verifying that legacy direct {@link SinkCommitter} sinks fail fast when {@code
+ * checkpoint.tolerable-failed-checkpoints > 0} with checkpointing enabled.
  */
 @DisabledOnOs(OS.WINDOWS)
 public class TolerableCheckpointDeliveryTest
@@ -94,33 +96,106 @@ public class TolerableCheckpointDeliveryTest
     private static final Map<String, TestScenario> SCENARIOS = new ConcurrentHashMap<>();
 
     @Test
-    void testToleratedCheckpointCarriesPreparedSinkCommitterTransactionsAcrossSuccessAndRestore()
-            throws Exception {
-        runDeliveryScenario(false, false);
-    }
-
-    @Test
     void testToleratedCheckpointCarriesAggregatedCommitterTransactionsAcrossSuccessAndRestore()
             throws Exception {
-        runDeliveryScenario(true, false);
-    }
-
-    @Test
-    void
-            testDirectSinkCommitterCrashAfterCheckpointPersistBeforeCommitRecoversCarriedForwardTransactions()
-                    throws Exception {
-        runDeliveryScenario(false, true);
+        runAggregatedDeliveryScenario(false);
     }
 
     @Test
     void
             testAggregatedCommitterCrashAfterCheckpointPersistBeforeCommitRecoversCarriedForwardTransactions()
                     throws Exception {
-        runDeliveryScenario(true, true);
+        runAggregatedDeliveryScenario(true);
     }
 
-    private void runDeliveryScenario(
-            boolean useAggregatedCommitter, boolean failAfterC2PersistBeforeCommit)
+    @Test
+    void testDirectSinkCommitterRejectedWhenTolerableFailedCheckpointsEnabled() {
+        String scenarioId = UUID.randomUUID().toString();
+        long jobId = System.nanoTime();
+        LogicalDag dag = buildLogicalDag(jobId, scenarioId, false, JobMode.STREAMING, 500L, 2);
+        JobImmutableInformation info =
+                new JobImmutableInformation(
+                        jobId,
+                        "tolerable-cp-direct-committer-rejected",
+                        false,
+                        nodeEngine.getSerializationService(),
+                        dag,
+                        Collections.emptyList(),
+                        Collections.emptyList());
+        Data data = nodeEngine.getSerializationService().toData(info);
+
+        Throwable error =
+                Assertions.assertThrows(
+                        Throwable.class,
+                        () -> server.getCoordinatorService().submitJob(jobId, data, false).join());
+        Assertions.assertTrue(
+                error.getMessage().contains("direct SinkCommitter")
+                        && error.getMessage()
+                                .contains(
+                                        EnvCommonOptions.CHECKPOINT_TOLERABLE_FAILED_CHECKPOINTS
+                                                .key()),
+                "Expected clear direct SinkCommitter rejection message, got: "
+                        + error.getMessage());
+        Assertions.assertNull(
+                server.getCoordinatorService().getJobMaster(jobId),
+                "Rejected job must not remain registered in CoordinatorService");
+    }
+
+    @Test
+    void testDirectSinkCommitterAllowedWhenTolerableZeroOrBatchCheckpointDisabled() {
+        // 1. Streaming job with direct SinkCommitter and tolerable = 0 is accepted.
+        long streamingJobId = System.nanoTime();
+        String streamingScenarioId = UUID.randomUUID().toString();
+        LogicalDag streamingDag =
+                buildLogicalDag(
+                        streamingJobId, streamingScenarioId, false, JobMode.STREAMING, 500L, 0);
+        JobImmutableInformation streamingInfo =
+                new JobImmutableInformation(
+                        streamingJobId,
+                        "tolerable-cp-direct-committer-zero",
+                        false,
+                        nodeEngine.getSerializationService(),
+                        streamingDag,
+                        Collections.emptyList(),
+                        Collections.emptyList());
+        Data streamingData = nodeEngine.getSerializationService().toData(streamingInfo);
+        server.getCoordinatorService().submitJob(streamingJobId, streamingData, false).join();
+        server.getCoordinatorService().cancelJob(streamingJobId).join();
+        await().atMost(15, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        JobStatus.CANCELED,
+                                        server.getCoordinatorService()
+                                                .getJobStatus(streamingJobId)));
+
+        // 2. Batch job without checkpoint.interval has checkpoints disabled, so even positive
+        //    tolerable-failed-checkpoints does not reject a direct SinkCommitter sink.
+        long batchJobId = System.nanoTime();
+        String batchScenarioId = UUID.randomUUID().toString();
+        LogicalDag batchDag =
+                buildLogicalDag(batchJobId, batchScenarioId, false, JobMode.BATCH, null, 2);
+        JobImmutableInformation batchInfo =
+                new JobImmutableInformation(
+                        batchJobId,
+                        "tolerable-cp-direct-committer-batch-no-cp",
+                        false,
+                        nodeEngine.getSerializationService(),
+                        batchDag,
+                        Collections.emptyList(),
+                        Collections.emptyList());
+        Data batchData = nodeEngine.getSerializationService().toData(batchInfo);
+        server.getCoordinatorService().submitJob(batchJobId, batchData, false).join();
+        server.getCoordinatorService().cancelJob(batchJobId).join();
+        await().atMost(15, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        JobStatus.CANCELED,
+                                        server.getCoordinatorService().getJobStatus(batchJobId)));
+    }
+
+    private void runAggregatedDeliveryScenario(boolean failAfterC2PersistBeforeCommit)
             throws Exception {
         String scenarioId = UUID.randomUUID().toString();
         long jobId = System.nanoTime();
@@ -131,14 +206,11 @@ public class TolerableCheckpointDeliveryTest
                         failAfterC2PersistBeforeCommit);
         SCENARIOS.put(scenarioId, scenario);
         try {
-            LogicalDag dag = buildLogicalDag(jobId, scenarioId, useAggregatedCommitter);
+            LogicalDag dag = buildLogicalDag(jobId, scenarioId, true, JobMode.STREAMING, 500L, 2);
             JobImmutableInformation info =
                     new JobImmutableInformation(
                             jobId,
-                            "tolerable-cp-delivery-"
-                                    + useAggregatedCommitter
-                                    + "-"
-                                    + failAfterC2PersistBeforeCommit,
+                            "tolerable-cp-delivery-agg-" + failAfterC2PersistBeforeCommit,
                             false,
                             nodeEngine.getSerializationService(),
                             dag,
@@ -217,11 +289,6 @@ public class TolerableCheckpointDeliveryTest
                         expectedBeforeBatch3.size(),
                         scenario.committedRows.size(),
                         "Restored commit must deliver exact batch 1+2 rows without duplication");
-                if (!useAggregatedCommitter) {
-                    Assertions.assertTrue(
-                            scenario.committerRestoredBeforeWriter.get(),
-                            "Direct committer state must be replayed before writer restoration");
-                }
                 assertCheckpoint1CommittedBeforeCheckpoint2(scenario);
 
                 // Emit batch 3 after restore and confirm exact total rows and zero source
@@ -327,20 +394,31 @@ public class TolerableCheckpointDeliveryTest
     }
 
     private LogicalDag buildLogicalDag(
-            long jobId, String scenarioId, boolean useAggregatedCommitter) {
+            long jobId,
+            String scenarioId,
+            boolean useAggregatedCommitter,
+            JobMode jobMode,
+            Long checkpointIntervalMs,
+            int tolerableFailedCheckpoints) {
         IdGenerator idGenerator = new IdGenerator();
         JobContext jobContext = new JobContext(jobId);
-        jobContext.setJobMode(JobMode.STREAMING);
+        jobContext.setJobMode(jobMode);
 
         JobConfig jobConfig = new JobConfig();
         jobConfig.setName("tolerable-cp-delivery-" + jobId);
         jobConfig.setJobContext(jobContext);
-        jobConfig.getEnvOptions().put(EnvCommonOptions.JOB_MODE.key(), JobMode.STREAMING);
-        jobConfig.getEnvOptions().put(EnvCommonOptions.CHECKPOINT_INTERVAL.key(), 500L);
+        jobConfig.getEnvOptions().put(EnvCommonOptions.JOB_MODE.key(), jobMode);
+        if (checkpointIntervalMs != null) {
+            jobConfig
+                    .getEnvOptions()
+                    .put(EnvCommonOptions.CHECKPOINT_INTERVAL.key(), checkpointIntervalMs);
+        }
         jobConfig.getEnvOptions().put(EnvCommonOptions.CHECKPOINT_TIMEOUT.key(), 30_000L);
         jobConfig
                 .getEnvOptions()
-                .put(EnvCommonOptions.CHECKPOINT_TOLERABLE_FAILED_CHECKPOINTS.key(), 2);
+                .put(
+                        EnvCommonOptions.CHECKPOINT_TOLERABLE_FAILED_CHECKPOINTS.key(),
+                        tolerableFailedCheckpoints);
 
         CatalogTable catalogTable =
                 CatalogTable.of(
@@ -400,8 +478,6 @@ public class TolerableCheckpointDeliveryTest
         final AtomicBoolean triggerRestoreFailure = new AtomicBoolean(false);
         final AtomicBoolean restoreFailureInjected = new AtomicBoolean(false);
         final AtomicBoolean c2PersistedBeforeCommitFailure = new AtomicBoolean(false);
-        final AtomicBoolean committerRestoredBeforeWriter = new AtomicBoolean(false);
-        final AtomicInteger committerInstanceCounter = new AtomicInteger(0);
         final Map<Integer, AtomicInteger> sourceEmitCounts = new ConcurrentHashMap<>();
         final List<Integer> committedRows = new CopyOnWriteArrayList<>();
         final List<String> committedTxnIds = new CopyOnWriteArrayList<>();
@@ -799,12 +875,6 @@ public class TolerableCheckpointDeliveryTest
         @Override
         public SinkWriter<SeaTunnelRow, TxnCommitInfo, Integer> restoreWriter(
                 SinkWriter.Context context, List<Integer> states) {
-            TestScenario scenario = SCENARIOS.get(scenarioId);
-            if (scenario != null
-                    && context.getIndexOfSubtask() == 0
-                    && scenario.committedTxnIdSet.contains("subtask0-cp1")) {
-                scenario.committerRestoredBeforeWriter.set(true);
-            }
             return new TwoPhaseTestWriter(scenarioId, context.getIndexOfSubtask());
         }
 
@@ -820,22 +890,10 @@ public class TolerableCheckpointDeliveryTest
 
         @Override
         public Optional<SinkCommitter<TxnCommitInfo>> createCommitter() {
-            TestScenario createdScenario = SCENARIOS.get(scenarioId);
-            boolean isInitialAttempt =
-                    createdScenario != null
-                            && createdScenario.committerInstanceCounter.incrementAndGet() <= 2;
             return Optional.of(
                     new SinkCommitter<TxnCommitInfo>() {
                         @Override
-                        public List<TxnCommitInfo> commit(List<TxnCommitInfo> commitInfos)
-                                throws IOException {
-                            TestScenario scenario = SCENARIOS.get(scenarioId);
-                            if (scenario != null) {
-                                scenario.maybeFailAfterC2PersistenceBeforeCommit(isInitialAttempt);
-                                for (TxnCommitInfo info : commitInfos) {
-                                    scenario.commitTransaction(info);
-                                }
-                            }
+                        public List<TxnCommitInfo> commit(List<TxnCommitInfo> commitInfos) {
                             return Collections.emptyList();
                         }
 

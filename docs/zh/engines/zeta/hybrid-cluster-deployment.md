@@ -103,7 +103,7 @@ seatunnel:
 
 **tolerable-failed-checkpoints**
 
-作业失败前允许连续失败的周期性 checkpoint 次数，默认 0（第一次 checkpoint 失败即判定作业失败）。未超限时，coordinator 仅中止本次失败的进行中 checkpoint 并让作业继续运行，不会回退源端进度；已为该失败 checkpoint 完成 `prepareCommit` 的 2PC Sink 提交信息会按 checkpoint ID 顺序保留（直连 `SinkCommitter` 在提供提交信息序列化器时与 `SinkAggregatedCommitter` 都会将其持久化到下一次 checkpoint 的提交器状态中），在下一次 checkpoint 完成或故障恢复时一并按序提交；任意一次 checkpoint 成功完成或 coordinator 重置后计数清零。Savepoint、终态 checkpoint 及 schema-change checkpoint 不受此参数容忍，失败后会立即报错。使用带外部预提交事务超时的 2PC Sink 时，建议将下游事务超时配置为大于 `(tolerable-failed-checkpoints + 1) * checkpoint.interval + checkpoint.timeout`。作业级可通过 `env` 中的 `checkpoint.tolerable-failed-checkpoints` 覆盖。
+作业失败前允许连续失败的周期性 checkpoint 次数，默认 0（第一次 checkpoint 失败即判定作业失败）。未超限时，coordinator 仅中止本次失败的进行中 checkpoint 并让作业继续运行，不会回退源端进度；对于基于 `SinkAggregatedCommitter` 的 2PC Sink，已为该失败 checkpoint 完成 `prepareCommit` 的提交信息会按 checkpoint ID 顺序保留并持久化到下一次 checkpoint 的聚合提交器状态中，在下一次 checkpoint 完成或故障恢复时一并按序提交。使用旧版直连 `SinkCommitter` 的 Sink 在开启 checkpoint 时暂不支持 `tolerable-failed-checkpoints > 0`，作业初始化阶段将直接拒绝启动（可在该作业 `env` 中显式设置 `checkpoint.tolerable-failed-checkpoints = 0`）。任意一次 checkpoint 成功完成或 coordinator 重置后计数清零。Savepoint、终态 checkpoint 及 schema-change checkpoint 不受此参数容忍，失败后会立即报错。使用带外部预提交事务超时的 2PC Sink 时，建议将下游事务超时配置为大于 `(tolerable-failed-checkpoints + 1) * checkpoint.interval + checkpoint.timeout`。作业级可通过 `env` 中的 `checkpoint.tolerable-failed-checkpoints` 覆盖。
 
 示例
 
