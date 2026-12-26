@@ -117,6 +117,8 @@ public class KafkaSourceConfigTest {
                 ("{\"before\":null,\"after\":{\"id\":1,\"amount\":\"123.45\"},"
                                 + "\"source\":{\"connector\":\"mysql\"},\"op\":\"c\",\"ts_ms\":1}")
                         .getBytes(StandardCharsets.UTF_8);
+        Assertions.assertTrue(deserializeDebezium(literal, null).isEmpty());
+        Assertions.assertTrue(deserializeDebezium(literal, "precise").isEmpty());
         Assertions.assertEquals(
                 new BigDecimal("123.45"),
                 deserializeDebezium(literal, "string").get(0).getField(1));
