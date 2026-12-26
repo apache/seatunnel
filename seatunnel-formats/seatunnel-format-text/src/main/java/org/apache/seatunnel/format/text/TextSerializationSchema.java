@@ -211,8 +211,16 @@ public class TextSerializationSchema implements SerializationSchema {
                 BigDecimal bd = (BigDecimal) field;
                 return bd.stripTrailingZeros().toPlainString();
             case STRING:
-                byte[] bytes = field.toString().getBytes(StandardCharsets.UTF_8);
-                return new String(bytes, StandardCharsets.UTF_8);
+                // The joined line is encoded once by serialize(), so a well-formed string needs
+                // no per-field conversion here. An unpaired surrogate is different: the former
+                // UTF-8 round trip normalized it to the charset replacement character before
+                // the configured charset encoded the line, and skipping that normalization
+                // changes the emitted bytes (for example FF FD instead of 00 3F for UTF-16BE).
+                // Keep the normalization for the malformed case only.
+                String text = field.toString();
+                return hasUnpairedSurrogate(text)
+                        ? new String(text.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8)
+                        : text;
             case DATE:
                 return DateUtils.toString((LocalDate) field, dateFormatter);
             case TIME:
@@ -275,5 +283,25 @@ public class TextSerializationSchema implements SerializationSchema {
                                 "SeaTunnel format text not supported for parsing this type [%s]",
                                 fieldType.getSqlType()));
         }
+    }
+
+    /**
+     * Reports whether a string contains an unpaired UTF-16 surrogate. Such a string is not valid
+     * Unicode text, and the charset encoders replace the offending code unit, so the emitted bytes
+     * depend on the conversion path taken before the line is encoded.
+     */
+    private static boolean hasUnpairedSurrogate(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            char current = text.charAt(i);
+            if (Character.isHighSurrogate(current)) {
+                if (i + 1 >= text.length() || !Character.isLowSurrogate(text.charAt(i + 1))) {
+                    return true;
+                }
+                i++;
+            } else if (Character.isLowSurrogate(current)) {
+                return true;
+            }
+        }
+        return false;
     }
 }
