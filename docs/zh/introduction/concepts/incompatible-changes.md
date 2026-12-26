@@ -14,6 +14,13 @@
 - 移除 `DirtyRecordCollector.init(Config, CatalogTable)` 和 `checkThreshold()`。请实现 `init(Config)`，在收集方法内执行自定义阈值检查，并使用收集方法接收的 `CatalogTable` 获取记录元数据。
 - 移除接收环境配置、Sink 配置和表元数据的六参数 `DefaultSinkWriterContext` 构造方法。请在规划阶段解析收集器，再传入四参数构造方法 `(subtask, parallelism, eventListener, collector)`。策略对象必须可序列化，Worker 资源应延迟创建；规划端和 Worker 的每个实例分别拥有自己的资源，并通过 `close()` 释放。
 
+### Zeta 检查点存储：`max-retained` 必须在 `1` 到 `4096` 之间
+
+- **影响组件**：Zeta 引擎集群配置（`seatunnel.yaml` 中的 `seatunnel.engine.checkpoint.storage.max-retained`）。
+- **变更说明**：`CheckpointStorageConfig#setMaxRetainedCheckpoints` 现已校验 `max-retained` 取值范围为 `[1, 4096]`（默认值 `20`）。此前解析 `seatunnel.yaml` 时未限制上下界，小于 `1` 或大于 `4096` 的配置在加载阶段不会被拦截。
+- **兼容性影响**：原有集群若在 `seatunnel.yaml` 中将 `seatunnel.engine.checkpoint.storage.max-retained` 配置为 `< 1` 或 `>= 4097`，升级后节点启动时将在配置解析阶段抛出 `IllegalArgumentException`。Checkpoint 状态与存储文件格式保持不变。
+- **迁移指南**：升级前请检查各节点 `seatunnel.yaml` 中的 `seatunnel.engine.checkpoint.storage.max-retained`，将超出范围的配置调整至 `1`–`4096` 之间（例如将大于 `4096` 的配置下调至 `4096` 及以下），再启动新版本集群。
+
 ### IoTDB 与 IoTDBv2：`zone_id` 应用于时间戳转换
 
 - **行为变更**：显式配置的 Sink `zone_id` 现在既设置 IoTDB 客户端会话时区，也决定如何将 SeaTunnel `TIMESTAMP`（`LocalDateTime`）转换为纪元毫秒值。此前，即使客户端配置了其他时区，转换也始终使用 UTC。影响范围包括两个连接器的时间戳键，以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。两个 Source 现在都支持可选的 `zone_id`，按该时区将纪元毫秒值转换为 `TIMESTAMP`，并设置客户端会话时区。

@@ -15,6 +15,13 @@ These changes apply to the development dirty-data API introduced by #10502.
 - `DirtyRecordCollector.init(Config, CatalogTable)` and `checkThreshold()` are removed. Implement `init(Config)` and enforce custom thresholds inside collection methods. Use the `CatalogTable` passed to collection methods for row metadata.
 - The six-argument `DefaultSinkWriterContext` constructor accepting environment config, sink config and a catalog table is removed. Resolve the collector during planning and pass it to the four-argument constructor `(subtask, parallelism, eventListener, collector)`. Keep the policy serializable and create worker resources lazily; each planning or worker instance owns its resources and must release them in `close()`.
 
+### Zeta checkpoint storage: `max-retained` must be between `1` and `4096`
+
+- **Affected component**: Zeta engine cluster configuration (`seatunnel.yaml`, `seatunnel.engine.checkpoint.storage.max-retained`).
+- **Description**: `CheckpointStorageConfig#setMaxRetainedCheckpoints` now validates that `max-retained` is within `[1, 4096]` (default `20`). Previously, `seatunnel.yaml` parsing accepted values below `1` or above `4096` without throwing during configuration loading.
+- **Impact**: Existing clusters configured with `seatunnel.engine.checkpoint.storage.max-retained` `< 1` or `>= 4097` will fail configuration parsing with `IllegalArgumentException` on startup after upgrading. Checkpoint state and storage file formats are unchanged.
+- **Migration Guide**: Before upgrading, inspect `seatunnel.engine.checkpoint.storage.max-retained` in `seatunnel.yaml` on all cluster nodes and adjust any value outside `1`–`4096` to a value within `[1, 4096]` (for example, lower values above `4096` to `4096` or less).
+
 ### IoTDB and IoTDBv2: `zone_id` applies to timestamp conversion
 
 - **Behavior change**: An explicit sink `zone_id` now controls conversion of SeaTunnel `TIMESTAMP` (`LocalDateTime`) values to epoch milliseconds as well as the IoTDB client session. Previously, conversion always used UTC even when a different client time zone was configured. This affects the timestamp key in both connectors and the table-model TIME and TIMESTAMP FIELD columns in IoTDBv2. Both sources now accept the optional `zone_id` to convert epoch milliseconds to `TIMESTAMP` using the same zone and configure the client session.
