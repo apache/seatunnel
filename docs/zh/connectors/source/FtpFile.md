@@ -84,6 +84,7 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 | archive_compress_codec      | string  | 否    | none                |
 | encoding                    | string  | 否    | UTF-8               |
 | null_format                 | string  | 否    | -                   |
+| csv_blank_string_as_null    | boolean | 否    | false               |
 | binary_chunk_size           | int     | 否    | 1024                |
 | binary_complete_file_mode   | boolean | 否    | false               |
 | discovery_mode              | string  | 否    | once                |
@@ -493,10 +494,14 @@ POI 引擎允许读取的最大 Excel 文件大小，单位为字节。默认值
 ### null_format [string]
 
 当 `file_format_type` 为 `text` 或 `csv` 时使用。指定表示 null 的字段值。
-对于配置了 `schema.columns[].defaultValue` 的 CSV，如果字段值匹配 `null_format`，或文件表头缺少该列，则使用配置的默认值。空 CSV 字段仍为 null，除非它与 `null_format` 匹配；未配置默认值的列保持原有行为。
+对于配置了 `schema.columns[].defaultValue` 的 CSV，如果字段值匹配 `null_format`，或文件表头缺少该列，则使用配置的默认值。空 CSV 字段仍为 null，除非它与 `null_format` 匹配；未配置默认值的列保持原有行为。顶层 STRING 列中的纯空白字段会作为数据保留，除非它与配置的 `null_format` 完全匹配；嵌套在 `ARRAY`/`MAP`/`ROW` 列中的 STRING 元素仍读取为 null。
 CSV 默认值在创建读取器时转换为列类型。无法转换的默认值会导致作业失败，即使没有字段需要使用该默认值。DATE 和 TIMESTAMP 默认值可以使用与文件数据不同的受支持格式。
 
 例如：`\N`
+
+### csv_blank_string_as_null [boolean]
+
+仅当 `file_format_type` 为 `csv` 时使用。为 `true` 时，顶层 STRING 列中的纯空白值读取为 null，而不是作为数据保留。空字段始终读取为 null。默认为 `false`。
 
 ### binary_chunk_size [int]
 

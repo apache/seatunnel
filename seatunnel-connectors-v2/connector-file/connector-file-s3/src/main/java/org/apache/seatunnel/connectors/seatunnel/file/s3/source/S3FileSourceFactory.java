@@ -131,7 +131,9 @@ public class S3FileSourceFactory implements TableSourceFactory, SupportSourceDry
                 .optional(FileBaseSourceOptions.FILE_FILTER_PATTERN)
                 .optional(FileBaseSourceOptions.COMPRESS_CODEC)
                 .optional(FileBaseSourceOptions.ARCHIVE_COMPRESS_CODEC)
-                .optional(FileBaseSourceOptions.NULL_FORMAT)
+                .optional(
+                        FileBaseSourceOptions.NULL_FORMAT,
+                        FileBaseSourceOptions.CSV_BLANK_STRING_AS_NULL)
                 .optional(FileBaseSourceOptions.FILENAME_EXTENSION)
                 .optional(FileBaseSourceOptions.READ_COLUMNS)
                 .optional(

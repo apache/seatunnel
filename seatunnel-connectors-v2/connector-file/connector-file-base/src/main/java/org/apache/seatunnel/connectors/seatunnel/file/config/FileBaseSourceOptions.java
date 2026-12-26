@@ -85,6 +85,13 @@ public class FileBaseSourceOptions extends FileBaseOptions {
                     .noDefaultValue()
                     .withDescription("The string that represents a null value");
 
+    public static final Option<Boolean> CSV_BLANK_STRING_AS_NULL =
+            Options.key("csv_blank_string_as_null")
+                    .booleanType()
+                    .defaultValue(false)
+                    .withDescription(
+                            "Only used when file_format_type is csv. When true, whitespace-only values in top-level STRING columns are read as null instead of being preserved as data. Empty fields are always read as null.");
+
     public static final Option<Boolean> PARSE_PARTITION_FROM_PATH =
             Options.key("parse_partition_from_path")
                     .booleanType()

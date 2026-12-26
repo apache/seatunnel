@@ -342,6 +342,10 @@ public class LocalFileIT extends TestSuiteBase {
                         "/csv/default-values.csv",
                         "/seatunnel/read/csv/defaults/default-values.csv",
                         container);
+                ContainerUtil.copyFileIntoContainers(
+                        "/csv/whitespace-string.csv",
+                        "/seatunnel/read/csv/whitespace/whitespace-string.csv",
+                        container);
 
                 Path csvWithPreamble = Files.createTempFile("csv-preamble-", ".csv");
                 try {
@@ -411,6 +415,7 @@ public class LocalFileIT extends TestSuiteBase {
         }
         helper.execute("/csv/csv_with_header_to_assert.conf");
         helper.execute("/csv/default_values_to_assert.conf");
+        helper.execute("/csv/whitespace_string_to_assert.conf");
         helper.execute("/csv/breakline_csv_to_assert.conf");
     }
 

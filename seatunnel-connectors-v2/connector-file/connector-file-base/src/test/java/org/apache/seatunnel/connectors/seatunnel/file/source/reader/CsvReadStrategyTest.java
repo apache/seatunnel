@@ -170,6 +170,42 @@ public class CsvReadStrategyTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testCsvBlankStringAsNullOption(boolean blankAsNull) throws Exception {
+        CsvReadStrategy strategy = new CsvReadStrategy();
+        Map<String, Object> options = new HashMap<>();
+        options.put(FileBaseSourceOptions.PARSE_PARTITION_FROM_PATH.key(), false);
+        options.put(FileBaseSourceOptions.CSV_BLANK_STRING_AS_NULL.key(), blankAsNull);
+        strategy.setPluginConfig(ConfigFactory.parseMap(options));
+        strategy.setCatalogTable(
+                CatalogTableUtil.getCatalogTable(
+                        "test",
+                        new SeaTunnelRowType(
+                                new String[] {"id", "name"},
+                                new SeaTunnelDataType[] {
+                                    BasicType.INT_TYPE, BasicType.STRING_TYPE
+                                })));
+        try (CsvReadStrategy s = strategy) {
+            TestCollector collector = new TestCollector();
+            s.readProcess(
+                    new FileSourceSplit("test", "blank.csv"),
+                    collector,
+                    new ByteArrayInputStream("1, ,x\n2,  ,y".getBytes(StandardCharsets.UTF_8)),
+                    Collections.emptyMap(),
+                    "blank.csv");
+            List<SeaTunnelRow> rows = collector.getRows();
+            Assertions.assertEquals(2, rows.size());
+            if (blankAsNull) {
+                Assertions.assertNull(rows.get(0).getField(1));
+                Assertions.assertNull(rows.get(1).getField(1));
+            } else {
+                Assertions.assertEquals(" ", rows.get(0).getField(1));
+                Assertions.assertEquals("  ", rows.get(1).getField(1));
+            }
+        }
+    }
+
     private List<SeaTunnelRow> readCsvContent(String content, boolean useHeader, long skip)
             throws Exception {
         try (CsvReadStrategy strategy = createCsvReadStrategy(useHeader, skip)) {
