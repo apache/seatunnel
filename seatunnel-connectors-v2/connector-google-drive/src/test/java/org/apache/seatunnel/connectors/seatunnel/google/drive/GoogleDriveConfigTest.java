@@ -37,7 +37,10 @@ import com.google.auth.oauth2.ServiceAccountCredentials;
 import com.sun.net.httpserver.HttpServer;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -59,6 +62,22 @@ class GoogleDriveConfigTest {
         Map<String, Object> options = new LinkedHashMap<>();
         options.put("folder_id", "1AbCdEf_gh-IJ");
         return options;
+    }
+
+    @Test
+    void sourceCanBeSerializedForWorkersBeforeLoadingCredentials() throws Exception {
+        GoogleDriveSource source = new GoogleDriveSource(ReadonlyConfig.fromMap(validOptions()));
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ObjectOutputStream output = new ObjectOutputStream(bytes)) {
+            output.writeObject(source);
+        }
+        try (ObjectInputStream input =
+                new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+            GoogleDriveSource restored = (GoogleDriveSource) input.readObject();
+            Assertions.assertEquals(
+                    source.getProducedCatalogTables().get(0).getSeaTunnelRowType(),
+                    restored.getProducedCatalogTables().get(0).getSeaTunnelRowType());
+        }
     }
 
     @Test
@@ -111,7 +130,8 @@ class GoogleDriveConfigTest {
         assertInvalid("page_size", 0, "page_size");
         assertInvalid("page_size", 1001, "page_size");
         assertInvalid("max_file_size_bytes", 0, "max_file_size_bytes");
-        assertInvalid("max_file_size_bytes", 1_000_000_001, "max_file_size_bytes");
+        assertInvalid("max_file_size_bytes", 20_000_001, "max_file_size_bytes");
+        assertInvalid("max_file_size_bytes", 1_000_000_000, "max_file_size_bytes");
     }
 
     @Test

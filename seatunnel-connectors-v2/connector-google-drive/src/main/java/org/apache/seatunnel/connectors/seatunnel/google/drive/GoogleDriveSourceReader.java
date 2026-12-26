@@ -142,6 +142,13 @@ final class GoogleDriveSourceReader extends AbstractSingleSplitReader<SeaTunnelR
                     }
                     if (item.isFolder()) {
                         if (visitedFolders.add(item.id)) {
+                            // Every queued folder needs at least one more listing page.
+                            // Stop before a wide tree can retain millions of unreachable IDs.
+                            if (listingPages + pendingFolders.size()
+                                    >= GoogleDriveConfig.MAX_LISTING_PAGES) {
+                                throw failure(
+                                        "pending folders would exceed the listing page limit");
+                            }
                             pendingFolders.add(item.id);
                         }
                         continue;
@@ -153,6 +160,7 @@ final class GoogleDriveSourceReader extends AbstractSingleSplitReader<SeaTunnelR
                         contentMimeType = downloaded.mimeType;
                         content = downloaded.bytes;
                     }
+                    checkActive();
                     output.collect(
                             new SeaTunnelRow(
                                     new Object[] {

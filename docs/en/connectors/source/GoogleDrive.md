@@ -68,7 +68,7 @@ cannot be downloaded and fail the read in content mode.
 | :--- | :--- | :--- | :--- | :--- |
 | `folder_id` | string | yes | - | My Drive folder ID shared with the service account. |
 | `include_content` | boolean | no | `false` | When false, only metadata is emitted and no download requests are made. When true, complete file bytes are included. |
-| `max_file_size_bytes` | int | no | `10000000` | Maximum bytes buffered per downloaded or exported file, 1 to 1000000000. Known blob sizes are rejected before download and every stream is enforced while reading. |
+| `max_file_size_bytes` | int | no | `10000000` | Maximum bytes buffered per downloaded or exported file, 1 to 20000000. The reader checks the reported blob size before downloading and enforces the limit while reading. |
 | `page_size` | int | no | `100` | Items requested per `files.list` page, 1 to 1000. |
 | `api_endpoint` | string | no | `https://www.googleapis.com` | Drive API origin. Only override it for an isolated mock fixture. The access token is sent to the configured origin. |
 
@@ -102,6 +102,13 @@ written to split state, logs or connector exceptions.
    stream is counted while reading, exports are also bounded by Drive's 10 MB export limit, and
    partial bytes are discarded before a retry. Oversized, unsupported or inaccessible files fail
    the read.
+
+Each file must fit in a single BYTES field. The 20,000,000-byte ceiling leaves room for
+serialization and queued rows. Use a smaller limit on workers with little free heap. For
+responses with a known length the reader fills the final array directly. For responses without
+a length, the reader keeps up to 64 KiB in memory and stages any remaining bytes in a file
+under `java.io.tmpdir` until it knows the exact size. The file is deleted on close, including
+on failures. Use a private, writable temporary directory with space for one response per reader.
 
 ## Retries and Recovery
 

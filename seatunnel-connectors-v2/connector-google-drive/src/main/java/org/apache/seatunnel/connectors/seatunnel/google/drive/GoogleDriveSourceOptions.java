@@ -30,7 +30,7 @@ public final class GoogleDriveSourceOptions {
                     .noDefaultValue()
                     .withDescription(
                             "My Drive folder ID shared with the service account. The folder and its"
-                                + " descendants are scanned; Shared Drives are not supported.");
+                                    + " descendants are scanned; Shared Drives are not supported.");
 
     public static final Option<Boolean> INCLUDE_CONTENT =
             Options.key("include_content")
@@ -38,18 +38,18 @@ public final class GoogleDriveSourceOptions {
                     .defaultValue(false)
                     .withDescription(
                             "When false (default) only file metadata is emitted and no download"
-                                + " requests are made. When true the complete file bytes are"
-                                + " downloaded or Google Docs, Sheets and Slides are exported as"
-                                + " PDF.");
+                                    + " requests are made. When true the complete file bytes are"
+                                    + " downloaded or Google Docs, Sheets and Slides are exported as"
+                                    + " PDF.");
 
     public static final Option<Integer> MAX_FILE_SIZE_BYTES =
             Options.key("max_file_size_bytes")
                     .intType()
-                    .defaultValue(10_000_000)
+                    .defaultValue(GoogleDriveConfig.DEFAULT_MAX_FILE_SIZE_BYTES)
                     .withDescription(
                             "Maximum bytes buffered for a single downloaded or exported file. Known"
-                                + " blob sizes are rejected before downloading and every stream is"
-                                + " enforced while reading. Default 10,000,000.");
+                                    + " blob sizes are rejected before downloading and every stream is"
+                                    + " enforced while reading. Range 1 to 20,000,000. Default 10,000,000.");
 
     public static final Option<Integer> PAGE_SIZE =
             Options.key("page_size")
@@ -57,7 +57,7 @@ public final class GoogleDriveSourceOptions {
                     .defaultValue(100)
                     .withDescription(
                             "Maximum items requested per Drive files.list page, from 1 to 1000."
-                                + " Default 100.");
+                                    + " Default 100.");
 
     public static final Option<String> API_ENDPOINT =
             Options.key("api_endpoint")
@@ -65,6 +65,6 @@ public final class GoogleDriveSourceOptions {
                     .noDefaultValue()
                     .withDescription(
                             "Google Drive API origin. Production uses https://www.googleapis.com"
-                                + " (the default). Only override this for an isolated mock fixture;"
-                                + " the access token is sent to the configured origin.");
+                                    + " (the default). Only override this for an isolated mock fixture;"
+                                    + " the access token is sent to the configured origin.");
 }

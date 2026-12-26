@@ -64,7 +64,7 @@ SeaTunnel Zeta、Flink、Spark。
 | :--- | :--- | :--- | :--- | :--- |
 | `folder_id` | string | 是 | - | 已共享给服务账号的“我的云端硬盘”文件夹 ID。 |
 | `include_content` | boolean | 否 | `false` | 为 false 时仅输出元数据且不发出下载请求；为 true 时输出完整文件字节。 |
-| `max_file_size_bytes` | int | 否 | `10000000` | 单个文件下载或导出时缓冲的最大字节数，范围 1 到 1000000000。已知大小会在下载前被拒绝，读取流时也会持续校验。 |
+| `max_file_size_bytes` | int | 否 | `10000000` | 单个文件下载或导出时缓冲的最大字节数，范围 1 到 20000000。下载前检查已知的文件大小，读取过程中持续校验。 |
 | `page_size` | int | 否 | `100` | 每次 `files.list` 请求的最大条目数，范围 1 到 1000。 |
 | `api_endpoint` | string | 否 | `https://www.googleapis.com` | Drive API origin。仅用于隔离的模拟测试服务，access token 会发送到该地址。 |
 
@@ -94,6 +94,12 @@ worker 上设置 `GOOGLE_APPLICATION_CREDENTIALS` 指向服务账号 JSON 密钥
    `size_bytes` 大于 `max_file_size_bytes` 时在下载前直接失败。读取每个流时都会计数，导出同时受
    Drive 10 MB 导出限制约束，重试前会丢弃已读取的部分字节。超限、不支持或不可访问的文件会使读取
    失败。
+
+每个文件的内容都存入一个 BYTES 字段。单文件上限为 20,000,000 字节，以便为序列化和排队的行预留内存。
+Worker 可用堆内存较小时，请调低此上限。响应长度已知时，读取器直接填充最终字节数组。
+响应长度未知时，读取器在内存中保留前 64 KiB，将剩余字节暂存到 `java.io.tmpdir` 下的文件中，
+确定实际大小后再生成最终数组。临时文件在关闭时删除，读取失败时也会清理。请使用仅 Worker 可访问的
+可写临时目录，并为每个读取器预留足以存放一个响应的空间。
 
 ## 重试与恢复
 

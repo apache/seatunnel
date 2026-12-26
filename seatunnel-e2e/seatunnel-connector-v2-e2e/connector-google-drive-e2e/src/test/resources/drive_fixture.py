@@ -31,12 +31,14 @@ ROOT_FOLDER = {
     "driveId": None,
 }
 
+# Exercise the configured byte limit through the engine and Assert sink.
+PDF_BYTES = b"%PDF-1.4\n".ljust(1_000_000, b"x")
 PDF = {
     "id": "file-pdf",
     "name": "Manual.pdf",
     "mimeType": "application/pdf",
     "modifiedTime": "2024-01-02T03:04:05.000Z",
-    "size": "24",
+    "size": str(len(PDF_BYTES)),
     "capabilities": {"canDownload": True},
 }
 SUBFOLDER = {
@@ -60,7 +62,6 @@ GOOGLE_DOC = {
     "modifiedTime": "2024-01-03T03:04:05.000Z",
     "capabilities": {"canDownload": True},
 }
-PDF_BYTES = b"%PDF-1.4\nfixture original pdf bytes\n"
 EXPORTED_BYTES = b"%PDF-1.4\nfixture exported google doc\n"
 
 

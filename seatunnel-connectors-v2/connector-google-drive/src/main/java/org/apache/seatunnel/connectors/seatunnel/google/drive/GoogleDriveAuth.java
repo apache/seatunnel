@@ -64,7 +64,7 @@ final class GoogleDriveAuth implements GoogleDriveTokenProvider {
         if (!(loaded instanceof ServiceAccountCredentials)) {
             throw failure(
                     "Application Default Credentials must resolve to a service account; user OAuth"
-                        + " is not supported");
+                            + " is not supported");
         }
         return new GoogleDriveAuth((ServiceAccountCredentials) loaded, config);
     }
@@ -127,7 +127,7 @@ final class GoogleDriveAuth implements GoogleDriveTokenProvider {
             if (!googleTokenEndpoint) {
                 throw failure(
                         "service account token_uri must be Google's OAuth token endpoint for the"
-                            + " production api_endpoint");
+                                + " production api_endpoint");
             }
             return;
         }
@@ -144,7 +144,7 @@ final class GoogleDriveAuth implements GoogleDriveTokenProvider {
         if (!sameOrigin) {
             throw failure(
                     "service account token_uri must share the origin configured in api_endpoint for"
-                        + " mock fixtures");
+                            + " mock fixtures");
         }
     }
 

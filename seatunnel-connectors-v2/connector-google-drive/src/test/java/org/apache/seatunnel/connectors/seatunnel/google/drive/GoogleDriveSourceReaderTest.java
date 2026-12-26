@@ -33,6 +33,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
 import java.io.IOException;
+import java.io.ObjectOutputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -327,6 +328,29 @@ class GoogleDriveSourceReaderTest {
             Assertions.assertEquals(2, transport.requests.size());
         } finally {
             reader.close();
+        }
+    }
+
+    @Test
+    void rejectsMoreQueuedFoldersThanRemainingPages() throws Exception {
+        Deque<Object> script = new ArrayDeque<>();
+        script.add(ok(rootMetadata()));
+        for (int pageIndex = 0; pageIndex < 10; pageIndex++) {
+            ObjectNode[] children = new ObjectNode[1000];
+            for (int i = 0; i < children.length; i++) {
+                children[i] = folder("folder-" + pageIndex + "-" + i, "child");
+            }
+            script.add(ok(page("page-" + pageIndex, children)));
+        }
+        ScriptedTransport transport = new ScriptedTransport(script);
+        try (GoogleDriveSourceReader reader =
+                reader(config(false, 1_000_000, 1000), new RecordingContext(), transport)) {
+            reader.open();
+            IOException error =
+                    Assertions.assertThrows(
+                            IOException.class, () -> reader.pollNext(collector(new ArrayList<>())));
+            Assertions.assertTrue(error.getMessage().contains("pending folders"));
+            Assertions.assertEquals(11, transport.requests.size());
         }
     }
 
@@ -701,6 +725,88 @@ class GoogleDriveSourceReaderTest {
         Assertions.assertEquals(2, downloadHits.get());
         Assertions.assertEquals(1, rows.size());
         Assertions.assertArrayEquals(fileBytes, (byte[]) rows.get(0).getField(7));
+    }
+
+    @Test
+    void deliversMaximumContentWithDeclaredLength() throws Exception {
+        verifyContentBoundary(false, 20_000_000, 20_000_000);
+    }
+
+    @Test
+    void deliversMaximumChunkedContent() throws Exception {
+        verifyContentBoundary(true, 20_000_000, 20_000_000);
+    }
+
+    @Test
+    void rejectsChunkedOverflowWithoutRetryOrPartialRow() throws Exception {
+        verifyContentBoundary(true, 100_000, 100_001);
+    }
+
+    private void verifyContentBoundary(boolean chunked, int limit, int length) throws Exception {
+        AtomicInteger hits = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext(
+                "/drive/v3/files",
+                exchange -> {
+                    try {
+                        String path = exchange.getRequestURI().getPath();
+                        if (path.endsWith("/root-folder")) {
+                            respond(exchange, 200, rootMetadata(), null);
+                        } else if ("/drive/v3/files".equals(path)) {
+                            // A stale listing must not bypass the streaming limit.
+                            respond(exchange, 200, page(null, pdf().put("size", limit)), null);
+                        } else if (path.endsWith("/file-pdf")) {
+                            hits.incrementAndGet();
+                            exchange.sendResponseHeaders(200, chunked ? 0 : length);
+                            try (OutputStream output = exchange.getResponseBody()) {
+                                byte[] block = new byte[8192];
+                                for (int offset = 0; offset < length; offset += block.length) {
+                                    Arrays.fill(block, (byte) (offset / block.length));
+                                    output.write(block, 0, Math.min(block.length, length - offset));
+                                }
+                            }
+                        } else {
+                            respond(exchange, 404, new byte[0], null);
+                        }
+                    } finally {
+                        exchange.close();
+                    }
+                });
+        server.start();
+        String origin = "http://127.0.0.1:" + server.getAddress().getPort();
+        List<SeaTunnelRow> rows = new ArrayList<>();
+        try (GoogleDriveSourceReader reader =
+                new GoogleDriveSourceReader(
+                        config(true, limit, 2, origin),
+                        new RecordingContext(),
+                        new GoogleDriveHttpTransport(),
+                        new FixedTokens())) {
+            reader.open();
+            if (length > limit) {
+                IOException error =
+                        Assertions.assertThrows(
+                                IOException.class, () -> reader.pollNext(collector(rows)));
+                Assertions.assertTrue(error.getMessage().contains("exceeds max_file_size_bytes"));
+                Assertions.assertTrue(rows.isEmpty());
+            } else {
+                reader.pollNext(collector(rows));
+                Assertions.assertEquals(1, rows.size());
+                try (ObjectOutputStream out =
+                        new ObjectOutputStream(OutputStream.nullOutputStream())) {
+                    out.writeObject(rows.get(0));
+                }
+                byte[] content = (byte[]) rows.get(0).getField(7);
+                Assertions.assertEquals(length, content.length);
+                for (int i = 0; i < length; i++) {
+                    if (content[i] != (byte) (i / 8192)) {
+                        Assertions.fail("Unexpected content at offset " + i);
+                    }
+                }
+            }
+            Assertions.assertEquals(1, hits.get());
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test

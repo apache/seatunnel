@@ -32,6 +32,8 @@ import java.util.List;
 
 /** Bounded batch source that scans one My Drive folder and its descendants. */
 public class GoogleDriveSource extends AbstractSingleSplitSource<SeaTunnelRow> {
+    private static final long serialVersionUID = 1L;
+
     public static final String PLUGIN_NAME = "GoogleDrive";
 
     private final GoogleDriveConfig config;

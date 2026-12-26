@@ -24,10 +24,17 @@ import org.apache.http.client.methods.HttpGet;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClients;
 
-import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
+import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -40,6 +47,7 @@ import static org.apache.seatunnel.connectors.seatunnel.google.drive.GoogleDrive
  */
 class GoogleDriveHttpTransport implements Closeable {
     private static final int BUFFER_SIZE = 8192;
+    private static final int IN_MEMORY_PREFIX_BYTES = 64 * 1024;
     static final int MAX_ERROR_BODY_BYTES = 64 * 1024;
 
     private final CloseableHttpClient client;
@@ -124,18 +132,19 @@ class GoogleDriveHttpTransport implements Closeable {
                         request.abort();
                         throw new SizeLimitException();
                     }
-                    try (InputStream input = entity.getContent()) {
-                        body = readBounded(input, maxBytes);
-                    } catch (SizeLimitException e) {
-                        request.abort();
-                        throw e;
+                    // Only close the stream after a complete read to reuse the connection.
+                    // On overflow, closing the response directly avoids draining a large body.
+                    InputStream input = entity.getContent();
+                    if (contentLength >= 0) {
+                        body = new byte[Math.toIntExact(contentLength)];
+                        new DataInputStream(input).readFully(body);
+                    } else {
+                        body = readBounded(input, Math.toIntExact(maxBytes));
                     }
-                    if (contentLength >= 0 && body.length < contentLength) {
-                        throw new IOException("truncated response body");
-                    }
+                    input.close();
                 } else {
-                    try (InputStream input = entity.getContent()) {
-                        body = readUpTo(input, MAX_ERROR_BODY_BYTES);
+                    try {
+                        body = entity.getContent().readNBytes(MAX_ERROR_BODY_BYTES);
                     } catch (IOException e) {
                         checkActive();
                         body = new byte[0];
@@ -164,36 +173,55 @@ class GoogleDriveHttpTransport implements Closeable {
         }
     }
 
-    static byte[] readBounded(InputStream input, long limit) throws IOException {
-        ByteArrayOutputStream output =
-                new ByteArrayOutputStream((int) Math.min(BUFFER_SIZE, Math.max(1L, limit)));
-        byte[] buffer = new byte[BUFFER_SIZE];
-        long total = 0;
-        int count;
-        while ((count = input.read(buffer)) != -1) {
-            if (count > limit - total) {
-                throw new SizeLimitException();
-            }
-            output.write(buffer, 0, count);
-            total += count;
+    /**
+     * Unknown lengths cannot be allocated exactly in advance. Keep a small prefix in memory and
+     * spool only the remainder to a delete-on-close file. This avoids growing and then duplicating
+     * a full response in the heap when constructing the row's byte array.
+     */
+    static byte[] readBounded(InputStream input, int limit) throws IOException {
+        byte[] prefix = new byte[Math.min(limit, IN_MEMORY_PREFIX_BYTES)];
+        int size = input.readNBytes(prefix, 0, prefix.length);
+        if (size < prefix.length) {
+            return Arrays.copyOf(prefix, size);
         }
-        return output.toByteArray();
-    }
-
-    static byte[] readUpTo(InputStream input, int limit) throws IOException {
-        ByteArrayOutputStream output = new ByteArrayOutputStream(Math.min(BUFFER_SIZE, limit));
-        byte[] buffer = new byte[BUFFER_SIZE];
-        int total = 0;
-        int count;
-        while (total < limit) {
-            count = input.read(buffer, 0, Math.min(buffer.length, limit - total));
-            if (count == -1) {
-                break;
-            }
-            output.write(buffer, 0, count);
-            total += count;
+        int next = input.read();
+        if (next == -1) {
+            return prefix;
         }
-        return output.toByteArray();
+        if (size == limit) {
+            throw new SizeLimitException();
+        }
+        Path path = Files.createTempFile("seatunnel-google-drive-", ".tmp");
+        try (FileChannel file =
+                FileChannel.open(
+                        path,
+                        StandardOpenOption.READ,
+                        StandardOpenOption.WRITE,
+                        StandardOpenOption.DELETE_ON_CLOSE)) {
+            OutputStream output = Channels.newOutputStream(file);
+            output.write(next);
+            size++;
+            byte[] buffer = new byte[BUFFER_SIZE];
+            int count;
+            while ((count = input.read(buffer, 0, Math.min(buffer.length, limit - size + 1)))
+                    != -1) {
+                if (count > limit - size) {
+                    throw new SizeLimitException();
+                }
+                output.write(buffer, 0, count);
+                size += count;
+            }
+            byte[] body = Arrays.copyOf(prefix, size);
+            file.position(0);
+            // FileChannel can allocate a direct staging buffer as large as each heap read.
+            DataInputStream tail = new DataInputStream(Channels.newInputStream(file));
+            for (int offset = prefix.length; offset < size; offset += BUFFER_SIZE) {
+                tail.readFully(body, offset, Math.min(BUFFER_SIZE, size - offset));
+            }
+            return body;
+        } finally {
+            Files.deleteIfExists(path);
+        }
     }
 
     @Override

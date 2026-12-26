@@ -27,6 +27,7 @@ import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 
+import java.io.Serializable;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -34,7 +35,9 @@ import java.util.HashMap;
 import java.util.Locale;
 
 /** Validated, serializable-friendly view of the Google Drive source configuration. */
-final class GoogleDriveConfig {
+final class GoogleDriveConfig implements Serializable {
+    private static final long serialVersionUID = 1L;
+
     static final String DEFAULT_ENDPOINT = "https://www.googleapis.com";
     static final String DRIVE_READONLY_SCOPE = "https://www.googleapis.com/auth/drive.readonly";
     static final String FOLDER_MIME_TYPE = "application/vnd.google-apps.folder";
@@ -46,6 +49,8 @@ final class GoogleDriveConfig {
     static final String PDF_MIME_TYPE = "application/pdf";
 
     static final int DEFAULT_MAX_FILE_SIZE_BYTES = 10_000_000;
+    // Content is a single BYTES field. Leave heap for queued rows and engine serialization.
+    static final int MAX_CONTENT_BYTES = 20_000_000;
     static final int DEFAULT_PAGE_SIZE = 100;
     static final long DRIVE_EXPORT_LIMIT_BYTES = 10_000_000L;
     static final int MAX_LISTING_PAGES = 10_000;
@@ -71,7 +76,7 @@ final class GoogleDriveConfig {
                 rangeInt(
                         maxSize == null ? DEFAULT_MAX_FILE_SIZE_BYTES : maxSize,
                         1,
-                        1_000_000_000,
+                        MAX_CONTENT_BYTES,
                         "max_file_size_bytes");
         Integer size = config.get(GoogleDriveSourceOptions.PAGE_SIZE);
         pageSize = rangeInt(size == null ? DEFAULT_PAGE_SIZE : size, 1, 1000, "page_size");
@@ -136,7 +141,7 @@ final class GoogleDriveConfig {
                                     || uri.getPath().isEmpty()
                                     || "/".equals(uri.getPath())),
                     "api_endpoint must be an http(s) origin without credentials, path, query or"
-                        + " fragment");
+                            + " fragment");
             String origin =
                     scheme + "://" + host + (uri.getPort() == -1 ? "" : ":" + uri.getPort());
             if (DEFAULT_ENDPOINT.equals(origin)) {
@@ -145,7 +150,7 @@ final class GoogleDriveConfig {
             require(
                     !isGoogleHost(host),
                     "api_endpoint must be https://www.googleapis.com or a non-Google mock fixture"
-                        + " origin");
+                            + " origin");
             return origin;
         } catch (IllegalArgumentException e) {
             if (e.getMessage() != null && e.getMessage().startsWith("GoogleDrive ")) {
@@ -153,7 +158,7 @@ final class GoogleDriveConfig {
             }
             throw new IllegalArgumentException(
                     "GoogleDrive api_endpoint must be an http(s) origin without credentials, path,"
-                        + " query or fragment");
+                            + " query or fragment");
         }
     }
 
