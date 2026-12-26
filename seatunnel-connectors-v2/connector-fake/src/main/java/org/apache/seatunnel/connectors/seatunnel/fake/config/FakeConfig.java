@@ -203,8 +203,26 @@ public class FakeConfig implements Serializable {
             builder.fakeRows(rows);
         }
         readonlyConfig.getOptional(STRING_TEMPLATE).ifPresent(builder::stringTemplate);
-        readonlyConfig.getOptional(TINYINT_TEMPLATE).ifPresent(builder::tinyintTemplate);
-        readonlyConfig.getOptional(SMALLINT_TEMPLATE).ifPresent(builder::smallintTemplate);
+        readonlyConfig
+                .getOptional(TINYINT_TEMPLATE)
+                .map(
+                        values ->
+                                validateTemplate(
+                                        TINYINT_TEMPLATE.key(),
+                                        values,
+                                        Byte.MIN_VALUE,
+                                        Byte.MAX_VALUE))
+                .ifPresent(builder::tinyintTemplate);
+        readonlyConfig
+                .getOptional(SMALLINT_TEMPLATE)
+                .map(
+                        values ->
+                                validateTemplate(
+                                        SMALLINT_TEMPLATE.key(),
+                                        values,
+                                        Short.MIN_VALUE,
+                                        Short.MAX_VALUE))
+                .ifPresent(builder::smallintTemplate);
         readonlyConfig.getOptional(INT_TEMPLATE).ifPresent(builder::intTemplate);
         readonlyConfig.getOptional(BIGINT_TEMPLATE).ifPresent(builder::bigTemplate);
         readonlyConfig.getOptional(FLOAT_TEMPLATE).ifPresent(builder::floatTemplate);
@@ -467,6 +485,25 @@ public class FakeConfig implements Serializable {
         builder.catalogTable(CatalogTableUtil.buildWithConfig("FakeSource", readonlyConfig));
 
         return builder.build();
+    }
+
+    // Check every candidate before random sampling can silently narrow an out-of-range value.
+    private static List<Integer> validateTemplate(
+            String option, List<Integer> values, int min, int max) {
+        if (values.isEmpty()) {
+            throw new FakeConnectorException(
+                    CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT, option + " must not be empty");
+        }
+        for (Integer value : values) {
+            if (value == null || value < min || value > max) {
+                throw new FakeConnectorException(
+                        CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT,
+                        String.format(
+                                "%s value %s is outside the allowed range [%s, %s]",
+                                option, value, min, max));
+            }
+        }
+        return values;
     }
 
     @Getter

@@ -31,9 +31,13 @@ import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.api.table.type.VectorType;
+import org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated;
 import org.apache.seatunnel.connectors.seatunnel.fake.config.FakeConfig;
+import org.apache.seatunnel.connectors.seatunnel.fake.config.MultipleTableFakeSourceConfig;
+import org.apache.seatunnel.connectors.seatunnel.fake.exception.FakeConnectorException;
 
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -56,6 +60,98 @@ import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 
 public class FakeDataGeneratorTest {
+
+    @ParameterizedTest
+    @CsvSource({"tinyint, -128, 127", "smallint, -32768, 32767"})
+    void template_validList_preservesAllCandidates(String type, int min, int max) {
+        FakeConfig config = FakeConfig.buildWithConfig(templateConfig(type, min + ", 0, " + max));
+        List<Integer> candidates =
+                "tinyint".equals(type) ? config.getTinyintTemplate() : config.getSmallintTemplate();
+        Assertions.assertEquals(List.of(min, 0, max), candidates);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"-128, -32768", "-1, -1", "0, 0", "42, 1234", "127, 32767"})
+    void template_singleCandidates_preserveValuesAndTypes(byte tiny, short small) {
+        Config config =
+                ConfigFactory.parseString(
+                        "schema { fields { t = tinyint, s = smallint } }\n"
+                                + "tinyint.fake.mode = template\ntinyint.template = ["
+                                + tiny
+                                + "]\n"
+                                + "smallint.fake.mode = template\nsmallint.template = ["
+                                + small
+                                + "]");
+        FakeConfig fakeConfig = FakeConfig.buildWithConfig(ReadonlyConfig.fromConfig(config));
+        List<SeaTunnelRow> rows = new FakeDataGenerator(fakeConfig, null).generateFakedRows(1);
+        Assertions.assertEquals(1, rows.size());
+        Assertions.assertArrayEquals(new Object[] {tiny, small}, rows.get(0).getFields());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "tinyint, -129, -128, 127",
+        "tinyint, 128, -128, 127",
+        "smallint, -32769, -32768, 32767",
+        "smallint, 32768, -32768, 32767",
+        "tinyint, -2147483648, -128, 127",
+        "tinyint, 2147483647, -128, 127",
+        "smallint, -2147483648, -32768, 32767",
+        "smallint, 2147483647, -32768, 32767",
+        "tinyint, null, -128, 127",
+        "smallint, null, -32768, 32767"
+    })
+    void template_invalidCandidate_rejectedBeforeSampling(
+            String type, String value, int min, int max) {
+        for (String candidates : List.of(value, "1, " + value, "0, " + value + ", 1")) {
+            ReadonlyConfig config = templateConfig(type, candidates);
+            FakeConnectorException error =
+                    Assertions.assertThrows(
+                            FakeConnectorException.class, () -> FakeConfig.buildWithConfig(config));
+            Assertions.assertSame(
+                    CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT, error.getSeaTunnelErrorCode());
+            Assertions.assertTrue(error.getMessage().contains(type + ".template"));
+            Assertions.assertTrue(error.getMessage().contains("value " + value + " "));
+            Assertions.assertTrue(error.getMessage().contains("[" + min + ", " + max + "]"));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"tinyint", "smallint"})
+    void template_emptyList_rejectedBeforeSampling(String type) {
+        ReadonlyConfig config = templateConfig(type, "");
+        FakeConnectorException error =
+                Assertions.assertThrows(
+                        FakeConnectorException.class, () -> FakeConfig.buildWithConfig(config));
+        Assertions.assertSame(
+                CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT, error.getSeaTunnelErrorCode());
+        Assertions.assertTrue(error.getMessage().contains(type + ".template must not be empty"));
+    }
+
+    @Test
+    void multipleTables_invalidSecondTemplate_rejectedBeforeSampling() {
+        Config config =
+                ConfigFactory.parseString(
+                        "tables_configs = [{schema { table=first, fields { v=smallint } }},"
+                                + "{schema { table=second, fields { v=smallint } },"
+                                + "smallint.fake.mode = template, smallint.template = [1, 32768]}]");
+        ReadonlyConfig root = ReadonlyConfig.fromConfig(config);
+        FakeConnectorException error =
+                Assertions.assertThrows(
+                        FakeConnectorException.class,
+                        () -> new MultipleTableFakeSourceConfig(root));
+        Assertions.assertSame(
+                CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT, error.getSeaTunnelErrorCode());
+        Assertions.assertTrue(error.getMessage().contains("smallint.template value 32768"));
+    }
+
+    private static ReadonlyConfig templateConfig(String type, String candidates) {
+        return ReadonlyConfig.fromConfig(
+                ConfigFactory.parseString(
+                        String.format(
+                                "schema { fields { v = %1$s } }\n%1$s.fake.mode = template\n%1$s.template = [%2$s]",
+                                type, candidates)));
+    }
 
     @ParameterizedTest
     @CsvSource({"16777217.0, 2, 16777217.0", "16777217.0, , 16777217.0", "1.125, 2, 1.13"})
