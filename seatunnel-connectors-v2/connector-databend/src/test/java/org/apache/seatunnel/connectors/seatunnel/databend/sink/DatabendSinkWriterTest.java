@@ -593,6 +593,71 @@ public class DatabendSinkWriterTest {
     }
 
     /**
+     * write() of a real writer in traditional mode discovers the target schema through USE and
+     * DESCRIBE; the temporary USE statement must be closed after use, both on the normal path and
+     * when execute fails, otherwise every schema lookup leaks a statement. A failed USE falls back
+     * to the inferred row type, so the write still succeeds.
+     */
+    @Test
+    public void testWriteClosesUseStatementDuringSchemaLookup() throws Exception {
+        Connection connection = mock(Connection.class);
+        Statement useStatement = mock(Statement.class);
+        PreparedStatement describeStatement = mock(PreparedStatement.class);
+        ResultSet describeResultSet = mock(ResultSet.class);
+        PreparedStatement insertStatement = mock(PreparedStatement.class);
+        when(connection.createStatement()).thenReturn(useStatement);
+        when(connection.prepareStatement("DESCRIBE test_db.target_table"))
+                .thenReturn(describeStatement);
+        when(describeStatement.executeQuery()).thenReturn(describeResultSet);
+        when(describeResultSet.next()).thenReturn(true, false);
+        when(describeResultSet.getString("Field")).thenReturn("id");
+        when(describeResultSet.getString("Type")).thenReturn("INT");
+        when(connection.prepareStatement(startsWith("INSERT INTO test_db.target_table")))
+                .thenReturn(insertStatement);
+        DatabendSinkWriter sinkWriter =
+                traditionalWriter(
+                        connection,
+                        new SeaTunnelRowType(
+                                new String[] {"id", "name"},
+                                new SeaTunnelDataType<?>[] {
+                                    BasicType.INT_TYPE, BasicType.STRING_TYPE
+                                }));
+        // Force the first write to go through schema discovery and insert preparation.
+        setPrivateField(sinkWriter, "preparedStatement", null);
+
+        sinkWriter.write(new SeaTunnelRow(new Object[] {1, "Alice"}));
+
+        verify(useStatement).execute("USE test_db");
+        verify(useStatement).close();
+        verify(insertStatement).setObject(1, 1);
+        verify(insertStatement).setObject(2, "Alice");
+        verify(insertStatement).addBatch();
+
+        Statement failingStatement = mock(Statement.class);
+        when(connection.createStatement()).thenReturn(failingStatement);
+        when(failingStatement.execute("USE test_db")).thenThrow(new SQLException("USE failed"));
+        when(connection.prepareStatement(startsWith("INSERT INTO test_db.target_table")))
+                .thenReturn(insertStatement);
+        DatabendSinkWriter fallbackWriter =
+                traditionalWriter(
+                        connection,
+                        new SeaTunnelRowType(
+                                new String[] {"id", "name"},
+                                new SeaTunnelDataType<?>[] {
+                                    BasicType.INT_TYPE, BasicType.STRING_TYPE
+                                }));
+        setPrivateField(fallbackWriter, "preparedStatement", null);
+
+        fallbackWriter.write(new SeaTunnelRow(new Object[] {2, "Bob"}));
+
+        verify(failingStatement).execute("USE test_db");
+        verify(failingStatement).close();
+        verify(insertStatement).setObject(1, 2);
+        verify(insertStatement).setObject(2, "Bob");
+        verify(insertStatement, times(2)).addBatch();
+    }
+
+    /**
      * A real writer in traditional mode, with its insert statement prepared on {@code connection}.
      */
     private static DatabendSinkWriter traditionalWriter(
