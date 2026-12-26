@@ -909,6 +909,10 @@ EXTRACT(DOW FROM eventTime)
 
 将日期、时间或时间戳格式化为字符串。最重要的格式字符包括：y（年）、M（月）、d（日）、H（时）、m（分）、s（秒）。有关格式的详细信息，请参阅 java.time.format.DateTimeFormatter。
 
+月份、星期、纪元、季度和上午/下午的名称始终以英文输出，因此结果不依赖于运行该转换的工作节点的默认语言环境。所以 `FORMATDATETIME(dt, 'EEEE')` 与 `DAYNAME(dt)` 一致，`FORMATDATETIME(dt, 'MMMM')` 与 `MONTHNAME(dt)` 一致。
+
+该固定语言环境同时决定周规则，因此本地化字段 `Y`（基于周的年份）、`w`、`W` 以及数字形式的星期 `e` 和 `c`，在所有节点上都按“一周从星期日开始、第一周只需包含 1 天”解析。如果某个值完全不应依赖周规则，请使用 `y`、`M`、`d` 以及一年中的第几天 `D`。
+
 
 
 示例:
@@ -1110,6 +1114,8 @@ YEAR(CREATED)
 文本 pattern 字母（如 `MMM`、`EEE`）按英语解释，不受 worker JVM locale 影响。
 
 `timeZone` 是可选的，默认值为系统的时区。`timezone` 的值可以是一个 `UTC+ 时区偏移`，例如，`UTC+8` 表示亚洲/上海时区，请参阅 https://en.wikipedia.org/wiki/List_of_tz_database_time_zones 。
+
+与 `FORMATDATETIME` 一样，本地化周字段 `Y`、`w`、`W`、`e` 和 `c` 遵循固定的英文周规则。
 
 示例:
 
@@ -1334,6 +1340,18 @@ IFNULL(A, B)
 示例:
 
 NULLIF(A, B)
+
+### IF
+
+```IF(condition, trueValue, falseValue) -> type(of values)```
+
+条件为真时返回 `trueValue`，否则返回 `falseValue`。null 条件视为假（即返回 `falseValue`）。非布尔条件会报错。只计算被选中的分支。
+
+两个值分支可以类型不同：结果类型取两者的公共类型。任一分支为字符串时结果为字符串，另一分支的值按 CAST 语义转换；否则取更宽的数值类型。NULL 分支保持另一分支的类型。
+
+示例:
+
+IF(A > 1, 'A', 'B')
 
 ### MULTI_IF
 
