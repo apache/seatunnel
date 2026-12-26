@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 /** One cgroup v2 leaf per process generation, below a subtree delegated to this worker. */
@@ -96,21 +97,20 @@ final class JobProcessCgroup {
      * confirm that the previous subtree has no processes before admitting new jobs.
      */
     synchronized void checkPriorGenerations() {
-        prior.removeIf(
-                leaf -> {
-                    try {
-                        return Files.notExists(leaf)
-                                || read(leaf, "cgroup.events")
-                                        .lines()
-                                        .anyMatch("populated 0"::equals);
-                    } catch (IOException inaccessible) {
-                        return false;
-                    }
-                });
+        prior.removeIf(JobProcessCgroup::isEmpty);
         if (!prior.isEmpty() && !priorActive) {
             log.warn("Waiting for prior job cgroups under {} to become empty", root);
         }
         priorActive = !prior.isEmpty();
+    }
+
+    static boolean isEmpty(Path leaf) {
+        try {
+            return Files.notExists(leaf)
+                    || read(leaf, "cgroup.events").lines().anyMatch("populated 0"::equals);
+        } catch (IOException inaccessible) {
+            return false;
+        }
     }
 
     boolean hasPriorGenerations() {
@@ -118,7 +118,7 @@ final class JobProcessCgroup {
     }
 
     /** Configure the leaf before starting the launcher so JVM initialization is also charged. */
-    Path prepare(long jobId, Runnable cleanupFailed) throws IOException {
+    Path prepare(long jobId, Consumer<Path> cleanupFailed) throws IOException {
         Path leaf =
                 Files.createDirectory(root.resolve("seatunnel-" + jobId + "-" + UUID.randomUUID()));
         try {
@@ -138,7 +138,7 @@ final class JobProcessCgroup {
             return leaf;
         } catch (IOException | RuntimeException e) {
             if (!remove(leaf)) {
-                cleanupFailed.run();
+                cleanupFailed.accept(leaf);
             }
             throw e;
         }

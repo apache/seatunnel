@@ -29,6 +29,7 @@ import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
@@ -126,6 +127,7 @@ final class WorkerLoadProtection {
      */
     synchronized void sample(Map<Long, Path> leaves, boolean memoryOnly) {
         try {
+            long startedAt = System.nanoTime();
             long total = memory.getTotal();
             long available = memory.getAvailable();
             if (total <= 0 || available < 0) {
@@ -153,8 +155,14 @@ final class WorkerLoadProtection {
                     }
                 }
                 for (Path leaf : leaves.values()) {
-                    if (Files.exists(leaf)) {
+                    try {
                         usage.put(leaf, Math.min(perProcess, currentBytes(leaf)));
+                    } catch (NoSuchFileException missing) {
+                        // Exit can remove this generation after the registry snapshot. A
+                        // missing controller on an existing leaf still invalidates the sample.
+                        if (!Files.notExists(leaf)) {
+                            throw missing;
+                        }
                     }
                 }
             }
@@ -202,7 +210,15 @@ final class WorkerLoadProtection {
                             .sum();
             boolean gcPressure = lastGcMillis >= 0 && gc - lastGcMillis >= 1000;
             lastGcMillis = gc;
-            update(Math.max(cpu, processCpu), heap, used, diskUsed, gcPressure, available, usage);
+            update(
+                    Math.max(cpu, processCpu),
+                    heap,
+                    used,
+                    diskUsed,
+                    gcPressure,
+                    available,
+                    usage,
+                    startedAt);
             sampleFailed = false;
         } catch (IOException | RuntimeException ex) {
             if (!sampleFailed) {
@@ -220,6 +236,13 @@ final class WorkerLoadProtection {
     private static double diskUsage(Path directory) throws IOException {
         FileStore disk = Files.getFileStore(directory.toRealPath());
         return 1.0 - (double) disk.getUsableSpace() / disk.getTotalSpace();
+    }
+
+    // A sample started before the deployment acknowledgement can still contain pre-launch
+    // free memory, even if it was published after the acknowledgement.
+    boolean observed(long readyAt) {
+        Sample view = latest;
+        return view != null && view.timestamp - readyAt >= 0;
     }
 
     long sampleAgeMillis() {
@@ -245,6 +268,18 @@ final class WorkerLoadProtection {
             boolean gcPressure,
             long available,
             Map<Path, Long> usage) {
+        update(cpu, heap, used, disk, gcPressure, available, usage, System.nanoTime());
+    }
+
+    private void update(
+            double cpu,
+            double heap,
+            double used,
+            double disk,
+            boolean gcPressure,
+            long available,
+            Map<Path, Long> usage,
+            long startedAt) {
         double cpuLimit = config.getWorkerLoadMaxSystemCpuUsage();
         double heapLimit = config.getWorkerLoadMaxJvmHeapUsage();
         double memoryLimit = config.getWorkerLoadMaxSystemMemoryUsage();
@@ -276,7 +311,7 @@ final class WorkerLoadProtection {
         synchronized (publicationLock) {
             latest =
                     new Sample(
-                            System.nanoTime(),
+                            startedAt,
                             pressure,
                             used > memoryLimit || disk > diskLimit,
                             available - config.getWorkerLoadMinAvailableMemoryMb() * MIB,
@@ -303,7 +338,7 @@ final class WorkerLoadProtection {
      * In soft mode heap is only a lower bound for a new JVM. In hard mode charge the unused portion
      * of all outstanding budgets against actual free memory, including pending launches.
      */
-    long remaining(int jobs, int pending, long credit) {
+    long remaining(int jobs, int unsampled, long credit) {
         if (!config.isWorkerLoadEnabled()) {
             return Integer.MAX_VALUE;
         }
@@ -314,7 +349,7 @@ final class WorkerLoadProtection {
                 || view.available < 0) {
             return -1;
         }
-        int count = config.getJobProcessMemoryMb() == 0 ? pending : jobs;
+        int count = config.getJobProcessMemoryMb() == 0 ? unsampled : jobs;
         return (view.available + credit) / perProcess - count;
     }
 

@@ -50,6 +50,7 @@ import java.util.function.Consumer;
  */
 final class JobProcessChannel implements AutoCloseable {
     private static final int MAX_FRAME = 64 * 1024 * 1024;
+    static final String CHECKPOINT_CALLBACK = "checkpoint-callback";
     private static final int MAX_PENDING = 256;
     private static final String RESPONSE = "response";
     private static final String FAILURE = "failure";
@@ -75,6 +76,16 @@ final class JobProcessChannel implements AutoCloseable {
                     TimeUnit.SECONDS,
                     new SynchronousQueue<>(),
                     r -> daemon(r, "job-ipc-handler"));
+    // Checkpoint completion fans out to every task. Queue the burst separately so callbacks
+    // can still make nested task RPCs and never have to replay a potentially committed write.
+    private final ThreadPoolExecutor checkpoints =
+            new ThreadPoolExecutor(
+                    16,
+                    16,
+                    30,
+                    TimeUnit.SECONDS,
+                    new ArrayBlockingQueue<>(MAX_PENDING),
+                    r -> daemon(r, "job-ipc-checkpoint"));
     // Cancellation and terminal reports must still make progress during a burst of task RPCs.
     private final ThreadPoolExecutor control =
             new ThreadPoolExecutor(
@@ -116,6 +127,7 @@ final class JobProcessChannel implements AutoCloseable {
             SupplierWithException<InputStream, IOException> openInput,
             OutputStream output,
             Consumer<Throwable> disconnected) {
+        checkpoints.allowCoreThreadTimeOut(true);
         this.serializer = serializer;
         this.openInput = openInput;
         this.output = new DataOutputStream(output);
@@ -129,6 +141,13 @@ final class JobProcessChannel implements AutoCloseable {
 
     void start(Handler handler) {
         daemon(() -> readLoop(handler), "job-ipc-reader").start();
+    }
+
+    private ThreadPoolExecutor handlersFor(String command) {
+        if (CHECKPOINT_CALLBACK.equals(command)) {
+            return checkpoints;
+        }
+        return isLease(command) ? lease : (isControl(command) ? control : handlers);
     }
 
     private static boolean isControl(String command) {
@@ -280,8 +299,7 @@ final class JobProcessChannel implements AutoCloseable {
                         }
                     }
                 } else {
-                    ThreadPoolExecutor pool =
-                            isLease(command) ? lease : (isControl(command) ? control : handlers);
+                    ThreadPoolExecutor pool = handlersFor(command);
                     try {
                         pool.execute(
                                 () -> {
@@ -315,6 +333,7 @@ final class JobProcessChannel implements AutoCloseable {
         if (closed.compareAndSet(false, true)) {
             writer.shutdownNow();
             handlers.shutdownNow();
+            checkpoints.shutdownNow();
             control.shutdownNow();
             lease.shutdownNow();
             disconnected.accept(error);

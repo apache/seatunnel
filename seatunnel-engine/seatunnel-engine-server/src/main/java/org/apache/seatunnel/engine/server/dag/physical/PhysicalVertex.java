@@ -372,7 +372,13 @@ public class PhysicalVertex {
                         .collect(Collectors.toList());
         return new TaskGroupImmutableInformation(
                 this.taskGroup.getTaskGroupLocation().getJobId(),
-                flakeIdGenerator.newId(),
+                // A master can lose the deploy acknowledgement after the worker accepted this
+                // attempt. Replay the same identity until reset explicitly starts a new attempt.
+                currExecutionState == ExecutionState.DEPLOYING
+                                && currentExecutionId != null
+                                && !awaitingDeployment
+                        ? currentExecutionId
+                        : flakeIdGenerator.newId(),
                 this.taskGroup.getTaskGroupType(),
                 this.taskGroup.getTaskGroupLocation(),
                 this.taskGroup.getTaskGroupName(),

@@ -141,9 +141,12 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     private static final class HeldDeploymentTask extends TestTask {
         private final String hook;
 
-        HeldDeploymentTask(Path hook) {
+        private final long ownerJobId;
+
+        HeldDeploymentTask(Path hook, long ownerJobId) {
             super(new AtomicBoolean(false), 50, false);
             this.hook = hook.toString();
+            this.ownerJobId = ownerJobId;
         }
 
         @Override
@@ -161,7 +164,10 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                                             throw new AssertionError(e);
                                         }
                                     }));
-            context.errorCounters().addAndGet("deploy", ProcessHandle.current().pid());
+            context.errorCounters()
+                    .addAndGet(
+                            "v1:" + ownerJobId + ":1:1:deploy:total",
+                            ProcessHandle.current().pid());
         }
     }
 
@@ -195,7 +201,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                         List.of(
                                 nodeEngine
                                         .getSerializationService()
-                                        .toData(new HeldDeploymentTask(hook))),
+                                        .toData(new HeldDeploymentTask(hook, jobId))),
                         List.of(emptySet()),
                         List.of(emptySet()));
         EngineStateStores stores =
@@ -204,7 +210,9 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         CountDownLatch resume = new CountDownLatch(1);
         Mockito.when(
                         stores.errorHandlerCounterStore()
-                                .addAndGet(Mockito.eq("deploy"), Mockito.anyLong()))
+                                .addAndGet(
+                                        Mockito.eq("v1:" + jobId + ":1:1:deploy:total"),
+                                        Mockito.anyLong()))
                 .thenAnswer(
                         call -> {
                             pid.complete(call.getArgument(1));

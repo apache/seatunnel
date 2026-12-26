@@ -26,6 +26,7 @@ import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
+import org.apache.seatunnel.engine.common.exception.JobRestoreInProgressException;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
@@ -1706,6 +1707,39 @@ public class CoordinatorServiceTest {
         } finally {
             restoreExecutor.shutdownNow();
             jobInformation.coordinatorServiceTest.shutdown();
+        }
+    }
+
+    @Test
+    void terminalReportRemainsRetryableWhileTakeoverIsQueued() throws Exception {
+        CoordinatorService coordinator =
+                newMockCoordinatorService(Mockito.mock(SeaTunnelServer.class));
+        try {
+            JobMaster master = Mockito.mock(JobMaster.class);
+            Mockito.when(master.getJobId()).thenReturn(7788L);
+            TaskExecutionState failure =
+                    new TaskExecutionState(
+                            new TaskGroupLocation(7788L, 1, 1L), ExecutionState.FAILED);
+            Assertions.assertThrows(
+                    JobRestoreInProgressException.class,
+                    () -> coordinator.updateTaskExecutionState(failure));
+            ReflectionUtils.setField(coordinator, "isActive", true);
+            ReflectionUtils.setField(
+                    coordinator,
+                    "restoreAllJobFromMasterNodeSwitchFuture",
+                    new PassiveCompletableFuture<>(CompletableFuture.completedFuture(null)));
+            coordinator
+                    .getPendingJobQueue()
+                    .put(new PendingJobInfo(PendingSourceState.RESTORE, master));
+            Assertions.assertThrows(
+                    JobRestoreInProgressException.class,
+                    () -> coordinator.updateTaskExecutionState(failure));
+            coordinator.getPendingJobQueue().removeById(7788L);
+            Assertions.assertThrows(
+                    JobNotFoundException.class,
+                    () -> coordinator.updateTaskExecutionState(failure));
+        } finally {
+            coordinator.shutdown();
         }
     }
 

@@ -660,7 +660,8 @@ or the configured log directory and at least one second of GC per interval pause
 below the recovery thresholds (normally ten percentage points lower, five for disk)
 restore admission. Missing or stale samples, IPC pressure, slow lease checks or insufficient
 memory can independently block admission. Without cgroups the heap check for a new JVM is
-only an estimate. Existing jobs can still renew leases, checkpoint and stop.
+only an estimate. The worker holds the heap reservation until a memory sample taken after the first
+successful deployment accounts for the new JVM. Existing jobs can still renew leases, checkpoint and stop.
 
 `GET /resource/workers` includes `processAdmission` for process workers. Its string values
 show reserved jobs, available process capacity, cumulative slot rejections and a blocking
@@ -692,9 +693,12 @@ to 15 seconds for exit and cleanup before returning a single synchronous failure
 duplicate asynchronous failure for that deployment; delayed process status reports also carry the
 deployment's execution ID so stale failures cannot mutate or release a replacement attempt's slot.
 The master records the execution ID in the running job state before dispatch and restores it
-when rebuilding the plan. A legacy task with no saved ID can still report its terminal state.
+when rebuilding the plan. Replaying an in-flight deployment after takeover uses the same ID.
+The worker retries terminal reports while the restored job waits for scheduling.
+A legacy task with no saved ID can still report its terminal state.
 Enumerators sharing a job JVM have a combined limit of 16 in-flight reader barrier sends
-to leave handlers available for other callbacks.
+to leave handlers available for other callbacks. Checkpoint completion and end notifications
+use a separate bounded queue with up to 16 concurrent handlers per child.
 An unconfirmed cleanup keeps the local reservation. Blocking tasks complete fallback `close()`
 before reporting terminal status, so a non-last group cannot leave an old sink `close()` racing
 with a replacement while a sibling keeps the JVM alive. Normally finished task groups (such as an
@@ -703,7 +707,9 @@ idle-closed unbounded reader) stay retained for late checkpoint callbacks until 
 the last reported metrics snapshot per task group across JVM exit until cleanup or retry. When the
 child stops on termination or cleanup, the worker requests normal JVM shutdown and allows three
 seconds for shutdown hooks before forcing exit, reporting final failed/canceled state after JVM
-exit and, when enabled, successful cgroup cleanup.
+exit and, when enabled, confirmation that the cgroup is empty. Releasing the slot of a
+still-running task revokes its process lease even when the worker also hosts the master.
+Finished groups retained for checkpoint callbacks do not need a live slot.
 
 The child reads requests from its inherited standard input. Replies are separate from JVM
 diagnostics, including startup GC logs and thread dumps. Linux and macOS require `/bin/sh`
@@ -782,9 +788,10 @@ The launcher moves into a new `seatunnel-<jobId>-<uuid>` leaf before starting Ja
 Check the PID in `cgroup.procs`, throttling in `cpu.stat` and OOM kills in `memory.events`.
 An OOM kills the group (`memory.oom.group` = `1`). The worker logs OOM events, removes the
 leaf on exit and gives retries fresh limits. The worker retries removal for up to 10 seconds
-while the group drains. If cleanup fails, the worker retains the
-reservation and blocks local redeployment. Drain the worker, check the logged leaf and
-its remaining processes, and restart it after cleanup. If the worker disappears, the job JVM
+while the group drains. On failure, the worker retains the reservation, pauses new slot grants
+and reports `job process cleanup failed`. It retries deletion of the empty leaf on subsequent
+sampling rounds. If the leaf stays populated or cannot be inspected, check the logged path and
+remaining processes before resuming the job. If the worker disappears, the job JVM
 checks that it still belongs to its original leaf and attempts to stop the entire group, including
 connector helpers. The service manager must still reap the delegated subtree, especially if both
 JVMs die together. Without cgroups, arrange separate supervision for external connector processes.

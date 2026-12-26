@@ -42,6 +42,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -96,6 +97,31 @@ class CheckTaskGroupOwnershipOperationTest {
         verify(jobMaster, times(1)).filterOwnedTaskGroups(eq(2), any(), eq(worker));
         verify(coordinator, times(1)).getJobMaster(10L);
         verify(coordinator, times(1)).getJobMaster(99L);
+    }
+
+    @Test
+    void restoreFinishingBetweenLookupAndDecisionCannotRevokeAHealthyChild() throws Exception {
+        Address worker = new Address("127.0.0.1", 5801);
+        TaskGroupLocation group = new TaskGroupLocation(71L, 1, 1L);
+        SeaTunnelServer server = Mockito.mock(SeaTunnelServer.class);
+        CoordinatorService coordinator = Mockito.mock(CoordinatorService.class);
+        when(server.getCoordinatorService()).thenReturn(coordinator);
+        AtomicBoolean restoring = new AtomicBoolean(true);
+        when(coordinator.isJobRestoreInProgress()).thenAnswer(call -> restoring.get());
+        when(coordinator.getJobMaster(71L))
+                .thenAnswer(
+                        call -> {
+                            // The lookup missed the job just before recovery published it and
+                            // finished.
+                            restoring.set(false);
+                            return null;
+                        });
+        CheckTaskGroupOwnershipOperation op = new CheckTaskGroupOwnershipOperation(List.of(group));
+        op.setService(server);
+        OperationAccessor.setCallerAddress(op, worker);
+        op.run();
+        assertFalse(restoring.get());
+        assertArrayEquals(new byte[] {RETRYABLE}, (byte[]) op.getResponse());
     }
 
     @Test

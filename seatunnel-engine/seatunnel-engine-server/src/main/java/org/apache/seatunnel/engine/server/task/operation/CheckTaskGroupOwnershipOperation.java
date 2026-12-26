@@ -107,10 +107,13 @@ public class CheckTaskGroupOwnershipOperation extends Operation
                         continue;
                     }
                     try {
+                        // A lookup can miss just before recovery publishes the job and
+                        // completes. Never interpret that stale miss as a definitive revocation.
+                        boolean restoring = coordinator.isJobRestoreInProgress();
                         JobMaster master =
                                 masters.computeIfAbsent(jobId, coordinator::getJobMaster);
                         if (master == null) {
-                            if (coordinator.isJobRestoreInProgress()) {
+                            if (restoring || coordinator.isJobRestoreInProgress()) {
                                 markAll(statuses, indices, RETRYABLE);
                             }
                             continue;

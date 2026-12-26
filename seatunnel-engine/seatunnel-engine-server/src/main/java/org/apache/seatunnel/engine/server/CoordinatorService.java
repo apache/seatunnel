@@ -2119,17 +2119,26 @@ public class CoordinatorService {
         TaskGroupLocation taskGroupLocation = taskExecutionState.getTaskGroupLocation();
         JobMaster runningJobMaster = runningJobMasterMap.get(taskGroupLocation.getJobId());
 
-        if (runningJobMaster == null && !restoreAllJobFromMasterNodeSwitchFuture.isDone()) {
-            // Restore still in progress, return early and let worker retry
-            // This is acceptable because worker already has retry logic
-            logger.info(
-                    String.format(
-                            "Job %s not found and restore still in progress, worker will retry",
-                            taskGroupLocation.getJobId()));
-            throw new JobRestoreInProgressException(
-                    String.format(
-                            "Job %s not running (restore in progress)",
-                            taskGroupLocation.getJobId()));
+        if (runningJobMaster == null) {
+            // Recovery publishes the pending entry before the scan completes. Scheduling
+            // publishes the running entry before removing the pending one.
+            boolean restoring = isJobRestoreInProgress();
+            PendingJobInfo pending = pendingJobQueue.getById(taskGroupLocation.getJobId());
+            runningJobMaster = runningJobMasterMap.get(taskGroupLocation.getJobId());
+            if (runningJobMaster == null
+                    && (restoring
+                            || (pending != null
+                                    && pending.getPendingSourceState()
+                                            == PendingSourceState.RESTORE))) {
+                logger.info(
+                        String.format(
+                                "Job %s not found and restore still in progress, worker will retry",
+                                taskGroupLocation.getJobId()));
+                throw new JobRestoreInProgressException(
+                        String.format(
+                                "Job %s not running (restore in progress)",
+                                taskGroupLocation.getJobId()));
+            }
         }
         if (runningJobMaster == null) {
             throw new JobNotFoundException(

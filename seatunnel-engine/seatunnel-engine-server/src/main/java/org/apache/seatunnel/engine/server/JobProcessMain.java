@@ -185,6 +185,8 @@ final class JobProcessMain implements TaskGateway, CounterStateStore<String> {
      *       to {@link TaskExecutionService#deployTask}.
      *   <li>{@code invoke} (handler pool): verifies {@link #jobId}, binds local service and caller
      *       address, and runs the forwarded {@link TracingOperation}.
+     *   <li>{@code checkpoint-callback} runs the same validated invocation on a bounded pool so
+     *       completion bursts leave ordinary handlers available for nested requests.
      *   <li>{@code cancel} (control pool): cancels only the matching {@code executionId} so a late
      *       cancel cannot hit a replacement deployment at the same {@link TaskGroupLocation}.
      *   <li>{@code clean} (handler pool): removes the finished task group context from the child's
@@ -204,6 +206,7 @@ final class JobProcessMain implements TaskGateway, CounterStateStore<String> {
                 }
                 JobProcessLease.check();
                 return tasks.deployTask(info);
+            case JobProcessChannel.CHECKPOINT_CALLBACK:
             case "invoke":
                 TracingOperation operation = input.readObject();
                 if (!operation.targetsJob(jobId)) {

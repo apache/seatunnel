@@ -41,6 +41,11 @@ public class LastCheckpointNotifyOperation extends TracingOperation
         this.taskLocation = taskLocation;
     }
 
+    // The parent verifies the job before forwarding the child request to the master.
+    public boolean targetsMasterJob(long expectedJobId) {
+        return jobId == expectedJobId && taskLocation.getJobId() == expectedJobId;
+    }
+
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
