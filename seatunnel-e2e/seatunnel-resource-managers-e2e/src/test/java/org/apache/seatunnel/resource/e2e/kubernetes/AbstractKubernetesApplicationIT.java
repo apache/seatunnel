@@ -259,6 +259,8 @@ public abstract class AbstractKubernetesApplicationIT implements TestResource {
                                     null,
                                     200,
                                     false);
+                    // Empty successful responses must not stop diagnostics for later Pods.
+                    logs = logs == null ? "" : logs;
                     Files.write(
                             reports.resolve(name + ".log"), logs.getBytes(StandardCharsets.UTF_8));
                     LOG.error("Application Pod {} logs: {}", name, logs);
