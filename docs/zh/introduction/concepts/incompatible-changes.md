@@ -164,6 +164,12 @@ checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求�
   - **影响**：在 JDBC Source 上设置了 `parallelism` 且按哈希方式对 String 列分片的作业，现在最多生成 `parallelism` 个分片，而不再沿用此前的分片数，因此每个分片读取的行数更多，全表扫描次数被限制在 Reader 数量级。选项、行数据和 checkpoint 中的分片结构均不变。未在源插件上设置 `parallelism` 的作业保持此前的分片数，因为此时实际 Reader 数可能来自 `env` 块，连接器无法感知。
   - **迁移指南**：无需修改配置。如需保持此前的分片数，请设置 `split.hash-shard-parallelism-cap = false`；或为数值列建立索引并将其配置为 `partition_column`，让分片命中索引而不是使用哈希分片。从 checkpoint 恢复的作业会保留已经生成的分片，该上限只作用于恢复之后才分片的表。
 
+### Zeta HTTP Basic Auth 需要显式配置凭据
+
+管理端 HTTP 和 HTTPS 监听不再提供默认用户名或密码。启用 Basic Auth 后，任一项缺失或为空白都会导致服务无法启动。
+
+升级前，在每个受影响节点的 `seatunnel.engine.http` 下设置 `basic-auth-username` 和 `basic-auth-password`。请更换从旧示例复制的凭据，并同步更新客户端。重启后通过 HTTPS 验证 Web UI 和 REST 访问。未启用 Basic Auth 的部署无需调整。
+
 ### JDBC Sink：未提交数据丢失后拒绝提交
 
 - **影响范围**：开启 checkpoint 且使用手动提交连接的非 XA JDBC Sink（`auto_commit = false`，

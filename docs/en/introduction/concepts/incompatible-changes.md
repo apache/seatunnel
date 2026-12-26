@@ -196,6 +196,12 @@ for connector requirements and the restrictions on shared physical destinations.
   - **Impact**: A job that sets `parallelism` on the JDBC source and splits a String column by hash now plans at most `parallelism` chunks instead of the previous count, so each chunk reads more rows and the number of full-table scans is bounded by the reader count. Options, rows and the checkpoint split layout are unchanged. A source without plugin-level `parallelism` keeps the previous chunk count, because the effective reader count may then come from the `env` block, which the connector cannot observe.
   - **Migration Guide**: No configuration change is needed. Set `split.hash-shard-parallelism-cap = false` to keep the previous chunk count, or index a numeric column and use it as `partition_column` so the chunks are index-served instead of hash chunks. A job restored from a checkpoint keeps the splits that were already planned and only caps the tables it splits after the restore.
 
+### Zeta HTTP Basic Auth requires explicit credentials
+
+The management HTTP and HTTPS listeners no longer supply a default username or password. When Basic Auth is enabled, either value being absent or blank prevents the service from starting.
+
+Before upgrading, set both `basic-auth-username` and `basic-auth-password` under `seatunnel.engine.http` on each affected node. Replace any credentials copied from older examples. Update clients at the same time and verify Web UI and REST access over HTTPS after restart. Deployments with Basic Auth disabled need no change.
+
 ### JDBC Sink: fail safely after losing uncommitted work
 
 - **Affected jobs**: non-XA JDBC sinks with checkpointing enabled and a manual-commit connection
