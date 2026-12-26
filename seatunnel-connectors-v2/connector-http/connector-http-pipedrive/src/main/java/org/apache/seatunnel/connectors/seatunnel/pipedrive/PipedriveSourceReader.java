@@ -112,7 +112,7 @@ final class PipedriveSourceReader extends AbstractSingleSplitReader<SeaTunnelRow
             return;
         }
         String cursor = null;
-        Set<String> cursors = new HashSet<>();
+        CursorHistory cursors = new CursorHistory();
         while (!closed) {
             JsonNode page = requestPage(cursor);
             JsonNode data = page.get("data");
@@ -134,8 +134,8 @@ final class PipedriveSourceReader extends AbstractSingleSplitReader<SeaTunnelRow
                 throw new IOException("Pipedrive next_cursor must be a nonempty string or null");
             }
             String nextCursor = next.isNull() ? null : next.textValue();
-            if (nextCursor != null && !cursors.add(nextCursor)) {
-                throw new IOException("Pipedrive deals pagination repeated a cursor");
+            if (nextCursor != null) {
+                cursors.record(nextCursor);
             }
             // Convert the whole page before emission so a malformed row cannot partially pass it.
             SeaTunnelRow[] rows = new SeaTunnelRow[data.size()];
@@ -174,6 +174,32 @@ final class PipedriveSourceReader extends AbstractSingleSplitReader<SeaTunnelRow
                 return;
             }
             cursor = nextCursor;
+        }
+    }
+
+    /** Keep exact cycle detection without retaining arbitrary amounts of server-provided data. */
+    static final class CursorHistory {
+        private static final int MAX_CURSOR_LENGTH = 4096;
+        private static final int MAX_CURSORS = 100_000;
+        private static final int MAX_TOTAL_LENGTH = 8 * 1024 * 1024;
+        private final Set<String> seen = new HashSet<>();
+        private int totalLength;
+
+        void record(String cursor) throws IOException {
+            if (cursor.length() > MAX_CURSOR_LENGTH) {
+                throw new IOException(
+                        "Pipedrive next_cursor exceeds "
+                                + MAX_CURSOR_LENGTH
+                                + " UTF-16 code units");
+            }
+            if (seen.size() >= MAX_CURSORS || totalLength + cursor.length() > MAX_TOTAL_LENGTH) {
+                throw new IOException(
+                        "Pipedrive cursor history limit exceeded; narrow the update time range");
+            }
+            if (!seen.add(cursor)) {
+                throw new IOException("Pipedrive deals pagination repeated a cursor");
+            }
+            totalLength += cursor.length();
         }
     }
 

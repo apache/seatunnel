@@ -481,6 +481,40 @@ class PipedriveSourceReaderTest {
     }
 
     @Test
+    void rejectsOversizedCursorBeforeEmittingItsPage() {
+        server.enqueue(new MockResponse().setBody(page("a".repeat(4096), deal(1))));
+        server.enqueue(new MockResponse().setBody(page("b".repeat(4097), deal(2))));
+        IOException error = assertThrows(IOException.class, () -> reader.pollNext(output));
+        assertEquals("Pipedrive next_cursor exceeds 4096 UTF-16 code units", error.getMessage());
+        assertEquals(2, server.getRequestCount());
+        assertEquals(1, rows.size());
+        assertEquals(1L, rows.get(0).getField(0));
+        verify(context, never()).signalNoMoreElement();
+    }
+
+    @Test
+    void boundsHistoryForManyShortCursors() throws IOException {
+        PipedriveSourceReader.CursorHistory history = new PipedriveSourceReader.CursorHistory();
+        for (int i = 0; i < 100_000; i++) {
+            history.record(Integer.toString(i));
+        }
+        IOException error = assertThrows(IOException.class, () -> history.record("next"));
+        assertTrue(error.getMessage().contains("cursor history limit exceeded"));
+    }
+
+    @Test
+    void boundsTotalCursorLengthIndependentlyOfPageCount() throws IOException {
+        PipedriveSourceReader.CursorHistory history = new PipedriveSourceReader.CursorHistory();
+        String prefix = "x".repeat(4092);
+        // 2048 distinct cursors of 4096 code units fill the history exactly.
+        for (int i = 0; i < 2048; i++) {
+            history.record(prefix + (1000 + i));
+        }
+        IOException error = assertThrows(IOException.class, () -> history.record("x"));
+        assertTrue(error.getMessage().contains("cursor history limit exceeded"));
+    }
+
+    @Test
     void detectsLongerCursorCyclesBeforeEmittingTheRepeatedPage() {
         server.enqueue(new MockResponse().setBody(page("a", deal(1))));
         server.enqueue(new MockResponse().setBody(page("b", deal(2))));

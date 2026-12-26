@@ -58,6 +58,8 @@ Use the company API root associated with the token. Requests use HTTPS by defaul
 
 The reader requests stable `id` ascending order and follows the opaque `additional_data.next_cursor` without interpreting or persisting it. A null cursor ends the batch, including a full final page. An empty intermediate page with a next cursor continues. Missing/malformed cursor metadata, a repeated cursor, an unsuccessful API envelope, duplicate JSON object keys, or a row that cannot be converted by the JSON format fails the job instead of reporting a successful empty read. Individual responses are limited to 32 MiB after decompression. Exceeding this limit fails with an explicit message to reduce `page_size`.
 
+To detect pagination cycles, the reader tracks up to 100,000 cursors per batch. Each cursor can contain up to 4,096 UTF-16 code units, with a total limit of 8,388,608 code units per batch. Exceeding any limit fails the job before the reader emits rows from that page. If the history fills up, split the scan into smaller time ranges using `updated_since` and `updated_until`.
+
 For HTTP 429/5xx, a valid `Retry-After` header (seconds or HTTP date) takes precedence over exponential backoff. If it requires more than 60 seconds, the job fails explicitly so it can be retried later; it does not retry before the server's requested time. Missing or malformed headers use the configured backoff. Cancellation aborts active HTTP requests and wakes retry waits.
 
 ## Schema and recovery
