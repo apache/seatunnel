@@ -111,7 +111,9 @@ final class JobProcessChannel implements AutoCloseable {
                     1,
                     0,
                     TimeUnit.SECONDS,
-                    new ArrayBlockingQueue<>(MAX_PENDING),
+                    // Each endpoint can have MAX_PENDING requests in flight. This writer
+                    // carries both our requests and one reply per peer request.
+                    new ArrayBlockingQueue<>(2 * MAX_PENDING),
                     r -> daemon(r, "job-ipc-writer"));
 
     JobProcessChannel(

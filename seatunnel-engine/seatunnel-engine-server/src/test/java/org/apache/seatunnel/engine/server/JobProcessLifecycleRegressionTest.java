@@ -1439,6 +1439,57 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         }
     }
 
+    @Test
+    @Timeout(30)
+    void blockedWriterCanQueueRequestsAndPeerRepliesTogether() throws Exception {
+        InternalSerializationService serializer =
+                (InternalSerializationService) nodeEngine.getSerializationService();
+        CompletableFuture<Void> repliesQueued = new CompletableFuture<>();
+        // Only the length prefix fits until the child starts reading. Its independent
+        // writer can still send requests that the worker must answer on the blocked pipe.
+        try (PipedInputStream toWorker = new PipedInputStream(65536);
+                PipedOutputStream fromChild = new PipedOutputStream(toWorker);
+                PipedInputStream toChild = new PipedInputStream(Integer.BYTES);
+                PipedOutputStream fromWorker = new PipedOutputStream(toChild);
+                JobProcessChannel worker =
+                        new JobProcessChannel(
+                                serializer,
+                                toWorker,
+                                fromWorker,
+                                repliesQueued::completeExceptionally);
+                JobProcessChannel child =
+                        new JobProcessChannel(
+                                serializer,
+                                toChild,
+                                fromChild,
+                                repliesQueued::completeExceptionally)) {
+            worker.start(
+                    (command, data) -> {
+                        int index = data.readObject();
+                        // Status reports are serial. The last one runs after the preceding
+                        // replies have all been submitted to the writer.
+                        if (index == 255) {
+                            repliesQueued.complete(null);
+                        }
+                        return index;
+                    });
+            List<CompletableFuture<Integer>> requests = new ArrayList<>();
+            List<CompletableFuture<Integer>> replies = new ArrayList<>();
+            for (int i = 0; i < 256; i++) {
+                requests.add(
+                        worker.request(
+                                i < 248 ? JobProcessChannel.CHECKPOINT_CALLBACK : "cancel", i));
+                replies.add(child.request("status", i));
+            }
+            repliesQueued.get(10, TimeUnit.SECONDS);
+            child.start((command, data) -> data.readObject());
+            for (int i = 0; i < 256; i++) {
+                assertEquals(i, requests.get(i).get(10, TimeUnit.SECONDS));
+                assertEquals(i, replies.get(i).get(10, TimeUnit.SECONDS));
+            }
+        }
+    }
+
     /**
      * F5: (a) Two enumerators each send 33 barriers over the same 32-thread channel while unrelated
      * calls can still run. (b) Under worker-side pool saturation, LastCheckpointNotifyOperation
