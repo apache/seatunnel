@@ -47,6 +47,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
 import io.debezium.data.Envelope;
+import io.debezium.relational.RelationalChangeRecordEmitter;
 import io.debezium.relational.TableId;
 
 import java.time.Instant;
@@ -91,6 +92,42 @@ class IncrementalSourceRecordEmitterTest {
                     .field("pos", Schema.INT64_SCHEMA)
                     .field("row", Schema.INT32_SCHEMA)
                     .build();
+
+    @Test
+    void rejectEitherHalfOfDimensionKeyRewriteBeforeEmissionOrOffsetAdvance() throws Exception {
+        for (String header :
+                Arrays.asList(
+                        RelationalChangeRecordEmitter.PK_UPDATE_NEWKEY_FIELD,
+                        RelationalChangeRecordEmitter.PK_UPDATE_OLDKEY_FIELD)) {
+            SourceRecord change = dataRecords(1).get(0);
+            change.headers().add(header, new Struct(keySchema).put("id", 2L), keySchema);
+            IncrementalSourceRecordEmitter<Long> dimension =
+                    emitter(new CountingOffsetFactory(), mockContext());
+            dimension.enableDimensionKeyCheck();
+            IncrementalSplitState state =
+                    new IncrementalSplitState(incrementalSplit(new ArrayList<>()));
+            CountingCollector collector = new CountingCollector();
+            IllegalStateException failure =
+                    Assertions.assertThrows(
+                            IllegalStateException.class,
+                            () ->
+                                    dimension.emitRecord(
+                                            SourceRecords.fromSingleRecord(change),
+                                            collector,
+                                            state));
+            Assertions.assertTrue(failure.getMessage().contains("primary key changes"));
+            Assertions.assertEquals(0, collector.count);
+            Assertions.assertEquals(new TestOffset(0), state.getStartupOffset());
+
+            // The same event on a regular CDC task must still advance its own checkpoint.
+            IncrementalSplitState ordinary =
+                    new IncrementalSplitState(incrementalSplit(new ArrayList<>()));
+            emitter(new CountingOffsetFactory(), mockContext())
+                    .emitRecord(SourceRecords.fromSingleRecord(change), collector, ordinary);
+            Assertions.assertEquals(1, collector.count);
+            Assertions.assertEquals(new TestOffset(1), ordinary.getStartupOffset());
+        }
+    }
 
     @Test
     void testResolvesOffsetOncePerRecordBeforePureIncrementPhase() throws Exception {

@@ -5,6 +5,22 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta: experimental dynamic lookup checkpoint compatibility
+
+Only jobs using `dynamic_lookup` write port-aware lookup plans and lookup-specific checkpoint
+state. Older runtimes cannot restore these lookup checkpoints. Restore them on a runtime that
+supports the same lookup state format, with the same source bindings, operator name and UID,
+topology, and parallelism of one. Changing parallelism across restore is not supported.
+
+The dimension key must cover the declared primary key exactly once. If an experimental job used
+a different key, correct both key lists and bootstrap from a fresh dimension snapshot. Do not
+reuse state indexed by the old key. This validation does not change the Kafka checkpoint format.
+
+Before adopting lookup, keep the original job configuration, engine artifacts, and a separately
+recoverable pre-lookup checkpoint or savepoint. To roll back, resume the original job from that
+recovery point and reconcile any writes made after it. Do not restore a lookup checkpoint on
+the older runtime. Ordinary jobs do not need to migrate their checkpoint format for this feature.
+
 ### IoTDB and IoTDBv2: `zone_id` applies to timestamp conversion
 
 - **Behavior change**: An explicit sink `zone_id` now controls conversion of SeaTunnel `TIMESTAMP` (`LocalDateTime`) values to epoch milliseconds as well as the IoTDB client session. Previously, conversion always used UTC even when a different client time zone was configured. This affects the timestamp key in both connectors and the table-model TIME and TIMESTAMP FIELD columns in IoTDBv2. Both sources now accept the optional `zone_id` to convert epoch milliseconds to `TIMESTAMP` using the same zone and configure the client session.
