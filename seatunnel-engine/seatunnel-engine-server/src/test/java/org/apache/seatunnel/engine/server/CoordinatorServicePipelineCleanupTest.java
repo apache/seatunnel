@@ -17,9 +17,8 @@
 
 package org.apache.seatunnel.engine.server;
 
-import org.apache.seatunnel.api.cdc.CdcProgressLifecycle;
-import org.apache.seatunnel.api.cdc.CdcProgressValue;
-import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
+import org.apache.seatunnel.api.source.MetricValue;
+import org.apache.seatunnel.api.source.SourceReaderMetrics;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
@@ -63,7 +62,7 @@ class CoordinatorServicePipelineCleanupTest extends AbstractSeaTunnelServerTest 
         progress.registerPipeline(generation, pipeline, original);
         progress.removePipeline(generation, pipeline, original);
         progress.registerPipeline(generation, pipeline, replacement);
-        CdcProgressEnvelope<CdcReaderProgressReport> report =
+        CdcProgressEnvelope<SourceReaderMetrics> report =
                 new CdcProgressEnvelope<>(
                         CdcProgressOwner.READER,
                         new TaskLocation(new TaskGroupLocation(jobId, 1, 1L), 0, 0),
@@ -71,15 +70,13 @@ class CoordinatorServicePipelineCleanupTest extends AbstractSeaTunnelServerTest 
                         100L,
                         1L,
                         1000L,
-                        new CdcReaderProgressReport(
-                                "test",
-                                CdcProgressLifecycle.INCREMENTAL,
+                        new SourceReaderMetrics(
+                                "INCREMENTAL",
                                 "replacement",
-                                CdcProgressValue.unavailable(),
-                                CdcProgressValue.unsupported(),
-                                CdcProgressValue.unsupported(),
+                                MetricValue.unavailable(),
                                 0L,
-                                null));
+                                null,
+                                java.util.Collections.singletonMap("connector", "test")));
         progress.updateReports(Collections.singletonList(report));
         upsertMetricsForPipeline(pipeline);
         IMap<Object, Object> states =

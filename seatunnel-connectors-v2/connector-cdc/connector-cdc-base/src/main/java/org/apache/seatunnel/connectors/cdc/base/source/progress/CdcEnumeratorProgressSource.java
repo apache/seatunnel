@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.connectors.cdc.base.source.progress;
 
-import org.apache.seatunnel.api.cdc.CdcEnumeratorProgressReport;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
 
 /** Internal bridge exposing a completed, immutable split-assigner transition without I/O. */
 public interface CdcEnumeratorProgressSource {
@@ -25,5 +25,5 @@ public interface CdcEnumeratorProgressSource {
     /**
      * Must not acquire mutation locks or read live collections, including during chunk generation.
      */
-    CdcEnumeratorProgressReport getCdcEnumeratorProgress(String connectorType, String positionType);
+    SourceEnumeratorMetrics getCdcEnumeratorProgress();
 }

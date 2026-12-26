@@ -17,12 +17,10 @@
 
 package org.apache.seatunnel.engine.server.master;
 
-import org.apache.seatunnel.api.cdc.CdcEnumeratorProgressReport;
-import org.apache.seatunnel.api.cdc.CdcProgressLifecycle;
-import org.apache.seatunnel.api.cdc.CdcProgressValue;
-import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
-import org.apache.seatunnel.api.cdc.CdcSnapshotAssignmentStatus;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
+import org.apache.seatunnel.api.source.MetricValue;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
+import org.apache.seatunnel.api.source.SourceReaderMetrics;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.Constant;
@@ -263,8 +261,8 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
 
         PipelineLocation pipeline = getRunningPipelineLocation(jobMaster);
         CdcProgressService progress = server.getCdcProgressService();
-        CdcProgressEnvelope<CdcReaderProgressReport> reader = cdcReaderReport(pipeline);
-        CdcProgressEnvelope<CdcEnumeratorProgressReport> enumerator = cdcEnumeratorReport(pipeline);
+        CdcProgressEnvelope<SourceReaderMetrics> reader = cdcReaderReport(pipeline);
+        CdcProgressEnvelope<SourceEnumeratorMetrics> enumerator = cdcEnumeratorReport(pipeline);
         progress.updateReports(Arrays.asList(reader, enumerator));
         Assertions.assertEquals(
                 1, progress.getReaderReports(jobId, pipeline.getPipelineId(), 10L).size());
@@ -484,7 +482,7 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
                 progress.getReaderReports(jobId, pipeline.getPipelineId(), 10L).isEmpty());
     }
 
-    private CdcProgressEnvelope<CdcEnumeratorProgressReport> cdcEnumeratorReport(
+    private CdcProgressEnvelope<SourceEnumeratorMetrics> cdcEnumeratorReport(
             PipelineLocation pipeline) {
         return new CdcProgressEnvelope<>(
                 CdcProgressOwner.ENUMERATOR,
@@ -496,19 +494,17 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
                 100L,
                 1L,
                 1000L,
-                new CdcEnumeratorProgressReport(
-                        "test",
-                        CdcSnapshotAssignmentStatus.ASSIGNING,
-                        CdcProgressValue.exact(1),
-                        CdcProgressValue.exact(0),
-                        CdcProgressValue.exact(1),
-                        CdcProgressValue.exact(0),
-                        CdcProgressValue.exact(0),
-                        Collections.emptyList()));
+                new SourceEnumeratorMetrics(
+                        "ASSIGNING",
+                        MetricValue.exact(0),
+                        MetricValue.exact(1),
+                        MetricValue.exact(1),
+                        MetricValue.exact(0),
+                        MetricValue.exact(0),
+                        java.util.Collections.singletonMap("connector", "test")));
     }
 
-    private CdcProgressEnvelope<CdcReaderProgressReport> cdcReaderReport(
-            PipelineLocation pipeline) {
+    private CdcProgressEnvelope<SourceReaderMetrics> cdcReaderReport(PipelineLocation pipeline) {
         return new CdcProgressEnvelope<>(
                 CdcProgressOwner.READER,
                 new TaskLocation(
@@ -519,15 +515,13 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
                 100L,
                 1L,
                 1000L,
-                new CdcReaderProgressReport(
-                        "test",
-                        CdcProgressLifecycle.INCREMENTAL,
+                new SourceReaderMetrics(
+                        "INCREMENTAL",
                         "split",
-                        CdcProgressValue.unavailable(),
-                        CdcProgressValue.unsupported(),
-                        CdcProgressValue.unsupported(),
+                        MetricValue.unavailable(),
                         0L,
-                        null));
+                        null,
+                        java.util.Collections.singletonMap("connector", "test")));
     }
 
     @Test

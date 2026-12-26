@@ -17,15 +17,12 @@
 
 package org.apache.seatunnel.engine.server.task;
 
-import org.apache.seatunnel.api.cdc.CdcEnumeratorProgressReport;
-import org.apache.seatunnel.api.cdc.CdcProgressProvider;
-import org.apache.seatunnel.api.cdc.CdcProgressReport;
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.source.Boundedness;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
-import org.apache.seatunnel.api.source.SupportCdcProgress;
 import org.apache.seatunnel.api.source.event.EnumeratorCloseEvent;
 import org.apache.seatunnel.api.source.event.EnumeratorOpenEvent;
 import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
@@ -80,7 +77,7 @@ import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTask
 
 @Slf4j
 public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends CoordinatorTask
-        implements CdcProgressReportSource<CdcEnumeratorProgressReport> {
+        implements CdcProgressReportSource<SourceEnumeratorMetrics> {
 
     private static final long serialVersionUID = -3713701594297977775L;
 
@@ -103,8 +100,10 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
 
     private volatile boolean prepareCloseTriggered;
 
+    // Recreated in init for each execution attempt. Sequence numbers order reports within it.
     private transient AtomicLong cdcProgressSequence;
-    private transient volatile CdcProgressProvider<?> cdcProgressProvider;
+    // Publishes the provider to coordinator polling only after the enumerator opens.
+    private transient volatile SourceSplitEnumerator<SplitT, Serializable> progressEnumerator;
 
     @Override
     public void init() throws Exception {
@@ -134,6 +133,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
     public void close() throws IOException {
         super.close();
         if (enumerator != null) {
+            progressEnumerator = null;
             enumerator.close();
             enumeratorContext.getEventListener().onEvent(new EnumeratorCloseEvent());
         }
@@ -213,9 +213,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
             this.enumerator = this.source.getSource().createEnumerator(enumeratorContext);
         }
         enumerator.open();
-        if (enumerator instanceof CdcProgressProvider) {
-            cdcProgressProvider = (CdcProgressProvider<?>) enumerator;
-        }
+        progressEnumerator = enumerator;
         enumeratorContext.getEventListener().onEvent(new EnumeratorOpenEvent());
         restoreComplete.complete(null);
         log.debug("restoreState split enumerator [{}] finished", actionStateList);
@@ -229,20 +227,14 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
     }
 
     @Override
-    public CdcEnumeratorProgressReport getCdcProgressReport() {
-        CdcProgressProvider<?> provider = cdcProgressProvider;
-        if (provider == null) {
-            return null;
-        }
-        CdcProgressReport report = provider.getCdcProgress();
-        return report instanceof CdcEnumeratorProgressReport
-                ? (CdcEnumeratorProgressReport) report
-                : null;
+    public SourceEnumeratorMetrics getCdcProgressReport() {
+        SourceSplitEnumerator<SplitT, Serializable> current = progressEnumerator;
+        return current == null ? null : current.getEnumeratorMetrics();
     }
 
     @Override
     public boolean supportsCdcProgress() {
-        return source.getSource() instanceof SupportCdcProgress;
+        return source.getSource() != null;
     }
 
     @Override

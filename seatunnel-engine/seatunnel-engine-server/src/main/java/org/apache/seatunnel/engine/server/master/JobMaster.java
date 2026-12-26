@@ -82,6 +82,7 @@ import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.observability.cdc.CdcProgressReportSource;
 import org.apache.seatunnel.engine.server.observability.cdc.CdcProgressService;
+import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
@@ -156,8 +157,11 @@ public class JobMaster {
 
     private SeaTunnelServer seaTunnelServer;
 
+    // Captured before job initialization. A coordinator switch invalidates this generation.
     private final CdcProgressService.Generation cdcProgressGeneration;
+    // Distinguishes replacement job masters in the same generation during registration and cleanup.
     private final CdcProgressService.Owner cdcProgressOwner;
+    // Guarded by cdcProgressOwner so late initialization cannot reopen closed observation scopes.
     private boolean cdcProgressClosed;
 
     /**
@@ -575,6 +579,16 @@ public class JobMaster {
      * @return true if apply resources successfully, otherwise false
      */
     public boolean preApplyResources(SubPlan subPlan) {
+        AbstractResourceManager abstractResourceManager = (AbstractResourceManager) resourceManager;
+        abstractResourceManager.beginWorkerProfileRefreshRound();
+        try {
+            return preApplyResourcesInRound(subPlan);
+        } finally {
+            abstractResourceManager.endWorkerProfileRefreshRound();
+        }
+    }
+
+    private boolean preApplyResourcesInRound(SubPlan subPlan) {
 
         // When starting to apply for task resources, reset this job's slot allocation bookkeeping.
         // Mainly used in two scenarios:

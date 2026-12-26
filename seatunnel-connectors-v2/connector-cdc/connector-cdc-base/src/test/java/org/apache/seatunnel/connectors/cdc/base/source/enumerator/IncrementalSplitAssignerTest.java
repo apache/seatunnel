@@ -17,7 +17,6 @@
 
 package org.apache.seatunnel.connectors.cdc.base.source.enumerator;
 
-import org.apache.seatunnel.api.cdc.CdcSnapshotAssignmentStatus;
 import org.apache.seatunnel.connectors.cdc.base.config.SourceConfig;
 import org.apache.seatunnel.connectors.cdc.base.config.StartupConfig;
 import org.apache.seatunnel.connectors.cdc.base.config.StopConfig;
@@ -75,15 +74,15 @@ class IncrementalSplitAssignerTest {
                 new IncrementalSplitAssigner<>(context, 1, offsetFactory);
         IncrementalSplit restoredSplit = assigner.getNext().get().asIncrementalSplit();
         assertSame(committedOffset, restoredSplit.getStartupOffset());
-        assertEquals(
-                CdcSnapshotAssignmentStatus.NOT_APPLICABLE,
-                assigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG")
-                        .getSnapshotAssignmentStatus());
+        assertEquals("COMPLETED", assigner.getCdcEnumeratorProgress().getPhase());
         IncrementalPhaseState checkpoint = assigner.snapshotState(1L);
         IncrementalSplitAssigner<SourceConfig> restoredAssigner =
                 new IncrementalSplitAssigner<>(
                         createContext(sourceConfig), 1, offsetFactory, checkpoint);
         restoredAssigner.addSplits(Collections.singletonList(restoredSplit));
+        assertEquals("ASSIGNING", restoredAssigner.getCdcEnumeratorProgress().getPhase());
+        assertEquals(
+                1, restoredAssigner.getCdcEnumeratorProgress().getPendingSplitCount().getValue());
         assertSame(
                 committedOffset,
                 restoredAssigner.getNext().get().asIncrementalSplit().getStartupOffset());

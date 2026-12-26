@@ -17,15 +17,14 @@
 
 package org.apache.seatunnel.engine.server.task;
 
-import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceEvent;
+import org.apache.seatunnel.api.source.SourceReaderMetrics;
 import org.apache.seatunnel.api.source.SourceSplit;
-import org.apache.seatunnel.api.source.SupportCdcProgress;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
@@ -58,14 +57,16 @@ import java.util.stream.Collectors;
 import static org.apache.seatunnel.api.options.EnvCommonOptions.SINK_FLUSH_INTERVAL;
 
 public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunnelTask
-        implements CdcProgressReportSource<CdcReaderProgressReport> {
+        implements CdcProgressReportSource<SourceReaderMetrics> {
 
     private static final ILogger LOGGER = Logger.getLogger(SourceSeaTunnelTask.class);
 
     private transient SeaTunnelSourceCollector<T> collector;
 
     private transient Object checkpointLock;
+    // Recreated in init for each execution attempt. Sequence numbers order reports within it.
     private transient AtomicLong cdcProgressSequence;
+    // Publishes the reader flow to the worker sampler after the source flow is selected.
     private transient volatile SourceFlowLifeCycle<T, SplitT> cdcProgressFlow;
     @Getter private transient Serializer<SplitT> splitSerializer;
     private final Map<String, Object> envOption;
@@ -200,11 +201,11 @@ public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunne
     public boolean supportsCdcProgress() {
         return sourceFlow != null
                 && sourceFlow.getAction() != null
-                && sourceFlow.getAction().getSource() instanceof SupportCdcProgress;
+                && sourceFlow.getAction().getSource() != null;
     }
 
     @Override
-    public CdcReaderProgressReport getCdcProgressReport() {
+    public SourceReaderMetrics getCdcProgressReport() {
         SourceFlowLifeCycle<T, SplitT> flow = cdcProgressFlow;
         return flow == null ? null : flow.getCdcReaderProgress();
     }

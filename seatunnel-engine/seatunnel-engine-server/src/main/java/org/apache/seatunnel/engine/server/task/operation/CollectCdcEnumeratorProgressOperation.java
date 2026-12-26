@@ -75,7 +75,7 @@ public class CollectCdcEnumeratorProgressOperation extends Operation
                 CdcProgressReportSerializer.MAX_BATCH_ENTRIES);
         out.writeInt(taskGroupLocations.size());
         for (TaskGroupLocation taskGroupLocation : taskGroupLocations) {
-            out.writeObject(taskGroupLocation);
+            CdcProgressReportSerializer.writeGroup(out, taskGroupLocation);
         }
     }
 
@@ -85,8 +85,7 @@ public class CollectCdcEnumeratorProgressOperation extends Operation
         int size = CdcProgressReportSerializer.readSize(in, "task group");
         taskGroupLocations = new ArrayList<>(size);
         for (int i = 0; i < size; i++) {
-            // TaskGroupLocation uses Java serialization, which does not support readObject(Class).
-            taskGroupLocations.add(TaskGroupLocation.class.cast(in.readObject()));
+            taskGroupLocations.add(CdcProgressReportSerializer.readGroup(in));
         }
     }
 

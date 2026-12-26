@@ -19,9 +19,8 @@ package org.apache.seatunnel.connectors.cdc.base.source.enumerator;
 
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 
-import org.apache.seatunnel.api.cdc.CdcEnumeratorProgressReport;
-import org.apache.seatunnel.api.cdc.CdcProgressValue;
-import org.apache.seatunnel.api.cdc.CdcSnapshotAssignmentStatus;
+import org.apache.seatunnel.api.source.MetricValue;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.connectors.cdc.base.config.SourceConfig;
@@ -88,6 +87,7 @@ public class IncrementalSplitAssigner<C extends SourceConfig>
      */
     private final Map<TableId, Offset> tableStartupOffsets = new HashMap<>();
 
+    private volatile SourceEnumeratorMetrics latestProgress;
     private boolean splitAssigned = false;
 
     private final List<IncrementalSplit> remainingSplits = new ArrayList<>();
@@ -136,6 +136,7 @@ public class IncrementalSplitAssigner<C extends SourceConfig>
                         : context.getSourceConfig().getStartupConfig();
         this.startupOffset =
                 startupConfig == null ? null : startupConfig.getStartupOffset(offsetFactory);
+        publishProgress();
     }
 
     public IncrementalSplitAssigner(
@@ -166,10 +167,13 @@ public class IncrementalSplitAssigner<C extends SourceConfig>
             }
             this.nextSplitIndex = resolveRestoredNextSplitIndex(checkpointState);
         }
+        publishProgress();
     }
 
     @Override
-    public void open() {}
+    public void open() {
+        publishProgress();
+    }
 
     @Override
     public Optional<SourceSplitBase> getNext() {
@@ -195,9 +199,11 @@ public class IncrementalSplitAssigner<C extends SourceConfig>
             IncrementalSplit split = iterator.next();
             iterator.remove();
             assignedSplits.put(split.splitId(), split);
+            publishProgress();
             return Optional.of(split);
         }
         if (splitAssigned) {
+            publishProgress();
             return Optional.empty();
         }
         pendingReturnedTables.clear();
@@ -314,6 +320,7 @@ public class IncrementalSplitAssigner<C extends SourceConfig>
         if (!tableWatermarks.isEmpty()) {
             this.startWithSnapshotMinimumOffset = false;
         }
+        publishProgress();
     }
 
     @Override
@@ -343,17 +350,27 @@ public class IncrementalSplitAssigner<C extends SourceConfig>
     }
 
     @Override
-    public CdcEnumeratorProgressReport getCdcEnumeratorProgress(
-            String connectorType, String positionType) {
-        return new CdcEnumeratorProgressReport(
-                connectorType,
-                CdcSnapshotAssignmentStatus.NOT_APPLICABLE,
-                CdcProgressValue.unsupported(),
-                CdcProgressValue.unsupported(),
-                CdcProgressValue.unsupported(),
-                CdcProgressValue.unsupported(),
-                CdcProgressValue.unsupported(),
-                Collections.emptyList());
+    public SourceEnumeratorMetrics getCdcEnumeratorProgress() {
+        return latestProgress;
+    }
+
+    private void publishProgress() {
+        int pending =
+                remainingSplits.size()
+                        + Math.min(
+                                incrementalParallelism,
+                                (splitAssigned ? getPendingTablesToAssign() : getRemainingTables())
+                                        .size());
+        int assigned = assignedSplits.size();
+        latestProgress =
+                new SourceEnumeratorMetrics(
+                        pending > 0 ? "ASSIGNING" : "COMPLETED",
+                        MetricValue.exact(pending),
+                        MetricValue.exact(assigned),
+                        MetricValue.exact(assigned),
+                        MetricValue.unsupported(),
+                        MetricValue.exact(0),
+                        Collections.emptyMap());
     }
 
     // ------------------------------------------------------------------------------------------

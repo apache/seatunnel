@@ -17,8 +17,8 @@
 
 package org.apache.seatunnel.engine.server.observability.cdc;
 
-import org.apache.seatunnel.api.cdc.CdcEnumeratorProgressReport;
-import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
+import org.apache.seatunnel.api.source.SourceReaderMetrics;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 
@@ -183,9 +183,9 @@ public class CdcProgressService {
     }
 
     /** Returns the independently sampled readers for one source vertex, without aggregation. */
-    public synchronized List<CdcProgressEnvelope<CdcReaderProgressReport>> getReaderReports(
+    public synchronized List<CdcProgressEnvelope<SourceReaderMetrics>> getReaderReports(
             long jobId, int pipelineId, long sourceVertexId) {
-        List<CdcProgressEnvelope<CdcReaderProgressReport>> result = new ArrayList<>();
+        List<CdcProgressEnvelope<SourceReaderMetrics>> result = new ArrayList<>();
         pipelineReports(jobId, pipelineId)
                 .forEach(
                         (key, value) -> {
@@ -198,7 +198,7 @@ public class CdcProgressService {
     }
 
     /** Returns the latest assignment report, or null before collection or after cleanup. */
-    public synchronized CdcProgressEnvelope<CdcEnumeratorProgressReport> getEnumeratorReport(
+    public synchronized CdcProgressEnvelope<SourceEnumeratorMetrics> getEnumeratorReport(
             long jobId, int pipelineId, long sourceVertexId) {
         CdcProgressEnvelope<?> report =
                 pipelineReports(jobId, pipelineId)
@@ -281,21 +281,21 @@ public class CdcProgressService {
     }
 
     @SuppressWarnings("unchecked")
-    private CdcProgressEnvelope<CdcReaderProgressReport> readerEnvelope(
+    private CdcProgressEnvelope<SourceReaderMetrics> readerEnvelope(
             CdcProgressEnvelope<?> envelope) {
         if (envelope.getOwner() != CdcProgressOwner.READER) {
             throw new IllegalArgumentException("Expected a reader CDC progress report");
         }
-        return (CdcProgressEnvelope<CdcReaderProgressReport>) envelope;
+        return (CdcProgressEnvelope<SourceReaderMetrics>) envelope;
     }
 
     @SuppressWarnings("unchecked")
-    private CdcProgressEnvelope<CdcEnumeratorProgressReport> enumeratorEnvelope(
+    private CdcProgressEnvelope<SourceEnumeratorMetrics> enumeratorEnvelope(
             CdcProgressEnvelope<?> envelope) {
         if (envelope.getOwner() != CdcProgressOwner.ENUMERATOR) {
             throw new IllegalArgumentException("Expected an enumerator CDC progress report");
         }
-        return (CdcProgressEnvelope<CdcEnumeratorProgressReport>) envelope;
+        return (CdcProgressEnvelope<SourceEnumeratorMetrics>) envelope;
     }
 
     private static final class ReportKey {

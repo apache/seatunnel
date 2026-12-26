@@ -17,12 +17,10 @@
 
 package org.apache.seatunnel.engine.server.observability.cdc;
 
-import org.apache.seatunnel.api.cdc.CdcEnumeratorProgressReport;
-import org.apache.seatunnel.api.cdc.CdcProgressAccuracy;
-import org.apache.seatunnel.api.cdc.CdcProgressLifecycle;
-import org.apache.seatunnel.api.cdc.CdcProgressValue;
-import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
-import org.apache.seatunnel.api.cdc.CdcSnapshotAssignmentStatus;
+import org.apache.seatunnel.api.source.MetricAccuracy;
+import org.apache.seatunnel.api.source.MetricValue;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
+import org.apache.seatunnel.api.source.SourceReaderMetrics;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -45,7 +43,7 @@ class CdcProgressServiceTest {
     void removedPipelineCannotBeResurrectedByLateReports() {
         CdcProgressService service = new CdcProgressService();
         service.registerPipeline(new PipelineLocation(1L, 2));
-        CdcProgressEnvelope<CdcReaderProgressReport> report =
+        CdcProgressEnvelope<SourceReaderMetrics> report =
                 readerEnvelope(taskLocation(1L, 2, 0), 10L, 100L, 1L, "late");
         service.updateReports(Collections.singletonList(report));
         Assertions.assertEquals(1, service.getReaderReports(1L, 2, 10L).size());
@@ -79,7 +77,7 @@ class CdcProgressServiceTest {
                 Arrays.asList(
                         readerEnvelope(taskLocation, 10L, 100L, 2L, "newer-sequence"),
                         readerEnvelope(taskLocation, 10L, 100L, 1L, "stale-sequence")));
-        CdcProgressEnvelope<CdcReaderProgressReport> stored =
+        CdcProgressEnvelope<SourceReaderMetrics> stored =
                 service.getReaderReports(1L, 2, 10L).get(0);
         Assertions.assertEquals(2L, stored.getReportSequence());
         Assertions.assertEquals("newer-sequence", stored.getReport().getActiveSplitId());
@@ -140,7 +138,7 @@ class CdcProgressServiceTest {
                 Arrays.asList(
                         enumeratorEnvelope(taskLocation, 10L, 100L, 2L, 1_000L),
                         enumeratorEnvelope(taskLocation, 10L, 100L, 1L, 2_000L)));
-        CdcProgressEnvelope<CdcEnumeratorProgressReport> stored =
+        CdcProgressEnvelope<SourceEnumeratorMetrics> stored =
                 service.getEnumeratorReport(1L, 2, 10L);
         Assertions.assertEquals(2L, stored.getReportSequence());
         Assertions.assertEquals(1_000L, stored.getObservedAt());
@@ -197,59 +195,56 @@ class CdcProgressServiceTest {
     @ParameterizedTest
     @MethodSource("newerNonExactReports")
     void testReportOrderingDoesNotPreferExactValues(
-            long executionAttemptId, long sequence, CdcProgressValue<Integer> value) {
+            long executionAttemptId, long sequence, MetricValue<Integer> value) {
         CdcProgressService service = new CdcProgressService();
         service.registerPipeline(new PipelineLocation(1L, 2));
         TaskLocation taskLocation = taskLocation(1L, 2, 0);
-        CdcProgressEnvelope<CdcEnumeratorProgressReport> older =
-                enumeratorEnvelope(taskLocation, 10L, 100L, 2L, 1_000L, CdcProgressValue.exact(9));
+        CdcProgressEnvelope<SourceEnumeratorMetrics> older =
+                enumeratorEnvelope(taskLocation, 10L, 100L, 2L, 1_000L, MetricValue.exact(9));
         service.updateReports(Collections.singletonList(older));
         Assertions.assertEquals(
-                CdcProgressAccuracy.EXACT,
+                MetricAccuracy.EXACT,
                 service.getEnumeratorReport(1L, 2, 10L)
                         .getReport()
-                        .getRemainingUnchunkedTableCount()
+                        .getUnsplitUnitCount()
                         .getAccuracy());
 
         service.updateReports(
                 Collections.singletonList(
                         enumeratorEnvelope(
                                 taskLocation, 10L, executionAttemptId, sequence, 2_000L, value)));
-        CdcProgressEnvelope<CdcEnumeratorProgressReport> stored =
+        CdcProgressEnvelope<SourceEnumeratorMetrics> stored =
                 service.getEnumeratorReport(1L, 2, 10L);
         Assertions.assertEquals(executionAttemptId, stored.getExecutionAttemptId());
         Assertions.assertEquals(sequence, stored.getReportSequence());
         Assertions.assertEquals(2_000L, stored.getObservedAt());
         Assertions.assertEquals(
-                value.getAccuracy(),
-                stored.getReport().getRemainingUnchunkedTableCount().getAccuracy());
+                value.getAccuracy(), stored.getReport().getUnsplitUnitCount().getAccuracy());
         Assertions.assertEquals(
-                value.getValue(), stored.getReport().getRemainingUnchunkedTableCount().getValue());
+                value.getValue(), stored.getReport().getUnsplitUnitCount().getValue());
 
         // Neither a later observation time nor exact quality can override ordering identity.
         service.updateReports(
                 Collections.singletonList(
                         enumeratorEnvelope(
-                                taskLocation, 10L, 100L, 2L, 3_000L, CdcProgressValue.exact(9))));
+                                taskLocation, 10L, 100L, 2L, 3_000L, MetricValue.exact(9))));
         stored = service.getEnumeratorReport(1L, 2, 10L);
         Assertions.assertEquals(executionAttemptId, stored.getExecutionAttemptId());
         Assertions.assertEquals(sequence, stored.getReportSequence());
         Assertions.assertEquals(2_000L, stored.getObservedAt());
         Assertions.assertEquals(
-                value.getAccuracy(),
-                stored.getReport().getRemainingUnchunkedTableCount().getAccuracy());
+                value.getAccuracy(), stored.getReport().getUnsplitUnitCount().getAccuracy());
         Assertions.assertEquals(
-                value.getValue(), stored.getReport().getRemainingUnchunkedTableCount().getValue());
+                value.getValue(), stored.getReport().getUnsplitUnitCount().getValue());
         Assertions.assertEquals(
-                CdcProgressAccuracy.EXACT,
-                older.getReport().getRemainingUnchunkedTableCount().getAccuracy());
+                MetricAccuracy.EXACT, older.getReport().getUnsplitUnitCount().getAccuracy());
     }
 
     @Test
     void masterCleanupRejectsLateReportsUntilPipelineIsRegisteredAgain() {
         CdcProgressService service = new CdcProgressService();
         PipelineLocation pipeline = new PipelineLocation(1L, 2);
-        CdcProgressEnvelope<CdcReaderProgressReport> report =
+        CdcProgressEnvelope<SourceReaderMetrics> report =
                 readerEnvelope(taskLocation(1L, 2, 0), 10L, 100L, 1L, "old");
         service.updateReports(Collections.singletonList(report));
         Assertions.assertTrue(service.getReaderReports(1L, 2, 10L).isEmpty());
@@ -271,10 +266,10 @@ class CdcProgressServiceTest {
 
     private static Stream<Arguments> newerNonExactReports() {
         return Stream.of(
-                Arguments.of(100L, 3L, CdcProgressValue.bestEffort(7)),
-                Arguments.of(100L, 3L, CdcProgressValue.unsupported()),
-                Arguments.of(101L, 1L, CdcProgressValue.bestEffort(7)),
-                Arguments.of(101L, 1L, CdcProgressValue.unsupported()));
+                Arguments.of(100L, 3L, MetricValue.bestEffort(7)),
+                Arguments.of(100L, 3L, MetricValue.unsupported()),
+                Arguments.of(101L, 1L, MetricValue.bestEffort(7)),
+                Arguments.of(101L, 1L, MetricValue.unsupported()));
     }
 
     @Test
@@ -287,7 +282,7 @@ class CdcProgressServiceTest {
         Address worker = new Address("127.0.0.1", 5801);
         store.registerPipeline(generation, pipeline, owner);
         store.bindTask(generation, owner, task, CdcProgressOwner.READER, 41L, worker, 7L);
-        CdcProgressEnvelope<CdcReaderProgressReport> sample =
+        CdcProgressEnvelope<SourceReaderMetrics> sample =
                 readerEnvelope(task, 41L, 7L, 1L, "sample");
         store.acceptReports(
                 generation,
@@ -322,13 +317,13 @@ class CdcProgressServiceTest {
         Assertions.assertTrue(store.getReaderReports(1L, 2, 41L).isEmpty());
     }
 
-    private CdcProgressEnvelope<CdcReaderProgressReport> readerEnvelope(
+    private CdcProgressEnvelope<SourceReaderMetrics> readerEnvelope(
             TaskLocation taskLocation,
             long sourceVertexId,
             long executionAttemptId,
             long sequence,
             String splitId) {
-        CdcReaderProgressReport report = readerReport(splitId);
+        SourceReaderMetrics report = readerReport(splitId);
         return new CdcProgressEnvelope<>(
                 CdcProgressOwner.READER,
                 taskLocation,
@@ -339,19 +334,17 @@ class CdcProgressServiceTest {
                 report);
     }
 
-    private CdcReaderProgressReport readerReport(String splitId) {
-        return new CdcReaderProgressReport(
-                "MySQL-CDC",
-                CdcProgressLifecycle.INCREMENTAL,
+    private SourceReaderMetrics readerReport(String splitId) {
+        return new SourceReaderMetrics(
+                "INCREMENTAL",
                 splitId,
-                CdcProgressValue.unavailable(),
-                CdcProgressValue.unsupported(),
-                CdcProgressValue.unsupported(),
+                MetricValue.unavailable(),
                 0L,
-                null);
+                null,
+                java.util.Collections.singletonMap("connector", "MySQL-CDC"));
     }
 
-    private CdcProgressEnvelope<CdcEnumeratorProgressReport> enumeratorEnvelope(
+    private CdcProgressEnvelope<SourceEnumeratorMetrics> enumeratorEnvelope(
             TaskLocation taskLocation,
             long sourceVertexId,
             long executionAttemptId,
@@ -363,26 +356,25 @@ class CdcProgressServiceTest {
                 executionAttemptId,
                 sequence,
                 observedAt,
-                CdcProgressValue.exact(0));
+                MetricValue.exact(0));
     }
 
-    private CdcProgressEnvelope<CdcEnumeratorProgressReport> enumeratorEnvelope(
+    private CdcProgressEnvelope<SourceEnumeratorMetrics> enumeratorEnvelope(
             TaskLocation taskLocation,
             long sourceVertexId,
             long executionAttemptId,
             long sequence,
             long observedAt,
-            CdcProgressValue<Integer> remainingUnchunkedTableCount) {
-        CdcEnumeratorProgressReport report =
-                new CdcEnumeratorProgressReport(
-                        "MySQL-CDC",
-                        CdcSnapshotAssignmentStatus.ASSIGNING,
-                        CdcProgressValue.exact(0),
-                        CdcProgressValue.exact(0),
-                        CdcProgressValue.exact(0),
-                        CdcProgressValue.exact(0),
+            MetricValue<Integer> remainingUnchunkedTableCount) {
+        SourceEnumeratorMetrics report =
+                new SourceEnumeratorMetrics(
+                        "ASSIGNING",
+                        MetricValue.exact(0),
+                        MetricValue.exact(0),
+                        MetricValue.exact(0),
+                        MetricValue.exact(0),
                         remainingUnchunkedTableCount,
-                        Collections.emptyList());
+                        java.util.Collections.singletonMap("connector", "MySQL-CDC"));
         return new CdcProgressEnvelope<>(
                 CdcProgressOwner.ENUMERATOR,
                 taskLocation,

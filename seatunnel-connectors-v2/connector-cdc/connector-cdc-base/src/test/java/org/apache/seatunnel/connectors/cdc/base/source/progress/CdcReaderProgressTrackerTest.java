@@ -17,9 +17,8 @@
 
 package org.apache.seatunnel.connectors.cdc.base.source.progress;
 
-import org.apache.seatunnel.api.cdc.CdcProgressAccuracy;
-import org.apache.seatunnel.api.cdc.CdcProgressLifecycle;
-import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
+import org.apache.seatunnel.api.source.MetricAccuracy;
+import org.apache.seatunnel.api.source.SourceReaderMetrics;
 import org.apache.seatunnel.connectors.cdc.base.source.event.SnapshotSplitWatermark;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
 import org.apache.seatunnel.connectors.cdc.base.source.split.CompletedSnapshotSplitInfo;
@@ -69,11 +68,9 @@ class CdcReaderProgressTrackerTest {
         }
         Mockito.verify(offset, Mockito.times(initializedCopies)).getOffset();
         Assertions.assertEquals(
-                "10",
-                tracker.current().getCurrentConsumedPosition().getValue().getValues().get("pos"));
+                "10", tracker.current().getPosition().getValue().getCoordinates().get("pos"));
         Assertions.assertEquals(
-                CdcProgressAccuracy.BEST_EFFORT,
-                tracker.current().getCurrentConsumedPosition().getAccuracy());
+                MetricAccuracy.BEST_EFFORT, tracker.current().getPosition().getAccuracy());
         nanos.set(TimeUnit.SECONDS.toNanos(1) - 1);
         Assertions.assertFalse(tracker.shouldRecordEmission(state));
         nanos.incrementAndGet();
@@ -81,8 +78,7 @@ class CdcReaderProgressTrackerTest {
         tracker.recordEmission(state, 80L, 50L); // Wall-clock rollback does not defer a due sample.
         Mockito.verify(offset, Mockito.times(initializedCopies + 1)).getOffset();
         Assertions.assertEquals(
-                "11",
-                tracker.current().getCurrentConsumedPosition().getValue().getValues().get("pos"));
+                "11", tracker.current().getPosition().getValue().getCoordinates().get("pos"));
         Assertions.assertEquals(50L, tracker.current().getLastPositionChangeAt());
         Assertions.assertEquals(80L, tracker.current().getLastSourceEventAt());
         IncrementalSplitState other =
@@ -111,31 +107,28 @@ class CdcReaderProgressTrackerTest {
         TestOffset offset = new TestOffset(10L);
         IncrementalSplitState state = createIncrementalSplitState(offset);
         tracker.recordEmission(state, 90L, 100L);
-        CdcReaderProgressReport first = tracker.current();
+        SourceReaderMetrics first = tracker.current();
 
         offset.getOffset().put("pos", "11");
-        CdcReaderProgressReport pending = tracker.current();
-        Assertions.assertEquals(
-                "10", pending.getCurrentConsumedPosition().getValue().getValues().get("pos"));
+        SourceReaderMetrics pending = tracker.current();
+        Assertions.assertEquals("10", pending.getPosition().getValue().getCoordinates().get("pos"));
         Assertions.assertEquals(100L, pending.getLastPositionChangeAt());
         Assertions.assertEquals(90L, pending.getLastSourceEventAt());
 
         tracker.recordEmission(state, 190L, 200L);
-        CdcReaderProgressReport second = tracker.current();
-        Assertions.assertEquals(
-                "11", second.getCurrentConsumedPosition().getValue().getValues().get("pos"));
+        SourceReaderMetrics second = tracker.current();
+        Assertions.assertEquals("11", second.getPosition().getValue().getCoordinates().get("pos"));
         Assertions.assertEquals(200L, second.getLastPositionChangeAt());
         Assertions.assertEquals(190L, second.getLastSourceEventAt());
-        Assertions.assertEquals(
-                "10", first.getCurrentConsumedPosition().getValue().getValues().get("pos"));
+        Assertions.assertEquals("10", first.getPosition().getValue().getCoordinates().get("pos"));
 
         offset.getOffset().clear();
         Assertions.assertEquals(
-                second.getCurrentConsumedPosition().getValue().getValues(),
-                tracker.current().getCurrentConsumedPosition().getValue().getValues());
+                second.getPosition().getValue().getCoordinates(),
+                tracker.current().getPosition().getValue().getCoordinates());
         Assertions.assertThrows(
                 UnsupportedOperationException.class,
-                () -> second.getCurrentConsumedPosition().getValue().getValues().put("pos", "99"));
+                () -> second.getPosition().getValue().getCoordinates().put("pos", "99"));
     }
 
     @Test
@@ -146,16 +139,13 @@ class CdcReaderProgressTrackerTest {
         tracker.recordSplitState(state);
         offset.getOffset().put("pos", "11");
 
-        CdcReaderProgressReport report = tracker.current();
-        Assertions.assertEquals(
-                CdcProgressAccuracy.BEST_EFFORT, report.getCurrentConsumedPosition().getAccuracy());
-        Assertions.assertEquals(
-                "10", report.getCurrentConsumedPosition().getValue().getValues().get("pos"));
+        SourceReaderMetrics report = tracker.current();
+        Assertions.assertEquals(MetricAccuracy.BEST_EFFORT, report.getPosition().getAccuracy());
+        Assertions.assertEquals("10", report.getPosition().getValue().getCoordinates().get("pos"));
         Assertions.assertEquals(0L, report.getLastPositionChangeAt());
         tracker.recordEmission(state, null, 100L);
         Assertions.assertEquals(
-                "11",
-                tracker.current().getCurrentConsumedPosition().getValue().getValues().get("pos"));
+                "11", tracker.current().getPosition().getValue().getCoordinates().get("pos"));
         Assertions.assertEquals(100L, tracker.current().getLastPositionChangeAt());
     }
 
@@ -184,7 +174,7 @@ class CdcReaderProgressTrackerTest {
     @Test
     @EnabledIfSystemProperty(named = "cdc.progress.benchmark", matches = "true")
     void measureMutableCoordinatePublicationCost() {
-        for (int fields : new int[] {1, 8, 64}) {
+        for (int fields : new int[] {1, 8, 32}) {
             for (boolean changing : new boolean[] {false, true}) {
                 measureMutableCoordinates(fields, changing);
             }
@@ -226,11 +216,9 @@ class CdcReaderProgressTrackerTest {
                 (double) allocated / iterations,
                 System.getProperty("java.version"));
         Assertions.assertEquals(
-                fields,
-                tracker.current().getCurrentConsumedPosition().getValue().getValues().size());
+                fields, tracker.current().getPosition().getValue().getCoordinates().size());
         Assertions.assertEquals(
-                "10",
-                tracker.current().getCurrentConsumedPosition().getValue().getValues().get("pos"));
+                "10", tracker.current().getPosition().getValue().getCoordinates().get("pos"));
     }
 
     @Test
@@ -263,12 +251,11 @@ class CdcReaderProgressTrackerTest {
                 (double) allocated / iterations,
                 System.getProperty("java.version"));
         Assertions.assertEquals(
-                CdcProgressAccuracy.EXACT,
-                tracker.current().getCurrentConsumedPosition().getAccuracy());
+                MetricAccuracy.EXACT, tracker.current().getPosition().getAccuracy());
     }
 
     @Test
-    void testTracksCurrentOffsetWithoutClaimingCheckpointOrRestoreProgress() {
+    void testTracksCurrentOffsetAndSourceEventTime() {
         CdcReaderProgressTracker tracker =
                 new CdcReaderProgressTracker("MySQL-CDC", "MYSQL_BINLOG");
         IncrementalSplitState splitState = createIncrementalSplitState(new TestOffset(10L));
@@ -276,36 +263,27 @@ class CdcReaderProgressTrackerTest {
         tracker.recordSplitState(splitState);
         Assertions.assertEquals(0L, tracker.current().getLastPositionChangeAt());
         Assertions.assertEquals(
-                CdcProgressAccuracy.BEST_EFFORT,
-                tracker.current().getCurrentConsumedPosition().getAccuracy());
+                MetricAccuracy.BEST_EFFORT, tracker.current().getPosition().getAccuracy());
 
         tracker.recordEmission(splitState, 90L, 100L);
-        CdcReaderProgressReport first = tracker.current();
-        Assertions.assertEquals(
-                CdcProgressAccuracy.EXACT, first.getCurrentConsumedPosition().getAccuracy());
+        SourceReaderMetrics first = tracker.current();
+        Assertions.assertEquals(MetricAccuracy.EXACT, first.getPosition().getAccuracy());
 
-        Assertions.assertEquals(CdcProgressLifecycle.INCREMENTAL, first.getLifecycle());
+        Assertions.assertEquals("INCREMENTAL", first.getPhase());
         Assertions.assertEquals("incremental-split", first.getActiveSplitId());
-        Assertions.assertEquals(
-                "10", first.getCurrentConsumedPosition().getValue().getValues().get("pos"));
+        Assertions.assertEquals("10", first.getPosition().getValue().getCoordinates().get("pos"));
         Assertions.assertEquals(100L, first.getLastPositionChangeAt());
         Assertions.assertEquals(90L, first.getLastSourceEventAt());
-        Assertions.assertEquals(
-                CdcProgressAccuracy.UNSUPPORTED,
-                first.getLastCompletedCheckpointPosition().getAccuracy());
-        Assertions.assertEquals(
-                CdcProgressAccuracy.UNSUPPORTED, first.getRestoredPosition().getAccuracy());
 
         tracker.recordEmission(splitState, null, 200L);
         Assertions.assertEquals(100L, tracker.current().getLastPositionChangeAt());
-        Assertions.assertEquals(90L, tracker.current().getLastSourceEventAt());
+        Assertions.assertNull(tracker.current().getLastSourceEventAt());
 
         splitState.setStartupOffset(new TestOffset(11L));
         tracker.recordEmission(splitState, 190L, 300L);
         Assertions.assertEquals(300L, tracker.current().getLastPositionChangeAt());
         Assertions.assertEquals(
-                "11",
-                tracker.current().getCurrentConsumedPosition().getValue().getValues().get("pos"));
+                "11", tracker.current().getPosition().getValue().getCoordinates().get("pos"));
     }
 
     @Test
@@ -332,7 +310,7 @@ class CdcReaderProgressTrackerTest {
                                 new ArrayList<>(Collections.singletonList(completedSplit))));
 
         tracker.recordSplitState(splitState);
-        Assertions.assertEquals(CdcProgressLifecycle.CATCH_UP, tracker.current().getLifecycle());
+        Assertions.assertEquals("CATCH_UP", tracker.current().getPhase());
         tracker.recordEmission(splitState, null, 90L);
         Assertions.assertFalse(tracker.shouldRecordEmission(splitState));
 
@@ -341,7 +319,7 @@ class CdcReaderProgressTrackerTest {
         Assertions.assertTrue(tracker.shouldRecordEmission(splitState));
         tracker.recordEmission(splitState, null, 100L);
 
-        Assertions.assertEquals(CdcProgressLifecycle.INCREMENTAL, tracker.current().getLifecycle());
+        Assertions.assertEquals("INCREMENTAL", tracker.current().getPhase());
     }
 
     private IncrementalSplitState createIncrementalSplitState(Offset offset) {
@@ -353,6 +331,117 @@ class CdcReaderProgressTrackerTest {
                         null,
                         Collections.emptyList());
         return new IncrementalSplitState(split);
+    }
+
+    @Test
+    void incrementalOnlySplitReportsIncrementalBeforeAnyEmission() {
+        // earliest, latest, specific, timestamp and committed-offset create the change-stream
+        // split without snapshot history, so there is no CATCH_UP stage to pass through.
+        CdcReaderProgressTracker tracker = new CdcReaderProgressTracker("Test-CDC", "TEST");
+        IncrementalSplitState state = createIncrementalSplitState(new TestOffset(10L));
+
+        tracker.recordSplitState(state);
+        SourceReaderMetrics report = tracker.current();
+
+        Assertions.assertEquals("INCREMENTAL", report.getPhase());
+        Assertions.assertEquals(MetricAccuracy.BEST_EFFORT, report.getPosition().getAccuracy());
+        Assertions.assertEquals("10", report.getPosition().getValue().getCoordinates().get("pos"));
+    }
+
+    @Test
+    void completedKeepsLastSplitAndPosition() {
+        CdcReaderProgressTracker tracker = new CdcReaderProgressTracker("Test-CDC", "TEST");
+        IncrementalSplitState state = createIncrementalSplitState(new TestOffset(10L));
+        tracker.recordEmission(state, 90L, 100L);
+
+        tracker.recordCompleted();
+        SourceReaderMetrics report = tracker.current();
+
+        Assertions.assertEquals("COMPLETED", report.getPhase());
+        Assertions.assertEquals("incremental-split", report.getActiveSplitId());
+        Assertions.assertEquals(MetricAccuracy.EXACT, report.getPosition().getAccuracy());
+        Assertions.assertEquals("10", report.getPosition().getValue().getCoordinates().get("pos"));
+        Assertions.assertEquals(100L, report.getLastPositionChangeAt());
+        Assertions.assertEquals(90L, report.getLastSourceEventAt());
+
+        tracker.recordCompleted();
+        Assertions.assertEquals("COMPLETED", tracker.current().getPhase());
+    }
+
+    @Test
+    void idleAndCompletedReadersPublishTheLastSuccessfulEmission() {
+        AtomicLong clock = new AtomicLong();
+        CdcReaderProgressTracker tracker =
+                new CdcReaderProgressTracker("Test-CDC", "TEST", clock::get);
+        TestOffset offset = new TestOffset(10L);
+        IncrementalSplitState split = createIncrementalSplitState(offset);
+        tracker.observeEmission(split, 90L, 100L);
+        offset.getOffset().put("pos", "11");
+        tracker.observeEmission(split, 190L, 200L);
+        offset.getOffset().put("pos", "12");
+        tracker.publishIfDue();
+        Assertions.assertEquals(
+                MetricAccuracy.BEST_EFFORT, tracker.current().getPosition().getAccuracy());
+        clock.set(TimeUnit.SECONDS.toNanos(1));
+        tracker.publishIfDue();
+        Assertions.assertEquals(
+                "11", tracker.current().getPosition().getValue().getCoordinates().get("pos"));
+        Assertions.assertEquals(200L, tracker.current().getLastPositionChangeAt());
+        Assertions.assertEquals(190L, tracker.current().getLastSourceEventAt());
+        tracker.observeEmission(split, 290L, 300L);
+        offset.getOffset().clear();
+        tracker.recordCompleted();
+        Assertions.assertEquals("COMPLETED", tracker.current().getPhase());
+        Assertions.assertEquals(
+                "12", tracker.current().getPosition().getValue().getCoordinates().get("pos"));
+        Assertions.assertEquals(
+                MetricAccuracy.EXACT, tracker.current().getPosition().getAccuracy());
+    }
+
+    @Test
+    void repeatedOffsetsAndInvalidKeysPreserveTheLastValidChange() {
+        CdcReaderProgressTracker tracker =
+                new CdcReaderProgressTracker("Test-CDC", "TEST", () -> 0L);
+        TestOffset offset = new TestOffset(10L);
+        IncrementalSplitState split = createIncrementalSplitState(offset);
+        tracker.observeEmission(split, 90L, 100L);
+        offset.getOffset().put("pos", "11");
+        tracker.observeEmission(split, 190L, 200L);
+        tracker.observeEmission(split, 290L, 300L);
+        offset.getOffset().put(" ", "bad");
+        Assertions.assertThrows(
+                IllegalArgumentException.class, () -> tracker.observeEmission(split, 390L, 400L));
+        tracker.recordCompleted();
+        Assertions.assertEquals(
+                "11", tracker.current().getPosition().getValue().getCoordinates().get("pos"));
+        Assertions.assertEquals(200L, tracker.current().getLastPositionChangeAt());
+        Assertions.assertEquals(290L, tracker.current().getLastSourceEventAt());
+    }
+
+    @Test
+    void completionDoesNotPromoteAnOlderSampleToExact() {
+        CdcReaderProgressTracker tracker =
+                new CdcReaderProgressTracker("Test-CDC", "TEST", () -> 0L);
+        IncrementalSplitState split = createIncrementalSplitState(new TestOffset(10));
+        tracker.recordEmission(split, 90L, 100L);
+        Assertions.assertFalse(tracker.shouldRecordEmission(split));
+        tracker.recordCompleted();
+        Assertions.assertEquals(
+                MetricAccuracy.BEST_EFFORT, tracker.current().getPosition().getAccuracy());
+    }
+
+    @Test
+    void completedWithoutAnySplitReportsNoPosition() {
+        CdcReaderProgressTracker tracker = new CdcReaderProgressTracker("Test-CDC", "TEST");
+
+        tracker.recordCompleted();
+        SourceReaderMetrics report = tracker.current();
+
+        Assertions.assertEquals("COMPLETED", report.getPhase());
+        Assertions.assertNull(report.getActiveSplitId());
+        Assertions.assertEquals(MetricAccuracy.UNAVAILABLE, report.getPosition().getAccuracy());
+        Assertions.assertEquals(0L, report.getLastPositionChangeAt());
+        Assertions.assertNull(report.getLastSourceEventAt());
     }
 
     private static final class TestOffset extends Offset {

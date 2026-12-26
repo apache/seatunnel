@@ -19,18 +19,14 @@ package org.apache.seatunnel.connectors.cdc.base.source.enumerator;
 
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 
-import org.apache.seatunnel.api.cdc.CdcEnumeratorProgressReport;
-import org.apache.seatunnel.api.cdc.CdcProgressPosition;
-import org.apache.seatunnel.api.cdc.CdcProgressValue;
-import org.apache.seatunnel.api.cdc.CdcSnapshotAssignmentStatus;
-import org.apache.seatunnel.api.cdc.CdcSnapshotSplitProgress;
+import org.apache.seatunnel.api.source.MetricValue;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
 import org.apache.seatunnel.connectors.cdc.base.config.SourceConfig;
 import org.apache.seatunnel.connectors.cdc.base.dialect.DataSourceDialect;
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.splitter.ChunkSplitter;
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.SnapshotPhaseState;
 import org.apache.seatunnel.connectors.cdc.base.source.event.SnapshotSplitWatermark;
 import org.apache.seatunnel.connectors.cdc.base.source.progress.CdcEnumeratorProgressSource;
-import org.apache.seatunnel.connectors.cdc.base.source.progress.CdcProgressPositions;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SnapshotSplit;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SourceSplitBase;
 
@@ -49,7 +45,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Queue;
-import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
@@ -67,8 +62,8 @@ public class SnapshotSplitAssigner<C extends SourceConfig>
     private final Queue<SnapshotSplit> remainingSplits;
     private final Map<String, SnapshotSplit> assignedSplits;
     private final Map<String, SnapshotSplitWatermark> splitCompletedOffsets;
-    private final Map<String, SnapshotSplit> activeSplits;
-    private boolean assignerCompleted;
+    private final java.util.Set<String> activeSplits;
+    private volatile boolean assignerCompleted;
     private final int currentParallelism;
     private final Deque<TableId> remainingTables;
     private final boolean isRemainingTablesCheckpointed;
@@ -82,7 +77,7 @@ public class SnapshotSplitAssigner<C extends SourceConfig>
     // Mutations use this assigner's monitor, but discovery/chunking and progress reads never do.
     private boolean discoveringTables;
     private boolean chunkingTable;
-    private volatile CdcEnumeratorProgressReport latestProgress;
+    private volatile SourceEnumeratorMetrics latestProgress;
 
     SnapshotSplitAssigner(
             SplitAssigner.Context<C> context,
@@ -142,7 +137,7 @@ public class SnapshotSplitAssigner<C extends SourceConfig>
         this.remainingSplits = new ArrayDeque<>(remainingSplits);
         this.assignedSplits = new ConcurrentHashMap<>(assignedSplits);
         this.splitCompletedOffsets = new ConcurrentHashMap<>(splitCompletedOffsets);
-        this.activeSplits = new TreeMap<>(assignedSplits);
+        this.activeSplits = new java.util.HashSet<>(assignedSplits.keySet());
         this.splitCompletedOffsets.keySet().forEach(this.activeSplits::remove);
         this.assignerCompleted = assignerCompleted;
         this.remainingTables = new ArrayDeque<>(remainingTables);
@@ -202,7 +197,7 @@ public class SnapshotSplitAssigner<C extends SourceConfig>
                 if (split != null) {
                     assignedSplits.put(split.splitId(), split);
                     if (!splitCompletedOffsets.containsKey(split.splitId())) {
-                        activeSplits.put(split.splitId(), split);
+                        activeSplits.add(split.splitId());
                     }
                     context.getAssignedSnapshotSplit().put(split.splitId(), split);
                     publishProgress();
@@ -341,129 +336,39 @@ public class SnapshotSplitAssigner<C extends SourceConfig>
      * Returns whether the snapshot split assigner is completed, which indicates there is no more
      * splits and all records of splits have been completely processed in the pipeline.
      */
-    public synchronized boolean isCompleted() {
+    public boolean isCompleted() {
         return assignerCompleted;
     }
 
     @Override
-    public CdcEnumeratorProgressReport getCdcEnumeratorProgress(
-            String connectorType, String positionType) {
-        CdcEnumeratorProgressReport snapshot = latestProgress;
-        List<CdcSnapshotSplitProgress> details =
-                snapshot.getActiveSplits().stream()
-                        .map(
-                                split ->
-                                        new CdcSnapshotSplitProgress(
-                                                split.getSplitId(),
-                                                split.getTablePath(),
-                                                positionType(split.getLowWatermark(), positionType),
-                                                positionType(
-                                                        split.getHighWatermark(), positionType)))
-                        .collect(Collectors.toList());
-        return new CdcEnumeratorProgressReport(
-                connectorType,
-                snapshot.getSnapshotAssignmentStatus(),
-                snapshot.getAssignedSplitCount(),
-                snapshot.getCompletedSplitCount(),
-                snapshot.getRunningSplitCount(),
-                snapshot.getPreparedRemainingSplitCount(),
-                snapshot.getRemainingUnchunkedTableCount(),
-                details,
-                snapshot.isActiveSplitsTruncated());
+    public SourceEnumeratorMetrics getCdcEnumeratorProgress() {
+        return latestProgress;
     }
 
-    private CdcProgressValue<CdcProgressPosition> positionType(
-            CdcProgressValue<CdcProgressPosition> position, String positionType) {
-        return position.getValue() == null
-                ? position
-                : CdcProgressValue.exact(
-                        new CdcProgressPosition(
-                                positionType,
-                                position.getValue().getSchemaVersion(),
-                                position.getValue().getValues()));
-    }
-
-    /** Publishes one complete transition; readers never traverse mutable assigner state. */
     private void publishProgress() {
-        try {
-            latestProgress = buildProgress();
-        } catch (RuntimeException failure) {
-            // Observation must not fail assignment or restore. Do not log native positions.
-            LOG.debug(
-                    "Unable to publish CDC assignment progress: {}", failure.getClass().getName());
-            latestProgress =
-                    new CdcEnumeratorProgressReport(
-                            "UNKNOWN",
-                            snapshotAssignmentStatus(),
-                            CdcProgressValue.unavailable(),
-                            CdcProgressValue.unavailable(),
-                            CdcProgressValue.unavailable(),
-                            CdcProgressValue.unavailable(),
-                            CdcProgressValue.unavailable(),
-                            Collections.emptyList(),
-                            !activeSplits.isEmpty());
-        }
+        int assigned = assignedSplits.size();
+        int completed = splitCompletedOffsets.size();
+        int inFlight = activeSplits.size();
+        boolean exact = (long) assigned == (long) completed + inFlight;
+        latestProgress =
+                new SourceEnumeratorMetrics(
+                        snapshotAssignmentStatus(),
+                        MetricValue.exact(remainingSplits.size()),
+                        exact ? MetricValue.exact(assigned) : MetricValue.bestEffort(assigned),
+                        exact ? MetricValue.exact(inFlight) : MetricValue.bestEffort(inFlight),
+                        exact ? MetricValue.exact(completed) : MetricValue.bestEffort(completed),
+                        MetricValue.exact(remainingTables.size()),
+                        Collections.emptyMap());
     }
 
-    private CdcEnumeratorProgressReport buildProgress() {
-        int assignedCount = assignedSplits.size();
-        int completedCount = splitCompletedOffsets.size();
-        int activeSplitCount = activeSplits.size();
-        boolean consistent = (long) assignedCount == (long) completedCount + activeSplitCount;
-        if (!consistent) {
-            LOG.debug(
-                    "CDC assignment counts are best effort: assigned={}, completed={}, running={}",
-                    assignedCount,
-                    completedCount,
-                    activeSplitCount);
-        }
-        List<CdcSnapshotSplitProgress> activeSplitProgress =
-                activeSplits.entrySet().stream()
-                        .limit(CdcEnumeratorProgressReport.MAX_ACTIVE_SPLITS)
-                        .map(entry -> activeSplitProgress(entry.getValue(), "UNKNOWN"))
-                        .collect(Collectors.toList());
-        return new CdcEnumeratorProgressReport(
-                "UNKNOWN",
-                snapshotAssignmentStatus(),
-                consistent
-                        ? CdcProgressValue.exact(assignedCount)
-                        : CdcProgressValue.bestEffort(assignedCount),
-                consistent
-                        ? CdcProgressValue.exact(completedCount)
-                        : CdcProgressValue.bestEffort(completedCount),
-                consistent
-                        ? CdcProgressValue.exact(activeSplitCount)
-                        : CdcProgressValue.bestEffort(activeSplitCount),
-                CdcProgressValue.exact(remainingSplits.size()),
-                CdcProgressValue.exact(remainingTables.size()),
-                activeSplitProgress,
-                activeSplitCount > activeSplitProgress.size());
-    }
-
-    private CdcSnapshotAssignmentStatus snapshotAssignmentStatus() {
+    private String snapshotAssignmentStatus() {
         if (discoveringTables || chunkingTable || !remainingTables.isEmpty()) {
-            return CdcSnapshotAssignmentStatus.DISCOVERING;
+            return "DISCOVERING";
         }
         if (!remainingSplits.isEmpty()) {
-            return CdcSnapshotAssignmentStatus.ASSIGNING;
+            return "ASSIGNING";
         }
-        return CdcSnapshotAssignmentStatus.COMPLETED;
-    }
-
-    private CdcSnapshotSplitProgress activeSplitProgress(SnapshotSplit split, String positionType) {
-        CdcProgressPosition lowWatermark =
-                CdcProgressPositions.fromOffset(positionType, split.getLowWatermark());
-        CdcProgressPosition highWatermark =
-                CdcProgressPositions.fromOffset(positionType, split.getHighWatermark());
-        return new CdcSnapshotSplitProgress(
-                split.splitId(),
-                split.getTableId().toString(),
-                lowWatermark == null
-                        ? CdcProgressValue.unavailable()
-                        : CdcProgressValue.exact(lowWatermark),
-                highWatermark == null
-                        ? CdcProgressValue.unavailable()
-                        : CdcProgressValue.exact(highWatermark));
+        return "COMPLETED";
     }
 
     // -------------------------------------------------------------------------------------------

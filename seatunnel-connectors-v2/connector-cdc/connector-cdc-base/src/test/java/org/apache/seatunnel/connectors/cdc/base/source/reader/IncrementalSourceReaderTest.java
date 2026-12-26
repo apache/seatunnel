@@ -17,14 +17,13 @@
 
 package org.apache.seatunnel.connectors.cdc.base.source.reader;
 
-import org.apache.seatunnel.api.cdc.CdcProgressAccuracy;
-import org.apache.seatunnel.api.cdc.CdcProgressLifecycle;
-import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.serialization.DefaultSerializer;
+import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.Collector;
+import org.apache.seatunnel.api.source.MetricAccuracy;
 import org.apache.seatunnel.api.source.SourceReader;
-import org.apache.seatunnel.api.source.SupportCdcProgress;
+import org.apache.seatunnel.api.source.SourceReaderMetrics;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
@@ -124,28 +123,33 @@ class IncrementalSourceReaderTest {
                                                 ((Map<String, String>) invocation.getArgument(0))
                                                         .get("pos"))));
         ProgressSource source = Mockito.mock(ProgressSource.class, Mockito.CALLS_REAL_METHODS);
+        Mockito.doAnswer(
+                        invocation -> {
+                            invocation.<Collector<Object>>getArgument(1).collect(new Object());
+                            return null;
+                        })
+                .when(schema)
+                .deserialize(Mockito.any(), Mockito.any());
         source.configure(schema, offsets);
         Mockito.when(source.driverName()).thenReturn(Optional.empty());
         Mockito.when(source.getPluginName()).thenReturn("MySQL-CDC");
-        Assertions.assertTrue(source instanceof SupportCdcProgress);
+        Assertions.assertNotNull(source);
         IncrementalSourceReader<Object, SourceConfig> reader =
                 (IncrementalSourceReader<Object, SourceConfig>) source.createReader(context);
         IncrementalSourceRecordEmitter<Object> emitter = source.emitter;
         Collector<Object> collector = Mockito.mock(Collector.class);
         try {
-            Assertions.assertEquals(
-                    CdcProgressLifecycle.UNKNOWN, reader.getCdcProgress().getLifecycle());
+            Assertions.assertEquals("UNKNOWN", reader.getReaderMetrics().getPhase());
             SourceSplitStateBase snapshot =
                     reader.initializedState(
                             new SnapshotSplit(
                                     "snapshot", KEPT_TABLE, null, null, null, null, null));
             emitter.emitRecord(
                     SourceRecords.fromSingleRecord(progressRecord(5)), collector, snapshot);
+            Assertions.assertEquals("SNAPSHOT", reader.getReaderMetrics().getPhase());
             Assertions.assertEquals(
-                    CdcProgressLifecycle.SNAPSHOT, reader.getCdcProgress().getLifecycle());
-            Assertions.assertEquals(
-                    CdcProgressAccuracy.UNAVAILABLE,
-                    reader.getCdcProgress().getCurrentConsumedPosition().getAccuracy());
+                    MetricAccuracy.UNAVAILABLE,
+                    reader.getReaderMetrics().getPosition().getAccuracy());
 
             CompletedSnapshotSplitInfo completed =
                     new CompletedSnapshotSplitInfo(
@@ -164,23 +168,20 @@ class IncrementalSourceReaderTest {
                                     new ProgressOffset(5),
                                     null,
                                     new ArrayList<>(Collections.singletonList(completed))));
-            CdcReaderProgressReport initial = reader.getCdcProgress();
-            Assertions.assertEquals(CdcProgressLifecycle.CATCH_UP, initial.getLifecycle());
+            SourceReaderMetrics initial = reader.getReaderMetrics();
+            Assertions.assertEquals("CATCH_UP", initial.getPhase());
             Assertions.assertEquals(
-                    CdcProgressAccuracy.BEST_EFFORT,
-                    initial.getCurrentConsumedPosition().getAccuracy());
+                    MetricAccuracy.BEST_EFFORT, initial.getPosition().getAccuracy());
             Assertions.assertEquals(0L, initial.getLastPositionChangeAt());
 
             emitter.emitRecord(
                     SourceRecords.fromSingleRecord(progressRecord(10)), collector, catchUp);
-            CdcReaderProgressReport caughtUp = reader.getCdcProgress();
-            Assertions.assertEquals(CdcProgressLifecycle.CATCH_UP, caughtUp.getLifecycle());
+            SourceReaderMetrics caughtUp = reader.getReaderMetrics();
+            Assertions.assertEquals("CATCH_UP", caughtUp.getPhase());
+            Assertions.assertEquals(MetricAccuracy.EXACT, caughtUp.getPosition().getAccuracy());
             Assertions.assertEquals(
-                    CdcProgressAccuracy.EXACT, caughtUp.getCurrentConsumedPosition().getAccuracy());
-            Assertions.assertEquals(
-                    "10", caughtUp.getCurrentConsumedPosition().getValue().getValues().get("pos"));
-            Assertions.assertEquals(
-                    "MYSQL_BINLOG", caughtUp.getCurrentConsumedPosition().getValue().getType());
+                    "10", caughtUp.getPosition().getValue().getCoordinates().get("pos"));
+            Assertions.assertEquals("MYSQL_BINLOG", caughtUp.getPosition().getValue().getFamily());
             Assertions.assertTrue(caughtUp.getLastPositionChangeAt() > 0);
 
             Schema signal = SchemaBuilder.struct().name("transaction.Metadata").build();
@@ -201,35 +202,37 @@ class IncrementalSourceReaderTest {
             if (metadataBoundary) {
                 Assertions.assertEquals(
                         caughtUp.getLastPositionChangeAt(),
-                        reader.getCdcProgress().getLastPositionChangeAt());
+                        reader.getReaderMetrics().getLastPositionChangeAt());
                 Assertions.assertEquals(
-                        CdcProgressAccuracy.EXACT,
-                        reader.getCdcProgress().getCurrentConsumedPosition().getAccuracy());
+                        MetricAccuracy.EXACT,
+                        reader.getReaderMetrics().getPosition().getAccuracy());
             }
-            Assertions.assertEquals(
-                    CdcProgressLifecycle.INCREMENTAL, reader.getCdcProgress().getLifecycle());
+            Assertions.assertEquals("INCREMENTAL", reader.getReaderMetrics().getPhase());
             Assertions.assertEquals(
                     metadataBoundary ? "10" : "15",
-                    reader.getCdcProgress()
-                            .getCurrentConsumedPosition()
-                            .getValue()
-                            .getValues()
-                            .get("pos"));
+                    reader.getReaderMetrics().getPosition().getValue().getCoordinates().get("pos"));
             Mockito.verify(context)
                     .sendSourceEventToEnumerator(Mockito.any(CompletedSnapshotPhaseEvent.class));
             Assertions.assertEquals(
-                    "10", caughtUp.getCurrentConsumedPosition().getValue().getValues().get("pos"));
+                    "10", caughtUp.getPosition().getValue().getCoordinates().get("pos"));
 
             SourceSplitStateBase restored = reader.initializedState(catchUp.toSourceSplit());
             Assertions.assertEquals(
-                    CdcProgressAccuracy.BEST_EFFORT,
-                    reader.getCdcProgress().getCurrentConsumedPosition().getAccuracy());
-            Assertions.assertEquals(0L, reader.getCdcProgress().getLastPositionChangeAt());
+                    MetricAccuracy.BEST_EFFORT,
+                    reader.getReaderMetrics().getPosition().getAccuracy());
+            Assertions.assertEquals(0L, reader.getReaderMetrics().getLastPositionChangeAt());
             emitter.emitRecord(SourceRecords.fromSingleRecord(boundary), collector, restored);
             Assertions.assertEquals(
-                    CdcProgressAccuracy.BEST_EFFORT,
-                    reader.getCdcProgress().getCurrentConsumedPosition().getAccuracy());
-            Assertions.assertEquals(0L, reader.getCdcProgress().getLastPositionChangeAt());
+                    MetricAccuracy.BEST_EFFORT,
+                    reader.getReaderMetrics().getPosition().getAccuracy());
+            Assertions.assertEquals(0L, reader.getReaderMetrics().getLastPositionChangeAt());
+            Mockito.doNothing().when(schema).deserialize(Mockito.any(), Mockito.any());
+            emitter.emitRecord(
+                    SourceRecords.fromSingleRecord(progressRecord(21)), collector, restored);
+            Assertions.assertEquals(0L, reader.getReaderMetrics().getLastPositionChangeAt());
+            Assertions.assertEquals(
+                    MetricAccuracy.BEST_EFFORT,
+                    reader.getReaderMetrics().getPosition().getAccuracy());
             Mockito.doThrow(new IllegalStateException("downstream failed"))
                     .when(schema)
                     .deserialize(Mockito.any(), Mockito.any());
@@ -241,17 +244,77 @@ class IncrementalSourceReaderTest {
                                     collector,
                                     restored));
             Assertions.assertEquals(
-                    CdcProgressAccuracy.BEST_EFFORT,
-                    reader.getCdcProgress().getCurrentConsumedPosition().getAccuracy());
+                    MetricAccuracy.BEST_EFFORT,
+                    reader.getReaderMetrics().getPosition().getAccuracy());
             Assertions.assertEquals(
                     metadataBoundary ? "10" : "15",
-                    reader.getCdcProgress()
-                            .getCurrentConsumedPosition()
-                            .getValue()
-                            .getValues()
-                            .get("pos"));
+                    reader.getReaderMetrics().getPosition().getValue().getCoordinates().get("pos"));
         } finally {
             reader.close();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void boundedReaderReportsCompletedWhenItSignalsNoMoreElements() throws Exception {
+        SourceReader.Context context =
+                Mockito.mock(SourceReader.Context.class, Mockito.RETURNS_DEEP_STUBS);
+        ProgressSource source = Mockito.mock(ProgressSource.class, Mockito.CALLS_REAL_METHODS);
+        source.configure(
+                Mockito.mock(DebeziumDeserializationSchema.class),
+                Mockito.mock(OffsetFactory.class));
+        Mockito.when(source.driverName()).thenReturn(Optional.empty());
+        Mockito.when(source.getPluginName()).thenReturn("MySQL-CDC");
+        IncrementalSourceReader<Object, SourceConfig> reader =
+                (IncrementalSourceReader<Object, SourceConfig>) source.createReader(context);
+        try {
+            // snapshot-only: the enumerator hands out the last split, then says there are no more.
+            reader.handleNoMoreSplits();
+            Assertions.assertEquals("UNKNOWN", reader.getReaderMetrics().getPhase());
+
+            reader.pollNext(Mockito.mock(Collector.class));
+
+            Mockito.verify(context).signalNoMoreElement();
+            Assertions.assertEquals("COMPLETED", reader.getReaderMetrics().getPhase());
+            Assertions.assertEquals(
+                    MetricAccuracy.UNAVAILABLE,
+                    reader.getReaderMetrics().getPosition().getAccuracy());
+        } finally {
+            reader.close();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @SuppressWarnings("unchecked")
+    void boundedReaderReportsCompletionOnlyAfterFinalFetchIsDrainedAndSignalled(boolean signalFails)
+            throws Exception {
+        SourceReader.Context context = Mockito.mock(SourceReader.Context.class);
+        Mockito.when(context.getBoundedness()).thenReturn(Boundedness.BOUNDED);
+        ArrayBlockingQueue<RecordsWithSplitIds<SourceRecords>> queue = new ArrayBlockingQueue<>(2);
+        // The reader is still busy on entry. The base reader drains the final empty fetch.
+        queue.add(new RecordsBySplits<>(Collections.emptyMap(), Collections.emptySet()));
+        try (IncrementalSourceReader<Object, SourceConfig> reader =
+                createReader(
+                        Mockito.mock(DataSourceDialect.class),
+                        Mockito.mock(SourceConfig.class),
+                        context,
+                        queue)) {
+            reader.handleNoMoreSplits();
+            if (signalFails) {
+                RuntimeException failure = new RuntimeException("Unable to signal completion");
+                Mockito.doThrow(failure).when(context).signalNoMoreElement();
+                Assertions.assertSame(
+                        failure,
+                        Assertions.assertThrows(
+                                RuntimeException.class,
+                                () -> reader.pollNext(Mockito.mock(Collector.class))));
+                Assertions.assertEquals("UNKNOWN", reader.getReaderMetrics().getPhase());
+                return;
+            }
+            reader.pollNext(Mockito.mock(Collector.class));
+            Mockito.verify(context).signalNoMoreElement();
+            Assertions.assertEquals("COMPLETED", reader.getReaderMetrics().getPhase());
         }
     }
 
@@ -919,6 +982,14 @@ class IncrementalSourceReaderTest {
             DataSourceDialect<SourceConfig> dialect,
             SourceConfig sourceConfig,
             SourceReader.Context context) {
+        return createReader(dialect, sourceConfig, context, new ArrayBlockingQueue<>(2));
+    }
+
+    private static IncrementalSourceReader<Object, SourceConfig> createReader(
+            DataSourceDialect<SourceConfig> dialect,
+            SourceConfig sourceConfig,
+            SourceReader.Context context,
+            ArrayBlockingQueue<RecordsWithSplitIds<SourceRecords>> queue) {
         Mockito.when(dialect.getName()).thenReturn("TestCDC");
         @SuppressWarnings("unchecked")
         IncrementalSourceSplitReader<SourceConfig> splitReader =
@@ -951,7 +1022,7 @@ class IncrementalSourceReaderTest {
 
         return new IncrementalSourceReader<>(
                 dialect,
-                new ArrayBlockingQueue<RecordsWithSplitIds<SourceRecords>>(2),
+                queue,
                 () -> splitReader,
                 recordEmitter,
                 new SourceReaderOptions(ReadonlyConfig.fromMap(Collections.emptyMap())),

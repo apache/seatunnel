@@ -17,10 +17,8 @@
 
 package org.apache.seatunnel.connectors.cdc.base.source.enumerator;
 
-import org.apache.seatunnel.api.cdc.CdcEnumeratorProgressReport;
-import org.apache.seatunnel.api.cdc.CdcProgressAccuracy;
-import org.apache.seatunnel.api.cdc.CdcSnapshotAssignmentStatus;
-import org.apache.seatunnel.api.cdc.CdcSnapshotSplitProgress;
+import org.apache.seatunnel.api.source.MetricAccuracy;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.connectors.cdc.base.config.SourceConfig;
 import org.apache.seatunnel.connectors.cdc.base.dialect.DataSourceDialect;
@@ -64,17 +62,16 @@ public class SnapshotSplitAssignerTest {
         SnapshotSplitAssigner<?> assigner =
                 createRestoredSnapshotSplitAssigner(
                         new HashMap<>(), Collections.singletonMap("late", createWatermark(split)));
-        CdcEnumeratorProgressReport report =
-                assigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG");
+        SourceEnumeratorMetrics report = assigner.getCdcEnumeratorProgress();
         Assertions.assertEquals(0, report.getAssignedSplitCount().getValue());
         Assertions.assertEquals(1, report.getCompletedSplitCount().getValue());
-        Assertions.assertEquals(0, report.getRunningSplitCount().getValue());
+        Assertions.assertEquals(0, report.getInFlightSplitCount().getValue());
         Assertions.assertEquals(
-                CdcProgressAccuracy.BEST_EFFORT, report.getAssignedSplitCount().getAccuracy());
+                MetricAccuracy.BEST_EFFORT, report.getAssignedSplitCount().getAccuracy());
         Assertions.assertEquals(
-                CdcProgressAccuracy.BEST_EFFORT, report.getCompletedSplitCount().getAccuracy());
+                MetricAccuracy.BEST_EFFORT, report.getCompletedSplitCount().getAccuracy());
         Assertions.assertEquals(
-                CdcProgressAccuracy.BEST_EFFORT, report.getRunningSplitCount().getAccuracy());
+                MetricAccuracy.BEST_EFFORT, report.getInFlightSplitCount().getAccuracy());
         Assertions.assertFalse(assigner.isCompleted());
         Assertions.assertTrue(assigner.waitingForCompletedSplits());
     }
@@ -106,10 +103,8 @@ public class SnapshotSplitAssignerTest {
         assigner.onCompletedSplits(Collections.singletonList(watermark));
         Assertions.assertSame(watermark, assigner.getSplitCompletedOffsets().get(split.splitId()));
         Assertions.assertEquals(
-                CdcProgressAccuracy.BEST_EFFORT,
-                assigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG")
-                        .getCompletedSplitCount()
-                        .getAccuracy());
+                MetricAccuracy.BEST_EFFORT,
+                assigner.getCdcEnumeratorProgress().getCompletedSplitCount().getAccuracy());
     }
 
     @Test
@@ -136,66 +131,44 @@ public class SnapshotSplitAssignerTest {
                         dialect);
         assigner.open();
         Assertions.assertSame(first, assigner.getNext().get());
-        CdcEnumeratorProgressReport assigned =
-                assigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG");
+        SourceEnumeratorMetrics assigned = assigner.getCdcEnumeratorProgress();
         Assertions.assertEquals(1, assigned.getAssignedSplitCount().getValue());
-        Assertions.assertEquals(1, assigned.getPreparedRemainingSplitCount().getValue());
+        Assertions.assertEquals(1, assigned.getPendingSplitCount().getValue());
         assigner.addSplits(Collections.singletonList(first));
         Assertions.assertEquals(
-                0,
-                assigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG")
-                        .getAssignedSplitCount()
-                        .getValue());
+                0, assigner.getCdcEnumeratorProgress().getAssignedSplitCount().getValue());
         Assertions.assertSame(second, assigner.getNext().get());
         Assertions.assertSame(first, assigner.getNext().get());
         SnapshotPhaseState checkpoint = assigner.snapshotState(1);
         assigner.onCompletedSplits(Arrays.asList(createWatermark(first), createWatermark(second)));
-        CdcEnumeratorProgressReport completed =
-                assigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG");
+        SourceEnumeratorMetrics completed = assigner.getCdcEnumeratorProgress();
         Assertions.assertEquals(2, completed.getAssignedSplitCount().getValue());
         Assertions.assertEquals(2, completed.getCompletedSplitCount().getValue());
-        Assertions.assertEquals(0, completed.getRunningSplitCount().getValue());
+        Assertions.assertEquals(0, completed.getInFlightSplitCount().getValue());
         Assertions.assertTrue(checkpoint.getSplitCompletedOffsets().isEmpty());
         Assertions.assertTrue(assigner.completedSnapshotPhase(Collections.singletonList(table)));
         Assertions.assertEquals(
-                0,
-                assigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG")
-                        .getAssignedSplitCount()
-                        .getValue());
+                0, assigner.getCdcEnumeratorProgress().getAssignedSplitCount().getValue());
         Assertions.assertEquals(2, checkpoint.getAssignedSplits().size());
         Assertions.assertEquals(1, assigned.getAssignedSplitCount().getValue());
         Assertions.assertEquals(2, completed.getCompletedSplitCount().getValue());
     }
 
     @Test
-    void testPublishedDetailsAreBoundedSortedAndDetachedFromOffsets() {
+    void testLargeAssignmentPublishesCountsOnly() {
         Map<String, SnapshotSplit> assigned = new HashMap<>();
-        for (int i = 0; i < CdcEnumeratorProgressReport.MAX_ACTIVE_SPLITS + 5; i++) {
+        for (int i = 0; i < 105; i++) {
             SnapshotSplit split =
                     createFinishedSnapshotSplit(String.format("split-%03d", i), 10, 20);
             assigned.put(split.splitId(), split);
         }
         SnapshotSplitAssigner<?> assigner =
                 createRestoredSnapshotSplitAssigner(assigned, new HashMap<>());
-        CdcEnumeratorProgressReport report =
-                assigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG");
-        Assertions.assertEquals(105, report.getRunningSplitCount().getValue());
-        Assertions.assertEquals(100, report.getActiveSplits().size());
-        Assertions.assertTrue(report.isActiveSplitsTruncated());
-        Assertions.assertEquals("split-000", report.getActiveSplits().get(0).getSplitId());
-        assigned.get("split-000").getLowWatermark().getOffset().put("pos", "999");
-        Assertions.assertEquals(
-                "10",
-                assigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG")
-                        .getActiveSplits()
-                        .get(0)
-                        .getLowWatermark()
-                        .getValue()
-                        .getValues()
-                        .get("pos"));
-        Assertions.assertEquals(
-                "MYSQL_BINLOG",
-                report.getActiveSplits().get(0).getLowWatermark().getValue().getType());
+        SourceEnumeratorMetrics report = assigner.getCdcEnumeratorProgress();
+        Assertions.assertEquals(105, report.getInFlightSplitCount().getValue());
+        Assertions.assertTrue(report.getDetails().isEmpty());
+        assigned.clear();
+        Assertions.assertEquals(105, report.getAssignedSplitCount().getValue());
     }
 
     @RepeatedTest(3)
@@ -251,31 +224,22 @@ public class SnapshotSplitAssignerTest {
         try {
             Future<?> addBack = executor.submit(() -> assigner.addSplits(returned));
             Assertions.assertTrue(returning.await(5, TimeUnit.SECONDS));
-            CdcEnumeratorProgressReport during =
-                    executor.submit(
-                                    () ->
-                                            assigner.getCdcEnumeratorProgress(
-                                                    "MySQL-CDC", "MYSQL_BINLOG"))
+            SourceEnumeratorMetrics during =
+                    executor.submit(() -> assigner.getCdcEnumeratorProgress())
                             .get(5, TimeUnit.SECONDS);
             Assertions.assertEquals(2, during.getAssignedSplitCount().getValue());
-            Assertions.assertEquals(0, during.getPreparedRemainingSplitCount().getValue());
+            Assertions.assertEquals(0, during.getPendingSplitCount().getValue());
             release.countDown();
             addBack.get(5, TimeUnit.SECONDS);
-            CdcEnumeratorProgressReport after =
-                    assigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG");
+            SourceEnumeratorMetrics after = assigner.getCdcEnumeratorProgress();
             Assertions.assertEquals(0, after.getAssignedSplitCount().getValue());
-            Assertions.assertEquals(2, after.getPreparedRemainingSplitCount().getValue());
+            Assertions.assertEquals(2, after.getPendingSplitCount().getValue());
             assigner.onCompletedSplits(Collections.singletonList(createWatermark(first)));
             Assertions.assertEquals(
-                    1,
-                    assigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG")
-                            .getCompletedSplitCount()
-                            .getValue());
+                    1, assigner.getCdcEnumeratorProgress().getCompletedSplitCount().getValue());
             Assertions.assertEquals(
-                    CdcProgressAccuracy.BEST_EFFORT,
-                    assigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG")
-                            .getCompletedSplitCount()
-                            .getAccuracy());
+                    MetricAccuracy.BEST_EFFORT,
+                    assigner.getCdcEnumeratorProgress().getCompletedSplitCount().getAccuracy());
         } finally {
             release.countDown();
             executor.shutdownNow();
@@ -322,8 +286,7 @@ public class SnapshotSplitAssignerTest {
         SourceSplitEnumerator.Context<SourceSplitBase> context =
                 Mockito.mock(SourceSplitEnumerator.Context.class);
         Mockito.when(context.registeredReaders()).thenReturn(Collections.singleton(0));
-        IncrementalSourceEnumerator enumerator =
-                new IncrementalSourceEnumerator(context, assigner, "MySQL-CDC", "MYSQL_BINLOG");
+        IncrementalSourceEnumerator enumerator = new IncrementalSourceEnumerator(context, assigner);
         enumerator.open();
         enumerator.handleSplitRequest(0);
         try {
@@ -334,32 +297,28 @@ public class SnapshotSplitAssignerTest {
                                 return null;
                             });
             Assertions.assertTrue(chunking.await(5, TimeUnit.SECONDS));
-            executor.submit(enumerator::getCdcProgress).get(5, TimeUnit.SECONDS);
-            CdcEnumeratorProgressReport direct =
-                    ((CdcEnumeratorProgressSource) assigner)
-                            .getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG");
-            Assertions.assertEquals(
-                    CdcSnapshotAssignmentStatus.DISCOVERING, direct.getSnapshotAssignmentStatus());
-            Assertions.assertEquals(1, direct.getRemainingUnchunkedTableCount().getValue());
+            executor.submit(enumerator::getEnumeratorMetrics).get(5, TimeUnit.SECONDS);
+            SourceEnumeratorMetrics direct =
+                    ((CdcEnumeratorProgressSource) assigner).getCdcEnumeratorProgress();
+            Assertions.assertEquals("DISCOVERING", direct.getPhase());
+            Assertions.assertEquals(1, direct.getUnsplitUnitCount().getValue());
             for (int i = 0; i < 20; i++) {
-                CdcEnumeratorProgressReport report =
-                        executor.submit(enumerator::getCdcProgress).get(5, TimeUnit.SECONDS);
+                SourceEnumeratorMetrics report =
+                        executor.submit(enumerator::getEnumeratorMetrics).get(5, TimeUnit.SECONDS);
                 Assertions.assertEquals(0, report.getAssignedSplitCount().getValue());
-                Assertions.assertEquals(
-                        CdcSnapshotAssignmentStatus.DISCOVERING,
-                        report.getSnapshotAssignmentStatus());
+                Assertions.assertEquals("DISCOVERING", report.getPhase());
             }
             Assertions.assertEquals(
-                    0, enumerator.getCdcProgress().getPreparedRemainingSplitCount().getValue());
+                    0, enumerator.getEnumeratorMetrics().getPendingSplitCount().getValue());
             release.countDown();
             assignment.get(5, TimeUnit.SECONDS);
             Assertions.assertEquals(
-                    1, enumerator.getCdcProgress().getAssignedSplitCount().getValue());
+                    1, enumerator.getEnumeratorMetrics().getAssignedSplitCount().getValue());
             // Add-back shares the run monitor; only progress polling must bypass blocked chunking.
             SnapshotSplit returned = new SnapshotSplit("returned", table, null, null, null);
             enumerator.addSplitsBack(Collections.singletonList(returned), 0);
             Assertions.assertEquals(
-                    1, enumerator.getCdcProgress().getPreparedRemainingSplitCount().getValue());
+                    1, enumerator.getEnumeratorMetrics().getPendingSplitCount().getValue());
             Assertions.assertEquals(0, direct.getAssignedSplitCount().getValue());
         } finally {
             release.countDown();
@@ -395,20 +354,16 @@ public class SnapshotSplitAssignerTest {
                     executor.submit(
                             () -> assigner.onCompletedSplits(Collections.singletonList(watermark)));
             Assertions.assertTrue(updating.await(5, TimeUnit.SECONDS));
-            CdcEnumeratorProgressReport during =
-                    executor.submit(
-                                    () ->
-                                            assigner.getCdcEnumeratorProgress(
-                                                    "MySQL-CDC", "MYSQL_BINLOG"))
+            SourceEnumeratorMetrics during =
+                    executor.submit(() -> assigner.getCdcEnumeratorProgress())
                             .get(5, TimeUnit.SECONDS);
             Assertions.assertEquals(0, during.getCompletedSplitCount().getValue());
-            Assertions.assertEquals(1, during.getRunningSplitCount().getValue());
+            Assertions.assertEquals(1, during.getInFlightSplitCount().getValue());
             release.countDown();
             completion.get(5, TimeUnit.SECONDS);
-            CdcEnumeratorProgressReport after =
-                    assigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG");
+            SourceEnumeratorMetrics after = assigner.getCdcEnumeratorProgress();
             Assertions.assertEquals(1, after.getCompletedSplitCount().getValue());
-            Assertions.assertEquals(0, after.getRunningSplitCount().getValue());
+            Assertions.assertEquals(0, after.getInFlightSplitCount().getValue());
         } finally {
             release.countDown();
             executor.shutdownNow();
@@ -442,20 +397,19 @@ public class SnapshotSplitAssignerTest {
                         null);
         IncrementalSourceEnumerator enumerator =
                 new IncrementalSourceEnumerator(
-                        Mockito.mock(SourceSplitEnumerator.Context.class),
-                        assigner,
-                        "MySQL-CDC",
-                        "MYSQL_BINLOG");
-        CdcEnumeratorProgressReport active = enumerator.getCdcProgress();
+                        Mockito.mock(SourceSplitEnumerator.Context.class), assigner);
+        SourceEnumeratorMetrics active = enumerator.getEnumeratorMetrics();
         Assertions.assertNotNull(active);
-        Assertions.assertEquals(1, active.getRunningSplitCount().getValue());
+        Assertions.assertEquals(1, active.getInFlightSplitCount().getValue());
         CompletedSnapshotSplitsReportEvent event = new CompletedSnapshotSplitsReportEvent();
         event.setCompletedSnapshotSplitWatermarks(
                 Collections.singletonList(createWatermark(split)));
         enumerator.handleSourceEvent(0, event);
-        Assertions.assertEquals(1, enumerator.getCdcProgress().getCompletedSplitCount().getValue());
-        Assertions.assertEquals(0, enumerator.getCdcProgress().getRunningSplitCount().getValue());
-        Assertions.assertEquals(1, active.getRunningSplitCount().getValue());
+        Assertions.assertEquals(
+                1, enumerator.getEnumeratorMetrics().getCompletedSplitCount().getValue());
+        Assertions.assertEquals(
+                0, enumerator.getEnumeratorMetrics().getInFlightSplitCount().getValue());
+        Assertions.assertEquals(1, active.getInFlightSplitCount().getValue());
     }
 
     @Test
@@ -484,11 +438,7 @@ public class SnapshotSplitAssignerTest {
                 Collections.singleton(finishedSplit.splitId()),
                 state.getSplitCompletedOffsets().keySet());
         Assertions.assertFalse(splitAssigner.waitingForCompletedSplits());
-        Assertions.assertEquals(
-                CdcSnapshotAssignmentStatus.COMPLETED,
-                splitAssigner
-                        .getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG")
-                        .getSnapshotAssignmentStatus());
+        Assertions.assertEquals("COMPLETED", splitAssigner.getCdcEnumeratorProgress().getPhase());
 
         splitAssigner.notifyCheckpointComplete(11L);
         Assertions.assertTrue(splitAssigner.isCompleted());
@@ -517,11 +467,10 @@ public class SnapshotSplitAssignerTest {
                 Collections.singleton(finishedSplit.splitId()),
                 state.getSplitCompletedOffsets().keySet());
         Assertions.assertFalse(splitAssigner.waitingForCompletedSplits());
-        CdcEnumeratorProgressReport progress =
-                splitAssigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG");
+        SourceEnumeratorMetrics progress = splitAssigner.getCdcEnumeratorProgress();
         Assertions.assertEquals(1, progress.getCompletedSplitCount().getValue());
-        Assertions.assertEquals(0, progress.getRunningSplitCount().getValue());
-        Assertions.assertTrue(progress.getActiveSplits().isEmpty());
+        Assertions.assertEquals(0, progress.getInFlightSplitCount().getValue());
+        Assertions.assertTrue(progress.getDetails().isEmpty());
     }
 
     @Test
@@ -583,23 +532,16 @@ public class SnapshotSplitAssignerTest {
         SnapshotSplitAssigner<?> splitAssigner =
                 new SnapshotSplitAssigner<>(context, 10, checkpointState, null);
 
-        CdcEnumeratorProgressReport report =
-                splitAssigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG");
+        SourceEnumeratorMetrics report = splitAssigner.getCdcEnumeratorProgress();
 
         Assertions.assertEquals(2, report.getAssignedSplitCount().getValue());
         Assertions.assertEquals(1, report.getCompletedSplitCount().getValue());
-        Assertions.assertEquals(1, report.getRunningSplitCount().getValue());
-        Assertions.assertEquals(1, report.getPreparedRemainingSplitCount().getValue());
-        Assertions.assertEquals(2, report.getRemainingUnchunkedTableCount().getValue());
-        Assertions.assertEquals(
-                CdcSnapshotAssignmentStatus.DISCOVERING, report.getSnapshotAssignmentStatus());
-        Assertions.assertEquals(1, report.getActiveSplits().size());
-        CdcSnapshotSplitProgress activeProgress = report.getActiveSplits().get(0);
-        Assertions.assertEquals(activeSplit.splitId(), activeProgress.getSplitId());
-        Assertions.assertEquals(
-                "10", activeProgress.getLowWatermark().getValue().getValues().get("pos"));
-        Assertions.assertEquals(
-                "20", activeProgress.getHighWatermark().getValue().getValues().get("pos"));
+        Assertions.assertEquals(1, report.getInFlightSplitCount().getValue());
+        Assertions.assertEquals(1, report.getPendingSplitCount().getValue());
+        Assertions.assertEquals(2, report.getUnsplitUnitCount().getValue());
+        Assertions.assertEquals("DISCOVERING", report.getPhase());
+        Assertions.assertEquals(1, report.getInFlightSplitCount().getValue());
+        Assertions.assertTrue(report.getDetails().isEmpty());
     }
 
     @Test
@@ -611,18 +553,13 @@ public class SnapshotSplitAssignerTest {
                 createRestoredSnapshotSplitAssigner(assignedSplits, new HashMap<>());
 
         Assertions.assertEquals(
-                1,
-                splitAssigner
-                        .getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG")
-                        .getActiveSplits()
-                        .size());
+                1, splitAssigner.getCdcEnumeratorProgress().getInFlightSplitCount().getValue());
 
         splitAssigner.onCompletedSplits(Collections.singletonList(createWatermark(activeSplit)));
 
-        CdcEnumeratorProgressReport completedReport =
-                splitAssigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG");
-        Assertions.assertEquals(0, completedReport.getRunningSplitCount().getValue());
-        Assertions.assertTrue(completedReport.getActiveSplits().isEmpty());
+        SourceEnumeratorMetrics completedReport = splitAssigner.getCdcEnumeratorProgress();
+        Assertions.assertEquals(0, completedReport.getInFlightSplitCount().getValue());
+        Assertions.assertTrue(completedReport.getDetails().isEmpty());
 
         SnapshotPhaseState checkpointState = splitAssigner.snapshotState(15L);
         SnapshotSplitAssigner<?> restoredAssigner =
@@ -630,10 +567,8 @@ public class SnapshotSplitAssignerTest {
                         checkpointState.getAssignedSplits(),
                         checkpointState.getSplitCompletedOffsets());
         Assertions.assertTrue(
-                restoredAssigner
-                        .getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG")
-                        .getActiveSplits()
-                        .isEmpty());
+                restoredAssigner.getCdcEnumeratorProgress().getInFlightSplitCount().getValue()
+                        == 0);
     }
 
     @Test
@@ -650,15 +585,12 @@ public class SnapshotSplitAssignerTest {
         SnapshotSplitAssigner<?> splitAssigner =
                 createRestoredSnapshotSplitAssigner(assignedSplits, completedOffsets);
 
-        CdcEnumeratorProgressReport report =
-                splitAssigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG");
+        SourceEnumeratorMetrics report = splitAssigner.getCdcEnumeratorProgress();
 
         Assertions.assertEquals(10_001, report.getAssignedSplitCount().getValue());
         Assertions.assertEquals(10_000, report.getCompletedSplitCount().getValue());
-        Assertions.assertEquals(1, report.getRunningSplitCount().getValue());
-        Assertions.assertEquals(1, report.getActiveSplits().size());
-        Assertions.assertEquals(
-                activeSplit.splitId(), report.getActiveSplits().get(0).getSplitId());
+        Assertions.assertEquals(1, report.getInFlightSplitCount().getValue());
+        Assertions.assertEquals(1, report.getInFlightSplitCount().getValue());
     }
 
     @Test
@@ -719,22 +651,16 @@ public class SnapshotSplitAssignerTest {
         SnapshotSplitAssigner<?> assigner =
                 createRestoredSnapshotSplitAssigner(
                         Collections.singletonMap(split.splitId(), split), new HashMap<>());
-        CdcEnumeratorProgressReport report =
-                assigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG");
-        Assertions.assertEquals(
-                CdcProgressAccuracy.UNAVAILABLE, report.getAssignedSplitCount().getAccuracy());
-        Assertions.assertTrue(report.isActiveSplitsTruncated());
-        Assertions.assertTrue(report.getActiveSplits().isEmpty());
+        SourceEnumeratorMetrics report = assigner.getCdcEnumeratorProgress();
+        Assertions.assertEquals(MetricAccuracy.EXACT, report.getAssignedSplitCount().getAccuracy());
+        Assertions.assertTrue(report.getDetails().isEmpty());
         Assertions.assertDoesNotThrow(() -> assigner.addSplits(Collections.singletonList(split)));
         Assertions.assertEquals(
-                1,
-                assigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG")
-                        .getPreparedRemainingSplitCount()
-                        .getValue());
+                1, assigner.getCdcEnumeratorProgress().getPendingSplitCount().getValue());
     }
 
     @Test
-    void failedDiagnosticConversionInvalidatesPreviousExactCounts() {
+    void brokenOffsetDoesNotAffectExactCounts() {
         Offset offset = Mockito.mock(Offset.class);
         Mockito.when(offset.getOffset()).thenReturn(Collections.singletonMap("pos", "1"));
         SnapshotSplit active =
@@ -747,33 +673,26 @@ public class SnapshotSplitAssignerTest {
         assigned.put(completed.splitId(), completed);
         SnapshotSplitAssigner<?> assigner =
                 createRestoredSnapshotSplitAssigner(assigned, new HashMap<>());
-        CdcEnumeratorProgressReport previous =
-                assigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG");
-        Assertions.assertEquals(2, previous.getRunningSplitCount().getValue());
+        SourceEnumeratorMetrics previous = assigner.getCdcEnumeratorProgress();
+        Assertions.assertEquals(2, previous.getInFlightSplitCount().getValue());
         Mockito.when(offset.getOffset()).thenThrow(new IllegalStateException("diagnostic failure"));
         Assertions.assertDoesNotThrow(
                 () ->
                         assigner.onCompletedSplits(
                                 Collections.singletonList(createWatermark(completed))));
-        CdcEnumeratorProgressReport failed =
-                assigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG");
+        SourceEnumeratorMetrics failed = assigner.getCdcEnumeratorProgress();
+        Assertions.assertEquals(MetricAccuracy.EXACT, failed.getAssignedSplitCount().getAccuracy());
         Assertions.assertEquals(
-                CdcProgressAccuracy.UNAVAILABLE, failed.getAssignedSplitCount().getAccuracy());
-        Assertions.assertEquals(
-                CdcProgressAccuracy.UNAVAILABLE, failed.getCompletedSplitCount().getAccuracy());
-        Assertions.assertEquals(
-                CdcProgressAccuracy.UNAVAILABLE, failed.getRunningSplitCount().getAccuracy());
-        Assertions.assertTrue(failed.getActiveSplits().isEmpty());
-        Assertions.assertTrue(failed.isActiveSplitsTruncated());
+                MetricAccuracy.EXACT, failed.getCompletedSplitCount().getAccuracy());
+        Assertions.assertEquals(MetricAccuracy.EXACT, failed.getInFlightSplitCount().getAccuracy());
+        Assertions.assertEquals(1, failed.getInFlightSplitCount().getValue());
+        Mockito.verify(offset, Mockito.never()).getOffset();
         Assertions.assertEquals(1, assigner.getSplitCompletedOffsets().size());
-        Assertions.assertEquals(2, previous.getRunningSplitCount().getValue());
+        Assertions.assertEquals(2, previous.getInFlightSplitCount().getValue());
         Mockito.doReturn(Collections.singletonMap("pos", "1")).when(offset).getOffset();
         assigner.onCompletedSplits(Collections.emptyList());
         Assertions.assertEquals(
-                1,
-                assigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG")
-                        .getRunningSplitCount()
-                        .getValue());
+                1, assigner.getCdcEnumeratorProgress().getInFlightSplitCount().getValue());
     }
 
     @Test
@@ -805,12 +724,10 @@ public class SnapshotSplitAssignerTest {
         assigner.addSplits(Collections.singletonList(split));
         assigner.onCompletedSplits(Collections.singletonList(watermark));
         Assertions.assertSame(split, assigner.getNext().get());
-        CdcEnumeratorProgressReport report =
-                assigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG");
+        SourceEnumeratorMetrics report = assigner.getCdcEnumeratorProgress();
         Assertions.assertEquals(1, report.getCompletedSplitCount().getValue());
-        Assertions.assertEquals(0, report.getRunningSplitCount().getValue());
-        Assertions.assertEquals(
-                CdcProgressAccuracy.EXACT, report.getAssignedSplitCount().getAccuracy());
+        Assertions.assertEquals(0, report.getInFlightSplitCount().getValue());
+        Assertions.assertEquals(MetricAccuracy.EXACT, report.getAssignedSplitCount().getAccuracy());
         assigner.notifyCheckpointComplete(5);
         Assertions.assertTrue(assigner.isCompleted());
     }
@@ -844,10 +761,7 @@ public class SnapshotSplitAssignerTest {
         Assertions.assertFalse(assigner.noMoreSplits());
         Assertions.assertEquals(
                 Collections.singletonList(table), assigner.snapshotState(1).getRemainingTables());
-        Assertions.assertEquals(
-                CdcSnapshotAssignmentStatus.DISCOVERING,
-                assigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG")
-                        .getSnapshotAssignmentStatus());
+        Assertions.assertEquals("DISCOVERING", assigner.getCdcEnumeratorProgress().getPhase());
         Assertions.assertEquals("retry", assigner.getNext().get().splitId());
     }
 
@@ -871,10 +785,7 @@ public class SnapshotSplitAssignerTest {
                         state,
                         null);
         Assertions.assertTrue(assigner.noMoreSplits());
-        Assertions.assertEquals(
-                CdcSnapshotAssignmentStatus.DISCOVERING,
-                assigner.getCdcEnumeratorProgress("MySQL-CDC", "MYSQL_BINLOG")
-                        .getSnapshotAssignmentStatus());
+        Assertions.assertEquals("DISCOVERING", assigner.getCdcEnumeratorProgress().getPhase());
     }
 
     private SnapshotSplitAssigner<?> createRestoredSnapshotSplitAssigner(

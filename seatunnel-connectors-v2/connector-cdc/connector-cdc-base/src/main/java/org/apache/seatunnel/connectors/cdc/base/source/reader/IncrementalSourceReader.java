@@ -17,11 +17,10 @@
 
 package org.apache.seatunnel.connectors.cdc.base.source.reader;
 
-import org.apache.seatunnel.api.cdc.CdcProgressProvider;
-import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceReader;
+import org.apache.seatunnel.api.source.SourceReaderMetrics;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.catalog.TablePath;
@@ -36,6 +35,7 @@ import org.apache.seatunnel.connectors.cdc.base.source.event.CompletedSnapshotSp
 import org.apache.seatunnel.connectors.cdc.base.source.event.CompletedSnapshotSplitsReportEvent;
 import org.apache.seatunnel.connectors.cdc.base.source.event.SnapshotSplitWatermark;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
+import org.apache.seatunnel.connectors.cdc.base.source.progress.CdcProgressPositions;
 import org.apache.seatunnel.connectors.cdc.base.source.progress.CdcReaderProgressTracker;
 import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SnapshotSplit;
@@ -74,8 +74,7 @@ import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.ch
 @Slf4j
 public class IncrementalSourceReader<T, C extends SourceConfig>
         extends SingleThreadMultiplexSourceReaderBase<
-                SourceRecords, T, SourceSplitBase, SourceSplitStateBase>
-        implements CdcProgressProvider<CdcReaderProgressReport> {
+                SourceRecords, T, SourceSplitBase, SourceSplitStateBase> {
 
     private final Map<String, SnapshotSplit> finishedUnackedSplits;
 
@@ -145,7 +144,8 @@ public class IncrementalSourceReader<T, C extends SourceConfig>
         String connectorType = dataSourceDialect.getName();
         CdcReaderProgressTracker progressTracker =
                 new CdcReaderProgressTracker(
-                        connectorType == null ? "UNKNOWN" : connectorType, "UNKNOWN");
+                        connectorType == null ? CdcProgressPositions.UNKNOWN_TYPE : connectorType,
+                        CdcProgressPositions.UNKNOWN_TYPE);
         if (recordEmitter instanceof IncrementalSourceRecordEmitter) {
             ((IncrementalSourceRecordEmitter<?>) recordEmitter)
                     .setCdcProgressTracker(progressTracker);
@@ -168,9 +168,22 @@ public class IncrementalSourceReader<T, C extends SourceConfig>
 
         if (isNoMoreSplitsAssignment() && isNoMoreElement()) {
             log.info("Reader {} send NoMoreElement event", context.getIndexOfSubtask());
-            context.signalNoMoreElement();
+            signalEndOfInput();
         } else {
             super.pollNext(output);
+            cdcProgressTracker.publishIfDue();
+        }
+    }
+
+    @Override
+    protected void signalEndOfInput() {
+        super.signalEndOfInput();
+        try {
+            cdcProgressTracker.recordCompleted();
+        } catch (RuntimeException failure) {
+            log.debug(
+                    "Unable to publish final CDC reader progress: {}",
+                    failure.getClass().getName());
         }
     }
 
@@ -346,7 +359,7 @@ public class IncrementalSourceReader<T, C extends SourceConfig>
     }
 
     @Override
-    public CdcReaderProgressReport getCdcProgress() {
+    public SourceReaderMetrics getReaderMetrics() {
         return cdcProgressTracker.current();
     }
 

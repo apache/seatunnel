@@ -17,10 +17,10 @@
 
 package org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.source;
 
-import org.apache.seatunnel.api.cdc.CdcProgressAccuracy;
-import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
 import org.apache.seatunnel.api.source.Collector;
+import org.apache.seatunnel.api.source.MetricAccuracy;
 import org.apache.seatunnel.api.source.SourceReader;
+import org.apache.seatunnel.api.source.SourceReaderMetrics;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.OffsetFactory;
 import org.apache.seatunnel.connectors.cdc.base.source.progress.CdcReaderProgressTracker;
 import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
@@ -66,13 +66,13 @@ class MongoDBRecordEmitterProgressTest {
         for (boolean sampleFirstRow : new boolean[] {false, true}) {
             Fixture fixture = new Fixture();
             fixture.emit(1);
-            CdcReaderProgressReport first = fixture.tracker.current();
+            SourceReaderMetrics first = fixture.tracker.current();
             if (sampleFirstRow) {
                 fixture.nanos.addAndGet(TimeUnit.SECONDS.toNanos(1));
             }
             AtomicInteger deserialized = new AtomicInteger();
             AtomicInteger collected = new AtomicInteger();
-            AtomicReference<CdcReaderProgressReport> beforeFailure = new AtomicReference<>();
+            AtomicReference<SourceReaderMetrics> beforeFailure = new AtomicReference<>();
             IllegalStateException failure = new IllegalStateException("partial batch failure");
             Mockito.doAnswer(
                             invocation -> {
@@ -113,26 +113,20 @@ class MongoDBRecordEmitterProgressTest {
             Assertions.assertEquals(2, deserialized.get());
             Assertions.assertEquals(token(3), fixture.offset.getResumeToken());
             Assertions.assertSame(fixture.offset, fixture.state.getStartupOffset());
-            CdcReaderProgressReport actual = fixture.tracker.current();
+            SourceReaderMetrics actual = fixture.tracker.current();
             Assertions.assertEquals(
                     token(sampleFirstRow ? 2 : 1).toJson(),
-                    actual.getCurrentConsumedPosition()
-                            .getValue()
-                            .getValues()
-                            .get(RESUME_TOKEN_FIELD));
+                    actual.getPosition().getValue().getCoordinates().get(RESUME_TOKEN_FIELD));
             Assertions.assertEquals(
                     (sampleFirstRow ? 2 : 1) * 1000L, actual.getLastSourceEventAt());
             Assertions.assertEquals(
-                    sampleFirstRow ? CdcProgressAccuracy.EXACT : CdcProgressAccuracy.BEST_EFFORT,
-                    beforeFailure.get().getCurrentConsumedPosition().getAccuracy());
+                    sampleFirstRow ? MetricAccuracy.EXACT : MetricAccuracy.BEST_EFFORT,
+                    beforeFailure.get().getPosition().getAccuracy());
             assertPositionUnchanged(beforeFailure.get(), actual);
-            Assertions.assertEquals(beforeFailure.get().getLifecycle(), actual.getLifecycle());
+            Assertions.assertEquals(beforeFailure.get().getPhase(), actual.getPhase());
             Assertions.assertEquals(
                     token(1).toJson(),
-                    first.getCurrentConsumedPosition()
-                            .getValue()
-                            .getValues()
-                            .get(RESUME_TOKEN_FIELD));
+                    first.getPosition().getValue().getCoordinates().get(RESUME_TOKEN_FIELD));
         }
     }
 
@@ -151,9 +145,9 @@ class MongoDBRecordEmitterProgressTest {
                 token(1).toJson(),
                 fixture.tracker
                         .current()
-                        .getCurrentConsumedPosition()
+                        .getPosition()
                         .getValue()
-                        .getValues()
+                        .getCoordinates()
                         .get(RESUME_TOKEN_FIELD));
         fixture.nanos.addAndGet(TimeUnit.SECONDS.toNanos(1));
         fixture.emitter.emitRecord(
@@ -164,9 +158,9 @@ class MongoDBRecordEmitterProgressTest {
                 token(101).toJson(),
                 fixture.tracker
                         .current()
-                        .getCurrentConsumedPosition()
+                        .getPosition()
                         .getValue()
-                        .getValues()
+                        .getCoordinates()
                         .get(RESUME_TOKEN_FIELD));
         fixture.emitter.emitRecord(
                 new SourceRecords(Collections.emptyList()), fixture.collector, fixture.state);
@@ -174,9 +168,9 @@ class MongoDBRecordEmitterProgressTest {
                 token(101).toJson(),
                 fixture.tracker
                         .current()
-                        .getCurrentConsumedPosition()
+                        .getPosition()
                         .getValue()
-                        .getValues()
+                        .getCoordinates()
                         .get(RESUME_TOKEN_FIELD));
         Mockito.verify(fixture.collector, Mockito.times(102)).collect("row");
     }
@@ -186,7 +180,7 @@ class MongoDBRecordEmitterProgressTest {
     void failedEmissionDoesNotPublishMutatedResumeToken(boolean collectorFailure) throws Exception {
         Fixture fixture = new Fixture();
         fixture.emit(1);
-        CdcReaderProgressReport first = fixture.tracker.current();
+        SourceReaderMetrics first = fixture.tracker.current();
         IllegalStateException failure = new IllegalStateException("fixture emission failure");
         if (collectorFailure) {
             Mockito.doThrow(failure).when(fixture.collector).collect(Mockito.anyString());
@@ -207,7 +201,7 @@ class MongoDBRecordEmitterProgressTest {
     void pollingDuringEmissionReadsLastSuccessfulResumeToken() throws Exception {
         Fixture fixture = new Fixture();
         fixture.emit(1);
-        CdcReaderProgressReport first = fixture.tracker.current();
+        SourceReaderMetrics first = fixture.tracker.current();
         CountDownLatch processing = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         Mockito.doAnswer(
@@ -238,16 +232,13 @@ class MongoDBRecordEmitterProgressTest {
                     token(2).toJson(),
                     fixture.tracker
                             .current()
-                            .getCurrentConsumedPosition()
+                            .getPosition()
                             .getValue()
-                            .getValues()
+                            .getCoordinates()
                             .get(RESUME_TOKEN_FIELD));
             Assertions.assertEquals(
                     token(1).toJson(),
-                    first.getCurrentConsumedPosition()
-                            .getValue()
-                            .getValues()
-                            .get(RESUME_TOKEN_FIELD));
+                    first.getPosition().getValue().getCoordinates().get(RESUME_TOKEN_FIELD));
         } finally {
             release.countDown();
             executor.shutdownNow();
@@ -256,13 +247,12 @@ class MongoDBRecordEmitterProgressTest {
     }
 
     private static void assertPositionUnchanged(
-            CdcReaderProgressReport expected, CdcReaderProgressReport actual) {
+            SourceReaderMetrics expected, SourceReaderMetrics actual) {
         Assertions.assertEquals(
-                expected.getCurrentConsumedPosition().getAccuracy(),
-                actual.getCurrentConsumedPosition().getAccuracy());
+                expected.getPosition().getAccuracy(), actual.getPosition().getAccuracy());
         Assertions.assertEquals(
-                expected.getCurrentConsumedPosition().getValue().getValues(),
-                actual.getCurrentConsumedPosition().getValue().getValues());
+                expected.getPosition().getValue().getCoordinates(),
+                actual.getPosition().getValue().getCoordinates());
         Assertions.assertEquals(
                 expected.getLastPositionChangeAt(), actual.getLastPositionChangeAt());
         Assertions.assertEquals(expected.getLastSourceEventAt(), actual.getLastSourceEventAt());

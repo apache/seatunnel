@@ -19,14 +19,15 @@ package org.apache.seatunnel.connectors.cdc.base.source.progress;
 
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 
-import org.apache.seatunnel.api.cdc.CdcProgressLifecycle;
-import org.apache.seatunnel.api.cdc.CdcProgressPosition;
-import org.apache.seatunnel.api.cdc.CdcProgressValue;
-import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
+import org.apache.seatunnel.api.source.MetricValue;
+import org.apache.seatunnel.api.source.SourcePosition;
+import org.apache.seatunnel.api.source.SourceReaderMetrics;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
 import org.apache.seatunnel.connectors.cdc.base.source.split.state.IncrementalSplitState;
 import org.apache.seatunnel.connectors.cdc.base.source.split.state.SourceSplitStateBase;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -38,9 +39,17 @@ public final class CdcReaderProgressTracker {
     private static final long PUBLICATION_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(1);
     private final String connectorType;
     private final String positionType;
-    private final CdcReaderProgressReport initialReport;
+    private final SourceReaderMetrics initialReport;
     private final AtomicReference<ReaderState> latestState = new AtomicReference<>();
     private final LongSupplier nanoClock;
+
+    // Confined to the reader thread. Offsets are mutable, so retain only the immutable strings
+    // of the last successful emission, never an Offset or a reference to its live map.
+    private Map<String, String> pendingCoordinates = new HashMap<>();
+    private Map<String, String> scratch = new HashMap<>();
+    private ReaderState pendingSample;
+    private long pendingChangeAt;
+    private Long pendingEventAt;
 
     @VisibleForTesting
     public static long publicationIntervalNanos() {
@@ -58,15 +67,13 @@ public final class CdcReaderProgressTracker {
         this.positionType = Objects.requireNonNull(positionType, "positionType must not be null");
         this.nanoClock = nanoClock;
         this.initialReport =
-                new CdcReaderProgressReport(
-                        connectorType,
-                        CdcProgressLifecycle.UNKNOWN,
+                new SourceReaderMetrics(
+                        "UNKNOWN",
                         null,
-                        CdcProgressValue.unavailable(),
-                        CdcProgressValue.unsupported(),
-                        CdcProgressValue.unsupported(),
+                        MetricValue.unavailable(),
                         0L,
-                        null);
+                        null,
+                        java.util.Collections.singletonMap("connector", connectorType));
     }
 
     /** Records a configured/restored start, not evidence that this reader consumed a record. */
@@ -79,15 +86,16 @@ public final class CdcReaderProgressTracker {
      * lifecycle so the detached sample, its accuracy and its timestamps stay together.
      */
     public void recordCatchUpCompleted(SourceSplitStateBase splitState) {
+        publishPending();
         String splitId = splitState.splitId();
         latestState.updateAndGet(
                 previous ->
                         previous != null
                                         && Objects.equals(previous.splitId, splitId)
-                                        && previous.lifecycle == CdcProgressLifecycle.CATCH_UP
+                                        && "CATCH_UP".equals(previous.lifecycle)
                                 ? new ReaderState(
                                         splitId,
-                                        CdcProgressLifecycle.INCREMENTAL,
+                                        "INCREMENTAL",
                                         previous.position,
                                         previous.lastPositionChangeAt,
                                         previous.latestSourceEventAt,
@@ -106,7 +114,7 @@ public final class CdcReaderProgressTracker {
         if (previous == null
                 || !previous.emissionObserved
                 || !Objects.equals(previous.splitId, splitState.splitId())
-                || previous.lifecycle != lifecycle(splitState)
+                || !previous.lifecycle.equals(lifecycle(splitState))
                 || nanoClock.getAsLong() - previous.publishedAtNanos
                         >= PUBLICATION_INTERVAL_NANOS) {
             return true;
@@ -121,31 +129,137 @@ public final class CdcReaderProgressTracker {
     /** Publishes a selected successful observation as one detached position/lifecycle tuple. */
     public void recordEmission(
             SourceSplitStateBase splitState, Long sourceEventTime, long observedAt) {
+        publishPending();
         recordState(splitState, sourceEventTime, true, observedAt);
     }
 
+    public void observeEmission(SourceSplitStateBase split, Long eventAt, long observedAt) {
+        if (shouldRecordEmission(split)) {
+            recordEmission(split, eventAt, observedAt);
+            return;
+        }
+        ReaderState sample = latestState.get();
+        Offset offset =
+                split.isSnapshotSplitState()
+                        ? null
+                        : split.asIncrementalSplitState().getStartupOffset();
+        Map<String, String> values = offset == null ? null : offset.getOffset();
+        if (values != null && values.size() > 32) {
+            return;
+        }
+        // Stage a candidate before replacing the last good position. A bad native key or a
+        // throwing offset must not erase an emission that is still waiting to be published.
+        if (values == null || !scratch.keySet().equals(values.keySet())) {
+            scratch.clear();
+        }
+        if (values != null) {
+            for (Map.Entry<String, String> entry : values.entrySet()) {
+                if (entry.getKey() != null && entry.getValue() != null) {
+                    scratch.put(entry.getKey(), entry.getValue());
+                } else {
+                    scratch.remove(entry.getKey());
+                }
+            }
+        }
+        if (sample != pendingSample) {
+            pendingChangeAt = sample.lastPositionChangeAt;
+            pendingCoordinates.clear();
+            if (sample.position != null) {
+                pendingCoordinates.putAll(sample.position.getCoordinates());
+            }
+        }
+        if (!pendingCoordinates.equals(scratch)) {
+            if (!scratch.isEmpty() && !pendingCoordinates.keySet().equals(scratch.keySet())) {
+                // Only a new key set needs validation. Reuse the API's bounds and naming rules.
+                SourcePosition validated = new SourcePosition(positionType, 1, scratch);
+                scratch.clear();
+                scratch.putAll(validated.getCoordinates());
+            }
+            Map<String, String> previous = pendingCoordinates;
+            pendingCoordinates = scratch;
+            scratch = previous;
+            if (!pendingCoordinates.isEmpty()) {
+                pendingChangeAt = observedAt;
+            }
+        }
+        pendingEventAt = eventAt != null && eventAt > 0 ? eventAt : null;
+        pendingSample = sample;
+    }
+
+    /** Called by the reader on empty polls too, so a final event cannot remain unsampled. */
+    public void publishIfDue() {
+        if (pendingSample != null
+                && nanoClock.getAsLong() - pendingSample.publishedAtNanos
+                        >= PUBLICATION_INTERVAL_NANOS) {
+            publishPending();
+        }
+    }
+
+    private void publishPending() {
+        ReaderState sample = pendingSample;
+        pendingSample = null;
+        if (sample == null || sample != latestState.get()) {
+            return;
+        }
+        SourcePosition position =
+                pendingCoordinates.isEmpty()
+                        ? null
+                        : new SourcePosition(positionType, 1, pendingCoordinates);
+        pendingCoordinates.clear();
+        scratch.clear();
+        latestState.compareAndSet(
+                sample,
+                new ReaderState(
+                        sample.splitId,
+                        sample.lifecycle,
+                        position,
+                        pendingChangeAt,
+                        pendingEventAt,
+                        true,
+                        false,
+                        nanoClock.getAsLong()));
+    }
+
+    /**
+     * Marks the reader as finished: it has processed every split it will receive and signalled that
+     * no more elements follow. The last published split and position are retained so a consumer can
+     * still see where a bounded job stopped.
+     */
+    public void recordCompleted() {
+        publishPending();
+        latestState.updateAndGet(
+                previous ->
+                        new ReaderState(
+                                previous == null ? null : previous.splitId,
+                                "COMPLETED",
+                                previous == null ? null : previous.position,
+                                previous == null ? 0L : previous.lastPositionChangeAt,
+                                previous == null ? null : previous.latestSourceEventAt,
+                                previous != null && previous.emissionObserved,
+                                previous != null && previous.superseded,
+                                nanoClock.getAsLong()));
+    }
+
     /** Samples one immutable state; an unconsumed starting position is only best effort. */
-    public CdcReaderProgressReport current() {
+    public SourceReaderMetrics current() {
         ReaderState state = latestState.get();
         if (state == null) {
             return initialReport;
         }
-        CdcProgressPosition position = state.position;
-        CdcProgressValue<CdcProgressPosition> consumedPosition =
+        SourcePosition position = state.position;
+        MetricValue<SourcePosition> consumedPosition =
                 position == null
-                        ? CdcProgressValue.unavailable()
+                        ? MetricValue.unavailable()
                         : state.emissionObserved && !state.superseded
-                                ? CdcProgressValue.exact(position)
-                                : CdcProgressValue.bestEffort(position);
-        return new CdcReaderProgressReport(
-                connectorType,
+                                ? MetricValue.exact(position)
+                                : MetricValue.bestEffort(position);
+        return new SourceReaderMetrics(
                 state.lifecycle,
                 state.splitId,
                 consumedPosition,
-                CdcProgressValue.unsupported(),
-                CdcProgressValue.unsupported(),
                 state.lastPositionChangeAt,
-                state.latestSourceEventAt);
+                state.latestSourceEventAt,
+                java.util.Collections.singletonMap("connector", connectorType));
     }
 
     private void recordState(
@@ -154,7 +268,13 @@ public final class CdcReaderProgressTracker {
             boolean emissionObserved,
             long observedAt) {
         String splitId = splitState.splitId();
-        CdcProgressLifecycle lifecycle = lifecycle(splitState);
+        if (splitId == null
+                || splitId.isBlank()
+                || splitId.length() > 1024
+                || splitId.chars().anyMatch(Character::isISOControl)) {
+            return;
+        }
+        String lifecycle = lifecycle(splitState);
         Offset offset = null;
         if (!splitState.isSnapshotSplitState()) {
             IncrementalSplitState incrementalState = splitState.asIncrementalSplitState();
@@ -162,7 +282,7 @@ public final class CdcReaderProgressTracker {
         }
         // Offsets can be mutated in place before processing succeeds. Detach coordinates at
         // publication so polling never observes that live state or advances failed emissions.
-        CdcProgressPosition position = CdcProgressPositions.fromOffset(positionType, offset);
+        SourcePosition position = CdcProgressPositions.fromOffset(positionType, offset);
         long publishedAtNanos = nanoClock.getAsLong();
         latestState.updateAndGet(
                 previous ->
@@ -177,24 +297,32 @@ public final class CdcReaderProgressTracker {
                                 publishedAtNanos));
     }
 
-    private static CdcProgressLifecycle lifecycle(SourceSplitStateBase splitState) {
+    private static String lifecycle(SourceSplitStateBase splitState) {
         if (splitState.isSnapshotSplitState()) {
-            return CdcProgressLifecycle.SNAPSHOT;
+            return "SNAPSHOT";
         }
         return splitState.asIncrementalSplitState().isEnterPureIncrementPhase()
-                ? CdcProgressLifecycle.INCREMENTAL
-                : CdcProgressLifecycle.CATCH_UP;
+                ? "INCREMENTAL"
+                : "CATCH_UP";
     }
 
     private ReaderState nextState(
             ReaderState previous,
             String splitId,
-            CdcProgressLifecycle lifecycle,
-            CdcProgressPosition position,
+            String lifecycle,
+            SourcePosition position,
             Long sourceEventTime,
             boolean emissionObserved,
             long observedAt,
             long publishedAtNanos) {
+        // An assignment alone cannot replace the last emitted position with another split's start.
+        if (!emissionObserved
+                && previous != null
+                && previous.emissionObserved
+                && previous.position != null
+                && !Objects.equals(previous.splitId, splitId)) {
+            return previous;
+        }
         if (!emissionObserved || (previous != null && !Objects.equals(previous.splitId, splitId))) {
             previous = null;
         }
@@ -204,15 +332,15 @@ public final class CdcReaderProgressTracker {
                         && (previous == null
                                 || !previous.emissionObserved
                                 || previous.position == null
-                                || !previous.position.getValues().equals(position.getValues()));
+                                || !previous.position
+                                        .getCoordinates()
+                                        .equals(position.getCoordinates()));
         long lastPositionChangeAt =
                 emittedPositionChanged
                         ? observedAt
                         : previous == null ? 0L : previous.lastPositionChangeAt;
         Long latestSourceEventAt =
-                sourceEventTime != null && sourceEventTime > 0
-                        ? sourceEventTime
-                        : previous == null ? null : previous.latestSourceEventAt;
+                sourceEventTime != null && sourceEventTime > 0 ? sourceEventTime : null;
         return new ReaderState(
                 splitId,
                 lifecycle,
@@ -226,8 +354,8 @@ public final class CdcReaderProgressTracker {
 
     private static final class ReaderState {
         private final String splitId;
-        private final CdcProgressLifecycle lifecycle;
-        private final CdcProgressPosition position;
+        private final String lifecycle;
+        private final SourcePosition position;
         private final long lastPositionChangeAt;
         private final Long latestSourceEventAt;
         private final boolean emissionObserved;
@@ -236,8 +364,8 @@ public final class CdcReaderProgressTracker {
 
         private ReaderState(
                 String splitId,
-                CdcProgressLifecycle lifecycle,
-                CdcProgressPosition position,
+                String lifecycle,
+                SourcePosition position,
                 long lastPositionChangeAt,
                 Long latestSourceEventAt,
                 boolean emissionObserved,

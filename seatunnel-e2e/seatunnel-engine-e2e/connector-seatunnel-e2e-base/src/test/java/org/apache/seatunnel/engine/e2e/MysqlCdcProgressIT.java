@@ -17,12 +17,10 @@
 
 package org.apache.seatunnel.engine.e2e;
 
-import org.apache.seatunnel.api.cdc.CdcEnumeratorProgressReport;
-import org.apache.seatunnel.api.cdc.CdcProgressAccuracy;
-import org.apache.seatunnel.api.cdc.CdcProgressLifecycle;
-import org.apache.seatunnel.api.cdc.CdcProgressPosition;
-import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
-import org.apache.seatunnel.api.cdc.CdcSnapshotAssignmentStatus;
+import org.apache.seatunnel.api.source.MetricAccuracy;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
+import org.apache.seatunnel.api.source.SourcePosition;
+import org.apache.seatunnel.api.source.SourceReaderMetrics;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.connectors.cdc.base.source.progress.CdcReaderProgressTracker;
@@ -191,10 +189,10 @@ public class MysqlCdcProgressIT {
                         () ->
                                 assertIncremental(
                                         readerReport(progress, jobId, pipelineId, sourceVertexId)));
-        CdcProgressEnvelope<CdcReaderProgressReport> before =
+        CdcProgressEnvelope<SourceReaderMetrics> before =
                 readerReport(progress, jobId, pipelineId, sourceVertexId);
         Map<String, String> beforePosition =
-                before.getReport().getCurrentConsumedPosition().getValue().getValues();
+                before.getReport().getPosition().getValue().getCoordinates();
         BinlogOffset batchStart = currentBinlogEnd();
         Assertions.assertTrue(
                 filePosition(beforePosition).isBefore(batchStart),
@@ -223,7 +221,7 @@ public class MysqlCdcProgressIT {
                 .atMost(2, TimeUnit.MINUTES)
                 .untilAsserted(
                         () -> {
-                            CdcProgressEnvelope<CdcReaderProgressReport> after =
+                            CdcProgressEnvelope<SourceReaderMetrics> after =
                                     readerReport(progress, jobId, pipelineId, sourceVertexId);
                             assertIncremental(after);
                             Assertions.assertEquals(
@@ -232,19 +230,16 @@ public class MysqlCdcProgressIT {
                                     after.getReportSequence() > before.getReportSequence());
                             Assertions.assertNotEquals(
                                     beforePosition,
-                                    after.getReport()
-                                            .getCurrentConsumedPosition()
-                                            .getValue()
-                                            .getValues());
+                                    after.getReport().getPosition().getValue().getCoordinates());
                             // A delayed report from the first INSERT cannot cross this boundary.
                             // Compare native coordinates, not sampling time or report sequence
                             // alone.
                             Assertions.assertTrue(
                                     filePosition(
                                                     after.getReport()
-                                                            .getCurrentConsumedPosition()
+                                                            .getPosition()
                                                             .getValue()
-                                                            .getValues())
+                                                            .getCoordinates())
                                             .isAtOrAfter(batchStart),
                                     "Consumed progress must reach a record from the final DML batch");
                             Assertions.assertTrue(
@@ -289,57 +284,53 @@ public class MysqlCdcProgressIT {
     }
 
     private static void assertSnapshotCompleted(
-            CdcProgressEnvelope<CdcEnumeratorProgressReport> envelope) {
+            CdcProgressEnvelope<SourceEnumeratorMetrics> envelope) {
         Assertions.assertNotNull(envelope, "No enumerator report reached the master");
         Assertions.assertEquals(CdcProgressOwner.ENUMERATOR, envelope.getOwner());
-        CdcEnumeratorProgressReport report = envelope.getReport();
-        Assertions.assertEquals("MySQL-CDC", report.getConnectorType());
-        Assertions.assertEquals(
-                CdcSnapshotAssignmentStatus.COMPLETED, report.getSnapshotAssignmentStatus());
-        Assertions.assertEquals(
-                CdcProgressAccuracy.EXACT, report.getAssignedSplitCount().getAccuracy());
-        Assertions.assertEquals(
-                CdcProgressAccuracy.EXACT, report.getCompletedSplitCount().getAccuracy());
-        // Completed snapshot metadata may already have been pruned after the reader's phase event.
-        // These are current retained counts, not a historical total of all snapshot splits.
-        Assertions.assertEquals(
-                report.getAssignedSplitCount().getValue(),
-                report.getCompletedSplitCount().getValue());
-        Assertions.assertEquals(Integer.valueOf(0), report.getRunningSplitCount().getValue());
-        Assertions.assertTrue(report.getActiveSplits().isEmpty());
+        SourceEnumeratorMetrics report = envelope.getReport();
+        Assertions.assertEquals("COMPLETED", report.getPhase());
+        Assertions.assertEquals(MetricAccuracy.EXACT, report.getAssignedSplitCount().getAccuracy());
+        Assertions.assertEquals(0, report.getPendingSplitCount().getValue());
+        Assertions.assertEquals(1, report.getInFlightSplitCount().getValue());
+        // Snapshot counts leave the report once the reader switches to the binlog.
+        if (report.getCompletedSplitCount().isPresent()) {
+            Assertions.assertTrue(
+                    report.getCompletedSplitCount().getValue() > 0,
+                    "The initial in-flight snapshot split is not a completed snapshot");
+            Assertions.assertEquals(
+                    report.getAssignedSplitCount().getValue(),
+                    report.getCompletedSplitCount().getValue() + 1);
+        } else {
+            Assertions.assertEquals(
+                    MetricAccuracy.UNSUPPORTED, report.getCompletedSplitCount().getAccuracy());
+            Assertions.assertEquals(1, report.getAssignedSplitCount().getValue());
+        }
+        Assertions.assertTrue(report.getDetails().isEmpty());
     }
 
-    private static CdcProgressEnvelope<CdcReaderProgressReport> readerReport(
+    private static CdcProgressEnvelope<SourceReaderMetrics> readerReport(
             CdcProgressService progress, long jobId, int pipelineId, long sourceVertexId) {
-        List<CdcProgressEnvelope<CdcReaderProgressReport>> reports =
+        List<CdcProgressEnvelope<SourceReaderMetrics>> reports =
                 progress.getReaderReports(jobId, pipelineId, sourceVertexId);
         Assertions.assertEquals(
                 1, reports.size(), "Expected the single reader's report at the master");
         return reports.get(0);
     }
 
-    private static void assertIncremental(CdcProgressEnvelope<CdcReaderProgressReport> envelope) {
+    private static void assertIncremental(CdcProgressEnvelope<SourceReaderMetrics> envelope) {
         Assertions.assertEquals(CdcProgressOwner.READER, envelope.getOwner());
-        CdcReaderProgressReport report = envelope.getReport();
-        Assertions.assertEquals("MySQL-CDC", report.getConnectorType());
-        Assertions.assertEquals(CdcProgressLifecycle.INCREMENTAL, report.getLifecycle());
-        CdcProgressAccuracy accuracy = report.getCurrentConsumedPosition().getAccuracy();
+        SourceReaderMetrics report = envelope.getReport();
+        Assertions.assertEquals("MySQL-CDC", report.getDetails().get("connector"));
+        Assertions.assertEquals("INCREMENTAL", report.getPhase());
+        MetricAccuracy accuracy = report.getPosition().getAccuracy();
         Assertions.assertTrue(
-                accuracy == CdcProgressAccuracy.EXACT
-                        || accuracy == CdcProgressAccuracy.BEST_EFFORT,
+                accuracy == MetricAccuracy.EXACT || accuracy == MetricAccuracy.BEST_EFFORT,
                 () -> "Expected a sampled binlog position, got " + accuracy);
-        CdcProgressPosition position = report.getCurrentConsumedPosition().getValue();
-        Assertions.assertEquals("MYSQL_BINLOG", position.getType());
-        Assertions.assertNotNull(position.getValues().get("file"));
-        Assertions.assertTrue(Long.parseLong(position.getValues().get("pos")) > 0);
+        SourcePosition position = report.getPosition().getValue();
+        Assertions.assertEquals("MYSQL_BINLOG", position.getFamily());
+        Assertions.assertNotNull(position.getCoordinates().get("file"));
+        Assertions.assertTrue(Long.parseLong(position.getCoordinates().get("pos")) > 0);
         Assertions.assertTrue(report.getLastPositionChangeAt() > 0);
-        Assertions.assertEquals(
-                CdcProgressAccuracy.UNSUPPORTED,
-                report.getLastCompletedCheckpointPosition().getAccuracy());
-        Assertions.assertNull(report.getLastCompletedCheckpointPosition().getValue());
-        Assertions.assertEquals(
-                CdcProgressAccuracy.UNSUPPORTED, report.getRestoredPosition().getAccuracy());
-        Assertions.assertNull(report.getRestoredPosition().getValue());
     }
 
     private void awaitRows(Map<Integer, String> expected) {

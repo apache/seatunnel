@@ -17,8 +17,7 @@
 
 package org.apache.seatunnel.connectors.cdc.base.source.enumerator;
 
-import org.apache.seatunnel.api.cdc.CdcEnumeratorProgressReport;
-import org.apache.seatunnel.api.cdc.CdcProgressProvider;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.PendingSplitsState;
@@ -50,14 +49,11 @@ import java.util.stream.Collectors;
  * running).
  */
 public class IncrementalSourceEnumerator
-        implements SourceSplitEnumerator<SourceSplitBase, PendingSplitsState>,
-                CdcProgressProvider<CdcEnumeratorProgressReport> {
+        implements SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> {
     private static final Logger LOG = LoggerFactory.getLogger(IncrementalSourceEnumerator.class);
 
     private final SourceSplitEnumerator.Context<SourceSplitBase> context;
     private final SplitAssigner splitAssigner;
-    private final String connectorType;
-    private final String positionType;
 
     /** using TreeSet to prefer assigning incremental split to task-0 for easier debug */
     private final TreeSet<Integer> readersAwaitingSplit;
@@ -72,29 +68,18 @@ public class IncrementalSourceEnumerator
 
     public IncrementalSourceEnumerator(
             SourceSplitEnumerator.Context<SourceSplitBase> context, SplitAssigner splitAssigner) {
-        this(context, splitAssigner, "UNKNOWN", "UNKNOWN");
-    }
-
-    public IncrementalSourceEnumerator(
-            SourceSplitEnumerator.Context<SourceSplitBase> context,
-            SplitAssigner splitAssigner,
-            String connectorType,
-            String positionType) {
         this.context = context;
         this.splitAssigner = splitAssigner;
-        this.connectorType = connectorType;
-        this.positionType = positionType;
         this.readersAwaitingSplit = new TreeSet<>();
         this.running = false;
     }
 
     @Override
-    public CdcEnumeratorProgressReport getCdcProgress() {
+    public SourceEnumeratorMetrics getEnumeratorMetrics() {
         if (!(splitAssigner instanceof CdcEnumeratorProgressSource)) {
             return null;
         }
-        return ((CdcEnumeratorProgressSource) splitAssigner)
-                .getCdcEnumeratorProgress(connectorType, positionType);
+        return ((CdcEnumeratorProgressSource) splitAssigner).getCdcEnumeratorProgress();
     }
 
     @Override
@@ -214,7 +199,9 @@ public class IncrementalSourceEnumerator
 
     @Override
     public synchronized void notifyCheckpointComplete(long checkpointId) {
-        splitAssigner.notifyCheckpointComplete(checkpointId);
+        synchronized (context) {
+            splitAssigner.notifyCheckpointComplete(checkpointId);
+        }
         // incremental split may be available after checkpoint complete
         assignSplits();
     }
