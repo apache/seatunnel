@@ -23,6 +23,10 @@ import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.core.HazelcastInstanceNotActiveException;
+import com.hazelcast.core.MemberLeftException;
+import com.hazelcast.spi.exception.TargetDisconnectedException;
+import com.hazelcast.spi.exception.TargetNotMemberException;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import javax.servlet.ServletException;
@@ -71,10 +75,19 @@ public class RealtimeMetricsServlet extends BaseServlet {
                 resp.sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE, "No master node");
                 return;
             }
-            response =
-                    NodeEngineUtil.sendOperationToMemberNode(
-                                    nodeEngine, forwardOperation, masterAddress)
-                            .join();
+            try {
+                response =
+                        NodeEngineUtil.sendOperationToMemberNode(
+                                        nodeEngine, forwardOperation, masterAddress)
+                                .join();
+            } catch (RuntimeException e) {
+                if (isTransientMasterFailure(e)) {
+                    resp.sendError(
+                            HttpServletResponse.SC_SERVICE_UNAVAILABLE, "Master node unavailable");
+                    return;
+                }
+                throw e;
+            }
         } else {
             response =
                     GetRealtimeMetricsOperation.executeOnMaster(
@@ -145,5 +158,19 @@ public class RealtimeMetricsServlet extends BaseServlet {
     private static long clampWindowMs(long windowMs) {
         long w = Math.max(0L, windowMs);
         return Math.min(MAX_WINDOW_MS, w);
+    }
+
+    private static boolean isTransientMasterFailure(Throwable error) {
+        Throwable current = error;
+        while (current != null) {
+            if (current instanceof TargetNotMemberException
+                    || current instanceof TargetDisconnectedException
+                    || current instanceof MemberLeftException
+                    || current instanceof HazelcastInstanceNotActiveException) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 }
