@@ -21,7 +21,8 @@ import NProgress from 'nprogress'
 import 'nprogress/nprogress.css'
 
 const router = createRouter({
-  history: createWebHashHistory(import.meta.env.BASE_URL),
+  // Hash routes keep the page path, so the UI also works under a context-path.
+  history: createWebHashHistory(),
   routes
 })
 
