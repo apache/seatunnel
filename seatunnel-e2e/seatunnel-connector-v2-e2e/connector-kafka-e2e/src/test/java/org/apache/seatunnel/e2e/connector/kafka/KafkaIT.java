@@ -44,6 +44,7 @@ import org.apache.seatunnel.connectors.seatunnel.kafka.serialize.DefaultSeaTunne
 import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.e2e.common.container.TestContainerId;
+import org.apache.seatunnel.e2e.common.container.flink.AbstractTestFlinkContainer;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 import org.apache.seatunnel.format.avro.AvroDeserializationSchema;
 import org.apache.seatunnel.format.avro.AvroSerializationSchema;
@@ -111,6 +112,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
@@ -654,6 +656,72 @@ public class KafkaIT extends AbstractKafkaIT {
                 "Expected format error and job failure when format_error_handle_way = fail, "
                         + "but exit code was "
                         + execResult.getExitCode());
+    }
+
+    @TestTemplate
+    public void testSourceKafkaCanalFormatErrorHandleWayFailToAssert(TestContainer container)
+            throws IOException, InterruptedException {
+        String topic = "test_topic_canal_error_message_fail_" + UUID.randomUUID();
+        produceCanalMessages(topic);
+        Container.ExecResult execResult =
+                container.executeJob(
+                        "/kafka/kafkasource_canal_format_error_handle_way_fail_to_assert.conf",
+                        Collections.singletonList("topic=" + topic));
+        String jobOutput = execResult.getStdout() + execResult.getStderr();
+        Assertions.assertNotEquals(0, execResult.getExitCode(), jobOutput);
+        String failure =
+                container instanceof AbstractTestFlinkContainer
+                        ? ((AbstractTestFlinkContainer) container).getJobExceptions(execResult)
+                        : jobOutput;
+        Assertions.assertTrue(
+                failure.contains("COMMON-02") && failure.contains("Canal JSON"), failure);
+    }
+
+    @TestTemplate
+    public void testSourceKafkaCanalFormatErrorHandleWaySkipToAssert(TestContainer container)
+            throws IOException, InterruptedException {
+        String topic = "test_topic_canal_error_message_skip_" + UUID.randomUUID();
+        produceCanalMessages(topic);
+        Container.ExecResult execResult =
+                container.executeJob(
+                        "/kafka/kafkasource_canal_format_error_handle_way_skip_to_assert.conf",
+                        Collections.singletonList("topic=" + topic));
+        Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+    }
+
+    /**
+     * Five Canal INSERT rows (id 0..4) with one malformed message after the second row and one DDL
+     * event (TRUNCATE, {@code "isDdl": true}) at the end. The DDL event is not a parse error and
+     * produces no row in either handling mode.
+     */
+    private void produceCanalMessages(String topic) {
+        List<String> messages = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            messages.add(
+                    "{\"data\":[{\"id\":"
+                            + i
+                            + ",\"name\":\"row-"
+                            + i
+                            + "\"}],\"database\":\"test\",\"table\":\"product\","
+                            + "\"type\":\"INSERT\",\"ts\":1598944271192,\"isDdl\":false,\"old\":null}");
+            if (i == 1) {
+                messages.add("{not a canal message");
+            }
+        }
+        messages.add(
+                "{\"data\":null,\"database\":\"test\",\"table\":\"product\",\"isDdl\":true,"
+                        + "\"sql\":\"TRUNCATE TABLE product\",\"ts\":1598944271192,\"type\":\"TRUNCATE\"}");
+        try {
+            for (String message : messages) {
+                producer.send(
+                                new ProducerRecord<>(
+                                        topic, null, message.getBytes(StandardCharsets.UTF_8)))
+                        .get();
+            }
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+        producer.flush();
     }
 
     @TestTemplate

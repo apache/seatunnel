@@ -21,12 +21,12 @@ SeaTunnel 还支持将 SeaTunnel 中的 INSERT/UPDATE/DELETE 消息编码为 Max
 |------|--------|--------|------|
 | format | json | 是 | 指定要使用的格式，这里应该是 `maxwell_json`。 |
 
-> **注意：** 带前缀的 `maxwell_json.ignore-parse-errors`、`maxwell_json.database.include` 和 `maxwell_json.table.include` 不是有效的配置项，配置后不会生效。是否跳过无法解析的记录由各连接器自行决定（例如 Kafka 读取 Maxwell JSON 时始终跳过），format 模块的 `database.include`/`table.include` 过滤器目前也未接入任何连接器。
+> **注意：** 带前缀的 `maxwell_json.ignore-parse-errors`、`maxwell_json.database.include` 和 `maxwell_json.table.include` 不是有效的配置项，配置后不会生效。是否跳过无法解析的记录由各连接器自行决定（例如 Kafka source 遵循其 `format_error_handle_way` 选项，默认值为 `fail`），format 模块的 `database.include`/`table.include` 过滤器目前也未接入任何连接器。
 
 :::warning
 
 在当前的 SeaTunnel 实现中，除 `format` 外的上述选项都不会从作业配置中读取。目前只有 Kafka source 支持 `maxwell_json` 格式，
-且它会始终跳过解析错误的行。`maxwell_json.database.include` / `maxwell_json.table.include` 的过滤功能不会被应用。
+解析错误的行遵循其 `format_error_handle_way` 选项（默认 `fail`；`skip` 时丢弃该条记录）。`bootstrap-insert` 行按 insert 读取；`bootstrap-start`、`bootstrap-complete` 和 DDL 事件不产生任何行。`maxwell_json.database.include` / `maxwell_json.table.include` 的过滤功能不会被应用。
 
 :::
 
