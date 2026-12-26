@@ -37,6 +37,7 @@ import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.error.StateStoreErrorHandlerCounter;
@@ -225,6 +226,11 @@ public final class JobProcessManager implements AutoCloseable {
             return;
         }
         protection.sample(liveLeaves(), false);
+    }
+
+    /** Use the same CPU and memory pressure for scheduling and local admission. */
+    public SystemLoadInfo sampledLoad() {
+        return protection.systemLoad();
     }
 
     private void retryCleanup() {

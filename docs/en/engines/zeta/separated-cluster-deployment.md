@@ -663,6 +663,13 @@ memory can independently block admission. Without cgroups the heap check for a n
 only an estimate. The worker holds the heap reservation until a memory sample taken after the first
 successful deployment accounts for the new JVM. Existing jobs can still renew leases, checkpoint and stop.
 
+With protection enabled, a container-aware JVM can report a lower memory limit than
+the node even without a writable job cgroup. The worker uses the smallest available
+memory and highest memory utilization across the node, this container and any
+configured cgroup ancestors. In Kubernetes, the worker and its children normally
+share the worker container's limits. `SYSTEM_LOAD` uses the latest valid protection
+sample for both CPU and memory. Allow for growth between samples when sizing the reserve.
+
 `GET /resource/workers` includes `processAdmission` for process workers. Its string values
 show reserved jobs, available process capacity, cumulative slot rejections and a blocking
 reason when applicable. Use the worker ID and snapshot sequence to identify a report.

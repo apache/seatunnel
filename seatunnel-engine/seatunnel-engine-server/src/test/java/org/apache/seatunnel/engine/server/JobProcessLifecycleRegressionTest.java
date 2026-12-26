@@ -85,10 +85,12 @@ import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.operationservice.Operation;
+import com.sun.management.OperatingSystemMXBean;
 
 import java.io.IOException;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
+import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -360,6 +362,30 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         } finally {
             unblock.countDown();
         }
+    }
+
+    @Test
+    void containerHeadroomIncludesChildMemoryWithoutDelegatedCgroups() {
+        EngineConfig config = new EngineConfig();
+        config.setWorkerLoadEnabled(true);
+        config.setJobProcessLimit(2);
+        config.setJobProcessHeapMb(192);
+        WorkerLoadProtection gate = new WorkerLoadProtection(config);
+        gate.update(.6, .1, .2, .3, false, 1024L << 20, Map.of());
+        assertTrue(gate.remaining(0, 0, 0) > 0);
+        OperatingSystemMXBean os = Mockito.mock(OperatingSystemMXBean.class);
+        Mockito.when(os.getTotalPhysicalMemorySize()).thenReturn(256L << 20);
+        Mockito.when(os.getFreePhysicalMemorySize()).thenReturn(32L << 20);
+        try (MockedStatic<ManagementFactory> factory =
+                Mockito.mockStatic(ManagementFactory.class)) {
+            factory.when(() -> ManagementFactory.getPlatformMXBean(OperatingSystemMXBean.class))
+                    .thenReturn(os);
+            gate.sample(Map.of(), true);
+        }
+        assertEquals("system memory", gate.busy());
+        assertEquals(-1L, gate.remaining(0, 0, 0));
+        assertEquals(.6, gate.systemLoad().getCpuPercentage());
+        assertTrue(gate.systemLoad().getMemPercentage() >= .875);
     }
 
     @Test

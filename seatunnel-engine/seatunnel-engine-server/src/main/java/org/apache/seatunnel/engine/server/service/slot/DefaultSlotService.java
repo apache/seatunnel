@@ -180,11 +180,8 @@ public class DefaultSlotService implements SlotService {
                                                 count -> {
                                                     systemLoadSendCountDown.set(
                                                             SYSTEM_LOAD_SEND_INTERVAL);
-                                                    SystemLoadInfo info = new SystemLoadInfo();
-                                                    info.setCpuPercentage(getCpuPercentage());
-                                                    info.setMemPercentage(getMemPercentage());
                                                     LOGGER.fine("send system load info to master");
-                                                    return info;
+                                                    return getSystemLoadInfo();
                                                 })
                                         .orElse(null);
 
@@ -482,6 +479,12 @@ public class DefaultSlotService implements SlotService {
 
     public <E> InvocationFuture<E> sendToMaster(Operation operation) {
         return NodeEngineUtil.sendOperationToMasterNode(nodeEngine, operation);
+    }
+
+    private SystemLoadInfo getSystemLoadInfo() {
+        JobProcessManager processes = processManager();
+        SystemLoadInfo load = processes == null ? null : processes.sampledLoad();
+        return load != null ? load : new SystemLoadInfo(getMemPercentage(), getCpuPercentage());
     }
 
     public double getMemPercentage() {

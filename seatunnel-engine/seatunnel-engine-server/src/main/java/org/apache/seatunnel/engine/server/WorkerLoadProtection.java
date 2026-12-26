@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 
 import com.sun.management.OperatingSystemMXBean;
 import lombok.extern.slf4j.Slf4j;
@@ -135,6 +136,19 @@ final class WorkerLoadProtection {
             }
             Map<Path, Long> usage = new HashMap<>();
             double used = 1.0 - (double) available / total;
+            // OSHI can see the entire node even when the worker and its children share a
+            // container limit. The JVM can see this limit without a delegated job cgroup.
+            OperatingSystemMXBean os =
+                    ManagementFactory.getPlatformMXBean(OperatingSystemMXBean.class);
+            long limitBytes = os.getTotalPhysicalMemorySize();
+            if (limitBytes > 0 && limitBytes < total) {
+                long free = os.getFreePhysicalMemorySize();
+                if (free < 0) {
+                    throw new IOException("Container memory usage unavailable");
+                }
+                available = Math.min(available, free);
+                used = Math.max(used, 1.0 - (double) free / limitBytes);
+            }
             if (!config.getJobProcessCgroupRoot().isEmpty()) {
                 Path root = Path.of(config.getJobProcessCgroupRoot()).toRealPath();
                 for (Path path = root;
@@ -180,13 +194,13 @@ final class WorkerLoadProtection {
                                         exhausted || previous.unsafeToStart,
                                         available
                                                 - config.getWorkerLoadMinAvailableMemoryMb() * MIB,
-                                        usage);
+                                        usage,
+                                        previous.cpu,
+                                        used);
                     }
                 }
                 return;
             }
-            OperatingSystemMXBean os =
-                    ManagementFactory.getPlatformMXBean(OperatingSystemMXBean.class);
             double cpu = os.getSystemCpuLoad();
             double processCpu = os.getProcessCpuLoad();
             if (!(cpu >= 0 && cpu <= 1 && processCpu >= 0 && processCpu <= 1)) {
@@ -315,12 +329,21 @@ final class WorkerLoadProtection {
                             pressure,
                             used > memoryLimit || disk > diskLimit,
                             available - config.getWorkerLoadMinAvailableMemoryMb() * MIB,
-                            usage);
+                            usage,
+                            cpu,
+                            used);
         }
     }
 
     private static double lower(double threshold, double margin) {
         return Math.max(threshold / 2, threshold - margin);
+    }
+
+    SystemLoadInfo systemLoad() {
+        Sample view = latest;
+        return view == null || System.nanoTime() - view.timestamp > MAX_AGE
+                ? null
+                : new SystemLoadInfo(view.used, view.cpu);
     }
 
     String busy() {
@@ -369,18 +392,24 @@ final class WorkerLoadProtection {
         private final boolean unsafeToStart;
         private final long available;
         private final Map<Path, Long> usage;
+        private final double cpu;
+        private final double used;
 
         Sample(
                 long timestamp,
                 String reason,
                 boolean unsafeToStart,
                 long available,
-                Map<Path, Long> usage) {
+                Map<Path, Long> usage,
+                double cpu,
+                double used) {
             this.timestamp = timestamp;
             this.reason = reason;
             this.unsafeToStart = unsafeToStart;
             this.available = available;
             this.usage = usage;
+            this.cpu = cpu;
+            this.used = used;
         }
     }
 }
