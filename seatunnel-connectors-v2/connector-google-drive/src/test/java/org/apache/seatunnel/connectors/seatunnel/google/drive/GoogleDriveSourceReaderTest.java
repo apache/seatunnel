@@ -703,6 +703,57 @@ class GoogleDriveSourceReaderTest {
         Assertions.assertArrayEquals(fileBytes, (byte[]) rows.get(0).getField(7));
     }
 
+    @Test
+    void honorsOversizedRetryAfterWhenRateLimitErrorBodyIsTruncated() throws Exception {
+        AtomicInteger downloadHits = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext(
+                "/drive/v3/files",
+                exchange -> {
+                    try {
+                        String path = exchange.getRequestURI().getPath();
+                        if (path.endsWith("/root-folder")) {
+                            respond(exchange, 200, rootMetadata(), null);
+                        } else if ("/drive/v3/files".equals(path)) {
+                            respond(exchange, 200, page(null, pdf()), null);
+                        } else if (path.endsWith("/file-pdf")) {
+                            downloadHits.incrementAndGet();
+                            exchange.getResponseHeaders().set("Retry-After", "61");
+                            exchange.getResponseHeaders().set("Content-Type", "application/json");
+                            exchange.sendResponseHeaders(429, 100);
+                            try (OutputStream output = exchange.getResponseBody()) {
+                                output.write("{\"error\":".getBytes(StandardCharsets.UTF_8));
+                                output.flush();
+                            }
+                        } else {
+                            respond(exchange, 404, new byte[0], null);
+                        }
+                    } finally {
+                        exchange.close();
+                    }
+                });
+        server.start();
+        String origin = "http://127.0.0.1:" + server.getAddress().getPort();
+        List<SeaTunnelRow> rows = new ArrayList<>();
+        try (GoogleDriveHttpTransport transport = new GoogleDriveHttpTransport();
+                GoogleDriveSourceReader reader =
+                        new GoogleDriveSourceReader(
+                                config(true, 24, 2, origin),
+                                new RecordingContext(),
+                                transport,
+                                new FixedTokens())) {
+            reader.open();
+            IOException error =
+                    Assertions.assertThrows(
+                            IOException.class, () -> reader.internalPollNext(collector(rows)));
+            Assertions.assertTrue(error.getMessage().contains("Retry-After exceeds 60 seconds"));
+            Assertions.assertEquals(1, downloadHits.get());
+            Assertions.assertTrue(rows.isEmpty());
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private static void respond(HttpExchange exchange, int status, byte[] body, String retryAfter)
             throws IOException {
         exchange.getResponseHeaders().set("Content-Type", "application/json");

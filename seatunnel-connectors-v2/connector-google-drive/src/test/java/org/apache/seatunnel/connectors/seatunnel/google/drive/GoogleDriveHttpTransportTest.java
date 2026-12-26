@@ -187,4 +187,31 @@ class GoogleDriveHttpTransportTest {
             server.stop(0);
         }
     }
+
+    @Test
+    void preservesErrorStatusAndRetryAfterWhenErrorBodyIsTruncated() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext(
+                "/truncated-error",
+                exchange -> {
+                    exchange.getResponseHeaders().set("Retry-After", "61");
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(429, 100);
+                    try (OutputStream output = exchange.getResponseBody()) {
+                        output.write("{\"error\":".getBytes(StandardCharsets.UTF_8));
+                        output.flush();
+                    } finally {
+                        exchange.close();
+                    }
+                });
+        server.start();
+        String origin = "http://127.0.0.1:" + server.getAddress().getPort();
+        try (GoogleDriveHttpTransport transport = new GoogleDriveHttpTransport()) {
+            Response response = transport.get(origin + "/truncated-error", "token", 24);
+            Assertions.assertEquals(429, response.status);
+            Assertions.assertEquals("61", response.retryAfter);
+        } finally {
+            server.stop(0);
+        }
+    }
 }

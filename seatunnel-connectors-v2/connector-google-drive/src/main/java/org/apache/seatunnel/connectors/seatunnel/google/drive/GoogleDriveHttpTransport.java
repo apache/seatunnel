@@ -108,6 +108,12 @@ class GoogleDriveHttpTransport implements Closeable {
             abort = deadlines.schedule(request::abort, timeoutMillis, TimeUnit.MILLISECONDS);
             try (CloseableHttpResponse response = client.execute(request)) {
                 int status = response.getStatusLine().getStatusCode();
+                // Capture the status and retry hint before touching the body. A broken or
+                // truncated error body must not discard a 429 or its Retry-After header.
+                String retryAfter =
+                        response.getFirstHeader("Retry-After") == null
+                                ? null
+                                : response.getFirstHeader("Retry-After").getValue();
                 HttpEntity entity = response.getEntity();
                 long contentLength = entity == null ? 0 : entity.getContentLength();
                 byte[] body;
@@ -130,16 +136,15 @@ class GoogleDriveHttpTransport implements Closeable {
                 } else {
                     try (InputStream input = entity.getContent()) {
                         body = readUpTo(input, MAX_ERROR_BODY_BYTES);
+                    } catch (IOException e) {
+                        checkActive();
+                        body = new byte[0];
                     }
                 }
                 checkActive();
-                if (request.isAborted()) {
+                if (status == 200 && request.isAborted()) {
                     throw failure("HTTP request timed out");
                 }
-                String retryAfter =
-                        response.getFirstHeader("Retry-After") == null
-                                ? null
-                                : response.getFirstHeader("Retry-After").getValue();
                 return new Response(status, body, retryAfter);
             }
         } catch (SizeLimitException e) {
