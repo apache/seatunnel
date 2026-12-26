@@ -17,21 +17,400 @@
 
 package org.apache.seatunnel.connectors.cdc.base.source.enumerator;
 
+import org.apache.seatunnel.api.source.MetricAccuracy;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
+import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.connectors.cdc.base.config.SourceConfig;
+import org.apache.seatunnel.connectors.cdc.base.dialect.DataSourceDialect;
+import org.apache.seatunnel.connectors.cdc.base.source.enumerator.splitter.ChunkSplitter;
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.SnapshotPhaseState;
+import org.apache.seatunnel.connectors.cdc.base.source.event.CompletedSnapshotSplitsReportEvent;
 import org.apache.seatunnel.connectors.cdc.base.source.event.SnapshotSplitWatermark;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
+import org.apache.seatunnel.connectors.cdc.base.source.progress.CdcEnumeratorProgressSource;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SnapshotSplit;
+import org.apache.seatunnel.connectors.cdc.base.source.split.SourceSplitBase;
 
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.Mockito;
 
 import io.debezium.relational.TableId;
 
+import java.util.AbstractCollection;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class SnapshotSplitAssignerTest {
+
+    @Test
+    void inconsistentRestoredCountsDoNotFailAssignment() {
+        SnapshotSplit split = createFinishedSnapshotSplit("late");
+        SnapshotSplitAssigner<?> assigner =
+                createRestoredSnapshotSplitAssigner(
+                        new HashMap<>(), Collections.singletonMap("late", createWatermark(split)));
+        SourceEnumeratorMetrics report = assigner.getCdcEnumeratorProgress();
+        Assertions.assertEquals(0, report.getAssignedSplitCount().getValue());
+        Assertions.assertEquals(1, report.getCompletedSplitCount().getValue());
+        Assertions.assertEquals(0, report.getInFlightSplitCount().getValue());
+        Assertions.assertEquals(
+                MetricAccuracy.BEST_EFFORT, report.getAssignedSplitCount().getAccuracy());
+        Assertions.assertEquals(
+                MetricAccuracy.BEST_EFFORT, report.getCompletedSplitCount().getAccuracy());
+        Assertions.assertEquals(
+                MetricAccuracy.BEST_EFFORT, report.getInFlightSplitCount().getAccuracy());
+        Assertions.assertFalse(assigner.isCompleted());
+        Assertions.assertTrue(assigner.waitingForCompletedSplits());
+    }
+
+    @Test
+    void addBackPreservesCompletedAssignerState() {
+        SnapshotSplit split =
+                new SnapshotSplit("returned", TableId.parse("db1.table1"), null, null, null);
+        SnapshotSplitAssigner<?> assigner =
+                createRestoredSnapshotSplitAssigner(
+                        Collections.singletonMap(split.splitId(), split), new HashMap<>(), 1);
+        assigner.onCompletedSplits(Collections.singletonList(createWatermark(split)));
+        Assertions.assertTrue(assigner.isCompleted());
+        assigner.addSplits(Collections.singletonList(split));
+        Assertions.assertTrue(assigner.isCompleted());
+        Assertions.assertFalse(assigner.noMoreSplits());
+        Assertions.assertTrue(assigner.snapshotState(2).isAssignerCompleted());
+    }
+
+    @Test
+    void lateCompletionIsRetainedAfterAddBack() {
+        SnapshotSplit split =
+                new SnapshotSplit("returned", TableId.parse("db1.table1"), null, null, null);
+        SnapshotSplitAssigner<?> assigner =
+                createRestoredSnapshotSplitAssigner(
+                        Collections.singletonMap(split.splitId(), split), new HashMap<>());
+        assigner.addSplits(Collections.singletonList(split));
+        SnapshotSplitWatermark watermark = createWatermark(split);
+        assigner.onCompletedSplits(Collections.singletonList(watermark));
+        Assertions.assertSame(watermark, assigner.getSplitCompletedOffsets().get(split.splitId()));
+        Assertions.assertEquals(
+                MetricAccuracy.BEST_EFFORT,
+                assigner.getCdcEnumeratorProgress().getCompletedSplitCount().getAccuracy());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void testProgressFollowsReassignmentCheckpointAndRetirement() {
+        SourceConfig config = Mockito.mock(SourceConfig.class);
+        DataSourceDialect<SourceConfig> dialect = Mockito.mock(DataSourceDialect.class);
+        ChunkSplitter splitter = Mockito.mock(ChunkSplitter.class);
+        TableId table = TableId.parse("db1.table1");
+        SnapshotSplit first = new SnapshotSplit("first", table, null, null, null);
+        SnapshotSplit second = new SnapshotSplit("second", table, null, null, null);
+        Mockito.when(dialect.createChunkSplitter(config)).thenReturn(splitter);
+        Mockito.when(splitter.generateSplits(table)).thenReturn(Arrays.asList(first, second));
+        SnapshotSplitAssigner<SourceConfig> assigner =
+                new SnapshotSplitAssigner<>(
+                        new SplitAssigner.Context<>(
+                                config,
+                                Collections.singleton(table),
+                                new HashMap<>(),
+                                new HashMap<>()),
+                        1,
+                        Collections.singletonList(table),
+                        false,
+                        dialect);
+        assigner.open();
+        Assertions.assertSame(first, assigner.getNext().get());
+        SourceEnumeratorMetrics assigned = assigner.getCdcEnumeratorProgress();
+        Assertions.assertEquals(1, assigned.getAssignedSplitCount().getValue());
+        Assertions.assertEquals(1, assigned.getPendingSplitCount().getValue());
+        assigner.addSplits(Collections.singletonList(first));
+        Assertions.assertEquals(
+                0, assigner.getCdcEnumeratorProgress().getAssignedSplitCount().getValue());
+        Assertions.assertSame(second, assigner.getNext().get());
+        Assertions.assertSame(first, assigner.getNext().get());
+        SnapshotPhaseState checkpoint = assigner.snapshotState(1);
+        assigner.onCompletedSplits(Arrays.asList(createWatermark(first), createWatermark(second)));
+        SourceEnumeratorMetrics completed = assigner.getCdcEnumeratorProgress();
+        Assertions.assertEquals(2, completed.getAssignedSplitCount().getValue());
+        Assertions.assertEquals(2, completed.getCompletedSplitCount().getValue());
+        Assertions.assertEquals(0, completed.getInFlightSplitCount().getValue());
+        Assertions.assertTrue(checkpoint.getSplitCompletedOffsets().isEmpty());
+        Assertions.assertTrue(assigner.completedSnapshotPhase(Collections.singletonList(table)));
+        Assertions.assertEquals(
+                0, assigner.getCdcEnumeratorProgress().getAssignedSplitCount().getValue());
+        Assertions.assertEquals(2, checkpoint.getAssignedSplits().size());
+        Assertions.assertEquals(1, assigned.getAssignedSplitCount().getValue());
+        Assertions.assertEquals(2, completed.getCompletedSplitCount().getValue());
+    }
+
+    @Test
+    void testLargeAssignmentPublishesCountsOnly() {
+        Map<String, SnapshotSplit> assigned = new HashMap<>();
+        for (int i = 0; i < 105; i++) {
+            SnapshotSplit split =
+                    createFinishedSnapshotSplit(String.format("split-%03d", i), 10, 20);
+            assigned.put(split.splitId(), split);
+        }
+        SnapshotSplitAssigner<?> assigner =
+                createRestoredSnapshotSplitAssigner(assigned, new HashMap<>());
+        SourceEnumeratorMetrics report = assigner.getCdcEnumeratorProgress();
+        Assertions.assertEquals(105, report.getInFlightSplitCount().getValue());
+        Assertions.assertTrue(report.getDetails().isEmpty());
+        assigned.clear();
+        Assertions.assertEquals(105, report.getAssignedSplitCount().getValue());
+    }
+
+    @RepeatedTest(3)
+    void testAddBackPublishesAtomicallyAndRetainsLateCompletion() throws Exception {
+        SnapshotSplit first =
+                new SnapshotSplit(
+                        "first", TableId.parse("db1.table1"), null, null, null, null, null);
+        SnapshotSplit second =
+                new SnapshotSplit(
+                        "second", TableId.parse("db1.table1"), null, null, null, null, null);
+        Map<String, SnapshotSplit> assigned = new HashMap<>();
+        assigned.put(first.splitId(), first);
+        assigned.put(second.splitId(), second);
+        SnapshotSplitAssigner<?> assigner =
+                createRestoredSnapshotSplitAssigner(assigned, new HashMap<>());
+        CountDownLatch returning = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Collection<SourceSplitBase> returned =
+                new AbstractCollection<SourceSplitBase>() {
+                    @Override
+                    public Iterator<SourceSplitBase> iterator() {
+                        return new Iterator<SourceSplitBase>() {
+                            private int index;
+
+                            @Override
+                            public boolean hasNext() {
+                                return index < 2;
+                            }
+
+                            @Override
+                            public SourceSplitBase next() {
+                                if (index++ == 0) {
+                                    return first;
+                                }
+                                returning.countDown();
+                                try {
+                                    Assertions.assertTrue(release.await(10, TimeUnit.SECONDS));
+                                } catch (InterruptedException e) {
+                                    Thread.currentThread().interrupt();
+                                    throw new AssertionError(e);
+                                }
+                                return second;
+                            }
+                        };
+                    }
+
+                    @Override
+                    public int size() {
+                        return 2;
+                    }
+                };
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> addBack = executor.submit(() -> assigner.addSplits(returned));
+            Assertions.assertTrue(returning.await(5, TimeUnit.SECONDS));
+            SourceEnumeratorMetrics during =
+                    executor.submit(() -> assigner.getCdcEnumeratorProgress())
+                            .get(5, TimeUnit.SECONDS);
+            Assertions.assertEquals(2, during.getAssignedSplitCount().getValue());
+            Assertions.assertEquals(0, during.getPendingSplitCount().getValue());
+            release.countDown();
+            addBack.get(5, TimeUnit.SECONDS);
+            SourceEnumeratorMetrics after = assigner.getCdcEnumeratorProgress();
+            Assertions.assertEquals(0, after.getAssignedSplitCount().getValue());
+            Assertions.assertEquals(2, after.getPendingSplitCount().getValue());
+            assigner.onCompletedSplits(Collections.singletonList(createWatermark(first)));
+            Assertions.assertEquals(
+                    1, assigner.getCdcEnumeratorProgress().getCompletedSplitCount().getValue());
+            Assertions.assertEquals(
+                    MetricAccuracy.BEST_EFFORT,
+                    assigner.getCdcEnumeratorProgress().getCompletedSplitCount().getAccuracy());
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+            Assertions.assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @SuppressWarnings("unchecked")
+    void testEnumeratorPollingDoesNotWaitForChunkGeneration(boolean snapshotOnly) throws Exception {
+        CountDownLatch chunking = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        SourceConfig config = Mockito.mock(SourceConfig.class);
+        DataSourceDialect<SourceConfig> dialect = Mockito.mock(DataSourceDialect.class);
+        ChunkSplitter splitter = Mockito.mock(ChunkSplitter.class);
+        TableId table = TableId.parse("db1.table1");
+        Mockito.when(dialect.createChunkSplitter(config)).thenReturn(splitter);
+        Mockito.when(splitter.generateSplits(table))
+                .thenAnswer(
+                        invocation -> {
+                            chunking.countDown();
+                            Assertions.assertTrue(release.await(10, TimeUnit.SECONDS));
+                            return Collections.singletonList(createFinishedSnapshotSplit("chunk"));
+                        });
+        SplitAssigner.Context<SourceConfig> assignerContext =
+                new SplitAssigner.Context<>(
+                        config, Collections.singleton(table), new HashMap<>(), new HashMap<>());
+        SplitAssigner assigner =
+                snapshotOnly
+                        ? new SnapshotOnlySplitAssigner<>(
+                                assignerContext,
+                                1,
+                                Collections.singletonList(table),
+                                false,
+                                dialect)
+                        : new SnapshotSplitAssigner<>(
+                                assignerContext,
+                                1,
+                                Collections.singletonList(table),
+                                false,
+                                dialect);
+        SourceSplitEnumerator.Context<SourceSplitBase> context =
+                Mockito.mock(SourceSplitEnumerator.Context.class);
+        Mockito.when(context.registeredReaders()).thenReturn(Collections.singleton(0));
+        IncrementalSourceEnumerator enumerator = new IncrementalSourceEnumerator(context, assigner);
+        enumerator.open();
+        enumerator.handleSplitRequest(0);
+        try {
+            Future<?> assignment =
+                    executor.submit(
+                            () -> {
+                                enumerator.run();
+                                return null;
+                            });
+            Assertions.assertTrue(chunking.await(5, TimeUnit.SECONDS));
+            executor.submit(enumerator::getEnumeratorMetrics).get(5, TimeUnit.SECONDS);
+            SourceEnumeratorMetrics direct =
+                    ((CdcEnumeratorProgressSource) assigner).getCdcEnumeratorProgress();
+            Assertions.assertEquals("DISCOVERING", direct.getPhase());
+            Assertions.assertEquals(1, direct.getUnsplitUnitCount().getValue());
+            for (int i = 0; i < 20; i++) {
+                SourceEnumeratorMetrics report =
+                        executor.submit(enumerator::getEnumeratorMetrics).get(5, TimeUnit.SECONDS);
+                Assertions.assertEquals(0, report.getAssignedSplitCount().getValue());
+                Assertions.assertEquals("DISCOVERING", report.getPhase());
+            }
+            Assertions.assertEquals(
+                    0, enumerator.getEnumeratorMetrics().getPendingSplitCount().getValue());
+            release.countDown();
+            assignment.get(5, TimeUnit.SECONDS);
+            Assertions.assertEquals(
+                    1, enumerator.getEnumeratorMetrics().getAssignedSplitCount().getValue());
+            // Add-back shares the run monitor; only progress polling must bypass blocked chunking.
+            SnapshotSplit returned = new SnapshotSplit("returned", table, null, null, null);
+            enumerator.addSplitsBack(Collections.singletonList(returned), 0);
+            Assertions.assertEquals(
+                    1, enumerator.getEnumeratorMetrics().getPendingSplitCount().getValue());
+            Assertions.assertEquals(0, direct.getAssignedSplitCount().getValue());
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+            Assertions.assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+            enumerator.close();
+        }
+    }
+
+    @RepeatedTest(3)
+    void testPollingPublishesOnlyCompletedCountTransitions() throws Exception {
+        SnapshotSplit split = createFinishedSnapshotSplit("active");
+        SnapshotSplitAssigner<?> assigner =
+                createRestoredSnapshotSplitAssigner(
+                        new HashMap<>(Collections.singletonMap(split.splitId(), split)),
+                        new HashMap<>());
+        CountDownLatch updating = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        SnapshotSplitWatermark watermark = Mockito.mock(SnapshotSplitWatermark.class);
+        Mockito.when(watermark.getSplitId())
+                .thenAnswer(
+                        invocation -> {
+                            if (calls.incrementAndGet() == 2) {
+                                updating.countDown();
+                                Assertions.assertTrue(release.await(10, TimeUnit.SECONDS));
+                            }
+                            return split.splitId();
+                        });
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> completion =
+                    executor.submit(
+                            () -> assigner.onCompletedSplits(Collections.singletonList(watermark)));
+            Assertions.assertTrue(updating.await(5, TimeUnit.SECONDS));
+            SourceEnumeratorMetrics during =
+                    executor.submit(() -> assigner.getCdcEnumeratorProgress())
+                            .get(5, TimeUnit.SECONDS);
+            Assertions.assertEquals(0, during.getCompletedSplitCount().getValue());
+            Assertions.assertEquals(1, during.getInFlightSplitCount().getValue());
+            release.countDown();
+            completion.get(5, TimeUnit.SECONDS);
+            SourceEnumeratorMetrics after = assigner.getCdcEnumeratorProgress();
+            Assertions.assertEquals(1, after.getCompletedSplitCount().getValue());
+            Assertions.assertEquals(0, after.getInFlightSplitCount().getValue());
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+            Assertions.assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void testSnapshotOnlyEnumeratorDelegatesRestoredCountsAndCompletion() {
+        SnapshotSplit split = createFinishedSnapshotSplit("snapshot-only");
+        SnapshotPhaseState checkpoint =
+                new SnapshotPhaseState(
+                        Collections.emptyList(),
+                        Collections.emptyList(),
+                        new HashMap<>(Collections.singletonMap(split.splitId(), split)),
+                        new HashMap<>(),
+                        false,
+                        Collections.emptyList(),
+                        false,
+                        true);
+        SnapshotOnlySplitAssigner<?> assigner =
+                new SnapshotOnlySplitAssigner<>(
+                        new SplitAssigner.Context<>(
+                                null,
+                                Collections.singleton(split.getTableId()),
+                                checkpoint.getAssignedSplits(),
+                                checkpoint.getSplitCompletedOffsets()),
+                        1,
+                        checkpoint,
+                        null);
+        IncrementalSourceEnumerator enumerator =
+                new IncrementalSourceEnumerator(
+                        Mockito.mock(SourceSplitEnumerator.Context.class), assigner);
+        SourceEnumeratorMetrics active = enumerator.getEnumeratorMetrics();
+        Assertions.assertNotNull(active);
+        Assertions.assertEquals(1, active.getInFlightSplitCount().getValue());
+        CompletedSnapshotSplitsReportEvent event = new CompletedSnapshotSplitsReportEvent();
+        event.setCompletedSnapshotSplitWatermarks(
+                Collections.singletonList(createWatermark(split)));
+        enumerator.handleSourceEvent(0, event);
+        Assertions.assertEquals(
+                1, enumerator.getEnumeratorMetrics().getCompletedSplitCount().getValue());
+        Assertions.assertEquals(
+                0, enumerator.getEnumeratorMetrics().getInFlightSplitCount().getValue());
+        Assertions.assertEquals(1, active.getInFlightSplitCount().getValue());
+    }
 
     @Test
     public void testAddSplitsShouldKeepCompletedFinishedSplitOutOfRemainingQueue() {
@@ -59,6 +438,7 @@ public class SnapshotSplitAssignerTest {
                 Collections.singleton(finishedSplit.splitId()),
                 state.getSplitCompletedOffsets().keySet());
         Assertions.assertFalse(splitAssigner.waitingForCompletedSplits());
+        Assertions.assertEquals("COMPLETED", splitAssigner.getCdcEnumeratorProgress().getPhase());
 
         splitAssigner.notifyCheckpointComplete(11L);
         Assertions.assertTrue(splitAssigner.isCompleted());
@@ -87,6 +467,10 @@ public class SnapshotSplitAssignerTest {
                 Collections.singleton(finishedSplit.splitId()),
                 state.getSplitCompletedOffsets().keySet());
         Assertions.assertFalse(splitAssigner.waitingForCompletedSplits());
+        SourceEnumeratorMetrics progress = splitAssigner.getCdcEnumeratorProgress();
+        Assertions.assertEquals(1, progress.getCompletedSplitCount().getValue());
+        Assertions.assertEquals(0, progress.getInFlightSplitCount().getValue());
+        Assertions.assertTrue(progress.getDetails().isEmpty());
     }
 
     @Test
@@ -117,6 +501,96 @@ public class SnapshotSplitAssignerTest {
                 Collections.singleton(finishedSplit.splitId()),
                 restoredState.getSplitCompletedOffsets().keySet());
         Assertions.assertFalse(restoredAssigner.waitingForCompletedSplits());
+    }
+
+    @Test
+    public void testProgressUsesWatermarksFromTheSameActiveSplit() {
+        SnapshotSplit completedSplit = createFinishedSnapshotSplit("db1.table1.1", 1L, 2L);
+        SnapshotSplit activeSplit = createFinishedSnapshotSplit("db1.table1.2", 10L, 20L);
+        Map<String, SnapshotSplit> assignedSplits = new HashMap<>();
+        assignedSplits.put(activeSplit.splitId(), activeSplit);
+        assignedSplits.put(completedSplit.splitId(), completedSplit);
+        Map<String, SnapshotSplitWatermark> completedOffsets = new HashMap<>();
+        completedOffsets.put(completedSplit.splitId(), createWatermark(completedSplit));
+        SnapshotPhaseState checkpointState =
+                new SnapshotPhaseState(
+                        Collections.emptyList(),
+                        Collections.singletonList(
+                                createFinishedSnapshotSplit("db1.table1.3", 30L, 40L)),
+                        assignedSplits,
+                        completedOffsets,
+                        false,
+                        Arrays.asList(TableId.parse("db1.table2"), TableId.parse("db1.table3")),
+                        false,
+                        true);
+        SplitAssigner.Context<?> context =
+                new SplitAssigner.Context<>(
+                        null,
+                        Collections.singleton(TableId.parse("db1.table1")),
+                        checkpointState.getAssignedSplits(),
+                        checkpointState.getSplitCompletedOffsets());
+        SnapshotSplitAssigner<?> splitAssigner =
+                new SnapshotSplitAssigner<>(context, 10, checkpointState, null);
+
+        SourceEnumeratorMetrics report = splitAssigner.getCdcEnumeratorProgress();
+
+        Assertions.assertEquals(2, report.getAssignedSplitCount().getValue());
+        Assertions.assertEquals(1, report.getCompletedSplitCount().getValue());
+        Assertions.assertEquals(1, report.getInFlightSplitCount().getValue());
+        Assertions.assertEquals(1, report.getPendingSplitCount().getValue());
+        Assertions.assertEquals(2, report.getUnsplitUnitCount().getValue());
+        Assertions.assertEquals("DISCOVERING", report.getPhase());
+        Assertions.assertEquals(1, report.getInFlightSplitCount().getValue());
+        Assertions.assertTrue(report.getDetails().isEmpty());
+    }
+
+    @Test
+    public void testCompletedSplitIsRemovedFromActiveProgressAfterRestore() {
+        SnapshotSplit activeSplit = createFinishedSnapshotSplit("db1.table1.active", 10L, 20L);
+        Map<String, SnapshotSplit> assignedSplits = new HashMap<>();
+        assignedSplits.put(activeSplit.splitId(), activeSplit);
+        SnapshotSplitAssigner<?> splitAssigner =
+                createRestoredSnapshotSplitAssigner(assignedSplits, new HashMap<>());
+
+        Assertions.assertEquals(
+                1, splitAssigner.getCdcEnumeratorProgress().getInFlightSplitCount().getValue());
+
+        splitAssigner.onCompletedSplits(Collections.singletonList(createWatermark(activeSplit)));
+
+        SourceEnumeratorMetrics completedReport = splitAssigner.getCdcEnumeratorProgress();
+        Assertions.assertEquals(0, completedReport.getInFlightSplitCount().getValue());
+        Assertions.assertTrue(completedReport.getDetails().isEmpty());
+
+        SnapshotPhaseState checkpointState = splitAssigner.snapshotState(15L);
+        SnapshotSplitAssigner<?> restoredAssigner =
+                createRestoredSnapshotSplitAssigner(
+                        checkpointState.getAssignedSplits(),
+                        checkpointState.getSplitCompletedOffsets());
+        Assertions.assertTrue(
+                restoredAssigner.getCdcEnumeratorProgress().getInFlightSplitCount().getValue()
+                        == 0);
+    }
+
+    @Test
+    public void testProgressKeepsOnlyActiveSplitsForLargeCompletedHistory() {
+        Map<String, SnapshotSplit> assignedSplits = new HashMap<>();
+        Map<String, SnapshotSplitWatermark> completedOffsets = new HashMap<>();
+        for (int i = 0; i < 10_000; i++) {
+            SnapshotSplit completedSplit = createFinishedSnapshotSplit("db1.table1.completed-" + i);
+            assignedSplits.put(completedSplit.splitId(), completedSplit);
+            completedOffsets.put(completedSplit.splitId(), createWatermark(completedSplit));
+        }
+        SnapshotSplit activeSplit = createFinishedSnapshotSplit("db1.table1.active");
+        assignedSplits.put(activeSplit.splitId(), activeSplit);
+        SnapshotSplitAssigner<?> splitAssigner =
+                createRestoredSnapshotSplitAssigner(assignedSplits, completedOffsets);
+
+        SourceEnumeratorMetrics report = splitAssigner.getCdcEnumeratorProgress();
+
+        Assertions.assertEquals(10_001, report.getAssignedSplitCount().getValue());
+        Assertions.assertEquals(10_000, report.getCompletedSplitCount().getValue());
+        Assertions.assertEquals(1, report.getInFlightSplitCount().getValue());
+        Assertions.assertEquals(1, report.getInFlightSplitCount().getValue());
     }
 
     @Test
@@ -166,6 +640,154 @@ public class SnapshotSplitAssignerTest {
         Assertions.assertTrue(splitAssigner.isCompleted());
     }
 
+    @Test
+    void invalidDiagnosticOffsetDoesNotFailRestoreOrAddBack() {
+        Offset invalid = Mockito.mock(Offset.class);
+        Mockito.when(invalid.getOffset())
+                .thenThrow(new IllegalStateException("private fixture details"));
+        SnapshotSplit split =
+                new SnapshotSplit(
+                        "invalid", TableId.parse("db1.table1"), null, null, null, invalid, null);
+        SnapshotSplitAssigner<?> assigner =
+                createRestoredSnapshotSplitAssigner(
+                        Collections.singletonMap(split.splitId(), split), new HashMap<>());
+        SourceEnumeratorMetrics report = assigner.getCdcEnumeratorProgress();
+        Assertions.assertEquals(MetricAccuracy.EXACT, report.getAssignedSplitCount().getAccuracy());
+        Assertions.assertTrue(report.getDetails().isEmpty());
+        Assertions.assertDoesNotThrow(() -> assigner.addSplits(Collections.singletonList(split)));
+        Assertions.assertEquals(
+                1, assigner.getCdcEnumeratorProgress().getPendingSplitCount().getValue());
+    }
+
+    @Test
+    void brokenOffsetDoesNotAffectExactCounts() {
+        Offset offset = Mockito.mock(Offset.class);
+        Mockito.when(offset.getOffset()).thenReturn(Collections.singletonMap("pos", "1"));
+        SnapshotSplit active =
+                new SnapshotSplit(
+                        "active", TableId.parse("db1.table1"), null, null, null, offset, null);
+        SnapshotSplit completed =
+                new SnapshotSplit("completed", TableId.parse("db1.table1"), null, null, null);
+        Map<String, SnapshotSplit> assigned = new HashMap<>();
+        assigned.put(active.splitId(), active);
+        assigned.put(completed.splitId(), completed);
+        SnapshotSplitAssigner<?> assigner =
+                createRestoredSnapshotSplitAssigner(assigned, new HashMap<>());
+        SourceEnumeratorMetrics previous = assigner.getCdcEnumeratorProgress();
+        Assertions.assertEquals(2, previous.getInFlightSplitCount().getValue());
+        Mockito.when(offset.getOffset()).thenThrow(new IllegalStateException("diagnostic failure"));
+        Assertions.assertDoesNotThrow(
+                () ->
+                        assigner.onCompletedSplits(
+                                Collections.singletonList(createWatermark(completed))));
+        SourceEnumeratorMetrics failed = assigner.getCdcEnumeratorProgress();
+        Assertions.assertEquals(MetricAccuracy.EXACT, failed.getAssignedSplitCount().getAccuracy());
+        Assertions.assertEquals(
+                MetricAccuracy.EXACT, failed.getCompletedSplitCount().getAccuracy());
+        Assertions.assertEquals(MetricAccuracy.EXACT, failed.getInFlightSplitCount().getAccuracy());
+        Assertions.assertEquals(1, failed.getInFlightSplitCount().getValue());
+        Mockito.verify(offset, Mockito.never()).getOffset();
+        Assertions.assertEquals(1, assigner.getSplitCompletedOffsets().size());
+        Assertions.assertEquals(2, previous.getInFlightSplitCount().getValue());
+        Mockito.doReturn(Collections.singletonMap("pos", "1")).when(offset).getOffset();
+        assigner.onCompletedSplits(Collections.emptyList());
+        Assertions.assertEquals(
+                1, assigner.getCdcEnumeratorProgress().getInFlightSplitCount().getValue());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void addBackRetainsPendingFinishCheckpointAndLateCompletionOnReassignment() {
+        SnapshotSplit split =
+                new SnapshotSplit("returned", TableId.parse("db1.table1"), null, null, null);
+        SnapshotPhaseState state =
+                createRestoredSnapshotSplitAssigner(
+                                Collections.singletonMap(split.splitId(), split), new HashMap<>())
+                        .snapshotState(1);
+        DataSourceDialect<SourceConfig> dialect = Mockito.mock(DataSourceDialect.class);
+        Mockito.when(dialect.createChunkSplitter(Mockito.any()))
+                .thenReturn(Mockito.mock(ChunkSplitter.class));
+        SnapshotSplitAssigner<SourceConfig> assigner =
+                new SnapshotSplitAssigner<>(
+                        new SplitAssigner.Context<>(
+                                Mockito.mock(SourceConfig.class),
+                                Collections.emptySet(),
+                                new HashMap<>(),
+                                new HashMap<>()),
+                        10,
+                        state,
+                        dialect);
+        assigner.open();
+        SnapshotSplitWatermark watermark = createWatermark(split);
+        assigner.onCompletedSplits(Collections.singletonList(watermark));
+        assigner.snapshotState(5);
+        assigner.addSplits(Collections.singletonList(split));
+        assigner.onCompletedSplits(Collections.singletonList(watermark));
+        Assertions.assertSame(split, assigner.getNext().get());
+        SourceEnumeratorMetrics report = assigner.getCdcEnumeratorProgress();
+        Assertions.assertEquals(1, report.getCompletedSplitCount().getValue());
+        Assertions.assertEquals(0, report.getInFlightSplitCount().getValue());
+        Assertions.assertEquals(MetricAccuracy.EXACT, report.getAssignedSplitCount().getAccuracy());
+        assigner.notifyCheckpointComplete(5);
+        Assertions.assertTrue(assigner.isCompleted());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void chunkFailureLeavesTheTablePendingForRestoreAndRetry() {
+        SourceConfig config = Mockito.mock(SourceConfig.class);
+        DataSourceDialect<SourceConfig> dialect = Mockito.mock(DataSourceDialect.class);
+        ChunkSplitter splitter = Mockito.mock(ChunkSplitter.class);
+        TableId table = TableId.parse("db1.table1");
+        IllegalStateException failure = new IllegalStateException("chunk failure");
+        Mockito.when(dialect.createChunkSplitter(config)).thenReturn(splitter);
+        Mockito.when(splitter.generateSplits(table))
+                .thenThrow(failure)
+                .thenReturn(Collections.singletonList(createFinishedSnapshotSplit("retry")));
+        SnapshotSplitAssigner<SourceConfig> assigner =
+                new SnapshotSplitAssigner<>(
+                        new SplitAssigner.Context<>(
+                                config,
+                                Collections.singleton(table),
+                                new HashMap<>(),
+                                new HashMap<>()),
+                        1,
+                        Collections.singletonList(table),
+                        false,
+                        dialect);
+        assigner.open();
+        Assertions.assertSame(
+                failure, Assertions.assertThrows(IllegalStateException.class, assigner::getNext));
+        Assertions.assertFalse(assigner.noMoreSplits());
+        Assertions.assertEquals(
+                Collections.singletonList(table), assigner.snapshotState(1).getRemainingTables());
+        Assertions.assertEquals("DISCOVERING", assigner.getCdcEnumeratorProgress().getPhase());
+        Assertions.assertEquals("retry", assigner.getNext().get().splitId());
+    }
+
+    @Test
+    void discoveryReportingDoesNotChangeNoMoreSplits() {
+        SnapshotPhaseState state =
+                new SnapshotPhaseState(
+                        Collections.emptyList(),
+                        Collections.emptyList(),
+                        new HashMap<>(),
+                        new HashMap<>(),
+                        false,
+                        Collections.emptyList(),
+                        false,
+                        false);
+        SnapshotSplitAssigner<?> assigner =
+                new SnapshotSplitAssigner<>(
+                        new SplitAssigner.Context<>(
+                                null, Collections.emptySet(), new HashMap<>(), new HashMap<>()),
+                        1,
+                        state,
+                        null);
+        Assertions.assertTrue(assigner.noMoreSplits());
+        Assertions.assertEquals("DISCOVERING", assigner.getCdcEnumeratorProgress().getPhase());
+    }
+
     private SnapshotSplitAssigner<?> createRestoredSnapshotSplitAssigner(
             Map<String, SnapshotSplit> assignedSplits,
             Map<String, SnapshotSplitWatermark> completedOffsets) {
@@ -196,14 +818,19 @@ public class SnapshotSplitAssignerTest {
     }
 
     private SnapshotSplit createFinishedSnapshotSplit(String splitId) {
+        return createFinishedSnapshotSplit(splitId, 1L, 2L);
+    }
+
+    private SnapshotSplit createFinishedSnapshotSplit(
+            String splitId, long lowWatermark, long highWatermark) {
         return new SnapshotSplit(
                 splitId,
                 TableId.parse("db1.table1"),
                 null,
                 null,
                 null,
-                new TestOffset(1L),
-                new TestOffset(2L));
+                new TestOffset(lowWatermark),
+                new TestOffset(highWatermark));
     }
 
     private SnapshotSplitWatermark createWatermark(SnapshotSplit finishedSplit) {
@@ -217,7 +844,7 @@ public class SnapshotSplitAssignerTest {
         private static final long serialVersionUID = 1L;
 
         private TestOffset(long value) {
-            this.offset = Collections.singletonMap("pos", String.valueOf(value));
+            this.offset = new HashMap<>(Collections.singletonMap("pos", String.valueOf(value)));
         }
 
         @Override

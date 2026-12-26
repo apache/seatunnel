@@ -95,7 +95,7 @@ public abstract class SourceReaderBase<E, T, SplitT extends SourceSplit, SplitSt
                 if (Boundedness.BOUNDED.equals(context.getBoundedness())
                         && noMoreSplitsAssignment
                         && isNoMoreElement()) {
-                    context.signalNoMoreElement();
+                    signalEndOfInput();
                     log.info(
                             "Reader {} into idle state, send NoMoreElement event",
                             context.getIndexOfSubtask());
@@ -145,6 +145,11 @@ public abstract class SourceReaderBase<E, T, SplitT extends SourceSplit, SplitSt
     @Override
     public void handleSourceEvent(SourceEvent sourceEvent) {
         log.info("Received unhandled source event: {}", sourceEvent);
+    }
+
+    /** Called when a poll finishes the last fetch or finds the reader already drained. */
+    protected void signalEndOfInput() {
+        context.signalNoMoreElement();
     }
 
     protected boolean isNoMoreElement() {
