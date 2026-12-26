@@ -1,0 +1,315 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.architecture;
+
+import org.apache.seatunnel.architecture.rules.ConnectorMultiTableSinkCapabilityRules;
+import org.apache.seatunnel.architecture.rules.ConnectorMultiTableWriterRules;
+import org.apache.seatunnel.architecture.rules.ConnectorOptionRules;
+import org.apache.seatunnel.architecture.rules.FactoryRegistrationRules;
+import org.apache.seatunnel.architecture.rules.LibraryDependencyRules;
+import org.apache.seatunnel.architecture.rules.PluginFactoryRules;
+
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
+
+import com.tngtech.archunit.core.domain.JavaClass;
+import com.tngtech.archunit.core.domain.JavaClasses;
+
+import java.io.IOException;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+import static org.apache.seatunnel.utils.ArchitectureClasses.importClasses;
+import static org.apache.seatunnel.utils.ArchitectureClasses.productionOutput;
+import static org.apache.seatunnel.utils.ArchitectureClasses.repositoryRoot;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** Checks connector Options, library dependencies, plugin registration, and writer contracts. */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Tag("architecture")
+class ConnectorArchitectureTest {
+    private static final String CONNECTOR_PACKAGES = "org.apache.seatunnel.connectors..";
+    private static final String CONNECTOR_MODULES = "seatunnel-connectors-v2";
+    // HighGo uses the PostgreSQL dialect and catalog (#8282). Do not change JDBC discovery
+    // by auto-registering its unused catalog factory as part of this rule.
+    private static final String HIGHGO_CATALOG_FACTORY =
+            "org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.highgo.HighGoCatalogFactory";
+
+    private List<Path> connectorOutputs;
+    private JavaClasses compiledConnectors;
+    private Map<Path, Set<String>> connectorRegistrations;
+
+    /** Checks Options companions across connector sources without requiring compiled classes. */
+    @Test
+    void sourceFilesHaveOptionsCompanions() {
+        ConnectorOptionRules.checkSourceFiles();
+    }
+
+    /** Checks the compiled Options and library conventions on the source and sink samples. */
+    @Test
+    void compiledSamplesFollowOptionsAndLibraryConventions() {
+        JavaClasses connectors =
+                importClasses(
+                                productionOutput("seatunnel-api"),
+                                productionOutput(CONNECTOR_MODULES + "/connector-common"),
+                                productionOutput(CONNECTOR_MODULES + "/connector-fake"),
+                                productionOutput(CONNECTOR_MODULES + "/connector-console"))
+                        .that(JavaClass.Predicates.resideInAPackage(CONNECTOR_PACKAGES));
+        ConnectorOptionRules.checkCompiledClasses(connectors);
+        LibraryDependencyRules.check(connectors);
+    }
+
+    /**
+     * Requires concrete Factory classes to be registered in their module's SPI file and each
+     * provider entry to name a valid Factory in that module.
+     *
+     * <p>The combined bytecode import resolves shared base types. Registration and provider
+     * ownership are still checked against each module's own output. Providers must be public,
+     * concrete Factories with a public no-argument constructor. The legacy HighGo exemption applies
+     * only to a missing registration, not to invalid service entries.
+     */
+    @Test
+    void compiledConnectorFactoriesMatchRegistration() throws Exception {
+        FactoryRegistrationRules.check(
+                repositoryRoot(),
+                compiledConnectors(),
+                connectorRegistrations(),
+                FactoryRegistrationRules.FACTORY,
+                Collections.singleton(HIGHGO_CATALOG_FACTORY));
+    }
+
+    /**
+     * Checks the Writer contract on both creation and checkpoint restoration for multi-table
+     * connectors.
+     *
+     * <p>Applicable registered Sink factories must also declare a multi-table Writer return type on
+     * {@code createWriter()}.
+     *
+     * @throws Exception if connector bytecode or Factory registrations cannot be read or analyzed
+     */
+    @Test
+    void multiTableConnectorsCreateAndRestoreSupportedWriters() throws Exception {
+        Set<String> registered =
+                connectorRegistrations().values().stream()
+                        .flatMap(Set::stream)
+                        .collect(Collectors.toSet());
+        registered.addAll(
+                PluginFactoryRules.readProviders(
+                        FactoryRegistrationRules.serviceFile(productionOutput("seatunnel-api"))));
+        ConnectorMultiTableWriterRules.check(compiledConnectors(), registered);
+    }
+
+    /**
+     * Rejects public API capabilities on multi-table Connector Sinks when the wrapping contract has
+     * no defined handling for them.
+     *
+     * @throws Exception if the compiled connector or API classes cannot be inspected
+     */
+    @Test
+    void multiTableConnectorsUseKnownPublicSinkCapabilities() throws Exception {
+        ConnectorMultiTableSinkCapabilityRules.check(
+                compiledConnectors(), productionOutput("seatunnel-api"));
+    }
+
+    private Map<Path, Set<String>> connectorRegistrations() throws IOException {
+        if (connectorRegistrations == null) {
+            Map<Path, Set<String>> registrations = new LinkedHashMap<>();
+            for (Path output : connectorOutputs()) {
+                registrations.put(
+                        output,
+                        PluginFactoryRules.readProviders(
+                                FactoryRegistrationRules.serviceFile(output)));
+            }
+            connectorRegistrations = registrations;
+        }
+        return connectorRegistrations;
+    }
+
+    /** Imports the production bytecode once for the connector architecture checks. */
+    private JavaClasses compiledConnectors() throws IOException {
+        if (compiledConnectors == null) {
+            List<Path> classpath = new ArrayList<>(connectorOutputs());
+            classpath.add(productionOutput("seatunnel-api"));
+            compiledConnectors = importClasses(classpath.toArray(new Path[0]));
+        }
+        return compiledConnectors;
+    }
+
+    /** Prevents the installer from processing the same artifact twice. */
+    @Test
+    void installerListsEachArtifactOnce() throws IOException {
+        Path config = Paths.get("..", "config", "plugin_config");
+        checkInstallerEntries(config, Files.readAllLines(config));
+    }
+
+    /** Verifies an intervening comment does not hide a second declaration of an artifact. */
+    @Test
+    void duplicateInstallerArtifactReportsBothDeclarationLines() {
+        Path config = Paths.get("config", "plugin_config");
+        List<String> entries =
+                Arrays.asList(
+                        "--connectors-v2--",
+                        "connector-example",
+                        "# A separate section",
+                        "connector-example");
+        AssertionError error =
+                assertThrows(AssertionError.class, () -> checkInstallerEntries(config, entries));
+        assertTrue(
+                error.getMessage()
+                        .contains(
+                                config
+                                        + ":4: duplicate installer artifact connector-example"
+                                        + " (first declared on line 2)"));
+    }
+
+    /** Detects a missing Sink mapping for a Factory that still has its Source mapping. */
+    @Test
+    void removingOnlyTheSinkMappingFailsForADualRoleFactory() {
+        Properties mappings = new Properties();
+        mappings.setProperty("seatunnel.source.Example", "connector-example");
+        Set<String> discovered =
+                new HashSet<>(Arrays.asList("seatunnel.source.example", "seatunnel.sink.example"));
+        IllegalStateException error =
+                assertThrows(
+                        IllegalStateException.class,
+                        () ->
+                                PluginFactoryRules.checkMappings(
+                                        "connector-example", mappings, discovered));
+        String message = error.getMessage();
+        assertTrue(message.contains("in plugin-mapping.properties."), message);
+        assertTrue(
+                message.contains(
+                        "Add or correct mappings for [seatunnel.sink.example] to point to connector-example."),
+                message);
+        assertFalse(message.contains("stale mappings"), message);
+    }
+
+    /** Reports missing and stale mappings for both Sinks when their artifacts are exchanged. */
+    @Test
+    void swappingTwoValidSinkArtifactsFailsForBothConnectors() {
+        Properties mappings = new Properties();
+        mappings.setProperty("seatunnel.sink.Kafka", "connector-pulsar");
+        mappings.setProperty("seatunnel.sink.Pulsar", "connector-kafka");
+        for (String id : Arrays.asList("kafka", "pulsar")) {
+            IllegalStateException error =
+                    assertThrows(
+                            IllegalStateException.class,
+                            () ->
+                                    PluginFactoryRules.checkMappings(
+                                            "connector-" + id,
+                                            mappings,
+                                            Collections.singleton("seatunnel.sink." + id)));
+            String message = error.getMessage();
+            String stale = "kafka".equals(id) ? "Pulsar" : "Kafka";
+            assertTrue(
+                    message.contains(
+                            "Add or correct mappings for [seatunnel.sink."
+                                    + id
+                                    + "] to point to connector-"
+                                    + id
+                                    + "."),
+                    message);
+            assertTrue(
+                    message.contains(
+                            "Remove or correct stale mappings [seatunnel.sink." + stale + "]."),
+                    message);
+        }
+    }
+
+    /**
+     * Reads entries as the installer does and reports the first and repeated line on a conflict.
+     */
+    private static void checkInstallerEntries(Path config, List<String> entries) {
+        Map<String, Integer> firstLines = new HashMap<>();
+        for (int index = 0; index < entries.size(); index++) {
+            String artifact = entries.get(index);
+            if (artifact.isEmpty() || artifact.startsWith("#") || artifact.startsWith("-")) {
+                continue;
+            }
+            int line = index + 1;
+            Integer first = firstLines.putIfAbsent(artifact, line);
+            assertNull(
+                    first,
+                    () ->
+                            config
+                                    + ":"
+                                    + line
+                                    + ": duplicate installer artifact "
+                                    + artifact
+                                    + " (first declared on line "
+                                    + first
+                                    + ")");
+        }
+    }
+
+    /**
+     * Discovers all Java connector modules, including nested modules, and requires built output.
+     */
+    private List<Path> connectorOutputs() throws IOException {
+        if (connectorOutputs != null) {
+            return connectorOutputs;
+        }
+        Path repository = repositoryRoot();
+        List<Path> outputs = new ArrayList<>();
+        Files.walkFileTree(
+                repository.resolve(CONNECTOR_MODULES),
+                new SimpleFileVisitor<Path>() {
+                    /**
+                     * Finds Maven modules with Java sources without traversing source or build
+                     * trees.
+                     */
+                    @Override
+                    public FileVisitResult preVisitDirectory(
+                            Path directory, BasicFileAttributes attrs) {
+                        String name = directory.getFileName().toString();
+                        if (name.equals("target") || name.equals("src")) {
+                            return FileVisitResult.SKIP_SUBTREE;
+                        }
+                        if (Files.isRegularFile(directory.resolve("pom.xml"))
+                                && Files.isDirectory(directory.resolve("src/main/java"))) {
+                            outputs.add(
+                                    productionOutput(repository.relativize(directory).toString()));
+                        }
+                        return FileVisitResult.CONTINUE;
+                    }
+                });
+        assertTrue(!outputs.isEmpty(), "No connector Maven modules found");
+        Collections.sort(outputs);
+        connectorOutputs = outputs;
+        return connectorOutputs;
+    }
+}
