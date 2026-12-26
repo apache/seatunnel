@@ -125,6 +125,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongConsumer;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.api.options.EnvCommonOptions.CHECKPOINT_INTERVAL;
@@ -134,6 +135,8 @@ import static org.apache.seatunnel.engine.server.metrics.JobMetricsUtil.toJobMet
 /** Coordinates job submission, scheduling, recovery, and event reporting on the master node. */
 public class CoordinatorService {
     private static final int PIPELINE_CLEANUP_INTERVAL_SECONDS = 60;
+
+    private static final long PENDING_SLOT_RELEASE_RETRY_INTERVAL_MILLIS = 1000L;
     private final NodeEngineImpl nodeEngine;
     private final SeaTunnelEngineContext engineContext;
     private final ILogger logger;
@@ -250,6 +253,13 @@ public class CoordinatorService {
 
     private IMap<Long, JobCleanupRecord> pendingJobCleanupIMap;
 
+    /**
+     * Job-id to still-unreleased slot grants. This is separate from the deployed-job ownership map
+     * because a terminal job can have successfully pre-applied resources before its normal cleanup
+     * ran and deployment was fenced. Such grants need an owner that outlives JobMaster#run().
+     */
+    private IMap<Long, List<SlotProfile>> pendingSlotReleaseIMap;
+
     /** If this node is a master node */
     private volatile boolean isActive = false;
 
@@ -261,6 +271,8 @@ public class CoordinatorService {
     private final ScheduledExecutorService masterActiveListener;
 
     private final ScheduledExecutorService pipelineCleanupScheduler;
+
+    private final ScheduledExecutorService pendingSlotReleaseScheduler;
 
     private final EngineConfig engineConfig;
 
@@ -328,6 +340,17 @@ public class CoordinatorService {
                 PIPELINE_CLEANUP_INTERVAL_SECONDS,
                 PIPELINE_CLEANUP_INTERVAL_SECONDS,
                 TimeUnit.SECONDS);
+        pendingSlotReleaseScheduler =
+                Executors.newSingleThreadScheduledExecutor(
+                        new ThreadFactoryBuilder()
+                                .setNameFormat("seatunnel-pending-slot-release-%d")
+                                .setDaemon(true)
+                                .build());
+        pendingSlotReleaseScheduler.scheduleWithFixedDelay(
+                this::retryPendingSlotReleases,
+                PENDING_SLOT_RELEASE_RETRY_INTERVAL_MILLIS,
+                PENDING_SLOT_RELEASE_RETRY_INTERVAL_MILLIS,
+                TimeUnit.MILLISECONDS);
         scheduleStrategy = engineConfig.getScheduleStrategy();
         isWaitStrategy = scheduleStrategy.equals(ScheduleStrategy.WAIT);
     }
@@ -664,6 +687,8 @@ public class CoordinatorService {
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_PIPELINE_CLEANUP);
         pendingJobCleanupIMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP);
+        pendingSlotReleaseIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_SLOT_RELEASE);
         // Never reuse the previous history view: teardown removes its listener registrations,
         // while requests already holding that view may still finish their reads.
         jobHistoryService =
@@ -738,6 +763,104 @@ public class CoordinatorService {
             logger.warning(
                     String.format(
                             "Unexpected exception in pending pipeline cleanup: %s",
+                            ExceptionUtils.getMessage(t)),
+                    t);
+        }
+    }
+
+    /**
+     * Transfers slot grants that could not be released inline to the coordinator-owned retry queue.
+     *
+     * <p>The queue is stored in Hazelcast so a master activation can resume it, and a profile is
+     * removed only after a release attempt succeeds. Releasing an old allocation again after its
+     * sequence was reassigned is safe because the worker validates the full allocation identity.
+     */
+    public void schedulePendingSlotRelease(long jobId, Collection<SlotProfile> profiles) {
+        if (profiles == null || profiles.isEmpty()) {
+            return;
+        }
+        IMap<Long, List<SlotProfile>> pendingReleaseMap = pendingSlotReleaseIMap;
+        if (pendingReleaseMap == null) {
+            throw new IllegalStateException(
+                    "Pending slot release map is not initialized; cannot transfer cleanup for job "
+                            + jobId);
+        }
+        boolean locked = false;
+        try {
+            pendingReleaseMap.lock(jobId);
+            locked = true;
+            List<SlotProfile> current = pendingReleaseMap.get(jobId);
+            List<SlotProfile> merged =
+                    current == null ? new ArrayList<>() : new ArrayList<>(current);
+            for (SlotProfile profile : profiles) {
+                if (profile != null && !merged.contains(profile)) {
+                    merged.add(profile);
+                }
+            }
+            if (!merged.isEmpty()) {
+                pendingReleaseMap.set(jobId, merged);
+            }
+        } finally {
+            if (locked) {
+                pendingReleaseMap.unlock(jobId);
+            }
+        }
+    }
+
+    private void retryPendingSlotReleases() {
+        if (!isActive) {
+            return;
+        }
+        retryPendingSlotReleases(
+                resourceManager,
+                worker -> nodeEngine.getClusterService().getMember(worker) != null);
+    }
+
+    @VisibleForTesting
+    void retryPendingSlotReleases(ResourceManager manager, Predicate<Address> workerIsPresent) {
+        IMap<Long, List<SlotProfile>> pendingReleaseMap = pendingSlotReleaseIMap;
+        if (pendingReleaseMap == null || pendingReleaseMap.isEmpty() || manager == null) {
+            return;
+        }
+        try {
+            for (Map.Entry<Long, List<SlotProfile>> entry : pendingReleaseMap.entrySet()) {
+                long jobId = entry.getKey();
+                List<SlotProfile> profiles = entry.getValue();
+                if (profiles == null || profiles.isEmpty()) {
+                    pendingReleaseMap.remove(jobId, profiles);
+                    continue;
+                }
+                boolean allWorkersPresent =
+                        profiles.stream()
+                                .allMatch(
+                                        profile ->
+                                                profile != null
+                                                        && profile.getWorker() != null
+                                                        && workerIsPresent.test(
+                                                                profile.getWorker()));
+                if (!allWorkersPresent) {
+                    // An absent member is not evidence that its worker released the slot.
+                    continue;
+                }
+                try {
+                    manager.releaseResources(jobId, new ArrayList<>(profiles)).join();
+                    pendingReleaseMap.remove(jobId, profiles);
+                } catch (Throwable error) {
+                    logger.warning(
+                            String.format(
+                                    "Retry releasing pre-applied slots for job %s failed: %s",
+                                    jobId, ExceptionUtils.getMessage(error)));
+                }
+            }
+        } catch (HazelcastInstanceNotActiveException e) {
+            logger.warning(
+                    String.format(
+                            "Skip pending slot release cleanup: hazelcast not active: %s",
+                            ExceptionUtils.getMessage(e)));
+        } catch (Throwable t) {
+            logger.warning(
+                    String.format(
+                            "Unexpected exception in pending slot release cleanup: %s",
                             ExceptionUtils.getMessage(t)),
                     t);
         }
@@ -2165,9 +2288,14 @@ public class CoordinatorService {
         if (pipelineCleanupScheduler != null) {
             pipelineCleanupScheduler.shutdown();
         }
+        if (pendingSlotReleaseScheduler != null) {
+            pendingSlotReleaseScheduler.shutdown();
+        }
         clearCoordinatorService();
         awaitSchedulerTermination("master active listener", masterActiveListener);
         awaitSchedulerTermination("pipeline cleanup scheduler", pipelineCleanupScheduler);
+        awaitSchedulerTermination(
+                "pending slot release cleanup scheduler", pendingSlotReleaseScheduler);
     }
 
     /** return true if this node is a master node and the coordinator service init finished. */

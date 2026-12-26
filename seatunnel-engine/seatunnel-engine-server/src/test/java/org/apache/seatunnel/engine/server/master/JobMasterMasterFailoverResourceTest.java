@@ -18,9 +18,11 @@
 package org.apache.seatunnel.engine.server.master;
 
 import org.apache.seatunnel.common.utils.ReflectionUtils;
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
@@ -38,6 +40,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.map.IMap;
@@ -208,6 +211,44 @@ public class JobMasterMasterFailoverResourceTest
         }
     }
 
+    @Test
+    void testLatePreAppliedGrantTransfersToRetryableCleanupWhenInlineReleaseFails()
+            throws Exception {
+        ResourceManager realManager =
+                server.awaitCoordinatorService(TimeUnit.SECONDS.toMillis(30)).getResourceManager();
+        long jobId = instance.getFlakeIdGenerator("late-preapplied-slot-cleanup").newId();
+        Data jobData = createJobImmutableInformationData(jobId);
+        ResourceManager unavailableManager = Mockito.mock(ResourceManager.class);
+        Mockito.when(unavailableManager.releaseResources(Mockito.eq(jobId), Mockito.anyList()))
+                .thenAnswer(
+                        invocation -> {
+                            CompletableFuture<Void> failure = new CompletableFuture<>();
+                            failure.completeExceptionally(
+                                    new IllegalStateException("worker unreachable"));
+                            return failure;
+                        });
+        JobMaster jobMaster = newJobMaster(jobId, jobData, unavailableManager);
+        jobMaster.init(System.currentTimeMillis(), false);
+        SlotProfile lateGrant = realManager.applyResource(jobId, new ResourceProfile(), null).get();
+        TaskGroupLocation location = new TaskGroupLocation(jobId, 1, 1L);
+        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyFutures = new HashMap<>();
+        preApplyFutures.put(location, CompletableFuture.completedFuture(lateGrant));
+        jobMaster.getPhysicalPlan().setPreApplyResourceFutures(preApplyFutures);
+
+        try {
+            ReflectionUtils.invoke(jobMaster, "releasePreAppliedResources");
+            IMap<Long, List<SlotProfile>> pending =
+                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_SLOT_RELEASE);
+            Assertions.assertEquals(Collections.singletonList(lateGrant), pending.get(jobId));
+        } finally {
+            nodeEngine
+                    .getHazelcastInstance()
+                    .getMap(Constant.IMAP_PENDING_SLOT_RELEASE)
+                    .remove(jobId);
+            realManager.releaseResource(jobId, lateGrant).join();
+        }
+    }
+
     private Data createJobImmutableInformationData(long jobId) {
         LogicalDag logicalDag =
                 TestUtils.createTestLogicalPlan(
@@ -226,6 +267,14 @@ public class JobMasterMasterFailoverResourceTest
     }
 
     private JobMaster newJobMaster(long jobId, Data jobImmutableInformationData) {
+        return newJobMaster(
+                jobId,
+                jobImmutableInformationData,
+                server.getCoordinatorService().getResourceManager());
+    }
+
+    private JobMaster newJobMaster(
+            long jobId, Data jobImmutableInformationData, ResourceManager resourceManager) {
         IMap<Object, Object> runningJobStateIMap =
                 nodeEngine.getHazelcastInstance().getMap("runningJobState");
         IMap<Object, Long[]> runningJobStateTimestampsIMap =
@@ -238,7 +287,7 @@ public class JobMasterMasterFailoverResourceTest
                 jobImmutableInformationData,
                 nodeEngine,
                 ForkJoinPool.commonPool(),
-                server.getCoordinatorService().getResourceManager(),
+                resourceManager,
                 server.getCoordinatorService().getJobHistoryService(),
                 runningJobStateIMap,
                 runningJobStateTimestampsIMap,

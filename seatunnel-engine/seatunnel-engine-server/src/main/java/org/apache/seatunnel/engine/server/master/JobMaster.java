@@ -860,34 +860,37 @@ public class JobMaster {
         if (preApplyResourceFutures == null || preApplyResourceFutures.isEmpty()) {
             return;
         }
+        List<SlotProfile> acquiredSlots =
+                preApplyResourceFutures.values().stream()
+                        .map(
+                                value -> {
+                                    if (value == null) {
+                                        return null;
+                                    }
+                                    try {
+                                        return value.join();
+                                    } catch (CompletionException e) {
+                                        LOGGER.warning(
+                                                String.format(
+                                                        "Filtering failed resource for job %s during release: %s",
+                                                        jobImmutableInformation.getJobId(),
+                                                        e.getCause() != null
+                                                                ? e.getCause().getMessage()
+                                                                : e.getMessage()));
+                                        return null;
+                                    }
+                                })
+                        .filter(Objects::nonNull)
+                        .distinct()
+                        .collect(Collectors.toList());
+        if (acquiredSlots.isEmpty()) {
+            return;
+        }
         try {
             RetryUtils.retryWithException(
                     () -> {
                         resourceManager
-                                .releaseResources(
-                                        jobImmutableInformation.getJobId(),
-                                        preApplyResourceFutures.values().stream()
-                                                .filter(
-                                                        value -> {
-                                                            try {
-                                                                return value != null
-                                                                        && value.join() != null;
-                                                            } catch (CompletionException e) {
-                                                                LOGGER.warning(
-                                                                        String.format(
-                                                                                "Filtering failed resource for job %s during release: %s",
-                                                                                jobImmutableInformation
-                                                                                        .getJobId(),
-                                                                                e.getCause() != null
-                                                                                        ? e.getCause()
-                                                                                                .getMessage()
-                                                                                        : e
-                                                                                                .getMessage()));
-                                                                return false;
-                                                            }
-                                                        })
-                                                .map(CompletableFuture::join)
-                                                .collect(Collectors.toList()))
+                                .releaseResources(jobImmutableInformation.getJobId(), acquiredSlots)
                                 .join();
                         return null;
                     },
@@ -901,6 +904,28 @@ public class JobMaster {
                     String.format(
                             "Release the pre-applied resources of terminal job %s failed: %s",
                             jobImmutableInformation.getJobId(), ExceptionUtils.getMessage(e)));
+            try {
+                getCoordinatorService()
+                        .schedulePendingSlotRelease(
+                                jobImmutableInformation.getJobId(), acquiredSlots);
+                LOGGER.warning(
+                        String.format(
+                                "Transferred %d pre-applied slot(s) of terminal job %s to the retryable cleanup queue",
+                                acquiredSlots.size(), jobImmutableInformation.getJobId()));
+            } catch (Exception transferError) {
+                // This is the last ownership transfer before run() returns. Keep the failure
+                // visible instead of silently orphaning the acquired capacity.
+                LOGGER.severe(
+                        String.format(
+                                "Could not transfer %d pre-applied slot(s) of terminal job %s to the cleanup queue: %s",
+                                acquiredSlots.size(),
+                                jobImmutableInformation.getJobId(),
+                                ExceptionUtils.getMessage(transferError)));
+                throw new SeaTunnelEngineException(
+                        "Could not transfer pre-applied slot cleanup for job "
+                                + jobImmutableInformation.getJobId(),
+                        transferError);
+            }
         }
     }
 

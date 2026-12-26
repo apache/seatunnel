@@ -24,6 +24,7 @@ import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorag
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.exception.JobException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
@@ -35,6 +36,9 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.operation.SubmitJobOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import org.junit.jupiter.api.AfterEach;
@@ -44,20 +48,25 @@ import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.mockito.Mockito;
 
+import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.exception.RetryableHazelcastException;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.doThrow;
@@ -67,6 +76,54 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
     @AfterEach
     void clearPendingCleanupRecords() {
         nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP).clear();
+        nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_SLOT_RELEASE).clear();
+    }
+
+    @Test
+    void testPendingSlotReleaseIsRetriedAfterFailureAndKeptWhileWorkerIsAbsent() throws Exception {
+        CoordinatorService coordinatorService = server.getCoordinatorService();
+        long jobId = System.currentTimeMillis() + 1;
+        Address worker = new Address("localhost", 5801);
+        List<SlotProfile> profiles =
+                Arrays.asList(
+                        new SlotProfile(worker, 1, new ResourceProfile(), "sequence-1"),
+                        new SlotProfile(worker, 2, new ResourceProfile(), "sequence-2"));
+        List<SlotProfile> released = new ArrayList<>();
+        AtomicInteger attempts = new AtomicInteger();
+        ResourceManager resourceManager = Mockito.mock(ResourceManager.class);
+        Mockito.doAnswer(
+                        invocation -> {
+                            released.addAll(invocation.getArgument(1));
+                            if (attempts.incrementAndGet() == 1) {
+                                CompletableFuture<Void> failed = new CompletableFuture<>();
+                                failed.completeExceptionally(
+                                        new IllegalStateException("worker unreachable"));
+                                return failed;
+                            }
+                            return CompletableFuture.completedFuture(null);
+                        })
+                .when(resourceManager)
+                .releaseResources(Mockito.eq(jobId), Mockito.anyList());
+
+        coordinatorService.schedulePendingSlotRelease(jobId, profiles);
+        IMap<Long, List<SlotProfile>> pending =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_SLOT_RELEASE);
+        Assertions.assertEquals(profiles, pending.get(jobId));
+
+        // A missing member is not acknowledgement that its slot was released.
+        coordinatorService.retryPendingSlotReleases(resourceManager, address -> false);
+        Assertions.assertEquals(0, attempts.get());
+        Assertions.assertEquals(profiles, pending.get(jobId));
+
+        coordinatorService.retryPendingSlotReleases(resourceManager, address -> true);
+        Assertions.assertEquals(1, attempts.get());
+        Assertions.assertEquals(profiles, pending.get(jobId));
+
+        coordinatorService.retryPendingSlotReleases(resourceManager, address -> true);
+        Assertions.assertEquals(2, attempts.get());
+        Assertions.assertNull(pending.get(jobId));
+        Assertions.assertEquals(2, Collections.frequency(released, profiles.get(0)));
+        Assertions.assertEquals(2, Collections.frequency(released, profiles.get(1)));
     }
 
     @Test
