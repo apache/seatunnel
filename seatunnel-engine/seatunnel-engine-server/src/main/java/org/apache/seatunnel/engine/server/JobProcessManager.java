@@ -77,6 +77,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -858,12 +859,28 @@ public final class JobProcessManager implements AutoCloseable {
         if (child == null) {
             throw new IllegalStateException("No process for " + target);
         }
-        String command =
-                operation instanceof CheckpointFinishedOperation
-                                || operation instanceof CheckpointEndOperation
-                        ? JobProcessChannel.CHECKPOINT_CALLBACK
-                        : "invoke";
-        child.channel.request(command, operation, operation.getCallerAddress()).join();
+        if (operation instanceof CheckpointFinishedOperation
+                || operation instanceof CheckpointEndOperation) {
+            try {
+                child.checkpointCallbacks.acquire();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(
+                        "Interrupted waiting to dispatch checkpoint callback for " + target, e);
+            }
+            try {
+                child.channel
+                        .request(
+                                JobProcessChannel.CHECKPOINT_CALLBACK,
+                                operation,
+                                operation.getCallerAddress())
+                        .join();
+            } finally {
+                child.checkpointCallbacks.release();
+            }
+            return;
+        }
+        child.channel.request("invoke", operation, operation.getCallerAddress()).join();
     }
 
     /** Never send a cancel ahead of a deploy, or redirect it to a replacement child. */
@@ -1309,6 +1326,10 @@ public final class JobProcessManager implements AutoCloseable {
         private volatile boolean stopping;
         private final CompletionStage<Boolean> terminated;
         private final JobProcessChannel channel;
+        // Bound concurrent checkpoint callback fan-out to the channel's reserved checkpoint
+        // capacity so bursts wait cleanly instead of failing with channel overload.
+        private final Semaphore checkpointCallbacks =
+                new Semaphore(JobProcessChannel.RESERVED_CHECKPOINT_PENDING);
 
         Child(StartingChild pending) throws IOException {
             this.jobId = pending.jobId;
@@ -1623,6 +1644,7 @@ public final class JobProcessManager implements AutoCloseable {
                             slowLeaseAt = now;
                         }
                     }
+                case JobProcessChannel.CHECKPOINT_MASTER:
                 case "master":
                     Operation masterOperation = data.readObject();
                     if (!permitsMasterOperation(masterOperation, jobId)) {

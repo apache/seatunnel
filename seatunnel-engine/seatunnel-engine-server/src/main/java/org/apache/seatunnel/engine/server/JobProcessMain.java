@@ -21,6 +21,8 @@ import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.execution.TaskGateway;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -137,7 +139,12 @@ final class JobProcessMain implements TaskGateway, CounterStateStore<String> {
 
     @Override
     public <E> CompletableFuture<E> sendToMaster(Operation op) {
-        return channel.request("master", op);
+        String command =
+                op instanceof TaskAcknowledgeOperation
+                                || op instanceof CheckpointErrorReportOperation
+                        ? JobProcessChannel.CHECKPOINT_MASTER
+                        : "master";
+        return channel.request(command, op);
     }
 
     @Override

@@ -643,6 +643,188 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
     }
 
     @Test
+    @Timeout(30)
+    void checkpointFanOutAboveReservedCapacityBackpressuresWithoutOverload() throws Exception {
+        long job = 71125L;
+        TaskGroupLocation group = new TaskGroupLocation(job, 1, 1L);
+        TaskLocation location = new TaskLocation(group, 1L, 0);
+        int totalCallbacks = JobProcessChannel.RESERVED_CHECKPOINT_PENDING + 16;
+        EngineConfig config = new EngineConfig();
+        config.setJobProcessLimit(1);
+        config.setJobMetricsBackupInterval(60);
+        EngineStateStores stores =
+                Mockito.mock(EngineStateStores.class, Mockito.RETURNS_DEEP_STUBS);
+        CountDownLatch entered = new CountDownLatch(16);
+        CountDownLatch finish = new CountDownLatch(1);
+        List<String> callbacks = new CopyOnWriteArrayList<>();
+        Mockito.when(
+                        stores.errorHandlerCounterStore()
+                                .addAndGet(Mockito.anyString(), Mockito.anyLong()))
+                .thenAnswer(
+                        call -> {
+                            callbacks.add(call.getArgument(0));
+                            entered.countDown();
+                            finish.await(10, TimeUnit.SECONDS);
+                            return 1L;
+                        });
+        var pool = Executors.newFixedThreadPool(totalCallbacks);
+        try (JobProcessManager manager =
+                new JobProcessManager(
+                        server.getTaskExecutionService(),
+                        config,
+                        stores,
+                        CompletableFuture.EXECUTOR,
+                        null)) {
+            assertTrue(
+                    manager.deploy(
+                                    singleTaskInfo(
+                                            job,
+                                            1L,
+                                            group,
+                                            new IdleFinishingTask(job, location.getTaskID())))
+                            .isSuccess());
+            await().atMost(10, TimeUnit.SECONDS).until(() -> !manager.active(group));
+            List<Future<?>> requests = new ArrayList<>();
+            for (int i = 0; i < totalCallbacks; i++) {
+                long id = i;
+                requests.add(
+                        pool.submit(
+                                () ->
+                                        manager.invoke(
+                                                location,
+                                                new CheckpointFinishedOperation(
+                                                        location, id, true))));
+            }
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            finish.countDown();
+            for (Future<?> request : requests) {
+                request.get(15, TimeUnit.SECONDS);
+            }
+            assertEquals(totalCallbacks, callbacks.size());
+            assertEquals(totalCallbacks, new HashSet<>(callbacks).size());
+        } finally {
+            finish.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void checkpointIpcMakesProgressWhenOrdinaryChannelBudgetIsSaturated() throws Exception {
+        InternalSerializationService serializer =
+                (InternalSerializationService) nodeEngine.getSerializationService();
+        CountDownLatch releaseOrdinary = new CountDownLatch(1);
+        AtomicBoolean disconnected = new AtomicBoolean(false);
+        try (PipedInputStream toWorker = new PipedInputStream(1024 * 1024);
+                PipedOutputStream fromChild = new PipedOutputStream(toWorker);
+                PipedInputStream toChild = new PipedInputStream(1024 * 1024);
+                PipedOutputStream fromWorker = new PipedOutputStream(toChild);
+                JobProcessChannel worker =
+                        new JobProcessChannel(
+                                serializer, toWorker, fromWorker, e -> disconnected.set(true));
+                JobProcessChannel child =
+                        new JobProcessChannel(
+                                serializer, toChild, fromChild, e -> disconnected.set(true))) {
+            // Saturate worker->child ordinary pending capacity before the child drains frames.
+            List<CompletableFuture<Integer>> ordinary = new ArrayList<>();
+            for (int i = 0; i < JobProcessChannel.MAX_ORDINARY_PENDING; i++) {
+                ordinary.add(worker.request("invoke", i));
+            }
+            // The next ordinary request must be rejected while checkpoint and control stay open.
+            CompletableFuture<Integer> rejectedOrdinary = worker.request("invoke", 9999);
+            assertTrue(rejectedOrdinary.isCompletedExceptionally());
+            Throwable overload =
+                    assertThrows(
+                                    java.util.concurrent.ExecutionException.class,
+                                    () -> rejectedOrdinary.get(5, TimeUnit.SECONDS))
+                            .getCause();
+            assertTrue(overload instanceof IOException);
+
+            // Even with ordinary capacity 100% full, all reserved checkpoint callbacks and control
+            // commands must be admitted into pending.
+            List<CompletableFuture<Integer>> checkpoints = new ArrayList<>();
+            for (int i = 0; i < JobProcessChannel.RESERVED_CHECKPOINT_PENDING; i++) {
+                checkpoints.add(worker.request(JobProcessChannel.CHECKPOINT_CALLBACK, i));
+            }
+            List<CompletableFuture<Integer>> cancels = new ArrayList<>();
+            for (int i = 0; i < JobProcessChannel.RESERVED_CONTROL_PENDING; i++) {
+                cancels.add(worker.request("cancel", i));
+            }
+
+            // Start both endpoints with ordinary "invoke" blocked on the child handler pool.
+            worker.start((command, data) -> data.readObject());
+            child.start(
+                    (command, data) -> {
+                        int value = data.readObject();
+                        if ("invoke".equals(command)) {
+                            releaseOrdinary.await(15, TimeUnit.SECONDS);
+                        }
+                        return value;
+                    });
+
+            // All reserved checkpoint callbacks and control commands complete while ordinary
+            // handlers remain saturated.
+            for (int i = 0; i < checkpoints.size(); i++) {
+                assertEquals(i, checkpoints.get(i).get(10, TimeUnit.SECONDS));
+            }
+            for (int i = 0; i < cancels.size(); i++) {
+                assertEquals(i, cancels.get(i).get(10, TimeUnit.SECONDS));
+            }
+            assertFalse(disconnected.get());
+        } finally {
+            releaseOrdinary.countDown();
+        }
+
+        // Verify the reverse direction (child->worker): checkpoint master acknowledgements stay
+        // admitted and complete even while ordinary "member" requests saturate the child channel.
+        CountDownLatch releaseMember = new CountDownLatch(1);
+        AtomicBoolean reverseDisconnected = new AtomicBoolean(false);
+        try (PipedInputStream toWorker = new PipedInputStream(1024 * 1024);
+                PipedOutputStream fromChild = new PipedOutputStream(toWorker);
+                PipedInputStream toChild = new PipedInputStream(1024 * 1024);
+                PipedOutputStream fromWorker = new PipedOutputStream(toChild);
+                JobProcessChannel worker =
+                        new JobProcessChannel(
+                                serializer,
+                                toWorker,
+                                fromWorker,
+                                e -> reverseDisconnected.set(true));
+                JobProcessChannel child =
+                        new JobProcessChannel(
+                                serializer,
+                                toChild,
+                                fromChild,
+                                e -> reverseDisconnected.set(true))) {
+            List<CompletableFuture<Integer>> ordinary = new ArrayList<>();
+            for (int i = 0; i < JobProcessChannel.MAX_ORDINARY_PENDING; i++) {
+                ordinary.add(child.request("member", i));
+            }
+            CompletableFuture<Integer> rejectedMember = child.request("member", 9999);
+            assertTrue(rejectedMember.isCompletedExceptionally());
+
+            List<CompletableFuture<Integer>> masterAcks = new ArrayList<>();
+            for (int i = 0; i < JobProcessChannel.RESERVED_CHECKPOINT_PENDING; i++) {
+                masterAcks.add(child.request(JobProcessChannel.CHECKPOINT_MASTER, i));
+            }
+            child.start((command, data) -> data.readObject());
+            worker.start(
+                    (command, data) -> {
+                        int value = data.readObject();
+                        if ("member".equals(command)) {
+                            releaseMember.await(15, TimeUnit.SECONDS);
+                        }
+                        return value;
+                    });
+            for (int i = 0; i < masterAcks.size(); i++) {
+                assertEquals(i, masterAcks.get(i).get(10, TimeUnit.SECONDS));
+            }
+            assertFalse(reverseDisconnected.get());
+        } finally {
+            releaseMember.countDown();
+        }
+    }
+
+    @Test
     @EnabledIfEnvironmentVariable(named = "SEATUNNEL_TEST_CGROUP_ROOT", matches = ".+")
     void deadChildDoesNotLookAliveWhenItsEmptyCgroupIsBusy() throws Exception {
         long job = 71116L;
@@ -1201,17 +1383,97 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                     new TaskExecutionState(
                             loc, ExecutionState.FAILED, "stale-attempt-1", attempt1ExecutionId));
             assertEquals(ExecutionState.CREATED, vertex.getExecutionState());
+            assertEquals(Long.valueOf(-1L), stateIMap.get(PhysicalVertex.executionIdKey(loc)));
             Mockito.verify(resourceManager, Mockito.never())
                     .releaseResources(Mockito.anyLong(), Mockito.anyList());
 
-            // Replacement attempt 2 is deployed and RUNNING on slot2 with a distinct executionId.
+            // Exact failover fixture across the DEPLOYING state write: makeTaskGroupDeploy()
+            // persists DEPLOYING (with isRunning=false so deployInternal() has not run yet).
+            // Reconstructing the master right in this window must NEVER pair DEPLOYING with the
+            // previous attempt's ID, and a delayed attempt-1 report must leave both the replacement
+            // vertex and slot2 intact.
+            slotsIMap.put(pipelineLoc, new HashMap<>(Map.of(loc, slot2)));
+            vertex.initStateFuture();
+            vertex.makeTaskGroupDeploy();
+            Long midDeployExecutionId = (Long) stateIMap.get(PhysicalVertex.executionIdKey(loc));
+            assertNotNull(midDeployExecutionId);
+            assertNotEquals(attempt1ExecutionId, midDeployExecutionId);
+            assertNotEquals(Long.valueOf(-1L), midDeployExecutionId);
+
+            PhysicalPlan restoredMidDeploy =
+                    PlanUtils.fromLogicalDAG(
+                                    logicalDag,
+                                    nodeEngine,
+                                    jobInfo,
+                                    System.currentTimeMillis(),
+                                    executor,
+                                    server.getClassLoaderService(),
+                                    instance.getFlakeIdGenerator(
+                                            Constant.SEATUNNEL_ID_GENERATOR_NAME),
+                                    stateIMap,
+                                    timestampsIMap,
+                                    QueueType.BLOCKINGQUEUE,
+                                    server.getSeaTunnelConfig().getEngineConfig())
+                            .f0();
+            restoredMidDeploy.setJobMaster(jobMaster);
+            ReflectionUtils.setField(jobMaster, JobMaster.class, "physicalPlan", restoredMidDeploy);
+            PhysicalVertex midDeployVertex =
+                    restoredMidDeploy.getPipelineList().get(0).getPhysicalVertexList().get(0);
+            assertEquals(ExecutionState.DEPLOYING, midDeployVertex.getExecutionState());
+            jobMaster.updateTaskExecutionState(
+                    new TaskExecutionState(
+                            loc,
+                            ExecutionState.FAILED,
+                            "stale-during-deploying-failover",
+                            attempt1ExecutionId));
+            assertEquals(ExecutionState.DEPLOYING, midDeployVertex.getExecutionState());
+            Mockito.verify(resourceManager, Mockito.never())
+                    .releaseResources(Mockito.anyLong(), Mockito.anyList());
+
+            // Even if DEPLOYING is observed alongside the durable reset sentinel (-1L), a restored
+            // vertex must fence obsolete reports and allocate a fresh execution ID on dispatch.
+            stateIMap.set(PhysicalVertex.executionIdKey(loc), -1L);
+            PhysicalPlan restoredWithSentinel =
+                    PlanUtils.fromLogicalDAG(
+                                    logicalDag,
+                                    nodeEngine,
+                                    jobInfo,
+                                    System.currentTimeMillis(),
+                                    executor,
+                                    server.getClassLoaderService(),
+                                    instance.getFlakeIdGenerator(
+                                            Constant.SEATUNNEL_ID_GENERATOR_NAME),
+                                    stateIMap,
+                                    timestampsIMap,
+                                    QueueType.BLOCKINGQUEUE,
+                                    server.getSeaTunnelConfig().getEngineConfig())
+                            .f0();
+            restoredWithSentinel.setJobMaster(jobMaster);
+            ReflectionUtils.setField(
+                    jobMaster, JobMaster.class, "physicalPlan", restoredWithSentinel);
+            PhysicalVertex sentinelVertex =
+                    restoredWithSentinel.getPipelineList().get(0).getPhysicalVertexList().get(0);
+            jobMaster.updateTaskExecutionState(
+                    new TaskExecutionState(
+                            loc,
+                            ExecutionState.FAILED,
+                            "stale-with-reset-sentinel",
+                            attempt1ExecutionId));
+            assertEquals(ExecutionState.DEPLOYING, sentinelVertex.getExecutionState());
+            Mockito.verify(resourceManager, Mockito.never())
+                    .releaseResources(Mockito.anyLong(), Mockito.anyList());
+            long sentinelFreshId =
+                    sentinelVertex.getTaskGroupImmutableInformation().getExecutionId();
+            assertNotEquals(attempt1ExecutionId.longValue(), sentinelFreshId);
+            assertNotEquals(-1L, sentinelFreshId);
+
+            // Restore the pre-published attempt-2 ID and complete deployment to RUNNING on slot2.
+            stateIMap.set(PhysicalVertex.executionIdKey(loc), midDeployExecutionId);
+            ReflectionUtils.setField(jobMaster, JobMaster.class, "physicalPlan", plan);
             var deploy =
                     PhysicalVertex.class.getDeclaredMethod(
                             "deployInternal", java.util.function.Function.class);
             deploy.setAccessible(true);
-            slotsIMap.put(pipelineLoc, new HashMap<>(Map.of(loc, slot2)));
-            vertex.initStateFuture();
-            vertex.updateTaskState(ExecutionState.DEPLOYING);
             deploy.invoke(
                     vertex,
                     (java.util.function.Function<TaskGroupImmutableInformation, TaskDeployState>)
@@ -1221,6 +1483,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                             ReflectionUtils.getField(
                                             vertex, PhysicalVertex.class, "currentExecutionId")
                                     .orElseThrow();
+            assertEquals(midDeployExecutionId.longValue(), attempt2ExecutionId);
             assertNotEquals(attempt1ExecutionId.longValue(), attempt2ExecutionId);
 
             // Held stale FAILED for attempt 1 arrives while replacement attempt 2 is RUNNING: must

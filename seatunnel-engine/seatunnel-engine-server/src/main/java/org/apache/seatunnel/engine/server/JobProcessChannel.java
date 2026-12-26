@@ -31,6 +31,8 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
@@ -51,10 +53,34 @@ import java.util.function.Consumer;
 final class JobProcessChannel implements AutoCloseable {
     private static final int MAX_FRAME = 64 * 1024 * 1024;
     static final String CHECKPOINT_CALLBACK = "checkpoint-callback";
-    private static final int MAX_PENDING = 256;
+    static final String CHECKPOINT_MASTER = "checkpoint-master";
+    static final int MAX_PENDING = 256;
+    static final int RESERVED_CONTROL_PENDING = 8;
+    static final int RESERVED_CHECKPOINT_PENDING = 64;
+    static final int MAX_ORDINARY_PENDING =
+            MAX_PENDING - RESERVED_CONTROL_PENDING - RESERVED_CHECKPOINT_PENDING;
+    // Keep 1 MiB of outbound pipe budget reserved for checkpoint, control, lease and reply frames
+    // so large ordinary requests cannot starve priority progress.
+    private static final int RESERVED_PRIORITY_BYTES = 1024 * 1024;
     private static final String RESPONSE = "response";
     private static final String FAILURE = "failure";
     private static final String BUSY = "busy";
+
+    private enum TrafficClass {
+        ORDINARY,
+        CHECKPOINT,
+        CONTROL
+    }
+
+    private static final class PendingRequest {
+        private final CompletableFuture<Object> future;
+        private final TrafficClass trafficClass;
+
+        PendingRequest(CompletableFuture<Object> future, TrafficClass trafficClass) {
+            this.future = future;
+            this.trafficClass = trafficClass;
+        }
+    }
 
     private final InternalSerializationService serializer;
     private final SupplierWithException<InputStream, IOException> openInput;
@@ -64,7 +90,9 @@ final class JobProcessChannel implements AutoCloseable {
     private final Semaphore outboundBytes = new Semaphore(MAX_FRAME);
     private final Semaphore inboundBytes = new Semaphore(MAX_FRAME);
     private final AtomicLong sequence = new AtomicLong();
-    private final Map<Long, CompletableFuture<Object>> pending = new ConcurrentHashMap<>();
+    private final Map<Long, PendingRequest> pending = new ConcurrentHashMap<>();
+    private int ordinaryPending;
+    private int checkpointPending;
 
     // Task callbacks can synchronously invoke the peer. Keep both the reader and writer
     // independent of handlers so a nested checkpoint or split callback can make progress.
@@ -146,10 +174,14 @@ final class JobProcessChannel implements AutoCloseable {
     }
 
     private ThreadPoolExecutor handlersFor(String command) {
-        if (CHECKPOINT_CALLBACK.equals(command)) {
+        if (isCheckpoint(command)) {
             return checkpoints;
         }
         return isLease(command) ? lease : (isControl(command) ? control : handlers);
+    }
+
+    private static boolean isCheckpoint(String command) {
+        return CHECKPOINT_CALLBACK.equals(command) || CHECKPOINT_MASTER.equals(command);
     }
 
     private static boolean isControl(String command) {
@@ -160,26 +192,75 @@ final class JobProcessChannel implements AutoCloseable {
         return "lease".equals(command);
     }
 
+    private static TrafficClass trafficClassFor(String command) {
+        if (isControl(command) || isLease(command)) {
+            return TrafficClass.CONTROL;
+        }
+        if (isCheckpoint(command)) {
+            return TrafficClass.CHECKPOINT;
+        }
+        return TrafficClass.ORDINARY;
+    }
+
+    private boolean canAdmitLocked(TrafficClass trafficClass) {
+        int total = pending.size();
+        if (total >= MAX_PENDING) {
+            return false;
+        }
+        switch (trafficClass) {
+            case CONTROL:
+                return true;
+            case CHECKPOINT:
+                // Guarantee RESERVED_CHECKPOINT_PENDING slots even when ordinary and control
+                // budgets are full, while allowing checkpoint bursts up to
+                // MAX_PENDING - RESERVED_CONTROL_PENDING when ordinary traffic is idle.
+                return checkpointPending < RESERVED_CHECKPOINT_PENDING
+                        || total < MAX_PENDING - RESERVED_CONTROL_PENDING;
+            default:
+                return ordinaryPending < MAX_ORDINARY_PENDING
+                        && total < MAX_PENDING - RESERVED_CONTROL_PENDING;
+        }
+    }
+
+    private void releasePending(long id) {
+        synchronized (pending) {
+            PendingRequest removed = pending.remove(id);
+            if (removed == null) {
+                return;
+            }
+            if (removed.trafficClass == TrafficClass.ORDINARY) {
+                ordinaryPending--;
+            } else if (removed.trafficClass == TrafficClass.CHECKPOINT) {
+                checkpointPending--;
+            }
+        }
+    }
+
     /** An ambiguous timeout fences the whole job process to prevent a late, untracked deploy. */
     <T> CompletableFuture<T> request(String command, Object... args) {
         long id = sequence.incrementAndGet();
         CompletableFuture<Object> future = new CompletableFuture<>();
-        // The process cap bounds the worker-wide number of channels. Take the per-channel
-        // permit before installing the timeout so concurrent requests cannot consume the
-        // reserved control slots or create an unbounded set of timeout tasks.
-        int limit = isControl(command) || isLease(command) ? MAX_PENDING : MAX_PENDING - 8;
+        TrafficClass trafficClass = trafficClassFor(command);
+        // The process cap bounds the worker-wide number of channels. Enforce per-class
+        // admission before installing the timeout so saturated ordinary traffic cannot consume
+        // reserved checkpoint or control/lease capacity or create unbounded timeout tasks.
         synchronized (pending) {
-            if (closed.get() || pending.size() >= limit) {
+            if (closed.get() || !canAdmitLocked(trafficClass)) {
                 future.completeExceptionally(
                         new IOException("Job channel closed or overloaded: " + command));
                 return (CompletableFuture<T>) (CompletableFuture<?>) future;
             }
-            pending.put(id, future);
+            pending.put(id, new PendingRequest(future, trafficClass));
+            if (trafficClass == TrafficClass.ORDINARY) {
+                ordinaryPending++;
+            } else if (trafficClass == TrafficClass.CHECKPOINT) {
+                checkpointPending++;
+            }
         }
         future.orTimeout(60, TimeUnit.SECONDS)
                 .whenComplete(
                         (result, error) -> {
-                            pending.remove(id);
+                            releasePending(id);
                             if (error instanceof TimeoutException) {
                                 fail(error);
                             }
@@ -188,7 +269,7 @@ final class JobProcessChannel implements AutoCloseable {
             future.completeExceptionally(
                     new IOException("Job channel closed or overloaded: " + command));
         } else {
-            send(id, command, args);
+            sendRequest(id, command, trafficClass, future, args);
         }
         return (CompletableFuture<T>) (CompletableFuture<?>) future;
     }
@@ -198,7 +279,14 @@ final class JobProcessChannel implements AutoCloseable {
      * only affects new slot grants, never a message already in progress.
      */
     boolean underPressure() {
-        return pending.size() >= MAX_PENDING * 3 / 4
+        int total;
+        int ordinary;
+        synchronized (pending) {
+            total = pending.size();
+            ordinary = ordinaryPending;
+        }
+        return total >= MAX_PENDING * 3 / 4
+                || ordinary >= MAX_ORDINARY_PENDING * 3 / 4
                 || outboundBytes.availablePermits() < MAX_FRAME / 4
                 || inboundBytes.availablePermits() < MAX_FRAME / 4;
     }
@@ -238,6 +326,65 @@ final class JobProcessChannel implements AutoCloseable {
             if (additional > limit - count) {
                 throw new IllegalStateException("Job IPC outbound byte limit exceeded");
             }
+        }
+    }
+
+    /**
+     * Serialize an outbound request frame. Ordinary requests respect reserved byte headroom so
+     * priority checkpoint, control, lease, and reply frames remain deliverable without closing the
+     * channel on ordinary overload.
+     */
+    private synchronized void sendRequest(
+            long id,
+            String command,
+            TrafficClass trafficClass,
+            CompletableFuture<Object> future,
+            Object... args) {
+        if (trafficClass != TrafficClass.ORDINARY) {
+            send(id, command, args);
+            return;
+        }
+        int ordinaryBudget =
+                Math.max(0, outboundBytes.availablePermits() - RESERVED_PRIORITY_BYTES);
+        if (ordinaryBudget == 0) {
+            future.completeExceptionally(
+                    new IOException("Job channel outbound byte budget saturated: " + command));
+            return;
+        }
+        try {
+            Frame frame = new Frame(ordinaryBudget);
+            try (ObjectDataOutputStream data = new ObjectDataOutputStream(frame, serializer)) {
+                data.writeLong(id);
+                data.writeString(command);
+                for (Object arg : args) {
+                    data.writeObject(arg);
+                }
+            }
+            if (outboundBytes.availablePermits() - frame.size() < RESERVED_PRIORITY_BYTES
+                    || !outboundBytes.tryAcquire(frame.size())) {
+                future.completeExceptionally(
+                        new IOException("Job channel outbound byte budget saturated: " + command));
+                return;
+            }
+            writer.execute(
+                    () -> {
+                        try {
+                            output.writeInt(frame.size());
+                            frame.writeTo(output);
+                            output.flush();
+                        } catch (IOException e) {
+                            fail(e);
+                        } finally {
+                            outboundBytes.release(frame.size());
+                        }
+                    });
+        } catch (IllegalStateException budgetExceeded) {
+            future.completeExceptionally(
+                    new IOException(
+                            "Job channel outbound byte budget saturated: " + command,
+                            budgetExceeded));
+        } catch (Exception e) {
+            fail(e);
         }
     }
 
@@ -288,7 +435,8 @@ final class JobProcessChannel implements AutoCloseable {
                 String command = data.readString();
                 if (RESPONSE.equals(command) || FAILURE.equals(command) || BUSY.equals(command)) {
                     inboundBytes.release(length);
-                    CompletableFuture<Object> future = pending.get(id);
+                    PendingRequest req = pending.get(id);
+                    CompletableFuture<Object> future = req == null ? null : req.future;
                     if (future != null) {
                         Object result = data.readObject();
                         if (BUSY.equals(command)) {
@@ -339,7 +487,17 @@ final class JobProcessChannel implements AutoCloseable {
             control.shutdownNow();
             lease.shutdownNow();
             disconnected.accept(error);
-            pending.values().forEach(f -> f.completeExceptionally(error));
+            List<CompletableFuture<Object>> futures;
+            synchronized (pending) {
+                futures = new ArrayList<>(pending.size());
+                for (PendingRequest req : pending.values()) {
+                    futures.add(req.future);
+                }
+                pending.clear();
+                ordinaryPending = 0;
+                checkpointPending = 0;
+            }
+            futures.forEach(f -> f.completeExceptionally(error));
         }
     }
 }

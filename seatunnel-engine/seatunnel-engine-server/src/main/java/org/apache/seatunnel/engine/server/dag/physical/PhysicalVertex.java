@@ -126,6 +126,10 @@ public class PhysicalVertex {
     /** The error throw by physicalVertex, should be set when physicalVertex throw error. */
     private AtomicReference<String> errorByPhysicalVertex = new AtomicReference<>();
 
+    // Persisted during reset() to durably fence the previous attempt across a master switch
+    // before the replacement attempt ID is published.
+    private static final long AWAITING_DEPLOYMENT_EXECUTION_ID = -1L;
+
     /**
      * The distributed state survives a master switch. Older deployments have no recorded ID and
      * retain the legacy reattachment behavior until the next deployment.
@@ -181,10 +185,9 @@ public class PhysicalVertex {
             runningJobStateIMap.put(taskGroupLocation, ExecutionState.CREATED);
         }
 
-        this.currExecutionState = (ExecutionState) runningJobStateIMap.get(taskGroupLocation);
-        this.currentExecutionId = (Long) runningJobStateIMap.get(executionIdKey(taskGroupLocation));
-        this.awaitingDeployment =
-                currentExecutionId != null && currExecutionState == ExecutionState.CREATED;
+        this.runningJobStateIMap = runningJobStateIMap;
+        this.runningJobStateTimestampsIMap = runningJobStateTimestampsIMap;
+        loadExecutionIdentity();
 
         this.nodeEngine = nodeEngine;
         this.taskFullName =
@@ -199,14 +202,25 @@ public class PhysicalVertex {
                         taskGroupLocation);
 
         this.taskFuture = new CompletableFuture<>();
+    }
 
-        this.runningJobStateIMap = runningJobStateIMap;
-        this.runningJobStateTimestampsIMap = runningJobStateTimestampsIMap;
+    private void loadExecutionIdentity() {
+        this.currExecutionState = (ExecutionState) runningJobStateIMap.get(taskGroupLocation);
+        Long persistedExecutionId =
+                (Long) runningJobStateIMap.get(executionIdKey(taskGroupLocation));
+        if (Long.valueOf(AWAITING_DEPLOYMENT_EXECUTION_ID).equals(persistedExecutionId)) {
+            this.currentExecutionId = null;
+            this.awaitingDeployment = true;
+        } else {
+            this.currentExecutionId = persistedExecutionId;
+            this.awaitingDeployment =
+                    currentExecutionId != null && currExecutionState == ExecutionState.CREATED;
+        }
     }
 
     public PassiveCompletableFuture<TaskExecutionState> initStateFuture() {
         this.taskFuture = new CompletableFuture<>();
-        this.currExecutionState = (ExecutionState) runningJobStateIMap.get(taskGroupLocation);
+        loadExecutionIdentity();
         if (currExecutionState != null) {
             log.info(
                     String.format(
@@ -448,11 +462,21 @@ public class PhysicalVertex {
                 return;
             }
 
+            Long deployingExecutionId =
+                    targetState == ExecutionState.DEPLOYING ? flakeIdGenerator.newId() : null;
+
             // now do the actual state transition
             RetryUtils.retryWithException(
                     () -> {
                         updateStateTimestamps(targetState);
                         if (runningJobStateIMap.get(taskGroupLocation) != null) {
+                            if (deployingExecutionId != null) {
+                                // Publish the new attempt identity before DEPLOYING becomes
+                                // visible so a master switch between the two writes never pairs
+                                // DEPLOYING with the previous attempt's ID.
+                                runningJobStateIMap.set(
+                                        executionIdKey(taskGroupLocation), deployingExecutionId);
+                            }
                             runningJobStateIMap.set(taskGroupLocation, targetState);
                         }
                         return null;
@@ -462,6 +486,10 @@ public class PhysicalVertex {
                             true,
                             ExceptionUtil::isOperationNeedRetryException,
                             Constant.OPERATION_RETRY_SLEEP));
+            if (deployingExecutionId != null) {
+                this.currentExecutionId = deployingExecutionId;
+                this.awaitingDeployment = false;
+            }
             this.currExecutionState = targetState;
             log.info(
                     String.format(
@@ -575,6 +603,11 @@ public class PhysicalVertex {
                 RetryUtils.retryWithException(
                         () -> {
                             updateStateTimestamps(ExecutionState.CREATED);
+                            // Fence the previous attempt durably before resetting to CREATED so
+                            // no master switch window can leave DEPLOYING paired with an old ID.
+                            runningJobStateIMap.set(
+                                    executionIdKey(taskGroupLocation),
+                                    AWAITING_DEPLOYMENT_EXECUTION_ID);
                             runningJobStateIMap.set(taskGroupLocation, ExecutionState.CREATED);
                             // reset the errorByPhysicalVertex
                             errorByPhysicalVertex = new AtomicReference<>();
@@ -594,6 +627,7 @@ public class PhysicalVertex {
                                 "Set %s state %s to Imap failed, skip.",
                                 getTaskFullName(), ExecutionState.CREATED));
             }
+            this.currentExecutionId = null;
             awaitingDeployment = true;
             this.currExecutionState = ExecutionState.CREATED;
             log.info(String.format("%s turn to state %s.", taskFullName, ExecutionState.CREATED));
