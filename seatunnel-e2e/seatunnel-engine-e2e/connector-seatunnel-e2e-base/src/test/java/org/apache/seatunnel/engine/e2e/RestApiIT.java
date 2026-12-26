@@ -31,8 +31,10 @@ import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
 import org.apache.seatunnel.engine.server.diagnostic.JobRuntimeDiagnostics;
+import org.apache.seatunnel.engine.server.operation.GetClusterHealthMetricsOperation;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 import org.apache.seatunnel.engine.server.rest.service.LogService;
+import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LoggerContext;
@@ -1558,6 +1560,31 @@ public class RestApiIT {
                                                     .body("[0].threadName", notNullValue())
                                                     .body("[0].classLoader", notNullValue());
                                         }));
+    }
+
+    /** Overlapping monitoring polls must each receive one complete report from the same member. */
+    @Test
+    public void testConcurrentMemberHealthReports() throws Exception {
+        List<Future<String>> reports = new ArrayList<>();
+        for (int i = 0; i < 32; i++) {
+            reports.add(
+                    NodeEngineUtil.sendOperationToMemberNode(
+                            node1.node.getNodeEngine(),
+                            new GetClusterHealthMetricsOperation(),
+                            node2.getCluster().getLocalMember().getAddress()));
+        }
+        for (Future<String> report : reports) {
+            String metrics = report.get(10, TimeUnit.SECONDS);
+            Set<String> keys = new HashSet<>();
+            for (String field : metrics.split(", ")) {
+                int separator = field.indexOf('=');
+                Assertions.assertTrue(separator > 0, metrics);
+                Assertions.assertTrue(keys.add(field.substring(0, separator)), metrics);
+            }
+            Assertions.assertTrue(metrics.startsWith("isMaster="), metrics);
+            Assertions.assertTrue(keys.contains("heap.memory.used"), metrics);
+            Assertions.assertTrue(keys.contains("connection.count"), metrics);
+        }
     }
 
     @Test

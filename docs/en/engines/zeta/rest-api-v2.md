@@ -989,6 +989,8 @@ starting beyond the end of the result set also returns `400`, while a page start
 ]
 ```
 
+When multiple clients poll the same member concurrently, each successful response contains a separate report. The member samples individual gauges in sequence, so the values can refer to slightly different instants.
+
 Each member is asked in parallel and awaited against one shared deadline (`seatunnel.engine.health-metrics-timeout-seconds`, default `3` seconds). Every known member entry includes `uuid`, `localMember`, and its current string-valued `tags`, including entries with an `error` marker. A timeout entry also includes `host`, `port`, and `error: "timeout"`; dispatch and response failures carry the corresponding `error` marker. Tags are visible to anyone who can read this endpoint, including the member listener when enabled. Use tags only for non-secret scheduling metadata; never put credentials or tokens in them.
 
 
