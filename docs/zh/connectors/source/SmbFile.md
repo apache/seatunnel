@@ -99,8 +99,8 @@ import ChangeLog from '../changelog/connector-file-smb.md';
 | read_partitions | list | 否 | - | 用户希望读取的分区列表，例如 `["year=2024"]`。设置后仅读取这些分区。 |
 | sheet_name                 | String  | 否   | -                             | 读取工作簿中的 sheet，仅在 file_format 为 excel 时使用                                     |
 | excel_use_header_line      | Boolean | 否   | false                         | 使用 Excel 的第一行作为列标题进行基于名称的字段映射。仅在 file_format_type 为 excel 时使用                          |
-| xml_row_tag                | String  | 否   | -                             | 指定 XML 文件中数据行的标签名，仅在 file_format 为 xml 时使用                                  |
-| xml_use_attr_format        | Boolean | 否   | -                             | 指定是否使用标签属性格式处理数据，仅在 file_format 为 xml 时使用                                  |
+| xml_row_tag | String | 条件必填 | - | 指定 XML 文件中数据行的标签名，仅在 file_format 为 xml 时使用。读取 `xml` 文件时必填。 |
+| xml_use_attr_format | Boolean | 条件必填 | - | 指定是否使用标签属性格式处理数据，仅在 file_format 为 xml 时使用。读取 `xml` 文件时必填。 |
 | csv_use_header_line | boolean | 否 | false | 是否使用标题行来解析文件，仅在 file_format 为 `csv` 且文件包含符合 RFC 4180 的标题行时使用 |
 | compress_codec             | String  | 否   | None                          | 文件的压缩编解码器                                                                      |
 | archive_compress_codec     | String  | 否   | none                          | 文件使用的归档压缩编解码器。支持：`none` `zip` `tar` `tar.gz` `gz`。 |

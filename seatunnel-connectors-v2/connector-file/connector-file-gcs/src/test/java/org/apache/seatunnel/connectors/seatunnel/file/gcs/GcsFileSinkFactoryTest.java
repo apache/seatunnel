@@ -96,6 +96,34 @@ class GcsFileSinkFactoryTest {
     }
 
     @Test
+    void sinkConsumedOptionsAreDeclared() {
+        // Options the file sink reads. --check and --dry-run reject keys the rule does not
+        // declare (ConfigValidator#validateUnknownKeys).
+        Map<String, Object> config = new HashMap<>();
+        config.put(FileBaseSinkOptions.CSV_STRING_QUOTE_MODE.key(), "ALL");
+        config.put(FileBaseSinkOptions.SHEET_NAME.key(), "sheet");
+        config.put(FileBaseSinkOptions.SHEET_MAX_ROWS.key(), 1000);
+        config.put(FileBaseSinkOptions.MAX_ROWS_IN_MEMORY.key(), 100);
+        config.put(FileBaseSinkOptions.MERGE_UPDATE_EVENT.key(), true);
+        config.put(FileBaseSinkOptions.SCHEMA_EVOLUTION_ENABLED.key(), true);
+        OptionRule optionRule = new GcsFileSinkFactory().optionRule();
+        assertDoesNotThrow(
+                () ->
+                        ConfigValidator.validateUnknownKeys(
+                                ReadonlyConfig.fromMap(config), optionRule, "GcsFile"));
+
+        // A misspelled key is still rejected
+        config.put("csv_string_quote_mod", "ALL");
+        OptionValidationException exception =
+                assertThrows(
+                        OptionValidationException.class,
+                        () ->
+                                ConfigValidator.validateUnknownKeys(
+                                        ReadonlyConfig.fromMap(config), optionRule, "GcsFile"));
+        assertTrue(exception.getMessage().contains("[csv_string_quote_mod]"));
+    }
+
+    @Test
     void shouldRejectInvalidBucketForSinkConfiguration() {
         Map<String, Object> config = sinkConfig();
         config.put(GcsFileSinkOptions.BUCKET.key(), "test-bucket");
