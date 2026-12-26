@@ -40,10 +40,7 @@ public class PlaceholderUtilsTest {
 
         String result =
                 PlaceholderUtils.processPlaceholders(
-                        input,
-                        key -> false,
-                        new LinkedHashMap<String, String>(),
-                        new LinkedHashMap<String, String>());
+                        input, key -> false, new LinkedHashMap<>(), new LinkedHashMap<>());
         assertEquals("select * from fake_test_table where name = '${nameValForEnv}'", result);
     }
 
@@ -54,10 +51,7 @@ public class PlaceholderUtilsTest {
 
         String result =
                 PlaceholderUtils.processPlaceholders(
-                        input,
-                        key -> false,
-                        new LinkedHashMap<String, String>(),
-                        new LinkedHashMap<String, String>());
+                        input, key -> false, new LinkedHashMap<>(), new LinkedHashMap<>());
         assertEquals(
                 "{\"plugin_input\":\"mysql_source\",\"plugin_output\":\"table_filter\",\"include_fields\":[\"movie_id\",\"unix_time\"]}",
                 result);
@@ -76,7 +70,7 @@ public class PlaceholderUtilsTest {
 
         String result =
                 PlaceholderUtils.processPlaceholders(
-                        input, key -> false, userConfigMap, new LinkedHashMap<String, String>());
+                        input, key -> false, userConfigMap, new LinkedHashMap<>());
 
         String expected = defaultValueString;
         for (String key : userConfigMap.keySet()) {
@@ -126,7 +120,10 @@ public class PlaceholderUtilsTest {
                         ConfigException.BadValue.class,
                         () ->
                                 PlaceholderUtils.processPlaceholders(
-                                        input, key -> false, new LinkedHashMap<>(), new LinkedHashMap<>()));
+                                        input,
+                                        key -> false,
+                                        new LinkedHashMap<>(),
+                                        new LinkedHashMap<>()));
         // The error message must not echo the raw input (PR #12810 F2).
         assertFalse(ex.getMessage().contains(input));
     }
