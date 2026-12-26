@@ -37,6 +37,8 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.TimeUnit;
 
 class KafkaParallelismInferTest {
 
@@ -136,6 +138,32 @@ class KafkaParallelismInferTest {
                 1,
                 new KafkaSource(ReadonlyConfig.fromMap(patternConfig))
                         .inferParallelism(emptyPatternAdminClient));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void testInferParallelismPropagatesInterruptionAsCancellation() throws Exception {
+        AdminClient interruptedAdminClient = Mockito.mock(AdminClient.class);
+        DescribeTopicsResult describeTopicsResult = Mockito.mock(DescribeTopicsResult.class);
+        KafkaFuture<Map<String, TopicDescription>> interruptedFuture =
+                Mockito.mock(KafkaFuture.class);
+        Mockito.when(interruptedFuture.get(Mockito.anyLong(), Mockito.any(TimeUnit.class)))
+                .thenThrow(new InterruptedException("submission cancelled"));
+        Mockito.when(describeTopicsResult.allTopicNames()).thenReturn(interruptedFuture);
+        Mockito.when(interruptedAdminClient.describeTopics(Mockito.any(Collection.class)))
+                .thenReturn(describeTopicsResult);
+
+        KafkaSource source = new KafkaSource(baseConfig("topic_interrupt"));
+        try {
+            Assertions.assertThrows(
+                    CancellationException.class,
+                    () -> source.inferParallelism(interruptedAdminClient));
+            Assertions.assertTrue(
+                    Thread.currentThread().isInterrupted(),
+                    "interrupt status must be preserved when inference is cancelled");
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     private static ReadonlyConfig baseConfig(String topic) {

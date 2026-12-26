@@ -2241,6 +2241,186 @@ public class KafkaIT extends AbstractKafkaIT {
                                                 sourceDataRestore)));
     }
 
+    @TestTemplate
+    @DisabledOnContainer(
+            type = {EngineType.SPARK, EngineType.FLINK},
+            value = {})
+    public void testKafkaParallelismInferAndRestoreAfterPartitionExpansion(TestContainer container)
+            throws Exception {
+        String resourceSuffix = Long.toUnsignedString(System.nanoTime());
+        String sourceTopic = "kafka_topic_infer_restore_source_" + resourceSuffix;
+        String sinkTopic = "kafka_topic_infer_restore_sink_" + resourceSuffix;
+        String consumerGroup = "test_infer_restore_" + resourceSuffix;
+        List<String> variables =
+                buildExactlyOnceStreamingVariables(sourceTopic, sinkTopic, consumerGroup);
+        final String jobId = Long.toUnsignedString(System.nanoTime());
+
+        try (AdminClient adminClient = createKafkaAdmin()) {
+            NewTopic src = new NewTopic(sourceTopic, 2, (short) 1);
+            src.configs(Collections.singletonMap("retention.ms", "-1"));
+            NewTopic dst = new NewTopic(sinkTopic, 1, (short) 1);
+            dst.configs(Collections.singletonMap("retention.ms", "-1"));
+            adminClient.createTopics(Arrays.asList(src, dst)).all().get(30, SECONDS);
+            dynamicTopics.add(sourceTopic);
+            dynamicTopics.add(sinkTopic);
+            waitForKafkaTopicsReady(Arrays.asList(sourceTopic, sinkTopic));
+        }
+
+        List<String> expectedPhase1 = new ArrayList<>();
+        for (int partition = 0; partition < 2; partition++) {
+            for (int i = 0; i < 3; i++) {
+                String value = "p" + partition + "-phase1-" + i;
+                expectedPhase1.add(value);
+                producer.send(
+                                new ProducerRecord<>(
+                                        sourceTopic,
+                                        partition,
+                                        null,
+                                        value.getBytes(StandardCharsets.UTF_8)))
+                        .get(30, SECONDS);
+            }
+        }
+        producer.flush();
+
+        CompletableFuture<Container.ExecResult> firstJobFuture =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            try {
+                                return container.executeJob(
+                                        "/kafka/kafka_to_kafka_parallelism_infer_streaming.conf",
+                                        jobId,
+                                        variables.toArray(new String[0]));
+                            } catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        });
+
+        CompletableFuture<Container.ExecResult> restoredJobFuture = null;
+        try {
+            awaitJobRunning(container, jobId);
+            waitForStreamingJobStartup(firstJobFuture);
+
+            Awaitility.await()
+                    .pollInterval(2, SECONDS)
+                    .atMost(3, MINUTES)
+                    .untilAsserted(
+                            () -> {
+                                List<String> actual = getKafkaConsumerListData(sinkTopic, 0L);
+                                Assertions.assertEquals(expectedPhase1.size(), actual.size());
+                                Assertions.assertEquals(
+                                        new HashSet<>(expectedPhase1), new HashSet<>(actual));
+                            });
+
+            assertCommandSucceeded("Savepoint", container.savepointJob(jobId));
+            Container.ExecResult firstResult = waitForJobResult(firstJobFuture);
+            assertCommandSucceeded("Initial inferred-parallelism job", firstResult);
+            String firstLogs =
+                    firstResult.getStdout()
+                            + "\n"
+                            + firstResult.getStderr()
+                            + "\n"
+                            + container.getServerLogs();
+            Assertions.assertTrue(
+                    firstLogs.contains("Inferred parallelism from Kafka partitions: 2"),
+                    "Expected initial run to infer parallelism 2 from 2 partitions");
+
+            // Expand topic from 2 to 4 partitions before restoring from savepoint.
+            try (AdminClient adminClient = createKafkaAdmin()) {
+                adminClient
+                        .createPartitions(
+                                Collections.singletonMap(sourceTopic, NewPartitions.increaseTo(4)))
+                        .all()
+                        .get(30, SECONDS);
+                Awaitility.await()
+                        .pollInterval(500, TimeUnit.MILLISECONDS)
+                        .atMost(30, SECONDS)
+                        .untilAsserted(
+                                () ->
+                                        Assertions.assertEquals(
+                                                4,
+                                                adminClient
+                                                        .describeTopics(
+                                                                Collections.singletonList(
+                                                                        sourceTopic))
+                                                        .allTopicNames()
+                                                        .get(30, SECONDS)
+                                                        .get(sourceTopic)
+                                                        .partitions()
+                                                        .size()));
+            }
+            waitForKafkaTopicsReady(Collections.singletonList(sourceTopic));
+
+            List<String> expectedAll = new ArrayList<>(expectedPhase1);
+            for (int partition = 0; partition < 4; partition++) {
+                for (int i = 0; i < 3; i++) {
+                    String value = "p" + partition + "-phase2-" + i;
+                    expectedAll.add(value);
+                    producer.send(
+                                    new ProducerRecord<>(
+                                            sourceTopic,
+                                            partition,
+                                            null,
+                                            value.getBytes(StandardCharsets.UTF_8)))
+                            .get(30, SECONDS);
+                }
+            }
+            producer.flush();
+
+            restoredJobFuture =
+                    CompletableFuture.supplyAsync(
+                            () -> {
+                                try {
+                                    return container.restoreJob(
+                                            "/kafka/kafka_to_kafka_parallelism_infer_streaming.conf",
+                                            jobId,
+                                            variables.toArray(new String[0]));
+                                } catch (Exception e) {
+                                    throw new RuntimeException(e);
+                                }
+                            });
+
+            awaitJobRunning(container, jobId);
+            waitForStreamingJobStartup(restoredJobFuture);
+
+            Awaitility.await()
+                    .pollInterval(2, SECONDS)
+                    .atMost(5, MINUTES)
+                    .untilAsserted(
+                            () -> {
+                                List<String> actual = getKafkaConsumerListData(sinkTopic, 0L);
+                                Assertions.assertEquals(
+                                        expectedAll.size(),
+                                        actual.size(),
+                                        "Expected exact phase1+phase2 count across all 4 partitions, actual="
+                                                + actual);
+                                List<String> sortedExpected = new ArrayList<>(expectedAll);
+                                List<String> sortedActual = new ArrayList<>(actual);
+                                Collections.sort(sortedExpected);
+                                Collections.sort(sortedActual);
+                                Assertions.assertEquals(sortedExpected, sortedActual);
+                            });
+
+            assertCommandSucceeded("Restored job cancellation", container.cancelJob(jobId));
+            Container.ExecResult restoredResult = waitForJobResult(restoredJobFuture);
+            assertCommandSucceeded("Restored inferred-parallelism job", restoredResult);
+            String restoredLogs =
+                    restoredResult.getStdout()
+                            + "\n"
+                            + restoredResult.getStderr()
+                            + "\n"
+                            + container.getServerLogs();
+            Assertions.assertTrue(
+                    restoredLogs.contains("Inferred parallelism from Kafka partitions: 4"),
+                    "Expected restored run to infer parallelism 4 after partition expansion");
+        } finally {
+            try {
+                container.cancelJob(jobId);
+            } catch (Exception ignored) {
+                // Job may already be finished or canceled.
+            }
+        }
+    }
+
     /**
      * Regression guard for issue #11534: under EXACTLY_ONCE semantics a checkpoint could capture
      * the transaction state before the first record's asynchronous send had registered its

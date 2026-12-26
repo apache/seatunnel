@@ -84,6 +84,7 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -577,6 +578,8 @@ public class KafkaSourceConfig implements Serializable {
                         TemporaryClassLoaderContext.of(KafkaClientUtils.class.getClassLoader());
                 AdminClient adminClient = AdminClient.create(props)) {
             return getTotalPartitionCount(adminClient, timeoutMs);
+        } catch (CancellationException e) {
+            throw e;
         } catch (Exception e) {
             log.warn("Failed to infer parallelism from Kafka partitions, falling back to 1", e);
             return 1;
@@ -651,10 +654,13 @@ public class KafkaSourceConfig implements Serializable {
             return totalPartitions > 0 ? totalPartitions : 1;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            log.warn(
-                    "Interrupted while inferring parallelism from Kafka partitions, falling back to 1",
-                    e);
-            return 1;
+            CancellationException cancelled =
+                    new CancellationException(
+                            "Interrupted while inferring parallelism from Kafka partitions");
+            cancelled.initCause(e);
+            throw cancelled;
+        } catch (CancellationException e) {
+            throw e;
         } catch (Exception e) {
             log.warn("Failed to infer parallelism from Kafka partitions, falling back to 1", e);
             return 1;

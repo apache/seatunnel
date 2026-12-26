@@ -101,6 +101,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -480,7 +481,17 @@ public class MultipleTableJobConfigParser {
                         source.getPluginName(),
                         inferredParallelism,
                         EnvCommonOptions.PARALLELISM.defaultValue());
+            } catch (CancellationException e) {
+                throw e;
             } catch (Exception e) {
+                if (Thread.currentThread().isInterrupted()) {
+                    CancellationException cancelled =
+                            new CancellationException(
+                                    "Interrupted while inferring parallelism for source "
+                                            + source.getPluginName());
+                    cancelled.initCause(e);
+                    throw cancelled;
+                }
                 log.warn(
                         "Failed to infer parallelism for source {}, falling back to default parallelism {}",
                         source.getPluginName(),

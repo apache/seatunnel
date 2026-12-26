@@ -44,8 +44,10 @@ import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.core.starter.utils.ConfigBuilder;
+import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.common.config.DryRunSampleConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
+import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ParallelismInferConfig;
 import org.apache.seatunnel.engine.common.exception.JobDefineCheckException;
 import org.apache.seatunnel.engine.common.loader.SeaTunnelChildFirstClassLoader;
@@ -57,12 +59,16 @@ import org.apache.seatunnel.engine.core.parse.MultipleTableJobConfigParser;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import scala.Tuple2;
 
 import java.io.IOException;
 import java.io.Serializable;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Collection;
@@ -71,6 +77,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
@@ -754,6 +761,111 @@ public class MultipleTableJobConfigParserTest {
         Assertions.assertEquals(0, dryRunCalls.get());
         Assertions.assertEquals(1, dryRunSinks.get(0).getUpstream().get(0).getParallelism());
         Assertions.assertEquals(1, dryRunSinks.get(0).getParallelism());
+    }
+
+    @Test
+    public void testInferParallelismPropagatesCancellationInsteadOfFallback() {
+        Config config = buildParallelismInferConfig("  parallelism.infer.enabled = true", "");
+        Assertions.assertThrows(
+                CancellationException.class,
+                () ->
+                        parseWithInferSource(
+                                config,
+                                new ParallelismInferConfig(),
+                                new TestInferableSeaTunnelSource(
+                                        () -> {
+                                            throw new CancellationException("submission cancelled");
+                                        })));
+    }
+
+    @Test
+    public void testClientJobExecutionEnvironmentReadsLocalConfigAndSupportsEnvOverride()
+            throws IOException {
+        Path noInferEnvJob = Files.createTempFile("client-infer-default-", ".conf");
+        Path overrideEnableJob = Files.createTempFile("client-infer-override-on-", ".conf");
+        Path overrideDisableJob = Files.createTempFile("client-infer-override-off-", ".conf");
+        try {
+            Files.write(
+                    noInferEnvJob,
+                    ("env {\n  job.mode = \"BATCH\"\n}\n"
+                                    + "source { FakeSource { row.num = 1 } }\n"
+                                    + "sink { Console {} }\n")
+                            .getBytes(StandardCharsets.UTF_8));
+            Files.write(
+                    overrideEnableJob,
+                    ("env {\n"
+                                    + "  job.mode = \"BATCH\"\n"
+                                    + "  parallelism.infer.enabled = true\n"
+                                    + "  parallelism.infer.max-parallelism = 3\n"
+                                    + "}\n"
+                                    + "source { FakeSource { row.num = 1 } }\n"
+                                    + "sink { Console {} }\n")
+                            .getBytes(StandardCharsets.UTF_8));
+            Files.write(
+                    overrideDisableJob,
+                    ("env {\n"
+                                    + "  job.mode = \"BATCH\"\n"
+                                    + "  parallelism.infer.enabled = false\n"
+                                    + "}\n"
+                                    + "source { FakeSource { row.num = 1 } }\n"
+                                    + "sink { Console {} }\n")
+                            .getBytes(StandardCharsets.UTF_8));
+
+            SeaTunnelConfig localEnabledConfig = new SeaTunnelConfig();
+            localEnabledConfig.getEngineConfig().getParallelismInferConfig().setEnabled(true);
+            localEnabledConfig.getEngineConfig().getParallelismInferConfig().setMaxParallelism(5);
+
+            MultipleTableJobConfigParser cliDefaultParser =
+                    createClientParser(noInferEnvJob, localEnabledConfig);
+            Assertions.assertEquals(
+                    5,
+                    cliDefaultParser.getParallelism(
+                            ReadonlyConfig.fromMap(Collections.emptyMap()),
+                            new TestInferableSeaTunnelSource(() -> 8)));
+
+            MultipleTableJobConfigParser cliOverrideDisableParser =
+                    createClientParser(overrideDisableJob, localEnabledConfig);
+            Assertions.assertEquals(
+                    1,
+                    cliOverrideDisableParser.getParallelism(
+                            ReadonlyConfig.fromMap(Collections.emptyMap()),
+                            new TestInferableSeaTunnelSource(() -> 8)));
+
+            SeaTunnelConfig localDisabledConfig = new SeaTunnelConfig();
+            localDisabledConfig.getEngineConfig().getParallelismInferConfig().setEnabled(false);
+
+            MultipleTableJobConfigParser cliOverrideEnableParser =
+                    createClientParser(overrideEnableJob, localDisabledConfig);
+            Assertions.assertEquals(
+                    3,
+                    cliOverrideEnableParser.getParallelism(
+                            ReadonlyConfig.fromMap(Collections.emptyMap()),
+                            new TestInferableSeaTunnelSource(() -> 8)));
+        } finally {
+            Files.deleteIfExists(noInferEnvJob);
+            Files.deleteIfExists(overrideEnableJob);
+            Files.deleteIfExists(overrideDisableJob);
+        }
+    }
+
+    private MultipleTableJobConfigParser createClientParser(
+            Path jobFile, SeaTunnelConfig localSeaTunnelConfig) {
+        class ExposedClientJobExecutionEnvironment extends ClientJobExecutionEnvironment {
+            ExposedClientJobExecutionEnvironment() {
+                super(
+                        new JobConfig(),
+                        jobFile.toString(),
+                        Collections.emptyList(),
+                        Mockito.mock(SeaTunnelHazelcastClient.class),
+                        localSeaTunnelConfig,
+                        1L);
+            }
+
+            MultipleTableJobConfigParser exposedParser() {
+                return getJobConfigParser();
+            }
+        }
+        return new ExposedClientJobExecutionEnvironment().exposedParser();
     }
 
     private Config buildParallelismInferConfig(String envExtra, String sourceExtra) {

@@ -103,13 +103,19 @@
 
 是否为实现了 `SupportParallelismInfer` 的 Source（例如 `Kafka` 按订阅 topic 总分区数推导）开启自动并行度推导。仅适用于 Zeta 引擎。
 
-配置后将覆盖 `seatunnel.yaml` 中的集群级默认值 `seatunnel.engine.parallelism-infer.enabled`（默认 `false`）。Source 自身显式配置的 `parallelism` 与 `env.parallelism` 优先级始终高于自动推导；dry-run 采样模式固定使用并行度 `1`。下游未显式设置 `parallelism` 的 Transform 与 Sink 会继承推导出的 Source 并行度。
+配置后将覆盖 `seatunnel.yaml` 中的默认值 `seatunnel.engine.parallelism-infer.enabled`（默认 `false`）。具体读取哪一份 `seatunnel.yaml` 取决于作业提交入口：
+
+- **CLI（`seatunnel.sh`）**：提交前在客户端解析作业，读取 CLI 本地 `seatunnel.yaml`。仅修改远端集群的 `seatunnel.yaml` 不会影响使用独立本地配置的远端 CLI，需在 CLI 本地 `seatunnel.yaml` 中配置或在作业 `env` 中显式覆盖。
+- **REST API（`/submit-job`、`/submit-jobs`）**：在接收请求的服务端解析作业，读取该服务端的 `seatunnel.yaml`。
+- **Application 模式**：在服务端解析作业，读取服务端的 `seatunnel.yaml`。
+
+Source 自身显式配置的 `parallelism` 与 `env.parallelism` 优先级始终高于自动推导；dry-run 采样模式固定使用并行度 `1`。下游未显式设置 `parallelism` 的 Transform 与 Sink 会继承推导出的 Source 并行度。
 
 ### parallelism.infer.max-parallelism
 
 Zeta 引擎自动并行度推导的上限，必须大于 `0`。
 
-配置后将覆盖 `seatunnel.yaml` 中的集群级默认值 `seatunnel.engine.parallelism-infer.max-parallelism`（默认 `64`）。当 Source 推导出并行度 `N` 时，实际生效并行度为 `min(N, max-parallelism)`。
+配置后将覆盖对应入口 `seatunnel.yaml`（CLI 读取本地 `seatunnel.yaml`，REST API 与 Application 模式读取服务端 `seatunnel.yaml`）中的默认值 `seatunnel.engine.parallelism-infer.max-parallelism`（默认 `64`）。当 Source 推导出并行度 `N` 时，实际生效并行度为 `min(N, max-parallelism)`。
 
 ## Flink 引擎参数
 
