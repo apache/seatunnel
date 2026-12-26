@@ -1770,8 +1770,20 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     try {
                         tracker.task.close();
                     } catch (Throwable e) {
-                        closeFailure = e;
-                        logger.severe("Close task error", e);
+                        if (taskGroupExecutionTracker.isCancel.get()
+                                && isCancellationInterrupt(e)) {
+                            // Sinks such as MultiTableSinkWriter abort queue draining via
+                            // InterruptedException when cancelled; do not drain a healthy worker
+                            // unless a real cleanup failure also occurred.
+                            logger.warning(
+                                    String.format(
+                                            "Task %d close interrupted during cancellation",
+                                            t.getTaskID()),
+                                    e);
+                        } else {
+                            closeFailure = e;
+                            logger.severe("Close task error", e);
+                        }
                     }
                 }
                 Thread.currentThread().setContextClassLoader(oldClassLoader);
@@ -2253,6 +2265,31 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         boolean executionCompletedExceptionally() {
             return executionException.get() != null;
         }
+    }
+
+    private static boolean isCancellationInterrupt(Throwable failure) {
+        if (failure == null) {
+            return false;
+        }
+        Set<Throwable> visited =
+                java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        return isCancellationInterruptNode(failure, visited);
+    }
+
+    private static boolean isCancellationInterruptNode(Throwable failure, Set<Throwable> visited) {
+        if (failure == null || !visited.add(failure)) {
+            return true;
+        }
+        for (Throwable suppressed : failure.getSuppressed()) {
+            if (!isCancellationInterruptNode(suppressed, visited)) {
+                return false;
+            }
+        }
+        if (failure instanceof InterruptedException) {
+            return true;
+        }
+        Throwable cause = failure.getCause();
+        return cause != null && isCancellationInterruptNode(cause, visited);
     }
 
     /**

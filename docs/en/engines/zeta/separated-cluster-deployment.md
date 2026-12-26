@@ -593,6 +593,61 @@ The logs will be written to `$SEATUNNEL_HOME/logs/seatunnel-engine-worker.log`.
 > `hazelcast.max.join.seconds` (default 300s) and log `This lite member cannot assume the master
 > role ...` while waiting.
 
+### 7.1 Recovering a Drained Worker (`WORKER_DRAINING`)
+
+When a task group fails to clean up during slot release and the failure is either non-retryable
+(for example `Task#close()` or classloader recycling threw after the execution left the live
+index) or exhausts the bounded cleanup retry budget, `DefaultSlotService` transitions the worker
+to `WORKER_DRAINING`.
+
+- **Why the worker fails closed:** Reusing a slot whose prior task resources may still be alive
+  risks memory corruption, leaked classloaders, or duplicate execution. The worker therefore keeps
+  the failed slot's capacity occupied and refuses to clear `WORKER_DRAINING` on an ordinary slot
+  service reset (`ResetResourceOperation`).
+- **Impact on other slots on that worker:** All remaining free slots and unassigned resources on
+  the drained worker are also withheld from scheduling (`requestSlot` rejects new allocations, and
+  `WorkerProfile` advertises zero free slots and zero unassigned resources). Unrelated running jobs
+  on that worker keep running and can still release their slots normally when they finish, without
+  advertising those slots back for reuse. Subsequent jobs remain `PENDING` under the `WAIT`
+  strategy if no other healthy worker has enough capacity.
+- **How to identify a drained worker:** Check `$SEATUNNEL_HOME/logs/seatunnel-engine-worker.log`
+  for these exact log messages:
+  - Transition to draining:
+    `slot release cleanup failed; transitioning worker to WORKER_DRAINING and keeping capacity unavailable, jobID: <jobID>, slotId: <slotId>, sequence: <sequence>, retryCount: <retryCount>, state: WORKER_DRAINING, reason: <reason>`
+  - Subsequent slot requests refused:
+    `rejecting slot request while worker is in WORKER_DRAINING state, jobID: <jobID>, reason: <reason>`
+  - Slot service reset refused:
+    `ignoring slot service reset while worker is in WORKER_DRAINING state (<count> unresolved failed slot cleanup(s)): <reason>`
+- **Who replaces the drained worker:** In separated and hybrid clusters, SeaTunnel's
+  `StandaloneResourceManager` does not automatically stop or restart worker JVMs. The **cluster
+  operator** (or the external orchestrator / process supervisor managing the worker process, such
+  as systemd or Kubernetes) is responsible for replacing the drained worker.
+- **How to verify running jobs and cluster capacity before replacement:**
+  - Call `GET /resource/workers` to see each registered worker's `totalSlots`, `freeSlots`,
+    `usedSlots`, and `runningJobIds`. A drained worker reports `freeSlots: 0` even when slots are
+    not running jobs.
+  - Call `GET /overview`, `GET /running-jobs`, and `GET /pending-jobs` to confirm which jobs are
+    still running on the drained worker and whether new jobs are waiting for capacity.
+- **Safe replacement / restart procedure:**
+  1. Confirm the affected worker address and any still-running jobs using `GET /resource/workers`
+     and `GET /running-jobs`. If critical streaming jobs are still running on that worker, wait for
+     them to finish or stop them with a savepoint before removing the node.
+  2. Stop **only** the drained worker JVM process (via your service supervisor, container
+     orchestrator, or terminating that worker's `SeaTunnelServer` process). Do **not** run
+     `bin/stop-seatunnel-cluster.sh` unless you intend to stop the entire cluster.
+  3. Wait until `GET /resource/workers` no longer lists the drained worker and confirm jobs on
+     healthy peer workers remain `RUNNING`.
+  4. Start a fresh replacement worker process (`./bin/seatunnel-cluster.sh -d -r worker`, or let
+     your orchestrator recreate the worker pod/service).
+  5. Verify recovery via `GET /resource/workers` and `GET /overview`: the replacement worker
+     registers with its full configured slots and zero stale assignments, and any jobs queued in
+     `PENDING` are scheduled onto fresh slot allocation sequences.
+- **Why `reset()` must not bypass incomplete cleanup:** `ResetResourceOperation`
+  (`DefaultSlotService.reset()`) intentionally refuses to clear `WORKER_DRAINING`, active
+  assignments, live contexts, or in-flight releasing entries. Resetting slot accounting in the same
+  JVM cannot prove that a failed `close()` or classloader release completed safely; replacing the
+  worker JVM is the supported recovery boundary.
+
 ## 8. Submit And Manage Jobs
 
 ### 8.1 Submit Jobs With The SeaTunnel Engine Client

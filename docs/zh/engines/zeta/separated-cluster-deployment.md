@@ -589,6 +589,31 @@ mkdir -p $SEATUNNEL_HOME/logs
 
 > 如果 Worker 先于任何 Master 启动，它会在 `hazelcast.max.join.seconds`（默认 300 秒）内持续重试配置的 master 地址，并在等待期间输出 `This lite member cannot assume the master role ...` 日志。
 
+### 7.1 恢复进入排空状态的 Worker（`WORKER_DRAINING`）
+
+当槽位释放过程中任务组清理失败，且该失败属于不可重试错误（例如执行退出活跃索引后 `Task#close()` 或类加载器回收抛错），或已耗尽有界重试次数时，`DefaultSlotService` 会将该 Worker 切换为 `WORKER_DRAINING` 状态。
+
+- **为什么采用失败关闭（fail-closed）：** 如果在旧任务资源可能仍存活的情况下复用槽位，会带来内存破坏、类加载器泄漏或重复执行风险。因此 Worker 会保持失败槽位的容量为已占用状态，并拒绝通过普通的槽位服务重置（`ResetResourceOperation`）清除 `WORKER_DRAINING`。
+- **对该 Worker 上其他空闲槽位的影响：** 一旦进入 `WORKER_DRAINING`，该 Worker 上其余空闲槽位与未分配资源也会停止对外调度（`requestSlot` 拒绝新分配，`WorkerProfile` 上报的空闲槽位和未分配资源均为 `0`）。该 Worker 上已运行的其他健康作业不会被强制中断，完成时仍可正常释放自身槽位，但释放后的槽位不会重新对外开放分配。如果集群中没有其他可用 Worker，新作业在 `WAIT` 策略下会保持 `PENDING`。
+- **如何识别进入排空状态的 Worker：** 在 `$SEATUNNEL_HOME/logs/seatunnel-engine-worker.log` 中搜索以下日志：
+  - 进入排空状态：
+    `slot release cleanup failed; transitioning worker to WORKER_DRAINING and keeping capacity unavailable, jobID: <jobID>, slotId: <slotId>, sequence: <sequence>, retryCount: <retryCount>, state: WORKER_DRAINING, reason: <reason>`
+  - 拒绝新的槽位申请：
+    `rejecting slot request while worker is in WORKER_DRAINING state, jobID: <jobID>, reason: <reason>`
+  - 拒绝槽位服务重置：
+    `ignoring slot service reset while worker is in WORKER_DRAINING state (<count> unresolved failed slot cleanup(s)): <reason>`
+- **由谁负责替换排空的 Worker：** 在分离集群与混合集群模式下，SeaTunnel 的 `StandaloneResourceManager` 不会自动停止或重启 Worker JVM。**集群运维人员**（或管理 Worker 进程的外部编排器 / 进程监管工具，例如 systemd 或 Kubernetes）负责替换该 Worker。
+- **替换前如何核查运行中作业与集群容量：**
+  - 调用 `GET /resource/workers` 查看各已注册 Worker 的 `totalSlots`、`freeSlots`、`usedSlots` 和 `runningJobIds`。处于 `WORKER_DRAINING` 的 Worker 即使存在未运行任务的槽位，其 `freeSlots` 也会显示为 `0`。
+  - 调用 `GET /overview`、`GET /running-jobs` 和 `GET /pending-jobs`，确认该 Worker 上是否仍有运行中的作业，以及是否有新作业正在等待容量。
+- **安全的 Worker 下线与替换/重启步骤：**
+  1. 通过 `GET /resource/workers` 与 `GET /running-jobs` 确认受影响的 Worker 地址及其上仍在运行的作业。如果该 Worker 上仍有关键流作业运行，请等待其结束或先通过 savepoint 停止。
+  2. **仅**停止该排空 Worker 的 JVM 进程（通过进程监管工具、容器编排器或终止对应 Worker 的 `SeaTunnelServer` 进程）。除非确实要停止整个集群，否则**不要**执行 `bin/stop-seatunnel-cluster.sh`。
+  3. 等待 `GET /resource/workers` 中不再出现该排空 Worker，并确认其他健康 Worker 上的作业仍保持 `RUNNING`。
+  4. 启动全新的替换 Worker 进程（执行 `./bin/seatunnel-cluster.sh -d -r worker`，或由编排器重建对应 Pod / 服务）。
+  5. 通过 `GET /resource/workers` 和 `GET /overview` 验证恢复情况：新 Worker 会以完整的配置槽位数且无遗留分配重新注册，原本处于 `PENDING` 的作业会被调度到全新的槽位分配序列（`sequence`）上运行。
+- **为什么 `reset()` 不能绕过未完成的清理：** `ResetResourceOperation`（`DefaultSlotService.reset()`）有意拒绝清除 `WORKER_DRAINING` 状态、活跃分配、存活上下文以及仍在释放中的记录。在同一个 JVM 内重置槽位计数无法证明失败的 `close()` 或类加载器释放已经安全完成；替换 Worker JVM 才是受支持的恢复边界。
+
 ## 8. 安装 SeaTunnel Engine 客户端
 
 ### 8.1 和服务端一样设置`SEATUNNEL_HOME`
