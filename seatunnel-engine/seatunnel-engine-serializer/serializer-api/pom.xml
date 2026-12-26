@@ -30,4 +30,7 @@
     <artifactId>serializer-api</artifactId>
     <name>SeaTunnel : Engine : Serializer : Api</name>
 
+    <properties>
+        <engine.contract.check.phase>validate</engine.contract.check.phase>
+    </properties>
 </project>
