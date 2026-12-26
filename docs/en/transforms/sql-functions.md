@@ -635,11 +635,7 @@ LN(A)
 
 ```LOG(baseNumeric, numeric) -> DOUBLE```
 
-Calculates the logarithm with specified base. Argument and base must be positive numeric values. Base cannot be equal to 1.
-
-The default base is e (natural logarithm), in the PostgreSQL mode the default base is base 10. In MSSQLServer mode the optional base is specified after the argument.
-
-Single-argument variant of LOG function is deprecated, use LN or LOG10 instead.
+Calculates the logarithm with the specified base. Both arguments must be positive numeric values and the base cannot be 1. `LOG` requires exactly two arguments; use `LN` for the natural logarithm and `LOG10` for base 10.
 
 Example:
 
@@ -699,7 +695,7 @@ POWER(A, B)
 
 ```RAND | RANDOM([ int ]) -> DOUBLE```
 
-Calling the function without parameter returns the next a pseudo random number. Calling it with an parameter seeds the session's random number generator. This method returns a double between 0 (including) and 1 (excluding).
+Returns a pseudo random double between 0 (including) and 1 (excluding). Each call uses a new generator; when an argument is provided it is used as the seed for that call, so the result is deterministic for the same seed.
 
 Example:
 
@@ -917,6 +913,10 @@ EXTRACT(DOW FROM eventTime)
 
 Formats a date, time or timestamp as a string. The most important format characters are: y year, M month, d day, H hour, m minute, s second. For details of the format, see java.time.format.DateTimeFormatter.
 
+Month, weekday, era, quarter and am/pm names are always rendered in English, so the result does not depend on the default locale of the worker that runs the transform. `FORMATDATETIME(dt, 'EEEE')` therefore agrees with `DAYNAME(dt)`, and `FORMATDATETIME(dt, 'MMMM')` with `MONTHNAME(dt)`.
+
+The same fixed locale also decides the week rules, so the localized fields `Y` (week based year), `w`, `W` and the numeric weekday `e` and `c` are resolved with the week starting on Sunday and one day being enough to make the first week, on every worker. Use `y`, `M`, `d` and the day of year `D` for values that must not depend on week rules at all.
+
 Example:
 
 CALL FORMATDATETIME(CREATED, 'yyyy-MM-dd HH:mm:ss')
@@ -1112,7 +1112,11 @@ Convert the number of seconds from the UNIX epoch (1970-01-01 00:00:00 UTC) to a
 
 The most important format characters are: y year, M month, d day, H hour, m minute, s second. For details of the format, see `java.time.format.DateTimeFormatter`.
 
+Text pattern letters (such as `MMM`, `EEE`) are interpreted in English, independent of the worker JVM locale.
+
 `timeZone` is optional, default value is system's time zone. `timezone` value can be a `UTC+ timezone offset`, for example, `UTC+8` represents the Asia/Shanghai time zone, see  https://en.wikipedia.org/wiki/List_of_tz_database_time_zones .
+
+As in `FORMATDATETIME`, the localized week fields `Y`, `w`, `W`, `e` and `c` follow the fixed English week rules.
 
 
 Example:
@@ -1126,6 +1130,29 @@ or
 // use given zone
 
 CALL FROM_UNIXTIME(1672502400, 'yyyy-MM-dd HH:mm:ss','UTC+6')
+
+### UNIX_TIMESTAMP
+
+```UNIX_TIMESTAMP() | UNIX_TIMESTAMP(string[, pattern]) | UNIX_TIMESTAMP(dateTime) -> BIGINT```
+
+Convert a datetime to the number of seconds since the UNIX epoch (1970-01-01 00:00:00 UTC). The inverse of `FROM_UNIXTIME`.
+
+- No argument: current epoch seconds.
+- String argument: parsed with the given `pattern` (default `yyyy-MM-dd HH:mm:ss`). For pattern characters see `java.time.format.DateTimeFormatter`.
+- `dateTime` argument: a TIMESTAMP / TIMESTAMP WITH TIME ZONE / DATE column.
+
+`dateTime` and string inputs are resolved against the system's time zone; a TIMESTAMP WITH TIME ZONE value uses its own offset. A string whose pattern carries a zone offset (for example `yyyy-MM-dd HH:mm:ssXXX`) uses that offset rather than the system time zone. Unparseable string input returns NULL rather than raising an error. An explicit NULL pattern or an invalid pattern string returns NULL for all input types. The `pattern` argument is only consulted for string input; it is ignored for typed datetime arguments. A pattern without a full date (for example `HH:mm:ss` or `yyyy-MM`) causes every row to return NULL, because the parser requires at least a date component. Numeric input is not supported and returns NULL; other non-temporal types (for example TIME, BOOLEAN, BYTES) raise an error. An out-of-range day-of-month (for example `2023-02-30`) is adjusted to the last valid day of that month, consistent with the other date-time functions. Unlike `FROM_UNIXTIME`, `UNIX_TIMESTAMP` does not accept a time zone argument. To convert a datetime in a specific time zone, use `AT TIME ZONE` to obtain a TIMESTAMP_TZ value first. If a user-defined function (UDF) with the same name exists, it is shadowed by this built-in. Text pattern letters (such as `MMM`, `EEE`) are interpreted in English, independent of the worker JVM locale.
+
+Example:
+
+select UNIX_TIMESTAMP('2023-01-01 00:00:00') as ts
+
+select UNIX_TIMESTAMP('2023/01/01 00:00:00', 'yyyy/MM/dd HH:mm:ss') as ts
+
+select UNIX_TIMESTAMP(dt) as ts
+
+-- convert a TIMESTAMP in a non-default time zone
+select UNIX_TIMESTAMP(dt AT TIME ZONE 'UTC+8') as ts
 
 ### AT TIME ZONE
 
@@ -1317,6 +1344,17 @@ Example:
 NULLIF(A, B)
 
 
+### IF
+```IF(condition, trueValue, falseValue) -> type(of values)```
+
+Returns `trueValue` if the condition is true, otherwise `falseValue`. A null condition is treated as false, so a null condition returns `falseValue`. A non-boolean condition is an error. Only the selected branch is evaluated.
+
+The two value branches may have different types: the result type is their common type. When one branch is a string, the result is a string and the other branch value is converted following CAST semantics; otherwise the wider numeric type is used. A `NULL` branch keeps the other branch's type.
+
+Example:
+
+IF(A > 1, 'A', 'B')
+
 ### MULTI_IF
 ```MULTI_IF(condition1, value1, condition2, value2,... conditionN, valueN, bValue) -> type(of values)```
 
@@ -1404,7 +1442,7 @@ select ARRAY(1,2,3) as arrays
 select ARRAY('c_1',2,3.12) as arrays
 select ARRAY(column1,column2,column3) as arrays
 
-notes: Currently only string, double, long, int types are supported
+notes: Element types are unified following the numeric/string promotion rules, so string, tinyint, smallint, int, bigint, float and double elements are supported. See the [Collection expressions](sql.md) section for details.
 
 ### MAP
 

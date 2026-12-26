@@ -4,16 +4,26 @@ import ChangeLog from '../changelog/connector-hive.md';
 
 > Hive 源连接器
 
+## 支持的引擎
+
+> Spark<br/>
+> Flink<br/>
+> SeaTunnel Zeta<br/>
+
 ## 描述
 
 从 Hive 读取数据。连接器通过 Hive Metastore 获取表结构，并读取底层的数据文件。支持的表存储格式为文本、Parquet 和 ORC；文件格式根据 Hive 表的存储格式（`STORED AS`）自动识别，其他存储格式的表会被拒绝。
+
+默认每个文件生成一个 split。对于 Parquet 表，设置 `enable_file_split = true` 后，可按 row group 边界将单个文件拆分为多个范围并行读取。检查点保留已分配的 split 和 reader 中尚未读取的 split。
 
 :::tip 提示
 
 为了使用此连接器，您必须确保您的 Spark/Flink 集群已经集成了 Hive。测试过的 Hive 版本是 2.3.9 和 3.1.3。
 
-如果您使用 SeaTunnel 引擎，您需要将 `seatunnel-shade-hadoop3-uber-3.1.4-3.0.0.jar`、`hive-exec-3.1.3.jar` 和 `libfb303-0.9.3.jar` 放在 `$SEATUNNEL_HOME/lib/` 目录中。
+如果您使用 SeaTunnel 引擎，请使用发行包自带的 `seatunnel-shade-hadoop3-uber-*.jar`，并将 `hive-exec-3.1.3.jar` 和 `libfb303-0.9.3.jar` 添加到 `$SEATUNNEL_HOME/lib/` 目录。
 :::
+
+从 checkpoint 或 savepoint 恢复任务时，必须保持 `enable_file_split` 和 `file_split_size` 不变。修改任一选项都可能改变 split 边界和标识，已有状态不一定与新的拆分布局匹配。需要调整这些选项时，应启动新任务，不恢复原任务状态。连接器目前不会在恢复时自动拒绝拆分布局变更。
 
 ## 关键特性
 
@@ -36,9 +46,11 @@ import ChangeLog from '../changelog/connector-hive.md';
 |         名称          |  类型  | 必需 | 默认值  | 描述 |
 |-----------------------|--------|------|---------|------|
 | table_name            | string | 否   | 单表模式必填 | 目标 Hive 表名，格式为 `db1.table1`。当 `use_regex = true` 时，该字段使用 `数据库正则.表正则` 匹配多张表。 |
-| table_list            | array  | 否   | -       | 多表读取时使用的 Hive 表配置列表，每项可覆盖根配置中的任意选项。若两者同时设置，`table_list` 优先。 |
+| table_list            | array  | 否   | -       | 多表读取时使用的 Hive 表配置列表。每一项都是独立的配置：`table_name`、`metastore_uri` 以及认证/Hadoop 等选项**不会**从根配置继承，必须在每一项中重复填写（设置 `table_list` 后，根配置中 `table_list` 之外的 connector 选项会被忽略；`plugin_output`、`parallelism` 等框架级选项仍然生效）。若两者同时设置，`table_list` 优先。 |
 | tables_configs        | array  | 否   | 已废弃，请使用 `table_list` | 已废弃的多表配置列表。Hive 是结构化数据源，新作业请使用 `table_list`。仅为向后兼容保留。 |
 | use_regex             | boolean| 否   | false   | 将 `table_name` 视为正则表达式以匹配多张表。在根级别以及 `table_list` / `tables_configs` 的每一项中均可使用。 |
+| enable_file_split     | boolean| 否   | false   | 将 Parquet 文件按 row group 边界拆分后并行读取。其他 Hive 存储格式仍按一文件一个 split 读取。使用 `table_list` 时，需要在各配置项中设置。 |
+| file_split_size       | long   | 否   | 134217728 | 启用 Parquet 拆分后的目标字节数，必须大于 0。row group 不可继续拆分，因此 split 可以超过该大小；仅有一个 row group 的文件仍只生成一个 split。 |
 | metastore_uri         | string | 否   | 单表模式必填 | Hive metastore URI。多个以逗号分隔的值可启用 HA 故障转移，空白字符会被忽略。 |
 | krb5_path             | string | 否   | /etc/krb5.conf | Kerberos 认证使用的 `krb5.conf` 文件路径。 |
 | kerberos_principal    | string | 否   | -       | 访问 Hive Metastore / HDFS 的 Kerberos principal。 |
@@ -50,6 +62,8 @@ import ChangeLog from '../changelog/connector-hive.md';
 | remote_user           | string | 否   | -       | 未启用 Kerberos 时连接 HDFS / Hive 存储使用的 Hadoop 远程用户名。 |
 | read_partitions       | list   | 否   | -       | 限制读取的分区子集。所有条目的目录层级深度必须一致。 |
 | read_columns          | list   | 否   | -       | 列投影列表。仅读取列出的字段。 |
+| null_format           | string | 否   | -       | text 表中表示 null 值的自定义字符串。设置后会覆盖 Hive 表参数 `serialization.null.format`（其默认值为 `\N`）。 |
+| parse_partition_from_path | boolean | 否 | true  | 当 schema 来自 Hive metastore 时，是否把分区键列（STRING 类型）追加到投影 schema 中。 |
 | compress_codec        | string | 否   | none    | text 表的压缩编解码器，支持 `lzo` 和 `none`。Parquet / ORC 会自动识别压缩。 |
 | common-options        |        | 否   | -       | Source 插件通用参数，详情请参见 [Source Common Options](../common-options/source-common-options.md)。 |
 
@@ -61,7 +75,7 @@ import ChangeLog from '../changelog/connector-hive.md';
 
 ### table_list [array]
 
-多表读取配置列表。每个元素可以包含 `table_name`、`metastore_uri`、`use_regex`、`read_partitions`、`read_columns`，以及与根配置相同的认证和 Hadoop 配置。
+多表读取配置列表。每个元素是独立的配置，可以包含 `table_name`、`metastore_uri`、`use_regex`、`read_partitions`、`read_columns` 以及认证和 Hadoop 配置——但不会从根配置继承任何选项，因此 `metastore_uri` 等必填项必须在每一项中重复填写。
 
 ### tables_configs [array]
 
@@ -69,7 +83,7 @@ import ChangeLog from '../changelog/connector-hive.md';
 
 ### use_regex [boolean]
 
-是否将 `table_name` 视为正则表达式进行匹配。开启后，`table_name` 可用于整库/多表同步；同样也支持在 `table_list` / `tables_configs` 的每个表配置里单独开启。
+是否将 `table_name` 视为正则表达式进行匹配。开启后，`table_name` 可用于整库/多表同步；同样也支持在 `table_list` / `tables_configs` 的每个表配置里单独开启。正则发现依赖可用的 Hive metastore：必须配置 `metastore_uri`（根级别或对应的 `table_list` 项中），否则作业会失败。
 
 语法说明：
 - 点号（`.`）被视为数据库与表之间的分隔符（Hive 仅支持 `database.table`）。
