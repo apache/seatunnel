@@ -5,13 +5,24 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Email sink uses per-writer temporary attachment files
+
+`email_attachment_name` now only sets the MIME display name of the attachment. Each writer stores
+rows in its own temporary file under `java.io.tmpdir` (`seatunnel-email-*.tmp`) and deletes that
+file after the send attempt. The connector no longer creates, overwrites, deletes, or reads a file
+with that name in the working directory. Jobs that relied on reading the attachment from
+`email_attachment_name` on local disk should read it from the delivered email instead, or use a
+file sink to persist the data locally. Attachment content is now always encoded as UTF-8 instead
+of the worker's platform default charset, which can change the attachment bytes for non-ASCII
+values on workers that previously used another default. No option names, defaults, or attachment
+row formats change, and parallel tasks or jobs can safely reuse the same display name.
+
 ### IoTDB and IoTDBv2: `zone_id` applies to timestamp conversion
 
 - **Behavior change**: An explicit sink `zone_id` now controls conversion of SeaTunnel `TIMESTAMP` (`LocalDateTime`) values to epoch milliseconds as well as the IoTDB client session. Previously, conversion always used UTC even when a different client time zone was configured. This affects the timestamp key in both connectors and the table-model TIME and TIMESTAMP FIELD columns in IoTDBv2. Both sources now accept the optional `zone_id` to convert epoch milliseconds to `TIMESTAMP` using the same zone and configure the client session.
 - **Impact**: Existing sinks with a non-UTC `zone_id` can write different epoch milliseconds for the same `LocalDateTime`. For example, `1970-01-01T08:00:00` with `zone_id = "Asia/Shanghai"` now writes `0` instead of `28800000`. If `zone_id` is omitted, conversion still uses UTC and the client keeps its existing default time zone. `BIGINT` source values, `BIGINT` and numeric `STRING` timestamp keys, and rows already stored in IoTDB are unchanged.
 - **Daylight-saving safety**: Source conversion to `TIMESTAMP` now fails if the resulting local time has multiple valid offsets. Sink conversion fails for local times with multiple valid offsets (an overlap) or no valid offset (a gap), rather than choosing an offset or shifting the time silently. This affects both connectors and IoTDBv2 table-model TIME and TIMESTAMP FIELD columns. For example, `America/New_York` maps both `2024-11-03T05:30:00Z` and `2024-11-03T06:30:00Z` to `2024-11-03T01:30:00`; converting through `LocalDateTime` cannot preserve which instant was read. Existing jobs that encounter these values now fail with an error instead of potentially writing the wrong instant.
 - **Migration Guide**: For unambiguous local timestamps, configure the same `zone_id` on the source and sink. To preserve every instant across daylight-saving transitions, keep tree-model time or table-model TIME keys as `BIGINT` epoch milliseconds throughout the job, or use `zone_id = "UTC"` on both sides. Use UTC on both sides to preserve table-model TIMESTAMP FIELD values and their target type; numeric timestamp-key support does not apply to these FIELD columns. To retain previous sink timestamp conversion results, set the sink `zone_id = "UTC"`; this also changes a previously non-UTC client session, so review session/query behavior. When switching to the intended local time zone, remove any timestamp adjustments previously used to compensate for UTC conversion, such as subtracting eight hours for `Asia/Shanghai`. This change does not rewrite existing rows; correct previously shifted data separately if needed.
-
 
 ### Paimon source: stable split identifiers
 

@@ -19,7 +19,9 @@ package org.apache.seatunnel.e2e.connector.email;
 
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
+import org.apache.seatunnel.e2e.common.container.ContainerExtendedFactory;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
+import org.apache.seatunnel.e2e.common.junit.TestContainerExtension;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -52,6 +54,11 @@ public class EmailWithMultiIT extends TestSuiteBase implements TestResource {
     private static final int IMAP_PORT = 3143;
 
     private GenericContainer<?> smtpContainer;
+    private GenericContainer<?> baseContainer;
+
+    @TestContainerExtension
+    private final ContainerExtendedFactory extendedFactory =
+            container -> this.baseContainer = container;
 
     @BeforeAll
     @Override
@@ -79,6 +86,7 @@ public class EmailWithMultiIT extends TestSuiteBase implements TestResource {
         Container.ExecResult textWriteResult = container.executeJob("/fake_to_email.conf");
         testEMailSuccess(1, "receiver-1@example.com", "receiver-2@example.com");
         Assertions.assertEquals(0, textWriteResult.getExitCode());
+        assertTempAttachmentsCleanedUp();
     }
 
     @TestTemplate
@@ -86,6 +94,19 @@ public class EmailWithMultiIT extends TestSuiteBase implements TestResource {
         Container.ExecResult textWriteResult = container.executeJob("/fake_to_multiemailsink.conf");
         testEMailSuccess(2, "receiver-3@example.com", "receiver-4@example.com");
         Assertions.assertEquals(0, textWriteResult.getExitCode());
+        assertTempAttachmentsCleanedUp();
+    }
+
+    private void assertTempAttachmentsCleanedUp() throws IOException, InterruptedException {
+        Container.ExecResult checkResult =
+                baseContainer.execInContainer(
+                        "sh",
+                        "-c",
+                        "for f in /tmp/seatunnel-email-*.tmp; do if [ -e \"$f\" ]; then exit 1; fi; done; exit 0");
+        Assertions.assertEquals(
+                0,
+                checkResult.getExitCode(),
+                "Temporary email attachment files should be deleted after sending");
     }
 
     private Session setupImap() {

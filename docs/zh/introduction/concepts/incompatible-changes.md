@@ -4,13 +4,22 @@
 
 ## dev
 
+### Email Sink 使用每个 Writer 独占的临时附件文件
+
+`email_attachment_name` 现在仅作为邮件附件的 MIME 显示文件名。每个 Writer 会把数据写入
+`java.io.tmpdir` 下自己独占的临时文件（`seatunnel-email-*.tmp`），并在发送尝试结束后删除该文件。
+连接器不再在工作目录中创建、覆盖、删除或读取同名文件。如果作业依赖从本地磁盘的
+`email_attachment_name` 路径读取附件，请改为从已发送邮件中读取，或使用文件 Sink 将数据持久化到本地。
+附件内容现在始终以 UTF-8 编码，不再使用 Worker 的平台默认字符集，因此此前使用其他默认字符集的
+Worker 写入非 ASCII 值时，附件字节可能发生变化。配置项名称、默认值和附件行格式均不变，多个并行任务
+或多个作业可以安全地复用同一个显示文件名。
+
 ### IoTDB 与 IoTDBv2：`zone_id` 应用于时间戳转换
 
 - **行为变更**：显式配置的 Sink `zone_id` 现在既设置 IoTDB 客户端会话时区，也决定如何将 SeaTunnel `TIMESTAMP`（`LocalDateTime`）转换为纪元毫秒值。此前，即使客户端配置了其他时区，转换也始终使用 UTC。影响范围包括两个连接器的时间戳键，以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。两个 Source 现在都支持可选的 `zone_id`，按该时区将纪元毫秒值转换为 `TIMESTAMP`，并设置客户端会话时区。
 - **影响**：已有 Sink 如果配置了非 UTC 的 `zone_id`，同一个 `LocalDateTime` 可能写为不同的纪元毫秒值。例如，配置 `zone_id = "Asia/Shanghai"` 时，`1970-01-01T08:00:00` 现在写为 `0`，此前为 `28800000`。未配置 `zone_id` 时，转换仍使用 UTC，客户端保留原有默认时区。Source 的 `BIGINT` 值、`BIGINT` 和数字 `STRING` 类型的时间戳键，以及 IoTDB 中已有的数据均保持不变。
 - **夏令时安全处理**：Source 转换为 `TIMESTAMP` 时，如果得到的本地时间存在多个有效偏移量，会报错。Sink 转换时，如果本地时间存在多个有效偏移量（重叠）或没有有效偏移量（空缺），也会报错，不会静默选择偏移量或调整时间。此规则影响两个连接器以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。例如，`America/New_York` 会将 `2024-11-03T05:30:00Z` 和 `2024-11-03T06:30:00Z` 都映射为本地时间 `2024-11-03T01:30:00`，经过 `LocalDateTime` 后无法区分原始时间点。已有作业遇到这些值时，现在会明确失败，避免写入错误的时间点。
 - **迁移指南**：对于无歧义本地时间，请在 Source 和 Sink 两端配置相同的 `zone_id`。需要在夏令时切换期间保留每一个时间点时，请在整个作业中将树模型时间键或表模型 TIME 键保持为 `BIGINT` 纪元毫秒值，或在两端都配置 `zone_id = "UTC"`。如需保留表模型 TIMESTAMP FIELD 列的时间点和目标类型，请在两端使用 UTC；数字时间戳键的支持不适用于这类 FIELD 列。如需保留原有 Sink 时间戳转换结果，请将 Sink 的 `zone_id` 设置为 `"UTC"`；这也会改变原先非 UTC 的客户端会话时区，需要检查会话和查询行为。改用预期的本地时区时，请移除此前为补偿 UTC 转换而添加的时间偏移，例如为 `Asia/Shanghai` 减去八小时。本次变更不会重写已有数据；如需修正此前发生偏移的数据，请另行处理。
-
 
 ### Paimon source：稳定的分片标识
 
