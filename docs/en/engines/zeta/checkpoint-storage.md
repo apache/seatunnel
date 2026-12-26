@@ -43,6 +43,8 @@ seatunnel:
 
 Notice: namespace must end with "/".
 
+The native `localfile` plugin selects checkpoints and savepoints directly under `<namespace>/<jobId>/`. Files in subdirectories such as `backup/` are excluded from recovery. Keep permanent backups outside the job directory because job cleanup may delete the entire directory.
+
 #### Credentials from environment variables
 
 Object storage credentials can be supplied by the cloud SDK from environment variables. Set
