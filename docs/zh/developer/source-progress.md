@@ -280,6 +280,8 @@ if (metrics != null) {
 - 该契约是实验性的，在第二类 Source 接入之前可能变化。
 - `connector-cdc-base` 提供 Reader 采样和分片计数。Reader 在本地保留最后一次输出的位置，每秒发布一次，空闲轮询和完成时也会发布。
   两次采样之间有新记录输出时，上一采样标记为 `BEST_EFFORT`。没有流偏移量的快照报告 `UNAVAILABLE`。
+- 所有 Master 和 Worker 应使用同一版本的 Zeta。如果无法解析进度请求或报告，进度采集可能失败，
+  而作业仍可能继续传输数据。缺少报告并不表示数据源处于空闲状态。请参阅[统一升级指南](../introduction/concepts/incompatible-changes.md)。
 - Zeta 按 `job-metrics-backup-interval` 采集 Reader 的指标，按 `print-execution-info-interval`
   采集 Enumerator 的指标。协调器先核对当前部署的任务、工作节点和执行尝试，再保留最新报告。
   任一坐标值超过 65,536 个 UTF-16 代码单元时，传输的位置标记为 `UNAVAILABLE`，不影响同批其他报告。
