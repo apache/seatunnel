@@ -668,7 +668,19 @@ the node even without a writable job cgroup. The worker uses the smallest availa
 memory and highest memory utilization across the node, this container and any
 configured cgroup ancestors. In Kubernetes, the worker and its children normally
 share the worker container's limits. `SYSTEM_LOAD` uses the latest valid protection
-sample for both CPU and memory. Allow for growth between samples when sizing the reserve.
+sample for both CPU and memory.
+
+Before starting each JVM the worker refreshes memory without waiting for the next
+heartbeat. For a finite container or configured ancestor limit, it reserves the larger
+of the explicit free-memory reserve and the margin implied by `max-system-memory-usage`.
+Concurrent launches commit against this budget under the worker lock. If memory drops
+after slot assignment, a deployment that no longer fits fails before its JVM starts.
+A sibling slot in an existing JVM does not require a second process reservation.
+
+Without per-job cgroups, the heap reservation is an estimate. It cannot cap native memory
+or prevent existing processes from growing after the check. Size the reserve for these
+costs. Use delegated per-job limits and a total budget that leaves room for the worker
+when you need enforced isolation.
 
 `GET /resource/workers` includes `processAdmission` for process workers. Its string values
 show reserved jobs, available process capacity, cumulative slot rejections and a blocking

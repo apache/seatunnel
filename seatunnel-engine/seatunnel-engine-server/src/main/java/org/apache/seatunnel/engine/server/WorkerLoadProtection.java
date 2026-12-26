@@ -43,6 +43,12 @@ import java.util.concurrent.TimeUnit;
  */
 @Slf4j
 final class WorkerLoadProtection {
+    enum Trigger {
+        HEARTBEAT,
+        LAUNCH,
+        EXIT
+    }
+
     private static final long MIB = 1024L * 1024;
     // Three missed five-second heartbeats invalidate the load sample.
     private static final long MAX_AGE = TimeUnit.SECONDS.toNanos(15);
@@ -126,7 +132,7 @@ final class WorkerLoadProtection {
      * Account for each existing leaf by its unique path. A replacement at the same job ID must not
      * receive credit for memory already used by the old generation.
      */
-    synchronized void sample(Map<Long, Path> leaves, boolean memoryOnly) {
+    synchronized void sample(Map<Long, Path> leaves, Trigger trigger) {
         try {
             long startedAt = System.nanoTime();
             long total = memory.getTotal();
@@ -136,6 +142,7 @@ final class WorkerLoadProtection {
             }
             Map<Path, Long> usage = new HashMap<>();
             double used = 1.0 - (double) available / total;
+            available -= config.getWorkerLoadMinAvailableMemoryMb() * MIB;
             // OSHI can see the entire node even when the worker and its children share a
             // container limit. The JVM can see this limit without a delegated job cgroup.
             OperatingSystemMXBean os =
@@ -146,7 +153,7 @@ final class WorkerLoadProtection {
                 if (free < 0) {
                     throw new IOException("Container memory usage unavailable");
                 }
-                available = Math.min(available, free);
+                available = Math.min(available, headroom(limitBytes, free));
                 used = Math.max(used, 1.0 - (double) free / limitBytes);
             }
             if (!config.getJobProcessCgroupRoot().isEmpty()) {
@@ -164,7 +171,8 @@ final class WorkerLoadProtection {
                     if (!"max".equals(limit)) {
                         long bytes = Long.parseLong(limit);
                         long current = currentBytes(path);
-                        available = Math.min(available, Math.max(0, bytes - current));
+                        available =
+                                Math.min(available, headroom(bytes, Math.max(0, bytes - current)));
                         used = Math.max(used, bytes == 0 ? 1 : (double) current / bytes);
                     }
                 }
@@ -180,20 +188,23 @@ final class WorkerLoadProtection {
                     }
                 }
             }
-            if (memoryOnly) {
-                // Keep the age and hard stops of the last complete health check. A process
-                // exit cannot turn an unhealthy or stale worker back into a healthy one.
+            if (trigger != Trigger.HEARTBEAT) {
+                // A memory refresh cannot turn a stale or unhealthy worker healthy.
                 synchronized (publicationLock) {
                     Sample previous = latest;
                     if (previous != null) {
+                        // Without per-child accounting a fork check may tighten the last grant
+                        // budget, but only a heartbeat or a confirmed exit can replenish it.
+                        if (trigger == Trigger.LAUNCH && config.getJobProcessMemoryMb() == 0) {
+                            available = Math.min(available, previous.available);
+                        }
                         boolean exhausted = used > config.getWorkerLoadMaxSystemMemoryUsage();
                         latest =
                                 new Sample(
                                         previous.timestamp,
                                         exhausted ? "system memory" : previous.reason,
                                         exhausted || previous.unsafeToStart,
-                                        available
-                                                - config.getWorkerLoadMinAvailableMemoryMb() * MIB,
+                                        available,
                                         usage,
                                         previous.cpu,
                                         used);
@@ -247,6 +258,14 @@ final class WorkerLoadProtection {
         }
     }
 
+    // Do not spend the container's safety margin on parallel cold starts. The percentage
+    // threshold and the explicit free-memory reserve describe overlapping headroom.
+    private long headroom(long limit, long free) {
+        long reserve = config.getWorkerLoadMinAvailableMemoryMb() * MIB;
+        long ceiling = (long) (config.getWorkerLoadMaxSystemMemoryUsage() * limit);
+        return Math.min(free - reserve, Math.max(0, free - (limit - ceiling)));
+    }
+
     private static double diskUsage(Path directory) throws IOException {
         FileStore disk = Files.getFileStore(directory.toRealPath());
         return 1.0 - (double) disk.getUsableSpace() / disk.getTotalSpace();
@@ -282,7 +301,15 @@ final class WorkerLoadProtection {
             boolean gcPressure,
             long available,
             Map<Path, Long> usage) {
-        update(cpu, heap, used, disk, gcPressure, available, usage, System.nanoTime());
+        update(
+                cpu,
+                heap,
+                used,
+                disk,
+                gcPressure,
+                available - config.getWorkerLoadMinAvailableMemoryMb() * MIB,
+                usage,
+                System.nanoTime());
     }
 
     private void update(
@@ -328,7 +355,7 @@ final class WorkerLoadProtection {
                             startedAt,
                             pressure,
                             used > memoryLimit || disk > diskLimit,
-                            available - config.getWorkerLoadMinAvailableMemoryMb() * MIB,
+                            available,
                             usage,
                             cpu,
                             used);

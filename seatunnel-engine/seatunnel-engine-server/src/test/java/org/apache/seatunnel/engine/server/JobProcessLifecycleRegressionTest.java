@@ -86,6 +86,7 @@ import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.operationservice.Operation;
 import com.sun.management.OperatingSystemMXBean;
+import oshi.hardware.GlobalMemory;
 
 import java.io.IOException;
 import java.io.PipedInputStream;
@@ -380,7 +381,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                 Mockito.mockStatic(ManagementFactory.class)) {
             factory.when(() -> ManagementFactory.getPlatformMXBean(OperatingSystemMXBean.class))
                     .thenReturn(os);
-            gate.sample(Map.of(), true);
+            gate.sample(Map.of(), WorkerLoadProtection.Trigger.EXIT);
         }
         assertEquals("system memory", gate.busy());
         assertEquals(-1L, gate.remaining(0, 0, 0));
@@ -411,15 +412,90 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                                 Files.delete(leaf);
                                 return call.callRealMethod();
                             });
-            gate.sample(Map.of(1L, leaf), true);
+            gate.sample(Map.of(1L, leaf), WorkerLoadProtection.Trigger.EXIT);
         }
         assertTrue(Files.notExists(leaf));
         assertTrue(gate.sampleAgeMillis() >= 0);
         assertEquals(0L, gate.usage(leaf));
         // If the leaf still exists, missing accounting data must keep admission closed.
         Files.createDirectory(leaf);
-        gate.sample(Map.of(1L, leaf), true);
+        gate.sample(Map.of(1L, leaf), WorkerLoadProtection.Trigger.EXIT);
         assertEquals(-1L, gate.sampleAgeMillis());
+    }
+
+    // The launch path samples the OS again after a synthetic heartbeat. Keep host pressure
+    // deterministic even on busy CI machines, while still reading any test cgroup files.
+    private static WorkerLoadProtection withIdleHost(JobProcessManager manager) {
+        WorkerLoadProtection load =
+                (WorkerLoadProtection)
+                        ReflectionUtils.getField(manager, JobProcessManager.class, "protection")
+                                .orElseThrow();
+        GlobalMemory memory = Mockito.mock(GlobalMemory.class);
+        Mockito.when(memory.getTotal()).thenReturn(512L << 20);
+        Mockito.when(memory.getAvailable()).thenReturn(512L << 20);
+        ReflectionUtils.setField(load, "memory", memory);
+        return load;
+    }
+
+    @Test
+    void parallelForksRecheckMemoryAfterSlotGrants(@TempDir Path directory) throws Exception {
+        EngineConfig config = new EngineConfig();
+        config.setJobProcessLimit(2);
+        config.setJobProcessHeapMb(256);
+        config.setWorkerLoadEnabled(true);
+        config.setWorkerLoadMaxSystemMemoryUsage(.8);
+        config.setWorkerLoadMinAvailableMemoryMb(128);
+        // Supply deterministic ancestor measurements without requiring cgroup privileges.
+        config.setJobProcessCgroupRoot(directory.toString());
+        Files.writeString(directory.resolve("memory.max"), Long.toString(1024L << 20));
+        Path current = Files.writeString(directory.resolve("memory.current"), "0");
+        CountDownLatch launching = new CountDownLatch(2);
+        var pool = Executors.newFixedThreadPool(2);
+        try (JobProcessManager manager =
+                new JobProcessManager(
+                        server.getTaskExecutionService(),
+                        config,
+                        Mockito.mock(EngineStateStores.class, Mockito.RETURNS_DEEP_STUBS),
+                        CompletableFuture.EXECUTOR,
+                        null,
+                        id -> {
+                            launching.countDown();
+                            try {
+                                assertTrue(launching.await(10, TimeUnit.SECONDS));
+                            } catch (InterruptedException interrupted) {
+                                Thread.currentThread().interrupt();
+                                throw new IOException(interrupted);
+                            }
+                        })) {
+            WorkerLoadProtection load = withIdleHost(manager);
+            load.update(.1, .1, .1, .1, false, 1024L << 20, Map.of());
+            assertTrue(manager.reserve(71121L, "a"));
+            assertTrue(manager.reserve(71122L, "b"));
+            // 544 MiB free, but only 339 MiB below the threshold. The 128 MiB reserve
+            // overlaps that margin. Exactly one fork should commit before the next heartbeat.
+            Files.writeString(current, Long.toString(480L << 20));
+            var first =
+                    singleTaskInfo(
+                            71121L,
+                            1L,
+                            new TaskGroupLocation(71121L, 1, 1L),
+                            new IdleFinishingTask(71121L, 1L));
+            var second =
+                    singleTaskInfo(
+                            71122L,
+                            1L,
+                            new TaskGroupLocation(71122L, 1, 1L),
+                            new IdleFinishingTask(71122L, 1L));
+            Future<TaskDeployState> left = pool.submit(() -> manager.deploy(first, "a"));
+            Future<TaskDeployState> right = pool.submit(() -> manager.deploy(second, "b"));
+            TaskDeployState a = left.get(20, TimeUnit.SECONDS);
+            TaskDeployState b = right.get(20, TimeUnit.SECONDS);
+            assertNotEquals(a.isSuccess(), b.isSuccess());
+            assertTrue((a.isSuccess() ? b : a).getThrowableMsg().contains("insufficient memory"));
+            assertEquals(.1, load.systemLoad().getCpuPercentage());
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test
@@ -436,10 +512,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                         Mockito.mock(EngineStateStores.class, Mockito.RETURNS_DEEP_STUBS),
                         CompletableFuture.EXECUTOR,
                         null)) {
-            WorkerLoadProtection load =
-                    (WorkerLoadProtection)
-                            ReflectionUtils.getField(manager, JobProcessManager.class, "protection")
-                                    .orElseThrow();
+            WorkerLoadProtection load = withIdleHost(manager);
             load.update(.1, .1, .2, .3, false, 384L << 20, Map.of());
             assertTrue(manager.reserve(71111L, "a"));
             TaskGroupLocation group = new TaskGroupLocation(71111L, 1, 1L);

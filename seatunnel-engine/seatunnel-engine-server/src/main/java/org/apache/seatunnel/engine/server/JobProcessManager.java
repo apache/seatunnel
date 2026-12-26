@@ -225,7 +225,7 @@ public final class JobProcessManager implements AutoCloseable {
         if (!config.isWorkerLoadEnabled()) {
             return;
         }
-        protection.sample(liveLeaves(), false);
+        protection.sample(liveLeaves(), WorkerLoadProtection.Trigger.HEARTBEAT);
     }
 
     /** Use the same CPU and memory pressure for scheduling and local admission. */
@@ -535,18 +535,6 @@ public final class JobProcessManager implements AutoCloseable {
         Child launched;
         try {
             launchHook.beforeLaunch(jobId);
-            // Recheck a hard memory shortage if conditions changed after the slot was granted.
-            // Ordinary CPU/GC backpressure only gates new grants.
-            if (config.isWorkerLoadEnabled()) {
-                synchronized (this) {
-                    // The pending entry is already charged, so exactly zero is sufficient.
-                    if (new Headroom(chargedJobs().size()).memory < 0) {
-                        throw new IOException(
-                                "Unsafe worker load or insufficient memory for reserved job "
-                                        + jobId);
-                    }
-                }
-            }
             launched = new Child(pending);
         } catch (IOException | RuntimeException error) {
             Map<TaskGroupLocation, Deployment> failedGroups;
@@ -633,6 +621,35 @@ public final class JobProcessManager implements AutoCloseable {
         }
         pending.ready.completeExceptionally(stopError);
         return failed;
+    }
+
+    private void checkLaunchMemory(StartingChild pending) throws IOException {
+        if (!config.isWorkerLoadEnabled()) {
+            return;
+        }
+        // A sibling JVM can grow between the slot grant and fork. Refresh outside the registry
+        // lock, without advancing the heartbeat or CPU/GC recovery counters.
+        protection.sample(liveLeaves(), WorkerLoadProtection.Trigger.LAUNCH);
+        synchronized (this) {
+            // Slot grants still charge every claim. If memory shrank, commit only launches that
+            // fit now, instead of letting unstarted claims prevent every JVM from starting.
+            int committed = children.size();
+            for (StartingChild other : starting.values()) {
+                if (other.launchApproved) {
+                    committed++;
+                }
+            }
+            if (stopped
+                    || pending.aborted
+                    || starting.get(pending.jobId) != pending
+                    || !failedCleanup.isEmpty()
+                    || new Headroom(committed).memory <= 0) {
+                throw new IOException(
+                        "Unsafe worker load or insufficient memory for reserved job "
+                                + pending.jobId);
+            }
+            pending.launchApproved = true;
+        }
     }
 
     /**
@@ -1043,7 +1060,8 @@ public final class JobProcessManager implements AutoCloseable {
         if (config.isWorkerLoadEnabled() && !lost.isEmpty()) {
             // A retry can arrive before the next heartbeat. Refresh the old JVM's memory
             // footprint off the exit path without advancing the CPU/GC recovery window.
-            CompletableFuture.runAsync(() -> protection.sample(liveLeaves(), true));
+            CompletableFuture.runAsync(
+                    () -> protection.sample(liveLeaves(), WorkerLoadProtection.Trigger.EXIT));
         }
         if (finalState != null) {
             owner.notifyTaskStatusToMaster(finalState.getTaskGroupLocation(), finalState);
@@ -1233,6 +1251,7 @@ public final class JobProcessManager implements AutoCloseable {
         private CompletionStage<Boolean> cleanup = CompletableFuture.completedFuture(true);
         private Path leaf;
         private boolean aborted;
+        private boolean launchApproved;
 
         StartingChild(long jobId) {
             this.jobId = jobId;
@@ -1333,6 +1352,7 @@ public final class JobProcessManager implements AutoCloseable {
                                     });
             pending.leaf = leaf;
             try {
+                checkLaunchMemory(pending);
                 process = JobProcessReplies.start(builder, leaf);
             } catch (IOException | RuntimeException e) {
                 if (leaf != null) {
