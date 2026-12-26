@@ -34,6 +34,23 @@ public class TaskDeployState implements Serializable {
     private final boolean success;
     private final String throwableMsg;
 
+    /** The execution confirmed by the worker, absent from legacy and synthetic replies. */
+    private final Long executionId;
+
+    public TaskDeployState(boolean success, String throwableMsg) {
+        this(success, throwableMsg, null);
+    }
+
+    private TaskDeployState(boolean success, String throwableMsg, Long executionId) {
+        this.success = success;
+        this.throwableMsg = throwableMsg;
+        this.executionId = executionId;
+    }
+
+    public static TaskDeployState success(long executionId) {
+        return new TaskDeployState(true, null, executionId);
+    }
+
     public static TaskDeployState success() {
         return new TaskDeployState(true, null);
     }

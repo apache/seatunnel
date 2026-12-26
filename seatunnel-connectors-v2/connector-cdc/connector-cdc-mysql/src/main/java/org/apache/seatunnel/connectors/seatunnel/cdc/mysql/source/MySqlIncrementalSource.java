@@ -68,6 +68,7 @@ import java.util.stream.Collectors;
 
 public class MySqlIncrementalSource<T> extends IncrementalSource<T, JdbcSourceConfig>
         implements SupportParallelism, SupportSchemaEvolution {
+    private static final String POSITION_TYPE = "MYSQL_BINLOG";
     static final String IDENTIFIER = "MySQL-CDC";
 
     public MySqlIncrementalSource(ReadonlyConfig options, List<CatalogTable> catalogTables) {
@@ -224,6 +225,11 @@ public class MySqlIncrementalSource<T> extends IncrementalSource<T, JdbcSourceCo
     @Override
     public String getPluginName() {
         return IDENTIFIER;
+    }
+
+    @Override
+    protected String cdcProgressPositionType() {
+        return POSITION_TYPE;
     }
 
     @Override

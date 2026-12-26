@@ -4,6 +4,15 @@
 
 ## dev
 
+### Zeta 源端进度采集需要统一升级
+
+旧版 Master 无法解析新版 Worker 发送的 Reader 进度报告。旧版 Worker 无法解析新版 Master
+发出的 Enumerator 进度请求，也无法解析主节点故障切换时用于核对任务执行尝试的请求。
+即使进度报告缺失或未更新，运行中的作业仍可能继续传输数据。混用不同版本时，无法保证故障切换正常工作。
+
+升级或回滚任何节点前，请先停止作业并确认 Worker 上的任务已停止。所有 Master（包括备用 Master）
+和 Worker 均安装同一版本后，再恢复作业。进度报告与 Checkpoint 状态相互独立，本次变更不改变 Checkpoint 格式。
+
 ### IoTDB 与 IoTDBv2：`zone_id` 应用于时间戳转换
 
 - **行为变更**：显式配置的 Sink `zone_id` 现在既设置 IoTDB 客户端会话时区，也决定如何将 SeaTunnel `TIMESTAMP`（`LocalDateTime`）转换为纪元毫秒值。此前，即使客户端配置了其他时区，转换也始终使用 UTC。影响范围包括两个连接器的时间戳键，以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。两个 Source 现在都支持可选的 `zone_id`，按该时区将纪元毫秒值转换为 `TIMESTAMP`，并设置客户端会话时区。

@@ -152,31 +152,25 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
             throws InterruptedException, SeaTunnelException {
         checkReadException();
 
-        // Always drain the queue first, so the last batch produced before the bounded
-        // reader stopped is not dropped. Only after the queue is drained AND the split
-        // is finished do we signal split completion by returning null.
-        Iterator<SourceRecords> sourceRecordsIterator = Collections.emptyIterator();
-        if (streamFetchTask.isRunning() || isBoundedReadFinished()) {
-            List<DataChangeEvent> batch = queue.poll();
-            if (!batch.isEmpty()) {
-                if (schemaChangeResolver != null) {
-                    sourceRecordsIterator = splitSchemaChangeStream(batch);
-                } else {
-                    sourceRecordsIterator = splitNormalStream(batch);
-                }
-            }
+        // An empty poll only proves the queue is drained if the bounded producer had already
+        // finished. Otherwise it can enqueue its last batch between the poll and the finish check.
+        boolean finishedBeforePoll = isBoundedReadFinished();
+        if (!finishedBeforePoll && !streamFetchTask.isRunning()) {
+            return Collections.emptyIterator();
         }
 
-        // If the fetch task is finished and this is a bounded read (stop.mode = "specific"),
-        // return null to signal split completion. This is important for bounded reads
-        // to properly terminate the task. For unbounded reads (stop.mode = "never"),
-        // we should never return null even if the task is not running due to errors,
-        // because that would incorrectly mark the job as FINISHED.
-        if (isBoundedReadFinished() && !sourceRecordsIterator.hasNext()) {
+        List<DataChangeEvent> batch = queue.poll();
+        checkReadException();
+        if (!batch.isEmpty()) {
+            return schemaChangeResolver == null
+                    ? splitNormalStream(batch)
+                    : splitSchemaChangeStream(batch);
+        }
+        if (finishedBeforePoll) {
             log.info("Bounded read completed, returning null to signal split completion");
             return null;
         }
-        return sourceRecordsIterator;
+        return Collections.emptyIterator();
     }
 
     private boolean isBoundedReadFinished() {
@@ -188,11 +182,10 @@ public class IncrementalSourceStreamFetcher implements Fetcher<SourceRecords, So
 
     private Iterator<SourceRecords> splitNormalStream(List<DataChangeEvent> batchEvents) {
         List<SourceRecord> sourceRecords = new ArrayList<>();
-        if (streamFetchTask.isRunning() || isBoundedReadFinished()) {
-            for (DataChangeEvent event : batchEvents) {
-                if (shouldEmit(event.getRecord())) {
-                    sourceRecords.add(event.getRecord());
-                }
+        // The poll already handed us this batch. A concurrent stop must not discard its records.
+        for (DataChangeEvent event : batchEvents) {
+            if (shouldEmit(event.getRecord())) {
+                sourceRecords.add(event.getRecord());
             }
         }
         List<SourceRecords> sourceRecordsSet = new ArrayList<>();
