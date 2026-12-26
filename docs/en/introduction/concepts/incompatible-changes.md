@@ -245,6 +245,12 @@ for connector requirements and the restrictions on shared physical destinations.
   - **Impact**: For the same input, a newly written value can differ from one written by an earlier version in its last three microsecond digits. Rows already in a dataset are not rewritten, so one dataset can hold both. Millisecond columns, and values with no digits below the millisecond, are unchanged.
   - **Migration Guide**: No configuration change is needed. If a consumer compares or deduplicates new rows against rows written by an earlier version, compare at millisecond precision, or rewrite the older rows from the source.
 
+### Checkpoint retention after recovery
+
+After a successful cleanup, `checkpoint.storage.max-retained` now keeps the latest configured number of regular checkpoints. Previously a batch could leave up to twice the limit minus one. Once the limit is reached, each new regular checkpoint can cause one batch deletion. Increase the limit before upgrading if you relied on the extra history, and plan for more frequent storage requests.
+
+Recovery waits for the next durable regular checkpoint before pruning. User savepoints are excluded. A cleanup failure can temporarily leave additional files. The next regular checkpoint rescans storage and retries.
+
 ### JDBC MySQL: DATETIME writes preserve local date/time fields
 
 The MySQL JDBC sink now binds SeaTunnel `TIMESTAMP` (`LocalDateTime`) directly instead of converting it through `java.sql.Timestamp`. With different worker JVM and JDBC connection time zones, affected versions could shift `DATETIME` values or reject valid boundary values. Writes now preserve the local fields and the fractional seconds supported by the target column. The `DATETIME` source mapping and `TIMESTAMP_TZ` handling are unchanged.
