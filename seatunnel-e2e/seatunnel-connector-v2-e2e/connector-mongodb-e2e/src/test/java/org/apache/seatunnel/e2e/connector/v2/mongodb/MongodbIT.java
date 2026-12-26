@@ -29,11 +29,16 @@ import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.factory.TableSinkFactoryContext;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.RowKind;
+import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.config.MongodbBaseOptions;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.config.MongodbSinkOptions;
+import org.apache.seatunnel.connectors.seatunnel.mongodb.exception.MongodbConnectorException;
+import org.apache.seatunnel.connectors.seatunnel.mongodb.serde.DocumentRowDataDeserializer;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.serde.RowDataDocumentSerializer;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.serde.RowDataToBsonConverters;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.sink.MongoKeyExtractor;
@@ -49,7 +54,9 @@ import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 
 import org.bson.BsonDocument;
+import org.bson.BsonNull;
 import org.bson.Document;
+import org.bson.types.Decimal128;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
@@ -93,6 +100,41 @@ import static org.mockito.Mockito.verify;
 
 @Slf4j
 public class MongodbIT extends AbstractMongodbIT {
+
+    @Test
+    @Timeout(60)
+    public void testDecimalOverflowAfterRounding() {
+        String name = "decimal_overflow_after_rounding";
+        MongoCollection<Document> amounts =
+                client.getDatabase(MONGODB_DATABASE).getCollection(name);
+        amounts.insertOne(new Document("amount", Decimal128.parse("999.995")));
+        try {
+            BsonDocument document = amounts.withDocumentClass(BsonDocument.class).find().first();
+            Assertions.assertNotNull(document);
+            String[] fieldNames = {"amount"};
+            SeaTunnelRowType rowType =
+                    new SeaTunnelRowType(
+                            fieldNames, new SeaTunnelDataType<?>[] {new DecimalType(5, 2)});
+            DocumentRowDataDeserializer deserializer =
+                    new DocumentRowDataDeserializer(fieldNames, rowType, false);
+
+            MongodbConnectorException overflow =
+                    Assertions.assertThrows(
+                            MongodbConnectorException.class,
+                            () -> deserializer.deserialize(document));
+            Assertions.assertTrue(overflow.getMessage().contains("DECIMAL(5, 2)"));
+            // the routine failure message must not copy the stored document value
+            Assertions.assertFalse(overflow.getMessage().contains("999.995"));
+
+            // a true BSON null keeps the declared null semantics of the reader
+            Assertions.assertNull(
+                    deserializer
+                            .deserialize(new BsonDocument("amount", BsonNull.VALUE))
+                            .getField(0));
+        } finally {
+            amounts.drop();
+        }
+    }
 
     @Test
     @Timeout(60)
@@ -330,6 +372,56 @@ public class MongodbIT extends AbstractMongodbIT {
                 .validateConnectionForDryRun(
                         new TableSinkFactoryContext(
                                 null, ReadonlyConfig.fromMap(config), getClass().getClassLoader()));
+    }
+
+    @Test
+    @Timeout(60)
+    public void testMissingCompositeKeyPreservesExistingDocument() throws IOException {
+        String name = "missing_composite_key";
+        String uri =
+                String.format(
+                        "mongodb://%s:%d",
+                        mongodbContainer.getHost(), mongodbContainer.getMappedPort(MONGODB_PORT));
+        Map<String, Object> config = sinkDryRunConfig(uri, name);
+        config.put(MongodbSinkOptions.PRIMARY_KEY.key(), Arrays.asList("tenant_id", "c_int"));
+        // With upsert disabled, the writer checks the key only for updates and deletes.
+        config.put(MongodbSinkOptions.UPSERT_ENABLE.key(), false);
+        TableSinkFactoryContext context =
+                new TableSinkFactoryContext(
+                        getCatalogTable(name),
+                        ReadonlyConfig.fromMap(config),
+                        getClass().getClassLoader());
+        MongodbSink sink = (MongodbSink) new MongodbSinkFactory().createSink(context).createSink();
+        MongoCollection<Document> collection =
+                client.getDatabase(MONGODB_DATABASE).getCollection(name);
+        Document original =
+                new Document("_id", "existing")
+                        .append("tenant_id", 2)
+                        .append("c_int", 7L)
+                        .append("score", 100);
+        try {
+            collection.insertOne(original);
+            SinkWriter<SeaTunnelRow, MongodbCommitInfo, DocumentBulk> writer =
+                    sink.createWriter(new DefaultSinkWriterContext(0, 1));
+            try {
+                for (RowKind kind : Arrays.asList(RowKind.UPDATE_AFTER, RowKind.DELETE)) {
+                    SeaTunnelRow row = createRow(kind, 7L, "other tenant", 900);
+                    MongodbConnectorException failure =
+                            Assertions.assertThrows(
+                                    MongodbConnectorException.class, () -> writer.write(row));
+                    Assertions.assertTrue(failure.getMessage().contains("tenant_id"));
+                    writer.prepareCommit();
+                    Assertions.assertEquals(
+                            Collections.singletonList(original),
+                            collection.find().into(new ArrayList<>()),
+                            kind.name());
+                }
+            } finally {
+                writer.close();
+            }
+        } finally {
+            collection.drop();
+        }
     }
 
     @TestTemplate
@@ -624,11 +716,14 @@ public class MongodbIT extends AbstractMongodbIT {
                 client.getDatabase(MONGODB_DATABASE)
                         .getCollection(collectionOneStr, BsonDocument.class);
         Assertions.assertEquals(1, collectionOne.countDocuments());
+        Assertions.assertEquals(
+                -128, collectionOne.find().first().getInt32("val_tinyint").getValue());
         String collectionTwoStr = "testDatabase2_testSchema2_testTable2_check";
         MongoCollection<BsonDocument> collectionTwo =
                 client.getDatabase(MONGODB_DATABASE)
                         .getCollection(collectionTwoStr, BsonDocument.class);
         Assertions.assertEquals(1, collectionTwo.countDocuments());
+        Assertions.assertEquals(1, collectionTwo.find().first().getInt32("val_tinyint").getValue());
         clearData(collectionOneStr);
         clearData(collectionTwoStr);
     }

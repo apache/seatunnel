@@ -273,6 +273,8 @@ public class MongoDBConnectorDeserializationSchemaTest {
                                         new DecimalType(5, 2),
                                         new BsonDecimal128(Decimal128.parse("999.995"))));
         Assertions.assertTrue(roundedOverflow.getMessage().contains("DECIMAL(5, 2)"));
+        // the routine failure message must not copy the stored document value
+        Assertions.assertFalse(roundedOverflow.getMessage().contains("999.995"));
         Assertions.assertThrows(
                 MongodbConnectorException.class,
                 () ->

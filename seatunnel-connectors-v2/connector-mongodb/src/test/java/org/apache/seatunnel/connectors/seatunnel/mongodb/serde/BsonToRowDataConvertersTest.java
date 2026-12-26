@@ -126,6 +126,8 @@ public class BsonToRowDataConvertersTest {
                         MongodbConnectorException.class,
                         () -> converter.convert(new BsonDecimal128(Decimal128.parse("999.995"))));
         Assertions.assertTrue(roundedOverflow.getMessage().contains("DECIMAL(5, 2)"));
+        // the routine failure message must not copy the stored document value
+        Assertions.assertFalse(roundedOverflow.getMessage().contains("999.995"));
 
         // a value that already overflows before rounding must fail as well
         Assertions.assertThrows(

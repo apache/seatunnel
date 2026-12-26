@@ -530,9 +530,7 @@ public class MongoDBConnectorDeserializationSchema
         if (rounded.precision() > precision) {
             throw new MongodbConnectorException(
                     ILLEGAL_ARGUMENT,
-                    "Unable to convert value '"
-                            + bd.toPlainString()
-                            + "' to DECIMAL("
+                    "Unable to convert to DECIMAL("
                             + precision
                             + ", "
                             + scale

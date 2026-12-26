@@ -745,7 +745,7 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
 
 ### MongoDB：DECIMAL 精度溢出时报错而非返回 null
 
-MongoDB 批量读取与 CDC 读取现在会在 `DECIMAL` 值经 `HALF_UP` 舍入后仍超出声明的 `DECIMAL(p, s)` 精度时报出转换错误，例如 `DECIMAL(5, 2)` 下的 `999.995`。此前两个读取端对这类值返回 `null`，下游无法区分转换失败与缺失值。错误信息会给出原值与目标类型。范围内的值（如 `DECIMAL(5, 2)` 下的 `999.994`）行为保持不变，BSON null 仍转换为 `null`。MongoDB 写入端共用同一转换辅助方法，此前对这类值抛出 `NullPointerException`，现在同样报出该转换错误。
+MongoDB 批量读取与 CDC 读取现在会在 `DECIMAL` 值经 `HALF_UP` 舍入后仍超出声明的 `DECIMAL(p, s)` 精度时报出转换错误，例如 `DECIMAL(5, 2)` 下的 `999.995`。此前两个读取端对这类值返回 `null`，下游无法区分转换失败与缺失值。错误信息只给出目标类型，不会把存储值复制进常规失败日志。范围内的值（如 `DECIMAL(5, 2)` 下的 `999.994`）行为保持不变，BSON null 仍转换为 `null`。MongoDB 写入端共用同一转换辅助方法，此前对这类值抛出 `NullPointerException`，现在同样报出该转换错误。
 
 
 ## 3.0.0
