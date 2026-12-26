@@ -203,6 +203,38 @@ if [ -z "$BASE_DIR" ]; then
   exit 1;
 fi
 
+download_with_retries() {
+    targetPath="$1"; label="$2"; shift 2
+    attempts=1; delay=5
+    while [ "$attempts" -le 5 ]; do
+        "$@" && return 0
+        rm -f "$targetPath"
+        if [ "$attempts" -lt 5 ]; then
+            echo "$label download failed, retrying in $delay seconds ..." >&2
+            sleep "$delay"
+            delay=`expr "$delay" \* 2`
+        fi
+        attempts=`expr "$attempts" + 1`
+    done
+    return 1
+}
+
+check_sha256() {
+    if command -v sha256sum > /dev/null; then
+        actualSha256=`sha256sum "$1" | cut -d' ' -f1`
+    elif command -v shasum > /dev/null; then
+        actualSha256=`shasum -a 256 "$1" | cut -d' ' -f1`
+    else
+        echo "Cannot check $3: no sha256sum or shasum" >&2
+        rm -f "$1"
+        return 1
+    fi
+    [ "$actualSha256" = "$2" ] && return 0
+    echo "$3 has SHA-256 $actualSha256, expected $2" >&2
+    rm -f "$1"
+    return 1
+}
+
 ##########################################################################################
 # Extension to allow automatically downloading the maven-wrapper.jar from Maven-central
 # This allows using the maven wrapper in projects that prohibit checking in binary data.
@@ -232,22 +264,6 @@ else
       wrapperJarPath=`cygpath --path --windows "$wrapperJarPath"`
     fi
 
-    download_with_retries() {
-        attempts=1
-        delay=5
-        while [ "$attempts" -le 5 ]; do
-            "$@" && return 0
-            rm -f "$wrapperJarPath"
-            if [ "$attempts" -lt 5 ]; then
-                echo "Maven wrapper download failed, retrying in $delay seconds ..." >&2
-                sleep "$delay"
-                delay=`expr "$delay" \* 2`
-            fi
-            attempts=`expr "$attempts" + 1`
-        done
-        return 1
-    }
-
     # Maven Central sometimes answers every attempt with 429 or 404 (#13461). Only then, and only
     # for the default Maven Central URL, the jar is taken from Google's mirror of Maven Central,
     # and it is kept only if it is the jar published on Maven Central.
@@ -260,41 +276,25 @@ else
         echo "Maven wrapper download from Maven Central failed, trying $mirrorJarUrl ..." >&2
     }
 
-    check_mirror_jar() {
-        if command -v sha256sum > /dev/null; then
-            actualSha256=`sha256sum "$wrapperJarPath" | cut -d' ' -f1`
-        elif command -v shasum > /dev/null; then
-            actualSha256=`shasum -a 256 "$wrapperJarPath" | cut -d' ' -f1`
-        else
-            echo "Cannot check the Maven wrapper jar from the mirror: no sha256sum or shasum" >&2
-            rm -f "$wrapperJarPath"
-            return 1
-        fi
-        [ "$actualSha256" = "$wrapperJarSha256" ] && return 0
-        echo "The Maven wrapper jar from the mirror has SHA-256 $actualSha256, expected $wrapperJarSha256" >&2
-        rm -f "$wrapperJarPath"
-        return 1
-    }
-
     if command -v wget > /dev/null; then
         if [ "$MVNW_VERBOSE" = true ]; then
           echo "Found wget ... using wget"
         fi
         if [ -z "$MVNW_USERNAME" ] || [ -z "$MVNW_PASSWORD" ]; then
-            download_with_retries wget "$jarUrl" -O "$wrapperJarPath" \
-                || { use_mirror && download_with_retries wget "$mirrorJarUrl" -O "$wrapperJarPath" && check_mirror_jar; }
+            download_with_retries "$wrapperJarPath" "Maven wrapper" wget "$jarUrl" -O "$wrapperJarPath" \
+                || { use_mirror && download_with_retries "$wrapperJarPath" "Maven wrapper" wget "$mirrorJarUrl" -O "$wrapperJarPath" && check_sha256 "$wrapperJarPath" "$wrapperJarSha256" "The Maven wrapper jar from the mirror"; }
         else
-            download_with_retries wget --http-user="$MVNW_USERNAME" --http-password="$MVNW_PASSWORD" "$jarUrl" -O "$wrapperJarPath"
+            download_with_retries "$wrapperJarPath" "Maven wrapper" wget --http-user="$MVNW_USERNAME" --http-password="$MVNW_PASSWORD" "$jarUrl" -O "$wrapperJarPath"
         fi
     elif command -v curl > /dev/null; then
         if [ "$MVNW_VERBOSE" = true ]; then
           echo "Found curl ... using curl"
         fi
         if [ -z "$MVNW_USERNAME" ] || [ -z "$MVNW_PASSWORD" ]; then
-            download_with_retries curl -o "$wrapperJarPath" "$jarUrl" -f \
-                || { use_mirror && download_with_retries curl -o "$wrapperJarPath" "$mirrorJarUrl" -f && check_mirror_jar; }
+            download_with_retries "$wrapperJarPath" "Maven wrapper" curl -o "$wrapperJarPath" "$jarUrl" -f \
+                || { use_mirror && download_with_retries "$wrapperJarPath" "Maven wrapper" curl -o "$wrapperJarPath" "$mirrorJarUrl" -f && check_sha256 "$wrapperJarPath" "$wrapperJarSha256" "The Maven wrapper jar from the mirror"; }
         else
-            download_with_retries curl --user "$MVNW_USERNAME:$MVNW_PASSWORD" -o "$wrapperJarPath" "$jarUrl" -f
+            download_with_retries "$wrapperJarPath" "Maven wrapper" curl --user "$MVNW_USERNAME:$MVNW_PASSWORD" -o "$wrapperJarPath" "$jarUrl" -f
         fi
 
     else
@@ -333,6 +333,52 @@ if [ "$MVNW_VERBOSE" = true ]; then
   echo $MAVEN_PROJECTBASEDIR
 fi
 MAVEN_OPTS="$(concat_lines "$MAVEN_PROJECTBASEDIR/.mvn/jvm.config") $MAVEN_OPTS"
+
+# Pre-fetch the default Maven distribution ZIP with retries, mirror fallback, and SHA-256 check (#14338).
+centralDistUrl="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.8.4/apache-maven-3.8.4-bin.zip"
+mirrorDistUrl="https://maven-central.storage-download.googleapis.com/maven2/org/apache/maven/apache-maven/3.8.4/apache-maven-3.8.4-bin.zip"
+distZipSha256="ccd67d1ee4fd79339c9b6f95d1e5e1e0e0209a8c1b095d9291e009afa0a492a5"
+distUrl=""; distSha256=""; skipDist=false
+[ -z "$MVNW_REPOURL" ] && [ -z "$MVNW_USERNAME" ] && [ -z "$MVNW_PASSWORD" ] || skipDist=true
+case "${MAVEN_WRAPPER_ALWAYS_DOWNLOAD:-}" in [tT][rR][uU][eE]) skipDist=true ;; esac
+case " $MAVEN_OPTS $MAVEN_DEBUG_OPTS $MAVEN_CONFIG $* " in *" -Dmaven.user.home="*) skipDist=true ;; esac
+if [ "$skipDist" = false ] && [ -r "$BASE_DIR/.mvn/wrapper/maven-wrapper.properties" ]; then
+    cr=`printf '\r'`
+    while IFS="=" read -r key value || [ -n "$key" ]; do
+        key=`printf '%s' "$key" | tr -d ' \t\r'`; value=${value%"$cr"}
+        case "$key" in
+            distributionUrl) distUrl="$value" ;;
+            distributionBase|zipStoreBase) [ "$value" = "MAVEN_USER_HOME" ] || skipDist=true ;;
+            distributionPath|zipStorePath) [ "$value" = "wrapper/dists" ] || skipDist=true ;;
+            alwaysDownload) case "$value" in [tT][rR][uU][eE]) skipDist=true ;; esac ;;
+            distributionSha256Sum) distSha256="$value" ;;
+        esac
+    done < "$BASE_DIR/.mvn/wrapper/maven-wrapper.properties"
+fi
+if [ "$skipDist" = false ] && [ "$distUrl" = "$centralDistUrl" ] \
+    && { [ -z "$distSha256" ] || [ "$distSha256" = "$distZipSha256" ]; }; then
+    distZipDir="${MAVEN_USER_HOME:-$HOME/.m2}/wrapper/dists/apache-maven-3.8.4-bin/52ccbt68d252mdldqsfsn03jlf"
+    distZipPath="$distZipDir/apache-maven-3.8.4-bin.zip"
+    distZipPart="$distZipPath.part"
+    if [ ! -f "$distZipPath" ] && [ ! -f "$distZipDir/apache-maven-3.8.4/bin/mvn" ] \
+        && { command -v wget > /dev/null || command -v curl > /dev/null; }; then
+        mkdir -p "$distZipDir" || exit 1
+        distZipOut="$distZipPart"
+        $cygwin && distZipOut=`cygpath --path --windows "$distZipPart"`
+        fetch_dist() { if command -v wget > /dev/null; then wget "$1" -O "$distZipOut"; else curl -fL -o "$distZipOut" "$1"; fi; }
+        if { download_with_retries "$distZipPart" "Maven distribution" fetch_dist "$centralDistUrl" \
+            && check_sha256 "$distZipPart" "$distZipSha256" "The Maven distribution zip"; } \
+          || { echo "Maven distribution download from Maven Central failed, trying $mirrorDistUrl ..." >&2
+               download_with_retries "$distZipPart" "Maven distribution" fetch_dist "$mirrorDistUrl" \
+               && check_sha256 "$distZipPart" "$distZipSha256" "The Maven distribution zip from the mirror"; }; then
+            mv -f "$distZipPart" "$distZipPath" || exit 1
+        else
+            rm -f "$distZipPart"
+            echo "Failed to download Maven distribution from $centralDistUrl or mirror $mirrorDistUrl" >&2
+            exit 1
+        fi
+    fi
+fi
 
 # For Cygwin, switch paths to Windows format before running java
 if $cygwin; then
