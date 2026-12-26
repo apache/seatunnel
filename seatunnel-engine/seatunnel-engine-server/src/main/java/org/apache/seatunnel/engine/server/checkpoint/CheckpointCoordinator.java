@@ -236,8 +236,7 @@ public class CheckpointCoordinator {
         this.coordinatorConfig = checkpointConfig;
         this.checkpointMonitorService = checkpointMonitorService;
         this.pendingCheckpoints = new ConcurrentHashMap<>();
-        this.completedCheckpointIds =
-                new ArrayDeque<>(coordinatorConfig.getStorage().getMaxRetainedCheckpoints() + 1);
+        this.completedCheckpointIds = new ArrayDeque<>();
         this.scheduler = createScheduler();
         this.serializer = new ProtoStuffSerializer();
         this.pipelineTasks = getPipelineTasks(plan.getPipelineSubtasks());

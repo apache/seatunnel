@@ -69,7 +69,8 @@ seatunnel:
 ### Checkpoint 保留与清理
 
 - Checkpoint **不**受 `history-job-expire-minutes` 管理，必须手动清理或使用下方的保留策略。
-- 只保留最新 `checkpoint.storage.max-retained` 个 Checkpoint（默认 20），更早的 Checkpoint 数据会被删除；作业异常终止时，旧目录可能残留在磁盘上。
+- 保留的 Checkpoint 数量由 `checkpoint.storage.max-retained` 控制（默认 20，取值范围 `1` 到 `4096`）。
+  Zeta 按批次清理已完成检查点：当累计完成 `2 * N` 个检查点时删除最早的 `N` 个，因此在两次批量清理之间，存储上最多会临时保留 `2 * N - 1` 个检查点；可在作业 `env` 中通过 `checkpoint.max-retained` 覆盖集群默认值。作业异常终止时，旧目录可能残留在磁盘上。
 - 默认情况下，被取消的作业仍会清理 Checkpoint 数据。如果希望取消后的作业还能从最新成功完成的 Checkpoint 恢复，需要在历史作业取消前将
   作业 `env` 中的 `checkpoint.retain-after-job-cancelled` 或 `seatunnel.yaml` 中的
   `seatunnel.engine.checkpoint.retain-after-job-cancelled` 设置为 `true`。
