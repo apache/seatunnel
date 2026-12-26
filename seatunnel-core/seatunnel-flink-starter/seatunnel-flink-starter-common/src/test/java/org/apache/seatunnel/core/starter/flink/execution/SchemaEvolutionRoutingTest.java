@@ -56,4 +56,24 @@ class SchemaEvolutionRoutingTest {
         assertFalse(SchemaEvolutionRouting.isRequired(false, stream, capableSink));
         assertFalse(SchemaEvolutionRouting.isRequired(true, stream, plainSink));
     }
+
+    @Test
+    void testLegacySchemaHandlerIsKeptOnlyForStreamingWithoutSchemaEvolution() {
+        DataStreamTableInfo plainStream =
+                new DataStreamTableInfo(null, Collections.emptyList(), "source-output");
+        DataStreamTableInfo evolvingStream =
+                new DataStreamTableInfo(null, Collections.emptyList(), "source-output", true);
+        SeaTunnelSink capableSink =
+                Mockito.mock(
+                        SeaTunnelSink.class,
+                        Mockito.withSettings().extraInterfaces(SupportSchemaEvolutionSink.class));
+        SeaTunnelSink plainSink = Mockito.mock(SeaTunnelSink.class);
+
+        assertTrue(SchemaEvolutionRouting.keepsLegacySchemaHandler(true, plainStream, capableSink));
+        assertFalse(
+                SchemaEvolutionRouting.keepsLegacySchemaHandler(false, plainStream, capableSink));
+        assertFalse(SchemaEvolutionRouting.keepsLegacySchemaHandler(true, plainStream, plainSink));
+        assertFalse(
+                SchemaEvolutionRouting.keepsLegacySchemaHandler(true, evolvingStream, capableSink));
+    }
 }

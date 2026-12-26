@@ -232,6 +232,9 @@ public class SinkExecuteProcessor
                             SchemaEvolutionStreamUtils.routeSchemaChanges(
                                             ds, parallelism, stream.getCatalogTables())
                                     .forward();
+                } else if (SchemaEvolutionRouting.keepsLegacySchemaHandler(
+                        isStreaming, stream, sink)) {
+                    ds = SchemaEvolutionStreamUtils.keepLegacySchemaHandler(ds, parallelism);
                 }
 
                 DataStreamSink<SeaTunnelRow> dataStreamSink =

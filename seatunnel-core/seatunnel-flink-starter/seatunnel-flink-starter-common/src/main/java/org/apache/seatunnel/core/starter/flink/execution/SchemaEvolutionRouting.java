@@ -30,4 +30,16 @@ final class SchemaEvolutionRouting {
                 && stream.isSchemaEvolutionEnabled()
                 && sink instanceof SupportSchemaEvolutionSink;
     }
+
+    /**
+     * SeaTunnel 3.1.0 put a schema handler before every streaming sink that supports schema
+     * evolution, also when schema evolution was off. Such a stream keeps an operator in that place,
+     * so that a 3.1.0 savepoint can still be restored.
+     */
+    static boolean keepsLegacySchemaHandler(
+            boolean isStreaming, DataStreamTableInfo stream, SeaTunnelSink sink) {
+        return isStreaming
+                && !stream.isSchemaEvolutionEnabled()
+                && sink instanceof SupportSchemaEvolutionSink;
+    }
 }

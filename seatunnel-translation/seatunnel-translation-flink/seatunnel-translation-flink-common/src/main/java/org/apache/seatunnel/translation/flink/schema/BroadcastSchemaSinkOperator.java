@@ -17,6 +17,7 @@
 package org.apache.seatunnel.translation.flink.schema;
 
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
@@ -57,6 +58,26 @@ public class BroadcastSchemaSinkOperator extends AbstractStreamOperator<SeaTunne
     public BroadcastSchemaSinkOperator(List<CatalogTable> tables) {
         for (CatalogTable table : tables) {
             initialTables.put(table.getTablePath().toString(), table.copy());
+        }
+    }
+
+    /**
+     * List state entry of the operator in SeaTunnel 3.1.0, stored under "last-processed-epochs".
+     * Flink loads this class when it restores a 3.1.0 savepoint, so its name and fields must not
+     * change. See {@link LegacySchemaHandlerOperator}.
+     */
+    @Getter
+    @Setter
+    public static class TableEpochEntry implements Serializable {
+        private static final long serialVersionUID = 1L;
+        private TableIdentifier tableId = null;
+        private long epoch = 0L;
+
+        public TableEpochEntry() {}
+
+        public TableEpochEntry(TableIdentifier tableId, long epoch) {
+            this.tableId = tableId;
+            this.epoch = epoch;
         }
     }
 
