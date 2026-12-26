@@ -85,6 +85,7 @@ connector-http-aha
 connector-http-feishu
 connector-http-gitlab
 connector-http-github
+connector-opcua
 connector-http-open-data-dc
 connector-http-jira
 connector-http-solr
