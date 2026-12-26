@@ -68,7 +68,8 @@ public class HdfsFileSinkFactory extends BaseMultipleTableFileSinkFactory {
                         FileFormat.CSV,
                         HdfsFileSinkOptions.ROW_DELIMITER,
                         HdfsFileSinkOptions.TXT_COMPRESS,
-                        HdfsFileSinkOptions.ENABLE_HEADER_WRITE)
+                        HdfsFileSinkOptions.ENABLE_HEADER_WRITE,
+                        HdfsFileSinkOptions.CSV_STRING_QUOTE_MODE)
                 .conditional(
                         HdfsFileSinkOptions.FILE_FORMAT_TYPE,
                         FileFormat.JSON,
@@ -90,6 +91,18 @@ public class HdfsFileSinkFactory extends BaseMultipleTableFileSinkFactory {
                         HdfsFileSinkOptions.XML_USE_ATTR_FORMAT,
                         HdfsFileSinkOptions.XML_ROOT_TAG,
                         HdfsFileSinkOptions.XML_ROW_TAG)
+                .conditional(
+                        HdfsFileSinkOptions.FILE_FORMAT_TYPE,
+                        Arrays.asList(
+                                FileFormat.CANAL_JSON,
+                                FileFormat.DEBEZIUM_JSON,
+                                FileFormat.MAXWELL_JSON),
+                        HdfsFileSinkOptions.MERGE_UPDATE_EVENT)
+                .optional(
+                        HdfsFileSinkOptions.SHEET_NAME,
+                        HdfsFileSinkOptions.SHEET_MAX_ROWS,
+                        HdfsFileSinkOptions.MAX_ROWS_IN_MEMORY)
+                .optional(HdfsFileSinkOptions.SCHEMA_EVOLUTION_ENABLED)
                 .optional(HdfsFileSinkOptions.CUSTOM_FILENAME)
                 .conditional(
                         HdfsFileSinkOptions.CUSTOM_FILENAME,
