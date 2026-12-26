@@ -35,6 +35,8 @@ import java.util.Set;
 @Slf4j
 public class PaimonBatchSourceSplitEnumerator extends AbstractSplitEnumerator {
 
+    private boolean snapshotPlanned;
+
     public PaimonBatchSourceSplitEnumerator(
             Context<PaimonSourceSplit> context,
             Deque<PaimonSourceSplit> pendingSplits,
@@ -44,10 +46,29 @@ public class PaimonBatchSourceSplitEnumerator extends AbstractSplitEnumerator {
         super(context, pendingSplits, nextSnapshotId, readBuilders, splitMaxPerTask, JobMode.BATCH);
     }
 
+    public PaimonBatchSourceSplitEnumerator(
+            Context<PaimonSourceSplit> context,
+            PaimonSourceState checkpoint,
+            Map<String, ReadBuilder> readBuilders,
+            int splitMaxPerTask) {
+        this(
+                context,
+                checkpoint.getAssignedSplits(),
+                checkpoint.getCurrentSnapshotId(),
+                readBuilders,
+                splitMaxPerTask);
+        snapshotPlanned = checkpoint.isBatchSnapshotPlanned();
+    }
+
     @Override
     public void run() throws Exception {
         synchronized (stateLock) {
-            this.processDiscoveredSplits(this.scanNextSnapshot(), null);
+            // Legacy checkpoints and returning readers can supply splits without a plan marker.
+            if (!snapshotPlanned && pendingSplits.isEmpty()) {
+                enqueueDiscoveredSplits(scanNextSnapshot());
+            }
+            snapshotPlanned = true;
+            assignSplits();
         }
         Set<Integer> readers = context.registeredReaders();
         log.debug(
@@ -58,7 +79,7 @@ public class PaimonBatchSourceSplitEnumerator extends AbstractSplitEnumerator {
     @Override
     public PaimonSourceState snapshotState(long checkpointId) throws Exception {
         synchronized (stateLock) {
-            return new PaimonSourceState(pendingSplits, (Long) null);
+            return new PaimonSourceState(pendingSplits, snapshotPlanned);
         }
     }
 
