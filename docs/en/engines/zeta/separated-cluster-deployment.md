@@ -691,6 +691,10 @@ for the same deployment's acknowledgement. A missing deploy reply stops the job 
 to 15 seconds for exit and cleanup before returning a single synchronous failure without queuing a
 duplicate asynchronous failure for that deployment; delayed process status reports also carry the
 deployment's execution ID so stale failures cannot mutate or release a replacement attempt's slot.
+The master records the execution ID in the running job state before dispatch and restores it
+when rebuilding the plan. A legacy task with no saved ID can still report its terminal state.
+Enumerators sharing a job JVM have a combined limit of 16 in-flight reader barrier sends
+to leave handlers available for other callbacks.
 An unconfirmed cleanup keeps the local reservation. Blocking tasks complete fallback `close()`
 before reporting terminal status, so a non-last group cannot leave an old sink `close()` racing
 with a replacement while a sibling keeps the JVM alive. Normally finished task groups (such as an

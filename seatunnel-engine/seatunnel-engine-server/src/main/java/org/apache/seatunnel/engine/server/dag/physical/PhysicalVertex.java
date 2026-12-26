@@ -61,7 +61,6 @@ import java.net.URL;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -128,14 +127,24 @@ public class PhysicalVertex {
     private AtomicReference<String> errorByPhysicalVertex = new AtomicReference<>();
 
     /**
-     * Execution ID of the deployment initiated by this vertex. Null on a master-restored vertex
-     * until this vertex deploys a new attempt, so terminal reports from a reused live task are
-     * still accepted.
+     * The distributed state survives a master switch. Older deployments have no recorded ID and
+     * retain the legacy reattachment behavior until the next deployment.
      */
     private volatile Long currentExecutionId;
 
-    /** Execution IDs from prior attempts reset by this vertex, rejected if delivered late. */
-    private final Set<Long> obsoleteExecutionIds = ConcurrentHashMap.newKeySet();
+    // A reset must fence the previous attempt even before the replacement is dispatched.
+    private boolean awaitingDeployment;
+
+    public static String executionIdPrefix(long jobId) {
+        return "task_execution_id_" + jobId + "_";
+    }
+
+    public static String executionIdKey(TaskGroupLocation location) {
+        return executionIdPrefix(location.getJobId())
+                + location.getPipelineId()
+                + "_"
+                + location.getTaskGroupId();
+    }
 
     public PhysicalVertex(
             int subTaskGroupIndex,
@@ -173,6 +182,9 @@ public class PhysicalVertex {
         }
 
         this.currExecutionState = (ExecutionState) runningJobStateIMap.get(taskGroupLocation);
+        this.currentExecutionId = (Long) runningJobStateIMap.get(executionIdKey(taskGroupLocation));
+        this.awaitingDeployment =
+                currentExecutionId != null && currExecutionState == ExecutionState.CREATED;
 
         this.nodeEngine = nodeEngine;
         this.taskFullName =
@@ -335,7 +347,11 @@ public class PhysicalVertex {
             Function<TaskGroupImmutableInformation, TaskDeployState> taskGroupConsumer) {
         TaskGroupImmutableInformation taskGroupImmutableInformation =
                 getTaskGroupImmutableInformation();
-        this.currentExecutionId = taskGroupImmutableInformation.getExecutionId();
+        // Publish before dispatch. A worker may finish before its deployment RPC returns.
+        long executionId = taskGroupImmutableInformation.getExecutionId();
+        runningJobStateIMap.set(executionIdKey(taskGroupLocation), executionId);
+        this.currentExecutionId = executionId;
+        this.awaitingDeployment = false;
         TaskDeployState state = taskGroupConsumer.apply(taskGroupImmutableInformation);
         return finishDeployment(state);
     }
@@ -572,11 +588,7 @@ public class PhysicalVertex {
                                 "Set %s state %s to Imap failed, skip.",
                                 getTaskFullName(), ExecutionState.CREATED));
             }
-            Long previousExecutionId = this.currentExecutionId;
-            if (previousExecutionId != null) {
-                obsoleteExecutionIds.add(previousExecutionId);
-                this.currentExecutionId = null;
-            }
+            awaitingDeployment = true;
             this.currExecutionState = ExecutionState.CREATED;
             log.info(String.format("%s turn to state %s.", taskFullName, ExecutionState.CREATED));
         }
@@ -600,7 +612,7 @@ public class PhysicalVertex {
         }
         Long reportedExecutionId = taskExecutionState.getExecutionId();
         if (reportedExecutionId != null) {
-            if (obsoleteExecutionIds.contains(reportedExecutionId)
+            if (awaitingDeployment
                     || (currentExecutionId != null
                             && !currentExecutionId.equals(reportedExecutionId))) {
                 log.warn(

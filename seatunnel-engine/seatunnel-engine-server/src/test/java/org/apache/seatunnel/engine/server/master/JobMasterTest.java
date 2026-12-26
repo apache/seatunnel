@@ -173,6 +173,16 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
                         () -> {
                             Assertions.assertNull(runningJobInfoIMap.get(jobId));
                             Assertions.assertNull(runningJobStateIMap.get(jobId));
+                            Assertions.assertTrue(
+                                    runningJobStateIMap.keySet().stream()
+                                            .noneMatch(
+                                                    key ->
+                                                            key instanceof String
+                                                                    && ((String) key)
+                                                                            .startsWith(
+                                                                                    PhysicalVertex
+                                                                                            .executionIdPrefix(
+                                                                                                    jobId))));
                             Assertions.assertNull(runningJobStateTimestampsIMap.get(jobId));
                             Assertions.assertNull(ownedSlotProfilesIMap.get(jobId));
 

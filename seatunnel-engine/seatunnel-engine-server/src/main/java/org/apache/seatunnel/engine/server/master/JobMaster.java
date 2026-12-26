@@ -69,6 +69,7 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointPlan;
 import org.apache.seatunnel.engine.server.dag.DAGUtils;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
+import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.PlanUtils;
 import org.apache.seatunnel.engine.server.dag.physical.ResourceUtils;
@@ -904,6 +905,10 @@ public class JobMaster {
                                     .forEach(
                                             coordinator -> {
                                                 stateKeys.add(coordinator.getTaskGroupLocation());
+                                                stateKeys.add(
+                                                        PhysicalVertex.executionIdKey(
+                                                                coordinator
+                                                                        .getTaskGroupLocation()));
                                                 timestampKeys.add(
                                                         coordinator.getTaskGroupLocation());
                                             });
@@ -912,6 +917,9 @@ public class JobMaster {
                                     .forEach(
                                             task -> {
                                                 stateKeys.add(task.getTaskGroupLocation());
+                                                stateKeys.add(
+                                                        PhysicalVertex.executionIdKey(
+                                                                task.getTaskGroupLocation()));
                                                 timestampKeys.add(task.getTaskGroupLocation());
                                             });
 

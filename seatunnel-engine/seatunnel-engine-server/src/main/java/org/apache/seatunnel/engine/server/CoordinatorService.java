@@ -2100,7 +2100,8 @@ public class CoordinatorService {
             return ((TaskGroupLocation) key).getJobId() == jobId;
         }
         if (key instanceof String) {
-            return ((String) key).startsWith("checkpoint_state_" + jobId + "_");
+            return ((String) key).startsWith("checkpoint_state_" + jobId + "_")
+                    || ((String) key).startsWith(PhysicalVertex.executionIdPrefix(jobId));
         }
         return false;
     }

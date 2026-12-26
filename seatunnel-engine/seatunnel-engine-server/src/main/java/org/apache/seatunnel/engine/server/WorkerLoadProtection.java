@@ -124,26 +124,11 @@ final class WorkerLoadProtection {
      * Account for each existing leaf by its unique path. A replacement at the same job ID must not
      * receive credit for memory already used by the old generation.
      */
-    synchronized void sample(Map<Long, Path> leaves) {
+    synchronized void sample(Map<Long, Path> leaves, boolean memoryOnly) {
         try {
-            OperatingSystemMXBean os =
-                    ManagementFactory.getPlatformMXBean(OperatingSystemMXBean.class);
-            double cpu = os.getSystemCpuLoad();
-            double processCpu = os.getProcessCpuLoad();
-            if (!(cpu >= 0 && cpu <= 1 && processCpu >= 0 && processCpu <= 1)) {
-                throw new IOException("CPU load unavailable");
-            }
-            Runtime runtime = Runtime.getRuntime();
-            double heap =
-                    (double) (runtime.totalMemory() - runtime.freeMemory()) / runtime.maxMemory();
-            double diskUsed = diskUsage(Path.of("."));
-            String logs = System.getProperty("seatunnel.logs.path");
-            if (logs != null && !logs.isBlank()) {
-                diskUsed = Math.max(diskUsed, diskUsage(Path.of(logs)));
-            }
             long total = memory.getTotal();
             long available = memory.getAvailable();
-            if (total <= 0 || available < 0 || !Double.isFinite(diskUsed)) {
+            if (total <= 0 || available < 0) {
                 throw new IOException("Memory or disk usage unavailable");
             }
             Map<Path, Long> usage = new HashMap<>();
@@ -172,6 +157,43 @@ final class WorkerLoadProtection {
                         usage.put(leaf, Math.min(perProcess, currentBytes(leaf)));
                     }
                 }
+            }
+            if (memoryOnly) {
+                // Keep the age and hard stops of the last complete health check. A process
+                // exit cannot turn an unhealthy or stale worker back into a healthy one.
+                synchronized (publicationLock) {
+                    Sample previous = latest;
+                    if (previous != null) {
+                        boolean exhausted = used > config.getWorkerLoadMaxSystemMemoryUsage();
+                        latest =
+                                new Sample(
+                                        previous.timestamp,
+                                        exhausted ? "system memory" : previous.reason,
+                                        exhausted || previous.unsafeToStart,
+                                        available
+                                                - config.getWorkerLoadMinAvailableMemoryMb() * MIB,
+                                        usage);
+                    }
+                }
+                return;
+            }
+            OperatingSystemMXBean os =
+                    ManagementFactory.getPlatformMXBean(OperatingSystemMXBean.class);
+            double cpu = os.getSystemCpuLoad();
+            double processCpu = os.getProcessCpuLoad();
+            if (!(cpu >= 0 && cpu <= 1 && processCpu >= 0 && processCpu <= 1)) {
+                throw new IOException("CPU load unavailable");
+            }
+            Runtime runtime = Runtime.getRuntime();
+            double heap =
+                    (double) (runtime.totalMemory() - runtime.freeMemory()) / runtime.maxMemory();
+            double diskUsed = diskUsage(Path.of("."));
+            String logs = System.getProperty("seatunnel.logs.path");
+            if (logs != null && !logs.isBlank()) {
+                diskUsed = Math.max(diskUsed, diskUsage(Path.of(logs)));
+            }
+            if (!Double.isFinite(diskUsed)) {
+                throw new IOException("Disk usage unavailable");
             }
             long gc =
                     ManagementFactory.getGarbageCollectorMXBeans().stream()
@@ -254,6 +276,7 @@ final class WorkerLoadProtection {
         synchronized (publicationLock) {
             latest =
                     new Sample(
+                            System.nanoTime(),
                             pressure,
                             used > memoryLimit || disk > diskLimit,
                             available - config.getWorkerLoadMinAvailableMemoryMb() * MIB,
@@ -306,13 +329,19 @@ final class WorkerLoadProtection {
 
     /** Published as one unit so readers never wait for the host metrics provider. */
     private static final class Sample {
-        private final long timestamp = System.nanoTime();
+        private final long timestamp;
         private final String reason;
         private final boolean unsafeToStart;
         private final long available;
         private final Map<Path, Long> usage;
 
-        Sample(String reason, boolean unsafeToStart, long available, Map<Path, Long> usage) {
+        Sample(
+                long timestamp,
+                String reason,
+                boolean unsafeToStart,
+                long available,
+                Map<Path, Long> usage) {
+            this.timestamp = timestamp;
             this.reason = reason;
             this.unsafeToStart = unsafeToStart;
             this.available = available;

@@ -74,7 +74,17 @@ class JobSubprocessIsolationTest {
         runWorker(output, System.getenv("SEATUNNEL_TEST_CGROUP_ROOT"));
     }
 
+    @Test
+    @EnabledIfEnvironmentVariable(named = "SEATUNNEL_TEST_CGROUP_ROOT", matches = ".+")
+    void restoresAfterOomWithWorkerAdmission(@TempDir Path output) throws Exception {
+        runWorker(output, System.getenv("SEATUNNEL_TEST_CGROUP_ROOT"), true);
+    }
+
     private void runWorker(Path output, String cgroupRoot) throws Exception {
+        runWorker(output, cgroupRoot, false);
+    }
+
+    private void runWorker(Path output, String cgroupRoot, boolean protect) throws Exception {
         Path trace = output.resolve("worker.log");
         ProcessBuilder builder =
                 new ProcessBuilder(
@@ -92,6 +102,9 @@ class JobSubprocessIsolationTest {
                         .redirectOutput(trace.toFile());
         if (!cgroupRoot.isEmpty()) {
             builder.command().add(cgroupRoot);
+            if (protect) {
+                builder.command().add("protect");
+            }
         }
         // Exercise native output before main() as well as normal Console output. Set this on
         // the isolated worker so that its children inherit it without changing Surefire.
@@ -214,7 +227,8 @@ class JobSubprocessIsolationTest {
 
     /** Start a single Hazelcast member and let its normal scheduler deploy both jobs. */
     public static void main(String[] args) throws Exception {
-        Worker worker = new Worker(Path.of(args[0]), args.length > 1 ? args[1] : "");
+        Worker worker =
+                new Worker(Path.of(args[0]), args.length > 1 ? args[1] : "", args.length > 2);
         worker.before();
         try {
             worker.verifyRecovery();
@@ -230,7 +244,10 @@ class JobSubprocessIsolationTest {
 
         private final String cgroupRoot;
 
-        Worker(Path output, String cgroupRoot) {
+        private final boolean protect;
+
+        Worker(Path output, String cgroupRoot, boolean protect) {
+            this.protect = protect;
             this.cgroupRoot = cgroupRoot;
             this.output = output;
             trace = output.resolve("worker.log");
@@ -257,6 +274,16 @@ class JobSubprocessIsolationTest {
                 config.getEngineConfig().setJobProcessMemoryMb(640);
                 config.getEngineConfig().setJobProcessCpuMillis(500);
             }
+            if (protect) {
+                // Budget two children despite spare count capacity. Exercise recovery after a
+                // real OOM followed by a second loss within the original job retry budget.
+                config.getEngineConfig().setJobProcessLimit(5);
+                config.getEngineConfig().setJobProcessTotalCpuMillis(1000);
+                config.getEngineConfig().setJobProcessTotalMemoryMb(1280);
+                config.getEngineConfig().setJobProcessMaxConcurrentStarts(2);
+                config.getEngineConfig().setWorkerLoadEnabled(true);
+                config.getEngineConfig().setWorkerLoadMaxSystemMemoryUsage(.98);
+            }
             config.getEngineConfig().setJobMetricsBackupInterval(1);
             return config;
         }
@@ -268,6 +295,17 @@ class JobSubprocessIsolationTest {
         void verifyRecovery() throws Exception {
             // Lose the reply and repeat the same request before deployment. The worker must
             // return the exact allocation and release its unused startup budget on rollback.
+            if (protect) {
+                await().atMost(20, TimeUnit.SECONDS)
+                        .untilAsserted(
+                                () ->
+                                        assertEquals(
+                                                "2",
+                                                server.getSlotService()
+                                                        .getWorkerProfile()
+                                                        .processSummary()
+                                                        .get("available")));
+            }
             ResourceProfile request = new ResourceProfile();
             SlotProfile first =
                     server.getSlotService().requestSlot(99L, request, "first").getSlotProfile();

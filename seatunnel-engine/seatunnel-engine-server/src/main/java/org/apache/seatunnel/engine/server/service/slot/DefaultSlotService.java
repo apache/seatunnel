@@ -82,7 +82,6 @@ public class DefaultSlotService implements SlotService {
     private volatile boolean initStatus;
     private final IdGenerator idGenerator;
     private final TaskExecutionService taskExecutionService;
-    private final JobProcessManager processes;
     // Deduplicate retries only while the original assignment is live. Reallocation always
     // receives a fresh sequence so a delayed release cannot free the new slot.
     private final Map<String, SlotProfile> processRequests = new HashMap<>();
@@ -102,12 +101,17 @@ public class DefaultSlotService implements SlotService {
         this.nodeEngine = nodeEngine;
         this.config = config;
         this.taskExecutionService = taskExecutionService;
-        this.processes = taskExecutionService == null ? null : taskExecutionService.getProcesses();
         this.idGenerator = new IdGenerator();
+    }
+
+    // Resolve admission from the same execution service that consumes the allocation.
+    private JobProcessManager processManager() {
+        return taskExecutionService == null ? null : taskExecutionService.getProcesses();
     }
 
     @Override
     public void init() {
+        JobProcessManager processes = processManager();
         initStatus = true;
         slotServiceSequence = UUID.randomUUID().toString();
         contexts = new ConcurrentHashMap<>();
@@ -263,6 +267,7 @@ public class DefaultSlotService implements SlotService {
         if (!initStatus) {
             synchronized (this) {
                 if (!initStatus) {
+                    JobProcessManager processes = processManager();
                     if (processes != null) {
                         for (SlotProfile slot : assignedSlots.values()) {
                             processes.releaseSlot(slot.getOwnerJobID(), slot.getSequence());
@@ -286,6 +291,7 @@ public class DefaultSlotService implements SlotService {
     @Override
     public synchronized SlotAndWorkerProfile requestSlot(
             long jobId, ResourceProfile resourceProfile, String requestId) {
+        JobProcessManager processes = processManager();
         initStatus = false;
         if (processes != null && requestId != null) {
             SlotProfile previous = processRequests.get(requestId);
@@ -333,6 +339,7 @@ public class DefaultSlotService implements SlotService {
 
     @Override
     public synchronized SlotContext getSlotContext(SlotProfile slotProfile) {
+        JobProcessManager processes = processManager();
         if (processes != null && !slotProfile.equals(assignedSlots.get(slotProfile.getSlotID()))) {
             throw new WrongTargetSlotException("Expired process slot " + slotProfile);
         }
@@ -351,6 +358,7 @@ public class DefaultSlotService implements SlotService {
         LOGGER.info(
                 String.format(
                         "received slot release request, jobID: %d, slot: %s", jobId, profile));
+        JobProcessManager processes = processManager();
         SlotProfile assignedSlot = assignedSlots.get(profile.getSlotID());
         if (assignedSlot == null) {
             throw new WrongTargetSlotException(
@@ -454,6 +462,7 @@ public class DefaultSlotService implements SlotService {
 
     @Override
     public synchronized WorkerProfile getWorkerProfile() {
+        JobProcessManager processes = processManager();
         WorkerProfile workerProfile = new WorkerProfile(nodeEngine.getThisAddress());
         workerProfile.setProfile(getNodeResource());
         workerProfile.setAssignedSlots(assignedSlots.values().toArray(new SlotProfile[0]));

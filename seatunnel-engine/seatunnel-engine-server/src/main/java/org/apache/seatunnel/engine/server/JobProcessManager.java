@@ -197,6 +197,10 @@ public final class JobProcessManager implements AutoCloseable {
         if (!config.isWorkerLoadEnabled()) {
             return;
         }
+        protection.sample(liveLeaves(), false);
+    }
+
+    private Map<Long, Path> liveLeaves() {
         Map<Long, Path> leaves = new HashMap<>();
         synchronized (this) {
             children.forEach(
@@ -206,7 +210,7 @@ public final class JobProcessManager implements AutoCloseable {
                         }
                     });
         }
-        protection.sample(leaves);
+        return leaves;
     }
 
     /**
@@ -929,6 +933,11 @@ public final class JobProcessManager implements AutoCloseable {
             finalState = child.finalState;
         }
         child.channel.close();
+        if (config.isWorkerLoadEnabled() && !lost.isEmpty()) {
+            // A retry can arrive before the next heartbeat. Refresh the old JVM's memory
+            // footprint off the exit path without advancing the CPU/GC recovery window.
+            CompletableFuture.runAsync(() -> protection.sample(liveLeaves(), true));
+        }
         if (finalState != null) {
             owner.notifyTaskStatusToMaster(finalState.getTaskGroupLocation(), finalState);
         }

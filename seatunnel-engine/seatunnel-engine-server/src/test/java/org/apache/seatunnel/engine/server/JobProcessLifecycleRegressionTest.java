@@ -256,8 +256,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                         Mockito.mock(EngineStateStores.class),
                         CompletableFuture.EXECUTOR,
                         null)) {
-            java.util.concurrent.CompletableFuture<Void> start =
-                    new java.util.concurrent.CompletableFuture<>();
+            CompletableFuture<Void> start = new CompletableFuture<>();
             Future<Boolean> first = start.thenApplyAsync(ignored -> manager.reserve(1, "first"));
             Future<Boolean> second = start.thenApplyAsync(ignored -> manager.reserve(2, "second"));
             start.complete(null);
@@ -692,19 +691,61 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                     .releaseResources(Mockito.anyLong(), Mockito.anyList());
 
             // Replacement attempt 2 is deployed and RUNNING on slot2 with a distinct executionId.
-            long attempt2ExecutionId = attempt1ExecutionId + 1L;
+            var deploy =
+                    PhysicalVertex.class.getDeclaredMethod(
+                            "deployInternal", java.util.function.Function.class);
+            deploy.setAccessible(true);
             slotsIMap.put(pipelineLoc, new HashMap<>(Map.of(loc, slot2)));
             vertex.initStateFuture();
-            ReflectionUtils.setField(
-                    vertex, PhysicalVertex.class, "currentExecutionId", attempt2ExecutionId);
             vertex.updateTaskState(ExecutionState.DEPLOYING);
-            vertex.updateTaskState(ExecutionState.RUNNING);
+            deploy.invoke(
+                    vertex,
+                    (java.util.function.Function<TaskGroupImmutableInformation, TaskDeployState>)
+                            ignored -> TaskDeployState.success());
+            long attempt2ExecutionId =
+                    (Long)
+                            ReflectionUtils.getField(
+                                            vertex, PhysicalVertex.class, "currentExecutionId")
+                                    .orElseThrow();
+            assertNotEquals(attempt1ExecutionId.longValue(), attempt2ExecutionId);
 
             // Held stale FAILED for attempt 1 arrives while replacement attempt 2 is RUNNING: must
             // be ignored and slot2 must NOT be released.
             jobMaster.updateTaskExecutionState(
                     new TaskExecutionState(
                             loc, ExecutionState.FAILED, "stale-attempt-1", attempt1ExecutionId));
+            assertEquals(ExecutionState.RUNNING, vertex.getExecutionState());
+            Mockito.verify(resourceManager, Mockito.never())
+                    .releaseResources(Mockito.anyLong(), Mockito.anyList());
+
+            // Rebuild the master plan from the same distributed maps. The replacement's
+            // execution identity must survive losing all in-memory state in the old vertex.
+            PhysicalPlan restored =
+                    PlanUtils.fromLogicalDAG(
+                                    logicalDag,
+                                    nodeEngine,
+                                    jobInfo,
+                                    System.currentTimeMillis(),
+                                    executor,
+                                    server.getClassLoaderService(),
+                                    instance.getFlakeIdGenerator(
+                                            Constant.SEATUNNEL_ID_GENERATOR_NAME),
+                                    stateIMap,
+                                    timestampsIMap,
+                                    QueueType.BLOCKINGQUEUE,
+                                    server.getSeaTunnelConfig().getEngineConfig())
+                            .f0();
+            restored.setJobMaster(jobMaster);
+            ReflectionUtils.setField(jobMaster, JobMaster.class, "physicalPlan", restored);
+            vertex = restored.getPipelineList().get(0).getPhysicalVertexList().get(0);
+            assertEquals(loc, vertex.getTaskGroupLocation());
+            assertEquals(ExecutionState.RUNNING, vertex.getExecutionState());
+            jobMaster.updateTaskExecutionState(
+                    new TaskExecutionState(
+                            loc,
+                            ExecutionState.FAILED,
+                            "stale-after-restore",
+                            attempt1ExecutionId));
             assertEquals(ExecutionState.RUNNING, vertex.getExecutionState());
             Mockito.verify(resourceManager, Mockito.never())
                     .releaseResources(Mockito.anyLong(), Mockito.anyList());
@@ -716,7 +757,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             Mockito.verify(resourceManager, Mockito.times(1))
                     .releaseResources(Mockito.eq(masterJobId), Mockito.eq(List.of(slot2)));
 
-            // Master reattachment (fresh vertex with currentExecutionId == null) still accepts live
+            // Legacy reattachment (no persisted execution ID) still accepts live
             // task reports carrying a non-null executionId.
             PhysicalVertex reattached =
                     plan.getPipelineList().get(0).getCoordinatorVertexList().get(0);
@@ -876,10 +917,10 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
     }
 
     /**
-     * F5: (a) With 33 active readers over a real 32-thread JobProcessChannel, bounded barrier
-     * fan-out delivers all 33 barriers without tripping handler saturation; (b) under worker-side
-     * pool saturation, LastCheckpointNotifyOperation retries pre-dispatch busy rejections up to a
-     * bound and fails the task explicitly if saturation persists, never stranding in PREPARE_CLOSE.
+     * F5: (a) Two enumerators each send 33 barriers over the same 32-thread channel while unrelated
+     * calls can still run. (b) Under worker-side pool saturation, LastCheckpointNotifyOperation
+     * retries pre-dispatch busy rejections up to a bound and fails the task explicitly if
+     * saturation persists, never stranding in PREPARE_CLOSE.
      */
     @Test
     @Timeout(30)
@@ -979,12 +1020,35 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                                 }
                             });
             assertTrue(windowFilled.await(10, TimeUnit.SECONDS));
-            TimeUnit.MILLISECONDS.sleep(150);
-            // Sliding window must keep concurrent sends <= 16 (never saturating 32-thread pool).
+            SourceSplitEnumeratorTask<?> sibling =
+                    new SourceSplitEnumeratorTask<>(
+                            75001L,
+                            new TaskLocation(new TaskGroupLocation(75001L, 2, 1L), 1L, 0),
+                            null);
+            sibling.setTaskExecutionContext(
+                    new TaskExecutionContext(sibling, null, null, childService));
+            ReflectionUtils.setField(
+                    sibling, SourceSplitEnumeratorTask.class, "taskMemberMapping", readers);
+            CountDownLatch started = new CountDownLatch(1);
+            Future<?> second =
+                    CompletableFuture.runAsync(
+                            () -> {
+                                started.countDown();
+                                try {
+                                    sendMethod.invoke(sibling, barrier);
+                                } catch (Exception e) {
+                                    throw new RuntimeException(e);
+                                }
+                            });
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            TimeUnit.MILLISECONDS.sleep(200);
+            // Both enumerators share one channel. Unrelated RPCs must still make progress.
+            child.request("probe").get(5, TimeUnit.SECONDS);
             assertEquals(16, maxActiveBarriers.get());
             releaseBarriers.countDown();
             fanout.get(15, TimeUnit.SECONDS);
-            assertEquals(33, deliveredBarriers.get());
+            second.get(15, TimeUnit.SECONDS);
+            assertEquals(66, deliveredBarriers.get());
             assertTrue(maxActiveBarriers.get() <= 16);
         } finally {
             releaseBarriers.countDown();

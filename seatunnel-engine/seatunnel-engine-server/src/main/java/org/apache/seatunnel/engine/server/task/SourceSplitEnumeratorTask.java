@@ -85,6 +85,11 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
      */
     private static final int MAX_CONCURRENT_BARRIER_SENDS = 16;
 
+    // A child JVM owns one worker channel. All its enumerators and pipelines share this
+    // window. Thread-mode tasks use independent windows because they have no shared pipe.
+    private static final Semaphore PROCESS_BARRIER_SENDS =
+            new Semaphore(MAX_CONCURRENT_BARRIER_SENDS, true);
+
     /** Bounded retries only when a known pre-dispatch busy rejection occurs before delivery. */
     private static final int LAST_CHECKPOINT_BUSY_MAX_RETRIES = 3;
 
@@ -426,7 +431,10 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
     }
 
     private void sendToActiveReader(Barrier barrier) {
-        Semaphore permits = new Semaphore(MAX_CONCURRENT_BARRIER_SENDS);
+        Semaphore permits =
+                operations(getExecutionContext()) == getExecutionContext()
+                        ? new Semaphore(MAX_CONCURRENT_BARRIER_SENDS)
+                        : PROCESS_BARRIER_SENDS;
         List<CompletionStage<?>> futures = new ArrayList<>();
         RuntimeException firstFailure = null;
         for (Map.Entry<TaskLocation, Address> entry : taskMemberMapping.entrySet()) {
