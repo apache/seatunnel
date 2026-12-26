@@ -166,9 +166,34 @@ public class ConfigValueUtils {
         return sb.toString();
     }
 
+    /**
+     * Replaces {@code ${...}} placeholders in a JSON-like string with JSON-compatible tokens so
+     * that the result can be validated as strict JSON.
+     *
+     * <p>Each entry in {@code placeholders} is an {@code int[]{start, end}} pair produced by {@link
+     * PlaceholderUtils#findPlaceholders(String)}, where {@code start} points at {@code $} and
+     * {@code end} points at the closing {@code }}. For every placeholder, the suffix following the
+     * closing brace is also captured (up to a JSON structural delimiter, whitespace, or the next
+     * placeholder) so that values such as {@code ${value}_suffix} are handled correctly. The inner
+     * content and suffix are then combined and replaced by:
+     *
+     * <ul>
+     *   <li>the raw content when it is a JSON literal ({@code true}, {@code false}, {@code null},
+     *       or a number);
+     *   <li>otherwise, a double-quoted JSON string with the content escaped.
+     * </ul>
+     *
+     * <p>Placeholders are processed in reverse order so that earlier replacement indices remain
+     * valid.
+     *
+     * @param input the raw string containing placeholders
+     * @param placeholders the placeholder index pairs, as returned by {@link
+     *     PlaceholderUtils#findPlaceholders(String)}
+     * @return the string with placeholders substituted by JSON-compatible tokens
+     */
     public static String probeJson(String input, List<int[]> placeholders) {
         StringBuilder sb = new StringBuilder(input);
-        for (int k = placeholders.size() - 1; k >= 0; k--) { // 后向替换，索引不偏移
+        for (int k = placeholders.size() - 1; k >= 0; k--) {
             int start = placeholders.get(k)[0];
             int end = placeholders.get(k)[1];
 

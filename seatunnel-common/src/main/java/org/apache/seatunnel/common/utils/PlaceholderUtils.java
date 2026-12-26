@@ -295,6 +295,23 @@ public class PlaceholderUtils {
         return closePos == trimmedInput.length() - 1;
     }
 
+    /**
+     * Locates every {@code ${...}} placeholder in the given input string.
+     *
+     * <p>The scan honors JSON string quoting: a {@code ${...}} sequence that appears inside a
+     * double-quoted string is treated as literal text, not as a placeholder. Within a placeholder,
+     * nested braces and quotes are tracked so that the correct closing brace is matched even when
+     * the placeholder body itself contains them (e.g. {@code ${fn(a, "}")}}).
+     *
+     * <p>Each entry in the returned list is an {@code int[]{start, end}} pair, where {@code start}
+     * points at the {@code $} character and {@code end} points at the matching closing {@code }}.
+     *
+     * @param input the raw string to scan; may be {@code null}, in which case an empty list is
+     *     returned
+     * @return the placeholder index pairs, in left-to-right order
+     * @throws PlaceholderSyntaxException if a placeholder is unclosed, contains unbalanced quotes,
+     *     or is empty (i.e. {@code ${}})
+     */
     public static List<int[]> findPlaceholders(String input) {
         List<int[]> result = new ArrayList<>();
         if (input == null) return result;
