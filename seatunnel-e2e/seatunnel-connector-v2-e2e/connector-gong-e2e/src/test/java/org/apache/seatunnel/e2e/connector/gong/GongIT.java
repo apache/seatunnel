@@ -118,7 +118,7 @@ public class GongIT extends TestSuiteBase {
                             "/gong_source_exact_record_to_assert.conf",
                             Arrays.asList(
                                     "expected_id=" + expectedCall[0],
-                                    "expected_title=" + expectedCall[1]));
+                                    "expected_title='" + expectedCall[1] + "'"));
             Assertions.assertEquals(0, exactResult.getExitCode(), exactResult.getStderr());
             assertRequestHistory();
         }
