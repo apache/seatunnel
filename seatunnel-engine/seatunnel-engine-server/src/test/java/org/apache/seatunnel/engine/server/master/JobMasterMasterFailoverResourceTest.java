@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
@@ -36,6 +37,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceExcept
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -540,6 +542,136 @@ public class JobMasterMasterFailoverResourceTest
         } finally {
             resourceManager.releaseResources(jobId + 1, blockerSlots).join();
             releasePersistedSlots(resourceManager, original, jobId);
+        }
+    }
+
+    @Test
+    void testFreshGrantFromSameRestoreRoundCannotBeAdoptedByLaterTaskGroup() throws Exception {
+        assertSameRoundGrantIsNotAdopted(1, JobMaster.PreApplyResult.CAPACITY_REJECTED);
+        assertSameRoundGrantIsNotAdopted(2, JobMaster.PreApplyResult.ADMITTED);
+    }
+
+    /**
+     * Publishes the first request's grant to the master-side Worker registry before returning its
+     * future, so the next task group observes it while the same restore round is still building.
+     * With one free slot the second request must fail and the round must roll back; with two free
+     * slots both task groups must receive distinct allocations before ownership is persisted.
+     */
+    private void assertSameRoundGrantIsNotAdopted(
+            int freeSlots, JobMaster.PreApplyResult expectedResult) throws Exception {
+        ResourceManager realManager =
+                server.awaitCoordinatorService(TimeUnit.SECONDS.toMillis(30)).getResourceManager();
+        long jobId = instance.getFlakeIdGenerator("restore-same-round-" + freeSlots).newId();
+        long blockerJobId = jobId + 1;
+        Data jobData = createJobImmutableInformationData(jobId);
+        JobMaster planning = newJobMaster(jobId, jobData);
+        planning.init(System.currentTimeMillis(), false);
+        Assertions.assertEquals(1, planning.getPhysicalPlan().getPipelineList().size());
+        SubPlan pipeline = planning.getPhysicalPlan().getPipelineList().get(0);
+        List<TaskGroupLocation> taskGroups = new ArrayList<>();
+        pipeline.getCoordinatorVertexList()
+                .forEach(vertex -> taskGroups.add(vertex.getTaskGroupLocation()));
+        pipeline.getPhysicalVertexList()
+                .forEach(vertex -> taskGroups.add(vertex.getTaskGroupLocation()));
+        Assertions.assertTrue(taskGroups.size() > 2);
+        IMap<Object, Object> states = nodeEngine.getHazelcastInstance().getMap("runningJobState");
+        states.set(jobId, JobStatus.RUNNING);
+        states.set(pipeline.getPipelineLocation(), PipelineStatus.RUNNING);
+        taskGroups.forEach(location -> states.set(location, ExecutionState.RUNNING));
+        // Leave exactly two task groups for the restore round to allocate.
+        for (int index = 0; index < taskGroups.size() - 2; index++) {
+            states.set(taskGroups.get(index), ExecutionState.FINISHED);
+        }
+
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownershipMap =
+                nodeEngine.getHazelcastInstance().getMap("ownedSlotProfilesIMap");
+        List<SlotProfile> blockerSlots = new ArrayList<>();
+        List<SlotProfile> sameRoundGrants = new ArrayList<>();
+        try {
+            for (int index = 0; index < SLOT_NUM - freeSlots; index++) {
+                blockerSlots.add(
+                        realManager
+                                .applyResource(blockerJobId, new ResourceProfile(), null)
+                                .get(30, TimeUnit.SECONDS));
+            }
+
+            ResourceManager synchronouslyPublished = Mockito.spy(realManager);
+            Mockito.doAnswer(
+                            invocation -> {
+                                long requestJobId = invocation.getArgument(0);
+                                if (requestJobId != jobId) {
+                                    return invocation.callRealMethod();
+                                }
+                                @SuppressWarnings("unchecked")
+                                CompletableFuture<SlotProfile> request =
+                                        (CompletableFuture<SlotProfile>)
+                                                invocation.callRealMethod();
+                                SlotProfile granted;
+                                try {
+                                    granted = request.get(30, TimeUnit.SECONDS);
+                                } catch (ExecutionException e) {
+                                    if (e.getCause() instanceof NoEnoughResourceException) {
+                                        throw e.getCause();
+                                    }
+                                    if (e.getCause() instanceof RuntimeException) {
+                                        throw e.getCause();
+                                    }
+                                    throw e;
+                                }
+                                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                                while (!realManager.slotActiveCheck(granted)) {
+                                    if (System.nanoTime() > deadline) {
+                                        Assertions.fail(
+                                                "the just-granted slot was not published to the master registry");
+                                    }
+                                    Thread.sleep(10);
+                                }
+                                sameRoundGrants.add(granted);
+                                return CompletableFuture.completedFuture(granted);
+                            })
+                    .when(synchronouslyPublished)
+                    .applyResource(
+                            Mockito.anyLong(),
+                            Mockito.any(ResourceProfile.class),
+                            Mockito.nullable(Map.class));
+
+            JobMaster successor =
+                    newJobMaster(jobId, jobData, ownershipMap, synchronouslyPublished);
+            successor.init(System.currentTimeMillis(), true);
+            try {
+                Assertions.assertEquals(expectedResult, successor.preApplyResourcesWithCause(null));
+                Map<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> persisted =
+                        readPersistedSlots(ownershipMap, successor);
+                if (freeSlots == 1) {
+                    Assertions.assertTrue(
+                            persisted.isEmpty(),
+                            "a rejected round must not persist the same allocation twice");
+                    Assertions.assertEquals(
+                            1,
+                            sameRoundGrants.size(),
+                            "only the first task group can be granted the single free slot");
+                } else {
+                    List<SlotProfile> allocated = new ArrayList<>();
+                    persisted.values().forEach(map -> allocated.addAll(map.values()));
+                    Assertions.assertEquals(2, allocated.size());
+                    Assertions.assertEquals(
+                            2,
+                            new HashSet<>(allocated).size(),
+                            "the persisted allocations must be distinct");
+                    Assertions.assertEquals(
+                            2, sameRoundGrants.size(), "both task groups must request a slot");
+                }
+            } finally {
+                releaseActiveSlotsOwnedByJob(realManager, jobId);
+                for (SubPlan subPlan : successor.getPhysicalPlan().getPipelineList()) {
+                    ownershipMap.remove(subPlan.getPipelineLocation());
+                }
+            }
+        } finally {
+            if (!blockerSlots.isEmpty()) {
+                realManager.releaseResources(blockerJobId, blockerSlots).join();
+            }
+            releaseActiveSlotsOwnedByJob(realManager, jobId);
         }
     }
 
@@ -1637,6 +1769,24 @@ public class JobMasterMasterFailoverResourceTest
     private void releasePersistedSlots(
             ResourceManager resourceManager, JobMaster jobMaster, long jobId) {
         releasePersistedSlotsExcept(resourceManager, jobMaster, jobId, null);
+    }
+
+    private void releaseActiveSlotsOwnedByJob(ResourceManager resourceManager, long jobId) {
+        Set<SlotProfile> active = new HashSet<>();
+        for (WorkerProfile worker : resourceManager.getRegisterWorker().values()) {
+            SlotProfile[] assigned = worker == null ? null : worker.getAssignedSlots();
+            if (assigned == null) {
+                continue;
+            }
+            for (SlotProfile slot : assigned) {
+                if (slot != null && slot.getOwnerJobID() == jobId) {
+                    active.add(slot);
+                }
+            }
+        }
+        if (!active.isEmpty()) {
+            resourceManager.releaseResources(jobId, new ArrayList<>(active)).join();
+        }
     }
 
     /**

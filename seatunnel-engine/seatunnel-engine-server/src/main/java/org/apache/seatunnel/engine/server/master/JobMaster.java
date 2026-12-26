@@ -691,14 +691,22 @@ public class JobMaster {
         // or copies the profile between pre-apply and cleanup, instead of relying on the exact
         // object instance surviving unchanged.
         Set<SlotProfile> reusedSlotProfiles = new HashSet<>();
+        // Snapshot orphan candidates before issuing this round's requests. A grant returned by
+        // this same round is published to the Worker registry before a later request reaches
+        // getReusableSlot; reading the live registry there could mistake that fresh grant for a
+        // previous-master orphan and hand the same allocation to two task groups.
+        List<SlotProfile> orphanCandidates =
+                masterFailoverRestore
+                        ? snapshotReconciledSlotCandidates()
+                        : Collections.emptyList();
 
         boolean isSubPlan = Objects.nonNull(subPlan);
 
         if (isSubPlan) {
             preApplyResourcesForSubPlan(
-                    subPlan, preApplyResourceFutures, reusedSlotProfiles, false);
+                    subPlan, preApplyResourceFutures, reusedSlotProfiles, false, orphanCandidates);
         } else {
-            preApplyResourcesForAll(preApplyResourceFutures, reusedSlotProfiles);
+            preApplyResourcesForAll(preApplyResourceFutures, reusedSlotProfiles, orphanCandidates);
         }
 
         AtomicLong successCount = new AtomicLong(0);
@@ -742,6 +750,23 @@ public class JobMaster {
             // the Workers for capacity the job already occupies. Hand the adopted slots to the
             // attempt ledger so the next round reuses them for the same task group.
             retainReconciledSlotsForNextAttempt(preApplyResourceFutures, attemptSequence);
+            return PreApplyResult.CAPACITY_REJECTED;
+        }
+
+        if (hasDuplicatePreAppliedSlotProfiles(preApplyResourceFutures)) {
+            LOGGER.warning(
+                    String.format(
+                            "Job %d received the same worker/slot/sequence allocation for multiple task groups in one pre-apply round; rejecting the round before persisting ownership",
+                            jobImmutableInformation.getJobId()));
+            // This is an invariant violation, not a legitimate retained allocation. Clear the
+            // duplicate claims and roll the round back so it cannot publish duplicate ownership.
+            for (CompletableFuture<SlotProfile> future : preApplyResourceFutures.values()) {
+                SlotProfile profile = future == null ? null : future.getNow(null);
+                if (profile != null) {
+                    reconciledSlotProfiles.remove(profile);
+                }
+            }
+            releaseUnusedPreAppliedResources(preApplyResourceFutures, Collections.emptySet());
             return PreApplyResult.CAPACITY_REJECTED;
         }
 
@@ -1536,6 +1561,7 @@ public class JobMaster {
                                                             }
                                                         })
                                                 .map(entry -> entry.getValue().join())
+                                                .distinct()
                                                 .filter(
                                                         slotProfile ->
                                                                 !reusedSlotProfiles.contains(
@@ -1569,7 +1595,8 @@ public class JobMaster {
      */
     private void preApplyResourcesForAll(
             Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures,
-            Set<SlotProfile> reusedSlotProfiles) {
+            Set<SlotProfile> reusedSlotProfiles,
+            List<SlotProfile> orphanCandidates) {
         for (SubPlan subPlan : physicalPlan.getPipelineList()) {
             // A running pipeline resumes its current attempt after master failover. Finished task
             // groups are not deployed again unless the pipeline is later restarted.
@@ -1577,7 +1604,11 @@ public class JobMaster {
                     masterFailoverRestore
                             && PipelineStatus.RUNNING.equals(subPlan.getPipelineState());
             preApplyResourcesForSubPlan(
-                    subPlan, preApplyResourceFutures, reusedSlotProfiles, skipFinishedGroups);
+                    subPlan,
+                    preApplyResourceFutures,
+                    reusedSlotProfiles,
+                    skipFinishedGroups,
+                    orphanCandidates);
         }
     }
 
@@ -1595,7 +1626,8 @@ public class JobMaster {
             SubPlan subPlan,
             Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures,
             Set<SlotProfile> reusedSlotProfiles,
-            boolean skipFinishedGroups) {
+            boolean skipFinishedGroups,
+            List<SlotProfile> orphanCandidates) {
 
         Map<TaskGroupLocation, CompletableFuture<SlotProfile>> coordinatorFutures = new HashMap<>();
         subPlan.getCoordinatorVertexList().stream()
@@ -1606,7 +1638,8 @@ public class JobMaster {
                 .forEach(
                         coordinator -> {
                             SlotProfile reusableSlot =
-                                    getReusableSlot(coordinator.getTaskGroupLocation());
+                                    getReusableSlot(
+                                            coordinator.getTaskGroupLocation(), orphanCandidates);
                             coordinatorFutures.put(
                                     coordinator.getTaskGroupLocation(),
                                     reusableSlot == null
@@ -1626,7 +1659,8 @@ public class JobMaster {
                                         || vertex.getExecutionState() != ExecutionState.FINISHED)
                 .forEach(
                         task -> {
-                            SlotProfile reusableSlot = getReusableSlot(task.getTaskGroupLocation());
+                            SlotProfile reusableSlot =
+                                    getReusableSlot(task.getTaskGroupLocation(), orphanCandidates);
                             taskFutures.put(
                                     task.getTaskGroupLocation(),
                                     reusableSlot == null
@@ -1663,7 +1697,8 @@ public class JobMaster {
      * @return the retained or persisted {@link SlotProfile} if the Worker still actively holds it
      *     for this job, or {@code null} if no such slot can be reused
      */
-    private SlotProfile getReusableSlot(TaskGroupLocation taskGroupLocation) {
+    private SlotProfile getReusableSlot(
+            TaskGroupLocation taskGroupLocation, List<SlotProfile> orphanCandidates) {
         SlotProfile attemptOwnedSlot = getAttemptOwnedSlotProfile(taskGroupLocation);
         if (attemptOwnedSlot != null) {
             return attemptOwnedSlot;
@@ -1680,7 +1715,7 @@ public class JobMaster {
             // have its allocation rediscovered from the Workers.
             return resourceManager.slotActiveCheck(slotProfile) ? slotProfile : null;
         }
-        return claimReconciledOwnedSlot();
+        return claimReconciledOwnedSlot(orphanCandidates);
     }
 
     /**
@@ -1706,22 +1741,25 @@ public class JobMaster {
      *
      * @return an active slot owned by this job that no ownership record describes, or null
      */
-    private SlotProfile claimReconciledOwnedSlot() {
-        List<SlotProfile> candidates;
-        Set<SlotProfile> recorded;
+    private List<SlotProfile> snapshotReconciledSlotCandidates() {
         try {
-            recorded = recordedOwnedSlotProfiles();
-            candidates = activeSlotsOwnedByJob();
+            Set<SlotProfile> recorded = recordedOwnedSlotProfiles();
+            return activeSlotsOwnedByJob().stream()
+                    .filter(candidate -> !recorded.contains(candidate))
+                    .filter(candidate -> !reconciledSlotProfiles.contains(candidate))
+                    .collect(Collectors.toList());
         } catch (Exception e) {
             LOGGER.warning(
                     String.format(
-                            "Could not reconcile the slots the Workers hold for job %d: %s",
+                            "Could not snapshot the orphan slots the Workers hold for job %d: %s",
                             jobImmutableInformation.getJobId(), ExceptionUtils.getMessage(e)));
-            return null;
+            return Collections.emptyList();
         }
-        for (SlotProfile candidate : candidates) {
-            if (recorded.contains(candidate)) {
-                // A surviving ownership record already describes this allocation.
+    }
+
+    private SlotProfile claimReconciledOwnedSlot(List<SlotProfile> orphanCandidates) {
+        for (SlotProfile candidate : orphanCandidates) {
+            if (candidate == null) {
                 continue;
             }
             if (!reconciledSlotProfiles.add(candidate)) {
@@ -1737,6 +1775,21 @@ public class JobMaster {
             reconciledSlotProfiles.remove(candidate);
         }
         return null;
+    }
+
+    private boolean hasDuplicatePreAppliedSlotProfiles(
+            Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures) {
+        Set<SlotProfile> seen = new HashSet<>();
+        for (CompletableFuture<SlotProfile> future : preApplyResourceFutures.values()) {
+            if (future == null || future.isCompletedExceptionally()) {
+                continue;
+            }
+            SlotProfile profile = future.getNow(null);
+            if (profile != null && !seen.add(profile)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Slots every registered Worker currently reports as assigned to this job. */
