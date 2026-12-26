@@ -26,7 +26,7 @@ FieldEncrypt 使用对称 AES 算法对记录中的字符串字段进行加密�
 | algorithm | String | 否 | `AES_GCM` | 加密和解密使用的算法，区分大小写，可选值见下文。 |
 | key | String | 是 | - | Base64 编码的 AES 密钥，可带 `base64:` 前缀。解码后的密钥长度必须是 16、24 或 32 字节。 |
 | mode | String | 否 | `encrypt` | `encrypt` 或 `decrypt`，比较时忽略大小写。 |
-| max_field_length | Integer | 否 | `10485760` | 单个输入值的最大长度（UTF-16 代码单元），在值被转换前检查。必须大于 0。 |
+| max_field_length | Integer | 否 | `10485760` | 单个输入值的最大长度（UTF-16 代码单元，即 Java `String` 的长度），按 `encrypt` 模式的明文与 `decrypt` 模式的 Base64 文本计，在值被转换前检查。必须大于 0。 |
 | table_match_regex | String | 否 | `.*` | 匹配要应用转换级规则的上游表路径。 |
 | table_transform | Array&lt;Map&gt; | 否 | `[]` | 通过精确的 `table_path` 为各表指定完整规则。 |
 | rule_match_mode | Enum | 否 | `FIRST_MATCH` | 选择第一条匹配的表级规则，或按顺序执行所有匹配的规则。重复路径的行为见下文。 |
@@ -71,6 +71,8 @@ AES 密钥，使用标准 Base64 编码。`base64:` 前缀只有在位于值的�
 `encrypt` 把每个配置字段替换为密文；`decrypt` 把每个配置字段替换为由密文解出的明文。比较时忽略大小写，因此 `ENCRYPT` 和 `Decrypt` 都可以接受，但默认值和文档示例使用小写。
 
 其他取值会在转换处理第一条记录时以 `mode only support encrypt or decrypt` 错误失败。转换只执行一个方向；如果需要先加密再还原，请按下文的往返示例串联两个 FieldEncrypt 转换。
+
+在 `decrypt` 模式下，字段值如果不是合法 Base64，作业会以 SeaTunnel 非法参数错误失败。该诊断只通用地描述受影响的字段，不包含原始值，因此可以安全地出现在日志中。
 
 ### max_field_length [Integer]
 

@@ -148,8 +148,12 @@ public class TDengineIT extends TestSuiteBase implements TestResource {
                 container.executeJob("/tdengine/tdengine_source_to_sink.conf");
         Assertions.assertEquals(0, execResult.getExitCode());
 
-        long rowCountInserted = readSinkDataset("power2", "meters2");
-        Assertions.assertEquals(rowCountInserted, testDataCount);
+        Assertions.assertEquals(testDataCount, readSinkDataset("power2", "meters2"));
+        // Each source split corresponds to one subtable.
+        Assertions.assertEquals(3L, readSinkDataset("power2", "d1001"), "d1001");
+        Assertions.assertEquals(1L, readSinkDataset("power2", "d1002"), "d1002");
+        Assertions.assertEquals(2L, readSinkDataset("power2", "d1003"), "d1003");
+        Assertions.assertEquals(2L, readSinkDataset("power2", "d1004"), "d1004");
     }
 
     @TestTemplate
