@@ -75,8 +75,8 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 | excel_use_header_line      | boolean | 否       | false                       |
 | excel_engine                | string  | 否    | POI                |
 | poi_excel_max_file_size     | long    | 否    | 52428800           |
-| xml_row_tag                 | string  | 否    | -                   |
-| xml_use_attr_format         | boolean | 否    | -                   |
+| xml_row_tag | string | 条件必填 | - |
+| xml_use_attr_format | boolean | 条件必填 | - |
 | csv_use_header_line         | boolean | 否    | false               |
 | file_filter_pattern         | string  | 否    | -                   |
 | filename_extension          | string  | 否    | -                   |
@@ -440,13 +440,13 @@ POI 引擎允许读取的最大 Excel 文件大小，单位为字节。默认值
 
 ### xml_row_tag [string]
 
-仅在文件格式为 xml 时需要配置。
+仅在文件格式为 xml 时需要配置。读取 `xml` 文件时必填。
 
 指定 XML 文件中数据行的标签名称。
 
 ### xml_use_attr_format [boolean]
 
-仅在文件格式为 xml 时需要配置。
+仅在文件格式为 xml 时需要配置。读取 `xml` 文件时必填。
 
 指定是否使用标签属性格式处理数据。
 

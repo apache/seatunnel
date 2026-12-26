@@ -41,10 +41,12 @@
         <module>connector-http-solr</module>
         <module>connector-http-gitlab</module>
         <module>connector-http-github</module>
+        <module>connector-http-open-data-dc</module>
         <module>connector-http-notion</module>
         <module>connector-http-persistiq</module>
         <module>connector-http-airtable</module>
         <module>connector-http-posthog</module>
+        <module>connector-http-clevertap</module>
         <module>connector-http-shopify</module>
         <module>connector-http-zendesk</module>
         <module>connector-http-stripe</module>
