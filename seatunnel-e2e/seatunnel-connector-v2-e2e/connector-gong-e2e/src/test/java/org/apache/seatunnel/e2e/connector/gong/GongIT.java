@@ -110,13 +110,11 @@ public class GongIT extends TestSuiteBase {
             "/gong_source_exact_record_to_assert.conf",
             "/gong_source_exact_record_call_2_to_assert.conf",
             "/gong_source_exact_record_call_3_to_assert.conf"
-            
         };
         for (String exactRecordConfig : exactRecordConfigs) {
             REQUESTS.clear();
             AUTHORIZATIONS.clear();
-            Container.ExecResult exactResult =
-                    container.executeJob(exactRecordConfig);
+            Container.ExecResult exactResult = container.executeJob(exactRecordConfig);
             Assertions.assertEquals(0, exactResult.getExitCode(), exactResult.getStderr());
             assertRequestHistory();
         }
