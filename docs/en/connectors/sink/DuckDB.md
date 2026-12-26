@@ -103,6 +103,10 @@ DuckDB `TIME` values preserve microsecond precision when read or written through
 | enable_upsert                             | Boolean | No       | true                         | Enable upsert by `primary_keys`. If the task only has `insert`, setting this parameter to `false` can speed up data import.                                                                                                                   |
 | multi_table_sink_replica                  | Int     | No       | 1                            | The number of replicas for multi-table write. When `multi_table_sink_replica > 1`, the data is written to multiple tables in parallel.                                                                                                       |
 
+### Native append for batch writes
+
+Set `duckdb_use_appender = true` to use the native DuckDB Appender for single-table INSERT jobs. Use DuckDB JDBC `2.0.1.0` for this option. DuckDB JDBC `1.3.1.0` lacks the required Appender API, so sink initialization fails if this option is enabled. Keep the option disabled for ordinary JDBC writes. Leave batch checkpointing disabled, set `auto_commit = false` and `enable_upsert = false`, and use a precreated target table with the same columns in the same order as the input. The option uses generated INSERTs without primary-key routing. It requires fail-fast batch processing with `max_retries = 0` and is disabled by default. If a non-INSERT row is rejected, the writer discards the pending batch and retains earlier committed batches. Supported input types are strings, booleans, signed integers, floating-point numbers, decimals, byte arrays, dates, local times, and local timestamps.
+
 ### Tips
 
 > Sink concurrency follows the job or pipeline parallelism. `partition_column` is a JDBC

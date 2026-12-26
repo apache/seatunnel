@@ -27,6 +27,7 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.connection.JdbcCo
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.converter.JdbcRowConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.DatabaseIdentifier;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.JdbcDialect;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.duckdb.DuckDBAppenderBatchStatementExecutor;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.sqlserver.SqlServerDialect;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.sqlserver.SqlserverDmlRowConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.executor.BufferReducedBatchStatementExecutor;
@@ -78,7 +79,13 @@ public class JdbcOutputFormatBuilder {
         final String table = jdbcSinkConfig.getTable();
         final List<String> primaryKeys = jdbcSinkConfig.getPrimaryKeys();
         validateOracleInsertMode(dialect, jdbcSinkConfig, primaryKeys);
-        if (jdbcSinkConfig.isUseCopyStatement()) {
+        if (jdbcSinkConfig.isDuckdbUseAppender()) {
+            validateDuckDBAppender(primaryKeys);
+            statementExecutorFactory =
+                    () ->
+                            new DuckDBAppenderBatchStatementExecutor(
+                                    dialect.parse(table), tableSchema.toPhysicalRowDataType());
+        } else if (jdbcSinkConfig.isUseCopyStatement()) {
             statementExecutorFactory =
                     () ->
                             createCopyInBufferStatementExecutor(
@@ -128,6 +135,22 @@ public class JdbcOutputFormatBuilder {
                         table,
                         jdbcSinkConfig.isUseCopyStatement(),
                         jdbcSinkConfig.getSimpleSql()));
+    }
+
+    private void validateDuckDBAppender(List<String> primaryKeys) {
+        if (!DatabaseIdentifier.DUCKDB.equals(dialect.dialectName())
+                || !commitOnFlush
+                || jdbcSinkConfig.isExactlyOnce()
+                || jdbcSinkConfig.isUseCopyStatement()
+                || jdbcSinkConfig.isEnableUpsert()
+                || jdbcSinkConfig.getJdbcConnectionConfig().isAutoCommit()
+                || jdbcSinkConfig.getJdbcConnectionConfig().getMaxRetries() > 0
+                || StringUtils.isNotBlank(jdbcSinkConfig.getSimpleSql())
+                || (primaryKeys != null && !primaryKeys.isEmpty())) {
+            throw new IllegalArgumentException(
+                    "duckdb_use_appender requires DuckDB generated inserts with no primary key "
+                            + "and with auto_commit, enable_upsert, checkpointing, and retries disabled");
+        }
     }
 
     /**
