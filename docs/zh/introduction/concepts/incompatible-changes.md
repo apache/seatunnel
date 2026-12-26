@@ -325,6 +325,12 @@ MySQL JDBC Sink 现在直接绑定 SeaTunnel `TIMESTAMP`（`LocalDateTime`），
   - **影响**：使用默认配置时，时间戳写成 `yyyy-MM-dd HH:mm:ss`（`T` 改为空格，丢弃小数秒），时间写成 `HH:mm:ss`。依赖原 ISO 格式的下游需要调整。
   - **迁移指南**：如需保留 ISO 格式，请在 Sink 上配置 `datetime_format`，例如 `YYYY_MM_DD_HH_MM_SS_ISO8601`（`yyyy-MM-dd'T'HH:mm:ss`），或使用 `YYYY_MM_DD_HH_MM_SS_SSS_ISO8601`（`yyyy-MM-dd'T'HH:mm:ss.SSS`）保留毫秒，并在读取时为 Source 配置对应的 `datetime_format`。
 
+### CSV 文件 Sink 为 ARRAY、MAP 和 ROW 列加引号
+
+- **影响范围**：`file_format_type = "csv"` 的文件 Sink。
+- **变更说明**：ARRAY、MAP 或 ROW 的值包含字段分隔符、引号或换行符时，现在会加引号，值中的引号会写成两个。此前这些值按原样写出，读取文件时其后的列会错位。其他值以及 `csv_string_quote_mode = "NONE"` 不变。
+- **迁移建议**：无需修改配置。直接按分隔符拆分行而不解析引号的工具，需要改用 CSV 解析器读取这些列。升级前写出的文件读取行为不变；如需修正受影响的行，请重新写出。
+
 ### 条件选项规则按 AND 优先于 OR 的顺序求值
 
 SeaTunnel 使用 `Condition` 校验条件选项规则，并通过 Zeta REST API 和元数据导出 CLI 描述这些规则。3.1.0 中已废弃的 `Expression` 类及相关公共构造器、工厂方法、getter 和校验方法仍可供已有插件 jar 调用。
@@ -677,6 +683,13 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
     因此在 CAST 之前或之后取负可能产生不同结果；
     `FLOAT`/`DOUBLE` 输入使用 `HALF_UP`，且无法恢复浮点求值时已丢失的精度。
     示例与限制见[数值比较](../../transforms/sql.md#数值比较)。无需更改配置、输出结构或状态格式。
+
+### SQL Transform：涉及 NULL 的条件遵循标准 SQL
+
+- **影响范围**：`seatunnel-transforms-v2`，`Sql` 转换（`ZETA` 和 `INTERNAL`）。
+- **变更说明**：只有一侧为 NULL 时，`<>` 和 `!=` 不再保留该行。列表中包含 NULL 时，`NOT IN` 不再保留该行，`IN` 也不再将 NULL 与列表中的 NULL 视为匹配。这些比较在标准 SQL 中的结果是未知。
+- **影响**：`WHERE` 保留的行可能减少，`CASE WHEN`、`IF` 和 `MULTI_IF` 可能选择另一个分支。例如，`WHERE status <> 'deleted'` 不再返回 `status` 为 NULL 的行。
+- **迁移指南**：如需保留这些行，请添加 `OR status IS NULL`。请从 `NOT IN` 列表中移除 NULL。参见[条件中的 NULL](../../transforms/sql.md#条件中的-null)。无需修改配置。
 
 ### DataValidator 数组长度
 

@@ -49,6 +49,14 @@ or `select c_row.c_inner_row.column_b` to query the inline struct column that na
 
 The SQL engine used by this transform. Supported values are `ZETA` and `INTERNAL`. If this option is not configured, `ZETA` is used.
 
+## NULL in conditions
+
+A comparison with NULL is unknown, as in standard SQL. `WHERE` drops the row, and `CASE WHEN`, `IF` and `MULTI_IF` treat the condition as not met.
+
+- `status <> 'deleted'` does not keep rows where `status` is NULL. To keep them, use `status <> 'deleted' OR status IS NULL`.
+- `IN` and `NOT IN` do not keep rows where the left side is NULL.
+- `NOT IN` keeps no rows when the list contains NULL. `IN` still keeps rows that match another item in the list.
+
 ## Numeric comparisons
 
 Comparisons preserve numeric precision when both evaluated operands are integral
