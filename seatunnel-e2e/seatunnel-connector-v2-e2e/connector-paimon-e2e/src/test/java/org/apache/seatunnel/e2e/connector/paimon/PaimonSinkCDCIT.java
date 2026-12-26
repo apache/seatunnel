@@ -27,6 +27,7 @@ import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 import org.apache.seatunnel.e2e.common.util.JobIdGenerator;
 
 import org.apache.paimon.CoreOptions;
+import org.apache.paimon.Snapshot;
 import org.apache.paimon.data.InternalRow;
 import org.apache.paimon.reader.RecordReader;
 import org.apache.paimon.table.FileStoreTable;
@@ -53,6 +54,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
 import static org.awaitility.Awaitility.given;
@@ -494,6 +496,49 @@ public class PaimonSinkCDCIT extends AbstractPaimonIT implements TestResource {
         Container.ExecResult writeResult =
                 container.executeJob("/fake_sink_paimon_truncate_with_local_case1.conf");
         Assertions.assertEquals(0, writeResult.getExitCode());
+
+        // The container writes the table directory as root, while this test creates tag/branch
+        // metadata from the host runner user. Relax permissions on the bind-mounted database dir
+        // so Linux CI runners can write tag/ and branch/ subdirectories before DROP_DATA runs.
+        container.executeExtraCommands(
+                runtime -> {
+                    Container.ExecResult chmodResult =
+                            runtime.execInContainer(
+                                    "chmod",
+                                    "-R",
+                                    "a+rwX",
+                                    "/tmp/seatunnel_mnt/"
+                                            + NAMESPACE
+                                            + "/seatunnel_namespace10.db");
+                    Assertions.assertEquals(0, chmodResult.getExitCode(), chmodResult.getStderr());
+                });
+
+        AtomicLong schemaIdBeforeTruncate = new AtomicLong();
+        AtomicLong snapshotIdBeforeTruncate = new AtomicLong();
+        String retainedTag = "before_drop_data";
+        String retainedBranch = "history_branch";
+        given().ignoreExceptions()
+                .await()
+                .atLeast(100L, TimeUnit.MILLISECONDS)
+                .atMost(30L, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            FileStoreTable tableBeforeTruncate =
+                                    (FileStoreTable)
+                                            getTable("seatunnel_namespace10", TARGET_TABLE);
+                            Long latestSnapshotId =
+                                    tableBeforeTruncate.snapshotManager().latestSnapshotId();
+                            Assertions.assertNotNull(latestSnapshotId);
+                            schemaIdBeforeTruncate.set(tableBeforeTruncate.schema().id());
+                            snapshotIdBeforeTruncate.set(latestSnapshotId);
+                            if (!tableBeforeTruncate.tagManager().tagExists(retainedTag)) {
+                                tableBeforeTruncate.createTag(retainedTag, latestSnapshotId);
+                            }
+                            if (!tableBeforeTruncate.branchManager().branchExists(retainedBranch)) {
+                                tableBeforeTruncate.createBranch(retainedBranch);
+                            }
+                        });
+
         Container.ExecResult readResult =
                 container.executeJob("/fake_sink_paimon_truncate_with_local_case2.conf");
         Assertions.assertEquals(0, readResult.getExitCode());
@@ -503,6 +548,38 @@ public class PaimonSinkCDCIT extends AbstractPaimonIT implements TestResource {
                 .atMost(30L, TimeUnit.SECONDS)
                 .untilAsserted(
                         () -> {
+                            FileStoreTable tableAfterTruncate =
+                                    (FileStoreTable)
+                                            getTable("seatunnel_namespace10", TARGET_TABLE);
+                            Assertions.assertEquals(
+                                    schemaIdBeforeTruncate.get(), tableAfterTruncate.schema().id());
+                            Assertions.assertTrue(
+                                    tableAfterTruncate.tagManager().tagExists(retainedTag));
+                            Assertions.assertTrue(
+                                    tableAfterTruncate
+                                            .branchManager()
+                                            .branchExists(retainedBranch));
+                            Assertions.assertNotNull(
+                                    tableAfterTruncate
+                                            .snapshotManager()
+                                            .snapshot(snapshotIdBeforeTruncate.get()));
+                            Long latestSnapshotId =
+                                    tableAfterTruncate.snapshotManager().latestSnapshotId();
+                            Assertions.assertNotNull(latestSnapshotId);
+                            boolean hasOverwriteCommit = false;
+                            for (long id = snapshotIdBeforeTruncate.get() + 1;
+                                    id <= latestSnapshotId;
+                                    id++) {
+                                if (tableAfterTruncate.snapshotManager().snapshot(id).commitKind()
+                                        == Snapshot.CommitKind.OVERWRITE) {
+                                    hasOverwriteCommit = true;
+                                    break;
+                                }
+                            }
+                            Assertions.assertTrue(
+                                    hasOverwriteCommit,
+                                    "Expected an OVERWRITE snapshot committed by DROP_DATA");
+
                             List<PaimonRecord> paimonRecords =
                                     loadPaimonData("seatunnel_namespace10", TARGET_TABLE);
                             Assertions.assertEquals(2, paimonRecords.size());
