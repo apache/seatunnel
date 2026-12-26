@@ -133,8 +133,12 @@ public class SlsSourceSplitEnumerator
 
     @Override
     public void addSplitsBack(List<SlsSourceSplit> splits, int subtaskId) {
-        if (!splits.isEmpty()) {
-            splits.forEach(split -> pendingSplit.put(split.getShardId(), split));
+        synchronized (lock) {
+            for (SlsSourceSplit split : splits) {
+                // A returned shard is pending again, with the cursor supplied by the reader.
+                assignedSplit.remove(split.getShardId());
+                pendingSplit.put(split.getShardId(), split);
+            }
         }
     }
 
@@ -148,8 +152,10 @@ public class SlsSourceSplitEnumerator
 
     @Override
     public void registerReader(int subtaskId) {
-        if (!pendingSplit.isEmpty()) {
-            assignSplit();
+        synchronized (lock) {
+            if (!pendingSplit.isEmpty()) {
+                assignSplit();
+            }
         }
     }
 
@@ -159,8 +165,6 @@ public class SlsSourceSplitEnumerator
     private void discoverySplits() throws LogException {
         synchronized (lock) {
             fetchPendingShardSplit();
-        }
-        synchronized (lock) {
             assignSplit();
         }
     }
@@ -264,7 +268,8 @@ public class SlsSourceSplitEnumerator
                 project + ":" + logStore + ":" + consumer + ":" + cursorMode + ":" + "fail");
     }
 
-    private synchronized void assignSplit() {
+    // Both discovery and reader registration hold lock while assigning splits.
+    private void assignSplit() {
         Map<Integer, List<SlsSourceSplit>> readySplit = new HashMap<>(Common.COLLECTION_SIZE);
         // init task from Parallelism
         for (int taskID = 0; taskID < context.currentParallelism(); taskID++) {

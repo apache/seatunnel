@@ -58,6 +58,7 @@ SLS shard 并行读取。流处理模式下，SeaTunnel 会在 checkpoint 完成
 
 - 配置的 RAM 用户需要有读取目标 project、logstore、shard、消费者组、checkpoint 和日志数据的权限。
 - 批处理模式会读取当前分配的 shard 后结束；持续消费日志请使用流处理模式。
+- 读取器退回 shard 后，枚举器会使用退回的游标重新分配该 shard。关闭周期发现也不影响重派。
 - 不要在日志或任务说明里打印 `access_key_secret`。
 
 ## 任务示例
