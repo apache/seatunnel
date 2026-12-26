@@ -25,9 +25,12 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 /** One cgroup v2 leaf per process generation, below a subtree delegated to this worker. */
 @Slf4j
@@ -35,6 +38,10 @@ final class JobProcessCgroup {
     private final Path root;
     private final String cpuMax;
     private final String memoryMax;
+    // Only check leaves present at worker startup. A new worker must never signal or
+    // remove processes from an unknown generation.
+    private final Set<Path> prior = new HashSet<>();
+    private volatile boolean priorActive;
 
     private JobProcessCgroup(Path root, int cpuMillis, int memoryMb) {
         this.root = root;
@@ -68,14 +75,50 @@ final class JobProcessCgroup {
                 throw new IOException(
                         "Expected a writable cgroup v2 subtree with cpu and memory enabled");
             }
-            return new JobProcessCgroup(root, cpu, memory);
+            JobProcessCgroup limits = new JobProcessCgroup(root, cpu, memory);
+            if (config.isWorkerLoadEnabled()
+                    || config.getJobProcessTotalMemoryMb() > 0
+                    || config.getJobProcessTotalCpuMillis() > 0) {
+                try (Stream<Path> entries = Files.list(root)) {
+                    entries.filter(entry -> entry.getFileName().toString().startsWith("seatunnel-"))
+                            .forEach(limits.prior::add);
+                }
+                limits.checkPriorGenerations();
+            }
+            return limits;
         } catch (IOException e) {
             throw new IllegalArgumentException("Invalid job-process-cgroup-root " + path, e);
         }
     }
 
+    /**
+     * A parent crash may leave a child alive until its lease expires. Wait for the kernel to
+     * confirm that the previous subtree has no processes before admitting new jobs.
+     */
+    synchronized void checkPriorGenerations() {
+        prior.removeIf(
+                leaf -> {
+                    try {
+                        return Files.notExists(leaf)
+                                || read(leaf, "cgroup.events")
+                                        .lines()
+                                        .anyMatch("populated 0"::equals);
+                    } catch (IOException inaccessible) {
+                        return false;
+                    }
+                });
+        if (!prior.isEmpty() && !priorActive) {
+            log.warn("Waiting for prior job cgroups under {} to become empty", root);
+        }
+        priorActive = !prior.isEmpty();
+    }
+
+    boolean hasPriorGenerations() {
+        return priorActive;
+    }
+
     /** Configure the leaf before starting the launcher so JVM initialization is also charged. */
-    Path prepare(long jobId) throws IOException {
+    Path prepare(long jobId, Runnable cleanupFailed) throws IOException {
         Path leaf =
                 Files.createDirectory(root.resolve("seatunnel-" + jobId + "-" + UUID.randomUUID()));
         try {
@@ -94,7 +137,9 @@ final class JobProcessCgroup {
                     memoryMax);
             return leaf;
         } catch (IOException | RuntimeException e) {
-            remove(leaf);
+            if (!remove(leaf)) {
+                cleanupFailed.run();
+            }
             throw e;
         }
     }

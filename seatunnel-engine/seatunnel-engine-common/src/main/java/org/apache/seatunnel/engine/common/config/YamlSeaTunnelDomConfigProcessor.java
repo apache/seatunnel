@@ -95,6 +95,44 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
         return false;
     }
 
+    /** Reject misspelled protection keys rather than silently leaving the worker unprotected. */
+    private void parseWorkerLoadProtection(EngineConfig config, Node parent) {
+        for (Node node : childElements(parent)) {
+            String name = cleanNodeName(node);
+            if (ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_ENABLED
+                    .key()
+                    .equals(name)) {
+                config.setWorkerLoadEnabled(getBooleanValue(getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions
+                    .WORKER_LOAD_MAX_SYSTEM_CPU_USAGE
+                    .key()
+                    .equals(name)) {
+                config.setWorkerLoadMaxSystemCpuUsage(Double.parseDouble(getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions
+                    .WORKER_LOAD_MAX_SYSTEM_MEMORY_USAGE
+                    .key()
+                    .equals(name)) {
+                config.setWorkerLoadMaxSystemMemoryUsage(Double.parseDouble(getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_JVM_HEAP_USAGE
+                    .key()
+                    .equals(name)) {
+                config.setWorkerLoadMaxJvmHeapUsage(Double.parseDouble(getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_DISK_USAGE
+                    .key()
+                    .equals(name)) {
+                config.setWorkerLoadMaxDiskUsage(Double.parseDouble(getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions
+                    .WORKER_LOAD_MIN_AVAILABLE_MEMORY_MB
+                    .key()
+                    .equals(name)) {
+                config.setWorkerLoadMinAvailableMemoryMb(
+                        getIntegerValue(name, getTextContent(node)));
+            } else {
+                throw new IllegalArgumentException("Unknown worker-load-protection option " + name);
+            }
+        }
+    }
+
     private SlotServiceConfig parseSlotServiceConfig(Node slotServiceNode) {
         SlotServiceConfig slotServiceConfig = new SlotServiceConfig();
         for (Node node : childElements(slotServiceNode)) {
@@ -214,6 +252,30 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                     .key()
                     .equals(name)) {
                 engineConfig.setJobProcessLimit(getIntegerValue(name, getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_TOTAL_MEMORY_MB
+                    .key()
+                    .equals(name)) {
+                engineConfig.setJobProcessTotalMemoryMb(
+                        getIntegerValue(name, getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_TOTAL_CPU_MILLIS
+                    .key()
+                    .equals(name)) {
+                engineConfig.setJobProcessTotalCpuMillis(
+                        getIntegerValue(name, getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions
+                    .JOB_PROCESS_MAX_CONCURRENT_STARTS
+                    .key()
+                    .equals(name)) {
+                engineConfig.setJobProcessMaxConcurrentStarts(
+                        getIntegerValue(name, getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_MAX_SLOTS
+                    .key()
+                    .equals(name)) {
+                engineConfig.setJobProcessMaxSlots(getIntegerValue(name, getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_PROTECTION
+                    .key()
+                    .equals(name)) {
+                parseWorkerLoadProtection(engineConfig, node);
             } else if (ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_CGROUP_ROOT
                     .key()
                     .equals(name)) {

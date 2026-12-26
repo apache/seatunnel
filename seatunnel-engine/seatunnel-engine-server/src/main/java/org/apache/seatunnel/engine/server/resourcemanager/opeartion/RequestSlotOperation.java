@@ -33,6 +33,8 @@ public class RequestSlotOperation extends TracingOperation implements Identified
 
     private ResourceProfile resourceProfile;
     private long jobID;
+    // Only peers advertising process admission use the extended operation type.
+    private String requestId;
     private SlotAndWorkerProfile result;
 
     public RequestSlotOperation() {}
@@ -42,10 +44,18 @@ public class RequestSlotOperation extends TracingOperation implements Identified
         this.jobID = jobID;
     }
 
+    public RequestSlotOperation(long jobID, ResourceProfile resourceProfile, String requestId) {
+        this(jobID, resourceProfile);
+        this.requestId = requestId;
+    }
+
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        result = server.getSlotService().requestSlot(jobID, resourceProfile);
+        result =
+                requestId == null
+                        ? server.getSlotService().requestSlot(jobID, resourceProfile)
+                        : server.getSlotService().requestSlot(jobID, resourceProfile, requestId);
     }
 
     @Override
@@ -53,6 +63,9 @@ public class RequestSlotOperation extends TracingOperation implements Identified
         super.writeInternal(out);
         out.writeObject(resourceProfile);
         out.writeLong(jobID);
+        if (requestId != null) {
+            out.writeString(requestId);
+        }
     }
 
     @Override
@@ -65,6 +78,9 @@ public class RequestSlotOperation extends TracingOperation implements Identified
         super.readInternal(in);
         resourceProfile = in.readObject();
         jobID = in.readLong();
+        if (requestId != null) {
+            requestId = in.readString();
+        }
     }
 
     @Override
@@ -79,6 +95,8 @@ public class RequestSlotOperation extends TracingOperation implements Identified
 
     @Override
     public int getClassId() {
-        return ResourceDataSerializerHook.REQUEST_SLOT_TYPE;
+        return requestId == null
+                ? ResourceDataSerializerHook.REQUEST_SLOT_TYPE
+                : ResourceDataSerializerHook.REQUEST_PROCESS_SLOT_TYPE;
     }
 }

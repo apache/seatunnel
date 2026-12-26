@@ -612,14 +612,70 @@ seatunnel:
 | `job-process-cgroup-root` | String | `""` | Absolute path to a delegated Linux cgroup v2 subtree. Empty disables hard limits. |
 | `job-process-cpu-millis` | Integer | `0` | CPU quota per child in millicores. Use at least 10 when enabled. |
 | `job-process-memory-mb` | Integer | `0` | Memory ceiling per child in MiB. Must exceed the configured heap when enabled. |
+| `job-process-total-memory-mb` | Integer | `0` | Total child memory budget in MiB. Requires the cgroup settings when positive. |
+| `job-process-total-cpu-millis` | Integer | `0` | Total child CPU budget in millicores. Requires the cgroup settings when positive. |
+| `job-process-max-concurrent-starts` | Integer | `0` | Limit cold starts from slot reservation to the first successful deployment. |
+| `job-process-max-slots` | Integer | `0` | Maximum assigned slots per job on this worker. |
+
+**Worker admission for isolated jobs**
+
+The first slot for a job reserves one process on that worker. Sibling slots share it.
+The master filters both fixed and dynamic slots. The worker checks again before granting a slot.
+When a worker cannot accept a job, the master can select another worker. If none qualify,
+the existing scheduling policy applies (WAIT keeps the job pending). A released slot does
+not free a running JVM or a retained checkpoint context. Unconfirmed cleanup keeps its charge.
+
+The four additional limits above accept non-negative integers. Zero disables that extra
+limit. The example allows at most ten jobs because both aggregate budgets fit twelve children.
+Budget separately for the OS, parent JVM, IPC and other services. A cgroup memory limit
+covers more than the Java heap. Delegate a separate subtree to each worker as described below.
+With aggregate budgets or load protection enabled, allocations wait for any previous job
+processes found in that subtree at startup to exit.
+
+```yaml
+seatunnel:
+  engine:
+    job-process-limit: 10
+    job-process-cgroup-root: /sys/fs/cgroup/seatunnel/jobs
+    job-process-heap-mb: 3072
+    job-process-memory-mb: 4096
+    job-process-cpu-millis: 2000
+    job-process-total-memory-mb: 49152
+    job-process-total-cpu-millis: 24000
+    job-process-max-concurrent-starts: 1
+    worker-load-protection:
+      enabled: true
+      max-system-cpu-usage: 0.80
+      max-system-memory-usage: 0.80
+      max-jvm-heap-usage: 0.80
+      max-disk-usage: 0.90
+      min-available-memory-mb: 2048
+```
+
+Load protection defaults to disabled. The example shows the default fractions (range
+`(0, 1]`) and an additional 2048 MiB free-memory reserve (default zero). The worker
+samples every five seconds. Three consecutive high system or process CPU or heap samples
+pause new grants. High system or ancestor cgroup memory use, high disk use in the working directory
+or the configured log directory and at least one second of GC per interval pause grants immediately. Six healthy samples
+below the recovery thresholds (normally ten percentage points lower, five for disk)
+restore admission. Missing or stale samples, IPC pressure, slow lease checks or insufficient
+memory can independently block admission. Without cgroups the heap check for a new JVM is
+only an estimate. Existing jobs can still renew leases, checkpoint and stop.
+
+`GET /resource/workers` includes `processAdmission` for process workers. Its string values
+show reserved jobs, available process capacity, cumulative slot rejections and a blocking
+reason when applicable. Use the worker ID and snapshot sequence to identify a report.
+The sample age in milliseconds is present when a load sample is available. A full worker may still accept a sibling slot. Upgrade the master
+and workers before enabling admission. Reserve the `__seatunnel.process.v1.` attribute
+prefix for internal use.
 
 Only the worker joins Hazelcast. All task groups for a job on that worker share a child JVM.
 A job placed on two workers uses two children. Parallelism controls the number of parallel tasks.
 For example, a pipeline with a split enumerator and three parallel source groups can use one JVM
 when all four groups run on one worker.
 
-A positive limit applies to every job placed on that worker. The worker rejects a deployment
-above the limit, even when slots are free. Allow for the parent heap, native memory, thread stacks
+A positive limit applies to every job placed on that worker. The worker rejects a new job at slot allocation
+when the limit is reached, even when slots are free. Allow for the parent heap, native memory, thread stacks
 and plugin buffers in addition to the sum of the child heaps. These options do not cap resident
 memory or CPU. Use trusted plugins only. Children inherit the worker's OS identity and environment.
 
@@ -676,10 +732,13 @@ master in hybrid role). Recovery can replay rows
 after the last completed checkpoint. Use sink-side transactions, idempotent writes or a
 destination that rejects stale writers when duplicate effects are unacceptable.
 
-Use this mode only for testing. Each direction of the local control channel has a 64 MiB budget
+Use this mode only for testing. For a capacity of N job JVMs, allow for up to N × 128 MiB
+of queued IPC payloads and N × 256 pending parent requests. This excludes serialization
+overhead, handler memory and thread stacks. Each channel reserves eight request slots
+for lease and control traffic. Each direction of the local control channel has a 64 MiB budget
 for pending payloads and a 60-second request timeout. Exceeding the byte budget or timing out
 closes the channel and stops that job process. Validate your plugins, state sizes and restore behavior before rollout.
-To revert, drain workers, remove the three cgroup settings, set `job-process-limit` to `0` and restart.
+To revert, drain workers, remove the cgroup, admission and load protection settings, set `job-process-limit` to `0` and restart.
 
 For MySQL CDC into JDBC, check the sink's transaction mode before testing recovery.
 If a failure interrupts the initial snapshot, a non-XA sink may already have committed

@@ -31,7 +31,11 @@ import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
+import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
+import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
@@ -143,6 +147,70 @@ public class WorkerResourceSnapshotRestIT {
      * ms activation waits before it answers; the deadline must cover that without hiding a hang.
      */
     private static final int DEGRADED_PROBE_TIMEOUT_MILLIS = 6000;
+
+    /**
+     * Exercise the process allocation wire type across real members. A worker with an unused fixed
+     * slot must reject a second job until the first unused JVM reservation is rolled back.
+     */
+    @Test
+    public void processAdmissionTravelsWithSlotRepliesAndWorkerSnapshots() throws Exception {
+        String cluster = TestUtils.getClusterName("ProcessWorkerResources");
+        int port = getAvailablePort();
+        HazelcastInstanceImpl master = null;
+        HazelcastInstanceImpl worker = null;
+        try {
+            master =
+                    SeaTunnelServerStarter.createMasterHazelcastInstance(
+                            buildNodeConfig(cluster, port));
+            awaitJetty(port);
+            SeaTunnelConfig config = buildNodeConfig(cluster, getAvailablePort());
+            config.getEngineConfig().setJobProcessLimit(1);
+            config.getEngineConfig().getSlotServiceConfig().setSlotNum(2);
+            worker = SeaTunnelServerStarter.createWorkerHazelcastInstance(config);
+            String address = worker.getCluster().getLocalMember().getAddress().toString();
+            awaitView(port, address, 2, 2, 0, Collections.emptyList());
+            SlotAndWorkerProfile first =
+                    NodeEngineUtil.<SlotAndWorkerProfile>sendOperationToMemberNode(
+                                    master.node.getNodeEngine(),
+                                    new RequestSlotOperation(91L, new ResourceProfile(), "grant"),
+                                    worker.getCluster().getLocalMember().getAddress())
+                            .get(30, TimeUnit.SECONDS);
+            Assertions.assertNotNull(first.getSlotProfile());
+            SlotAndWorkerProfile replay =
+                    NodeEngineUtil.<SlotAndWorkerProfile>sendOperationToMemberNode(
+                                    master.node.getNodeEngine(),
+                                    new RequestSlotOperation(91L, new ResourceProfile(), "grant"),
+                                    worker.getCluster().getLocalMember().getAddress())
+                            .get(30, TimeUnit.SECONDS);
+            Assertions.assertEquals(first.getSlotProfile(), replay.getSlotProfile());
+            Assertions.assertTrue(first.getWorkerProfile().accepts(91L));
+            Assertions.assertFalse(first.getWorkerProfile().accepts(92L));
+            SeaTunnelServer server =
+                    worker.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            Assertions.assertNull(
+                    server.getSlotService()
+                            .requestSlot(92L, new ResourceProfile())
+                            .getSlotProfile());
+            awaitView(port, address, 2, 1, 1, Collections.singletonList(91L));
+            JsonObject snapshot =
+                    Json.parse(httpGet(port, RestConstant.REST_URL_WORKER_RESOURCES).body)
+                            .asObject();
+            JsonObject admission =
+                    snapshot.get("workers")
+                            .asArray()
+                            .get(0)
+                            .asObject()
+                            .get("processAdmission")
+                            .asObject();
+            Assertions.assertEquals("job-process-limit", admission.get("reason").asString());
+            server.getSlotService().releaseSlot(91L, first.getSlotProfile());
+            Assertions.assertTrue(server.getSlotService().getWorkerProfile().accepts(92L));
+            awaitView(port, address, 2, 2, 0, Collections.emptyList());
+        } finally {
+            shutdown(worker);
+            shutdown(master);
+        }
+    }
 
     @Test
     public void testWorkerResourceSnapshotFollowsSlotsAndMasterSwitch() throws Exception {

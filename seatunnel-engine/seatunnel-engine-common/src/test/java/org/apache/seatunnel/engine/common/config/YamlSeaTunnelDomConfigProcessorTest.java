@@ -47,7 +47,13 @@ public class YamlSeaTunnelDomConfigProcessorTest {
         String yaml =
                 "seatunnel:\n  engine:\n    job-process-limit: 2\n    job-process-heap-mb: 384\n"
                         + "    job-process-cgroup-root: /sys/fs/cgroup/jobs\n"
-                        + "    job-process-cpu-millis: 750\n    job-process-memory-mb: 768\n";
+                        + "    job-process-cpu-millis: 750\n    job-process-memory-mb: 768\n"
+                        + "    job-process-total-memory-mb: 1536\n    job-process-total-cpu-millis: 1500\n"
+                        + "    job-process-max-concurrent-starts: 1\n    job-process-max-slots: 3\n"
+                        + "    worker-load-protection:\n      enabled: true\n"
+                        + "      max-system-cpu-usage: 0.71\n      max-jvm-heap-usage: 0.72\n"
+                        + "      max-system-memory-usage: 0.73\n      max-disk-usage: 0.74\n"
+                        + "      min-available-memory-mb: 256\n";
         EngineConfig parsed =
                 new YamlSeaTunnelConfigBuilder(
                                 new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)))
@@ -58,6 +64,16 @@ public class YamlSeaTunnelDomConfigProcessorTest {
         assertEquals("/sys/fs/cgroup/jobs", parsed.getJobProcessCgroupRoot());
         assertEquals(750, parsed.getJobProcessCpuMillis());
         assertEquals(768, parsed.getJobProcessMemoryMb());
+        assertEquals(1536, parsed.getJobProcessTotalMemoryMb());
+        assertEquals(1500, parsed.getJobProcessTotalCpuMillis());
+        assertEquals(1, parsed.getJobProcessMaxConcurrentStarts());
+        assertEquals(3, parsed.getJobProcessMaxSlots());
+        assertTrue(parsed.isWorkerLoadEnabled());
+        assertEquals(0.71, parsed.getWorkerLoadMaxSystemCpuUsage());
+        assertEquals(0.72, parsed.getWorkerLoadMaxJvmHeapUsage());
+        assertEquals(0.73, parsed.getWorkerLoadMaxSystemMemoryUsage());
+        assertEquals(0.74, parsed.getWorkerLoadMaxDiskUsage());
+        assertEquals(256, parsed.getWorkerLoadMinAvailableMemoryMb());
     }
 
     @Test

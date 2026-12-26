@@ -35,12 +35,12 @@ import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -67,6 +67,8 @@ public class ResourceRequestHandler {
     private static final int MAX_RETRY_TIMES = 3;
 
     private final long jobId;
+    // A handler is scoped to one pre-application attempt. Each index is a distinct allocation.
+    private final String requestPrefix = UUID.randomUUID().toString();
 
     private final List<ResourceProfile> resourceProfile;
 
@@ -181,6 +183,18 @@ public class ResourceRequestHandler {
                                                                     failedIndex,
                                                                     resourceProfile.get(
                                                                             failedIndex));
+                                                    for (WorkerProfile worker :
+                                                            registerWorker.values()) {
+                                                        if (!worker.accepts(jobId)) {
+                                                            failureMessage +=
+                                                                    ", worker "
+                                                                            + worker.getAddress()
+                                                                            + ": "
+                                                                            + worker
+                                                                                    .processRejection();
+                                                            break;
+                                                        }
+                                                    }
                                                     LOGGER.warning(failureMessage);
                                                     completeRequestWithException(
                                                             toExternalException(
@@ -353,7 +367,13 @@ public class ResourceRequestHandler {
         try {
             future =
                     resourceManager.sendToMember(
-                            new RequestSlotOperation(jobId, r), workerProfile.getAddress());
+                            new RequestSlotOperation(
+                                    jobId,
+                                    r,
+                                    !workerProfile.supportsProcessAdmission()
+                                            ? null
+                                            : requestPrefix + ":" + i),
+                            workerProfile.getAddress());
         } catch (Throwable sendError) {
             releaseReservation.run();
             rethrow(sendError);
@@ -418,7 +438,11 @@ public class ResourceRequestHandler {
     @VisibleForTesting
     public Optional<WorkerProfile> preCheckWorkerResource(ResourceProfile r) {
         List<WorkerProfile> workerProfiles =
-                Arrays.asList(registerWorker.values().toArray(new WorkerProfile[0]));
+                registerWorker.values().stream()
+                        .filter(
+                                worker ->
+                                        !worker.supportsProcessAdmission() || worker.accepts(jobId))
+                        .collect(Collectors.toList());
 
         List<WorkerProfile> availableWorkers =
                 workerProfiles.stream()

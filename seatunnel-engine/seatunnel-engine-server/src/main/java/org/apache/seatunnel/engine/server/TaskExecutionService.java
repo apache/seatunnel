@@ -77,6 +77,7 @@ import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
+import lombok.Getter;
 import lombok.NonNull;
 import lombok.SneakyThrows;
 
@@ -161,7 +162,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     private final NodeEngineImpl nodeEngine;
 
     // Exactly one side owns a process channel. Ordinary thread-mode workers have neither.
-    private final JobProcessManager processes;
+    @Getter private final JobProcessManager processes;
     private final JobProcessMain parent;
     private final SerializationService serializer;
 
@@ -280,6 +281,10 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             SeaTunnelEngineContext engineContext,
             EventService eventService,
             SeaTunnelConfig config) {
+        // Validate before creating any executors. Invalid budgets must not leak startup threads.
+        if (config != null) {
+            WorkerLoadProtection.capacity(config.getEngineConfig());
+        }
         JobProcessCgroup limits =
                 config == null ? null : JobProcessCgroup.from(config.getEngineConfig());
         // Preserve the historical configuration source when the worker uses threads.
@@ -551,6 +556,24 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         TaskGroupImmutableInformation taskImmutableInfo =
                 nodeEngine.getSerializationService().toObject(taskImmutableInformation);
         return deployTask(taskImmutableInfo);
+    }
+
+    /** Preserve the allocation token on remote deployments. */
+    public TaskDeployState deployAllocated(Data data, String sequence) {
+        TaskGroupImmutableInformation info = nodeEngine.getSerializationService().toObject(data);
+        return deployAllocated(info, sequence);
+    }
+
+    /** Check the allocation atomically with process startup on either deployment path. */
+    public TaskDeployState deployAllocated(TaskGroupImmutableInformation info, String sequence) {
+        if (processes == null) {
+            return deployTask(info);
+        }
+        try {
+            return processes.deploy(info, sequence);
+        } catch (Exception failure) {
+            return TaskDeployState.failed(failure);
+        }
     }
 
     /**

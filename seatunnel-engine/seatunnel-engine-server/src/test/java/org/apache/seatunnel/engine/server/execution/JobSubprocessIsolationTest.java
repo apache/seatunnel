@@ -29,6 +29,8 @@ import org.apache.seatunnel.engine.server.TestUtils;
 import org.apache.seatunnel.engine.server.checkpoint.ActionState;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import org.junit.jupiter.api.Test;
@@ -53,6 +55,8 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Run the real Zeta server outside Surefire so the test can also simulate abrupt worker loss. */
@@ -262,6 +266,16 @@ class JobSubprocessIsolationTest {
          * replayed.
          */
         void verifyRecovery() throws Exception {
+            // Lose the reply and repeat the same request before deployment. The worker must
+            // return the exact allocation and release its unused startup budget on rollback.
+            ResourceProfile request = new ResourceProfile();
+            SlotProfile first =
+                    server.getSlotService().requestSlot(99L, request, "first").getSlotProfile();
+            assertNotNull(first);
+            assertEquals(
+                    first,
+                    server.getSlotService().requestSlot(99L, request, "first").getSlotProfile());
+            server.getSlotService().releaseSlot(99L, first);
             startJob(101L, "job_process_streaming.conf", false);
             startJob(102L, "job_process_parallel.conf", false);
             await().atMost(60, TimeUnit.SECONDS)
@@ -282,6 +296,9 @@ class JobSubprocessIsolationTest {
                                 .isGroupActive(new TaskGroupLocation(102, 1, group)));
             }
             assertEquals(1, instance.getCluster().getMembers().size());
+            assertNull(
+                    server.getSlotService().requestSlot(103L, request, "third").getSlotProfile());
+            assertFalse(server.getSlotService().getWorkerProfile().accepts(103L));
             TaskDeployState rejected =
                     server.getTaskExecutionService()
                             .deployTask(

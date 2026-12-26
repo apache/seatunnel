@@ -315,6 +315,7 @@ public final class PendingDiagnosticsCollector {
             diagnostic.setTags(Collections.emptyMap());
         }
         diagnostic.setDynamicSlot(workerProfile.isDynamicSlot());
+        diagnostic.setProcessAdmission(workerProfile.processSummary());
         int assignedSlots =
                 workerProfile.getAssignedSlots() == null
                         ? 0

@@ -57,6 +57,7 @@ import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.task.AbstractTask;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
@@ -106,6 +107,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -208,6 +210,96 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         public void notifyCheckpointComplete(long checkpointId) {
             context.errorCounters().addAndGet("cp-" + checkpointId, 1L);
         }
+    }
+
+    @Test
+    void preAllocationSharesOneStartupAndSurvivesStaleRelease() {
+        EngineConfig config = new EngineConfig();
+        config.setJobProcessLimit(2);
+        config.setJobProcessMaxConcurrentStarts(1);
+        config.setJobProcessMaxSlots(2);
+        try (JobProcessManager manager =
+                new JobProcessManager(
+                        server.getTaskExecutionService(),
+                        config,
+                        Mockito.mock(EngineStateStores.class),
+                        CompletableFuture.EXECUTOR,
+                        null)) {
+            assertTrue(manager.reserve(1, "first"));
+            WorkerProfile profile = server.getSlotService().getWorkerProfile();
+            manager.describe(profile);
+            WorkerProfile remote =
+                    nodeEngine
+                            .getSerializationService()
+                            .toObject(nodeEngine.getSerializationService().toData(profile));
+            assertTrue(remote.accepts(1));
+            assertFalse(remote.accepts(2));
+            assertEquals(profile.getAttributes(), remote.getAttributes());
+            assertTrue(manager.reserve(1, "second"));
+            assertFalse(manager.reserve(1, "third"));
+            manager.releaseSlot(1, "first");
+            manager.releaseSlot(1, "first");
+            assertFalse(manager.reserve(2, "another"));
+            manager.releaseSlot(1, "second");
+            assertTrue(manager.reserve(2, "another"));
+        }
+    }
+
+    @Test
+    void concurrentJobsCannotBothClaimTheLastProcess() throws Exception {
+        EngineConfig config = new EngineConfig();
+        config.setJobProcessLimit(1);
+        try (JobProcessManager manager =
+                new JobProcessManager(
+                        server.getTaskExecutionService(),
+                        config,
+                        Mockito.mock(EngineStateStores.class),
+                        CompletableFuture.EXECUTOR,
+                        null)) {
+            java.util.concurrent.CompletableFuture<Void> start =
+                    new java.util.concurrent.CompletableFuture<>();
+            Future<Boolean> first = start.thenApplyAsync(ignored -> manager.reserve(1, "first"));
+            Future<Boolean> second = start.thenApplyAsync(ignored -> manager.reserve(2, "second"));
+            start.complete(null);
+            boolean granted = first.get(10, TimeUnit.SECONDS);
+            assertNotEquals(granted, second.get(10, TimeUnit.SECONDS).booleanValue());
+            manager.releaseSlot(granted ? 1 : 2, granted ? "first" : "second");
+            assertTrue(manager.reserve(3, "after-rollback"));
+        }
+    }
+
+    @Test
+    void pressureRecoversOnlyAfterHealthySamplesAndPendingMemoryIsCharged() {
+        EngineConfig config = new EngineConfig();
+        config.setJobProcessLimit(8);
+        config.setJobProcessTotalCpuMillis(2000);
+        config.setJobProcessTotalMemoryMb(3072);
+        config.setJobProcessMemoryMb(1024);
+        config.setJobProcessCpuMillis(1000);
+        assertEquals(2, WorkerLoadProtection.capacity(config));
+        config.setJobProcessTotalMemoryMb(1023);
+        assertThrows(IllegalArgumentException.class, () -> WorkerLoadProtection.capacity(config));
+        config.setJobProcessTotalMemoryMb(3072);
+        config.setWorkerLoadEnabled(true);
+        WorkerLoadProtection gate = new WorkerLoadProtection(config);
+        assertNotNull(gate.busy());
+        long available = 1536L * 1024 * 1024;
+        for (int i = 0; i < 3; i++) {
+            gate.update(.9, .2, .4, .5, false, available, Map.of());
+        }
+        assertEquals("CPU load", gate.busy());
+        for (int i = 0; i < 5; i++) {
+            gate.update(.2, .2, .4, .5, false, available, Map.of());
+        }
+        assertNotNull(gate.busy());
+        gate.update(.2, .2, .4, .5, false, available, Map.of());
+        assertNull(gate.busy());
+        assertEquals(1L, gate.remaining(0, 0, 0));
+        assertEquals(0L, gate.remaining(1, 1, 0));
+        assertEquals(1L, gate.remaining(1, 0, 512L * 1024 * 1024));
+        gate.update(.2, .2, .95, .5, false, available, Map.of());
+        assertEquals("system memory", gate.busy());
+        assertTrue(gate.remaining(1, 0, available) < 0);
     }
 
     /**

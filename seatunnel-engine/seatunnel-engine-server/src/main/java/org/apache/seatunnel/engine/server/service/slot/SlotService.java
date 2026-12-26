@@ -29,6 +29,12 @@ public interface SlotService {
 
     SlotAndWorkerProfile requestSlot(long jobID, ResourceProfile resourceProfile);
 
+    /** Process workers use a stable request ID to replay an allocation after a lost response. */
+    default SlotAndWorkerProfile requestSlot(
+            long jobID, ResourceProfile resourceProfile, String requestId) {
+        return requestSlot(jobID, resourceProfile);
+    }
+
     SlotContext getSlotContext(SlotProfile slotProfile);
 
     void releaseSlot(long jobId, SlotProfile slotProfile);

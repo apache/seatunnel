@@ -279,7 +279,8 @@ public class PhysicalVertex {
                     return server.getSlotService()
                             .getSlotContext(slotProfile)
                             .getTaskExecutionService()
-                            .deployTask(taskGroupImmutableInformation);
+                            .deployAllocated(
+                                    taskGroupImmutableInformation, slotProfile.getSequence());
                 });
     }
 

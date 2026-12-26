@@ -402,6 +402,31 @@ class ResourceRequestHandlerTest {
     }
 
     @Test
+    void processAdmissionAppliesToFixedAndDynamicFallback() throws Exception {
+        Address address = new Address("localhost", 5801);
+        ConcurrentMap<Address, WorkerProfile> workers = workers(address);
+        WorkerProfile worker = workers.get(address);
+        ResourceProfile requested = new ResourceProfile();
+        ResourceRequestHandler handler =
+                new ResourceRequestHandler(
+                        42L,
+                        Collections.singletonList(requested),
+                        workers,
+                        new AbstractResourceManager(null, new EngineConfig()) {},
+                        new RandomStrategy());
+        for (boolean dynamic : new boolean[] {false, true}) {
+            worker.setDynamicSlot(dynamic);
+            worker.setProcessCapacity(
+                    0, Collections.singleton(42L), Collections.emptySet(), "worker heap");
+            assertFalse(handler.preCheckWorkerResource(requested).isPresent());
+            worker.setProcessCapacity(
+                    0, Collections.singleton(42L), Collections.singleton(42L), "job-process-limit");
+            assertSame(worker, handler.preCheckWorkerResource(requested).get());
+            assertFalse(worker.accepts(43L));
+        }
+    }
+
+    @Test
     void expiredFixedSlotReservationDoesNotHideTheSlot() throws Exception {
         Address workerAddress = new Address("localhost", 5801);
         SlotProfile onlySlot = slot(workerAddress, 4);

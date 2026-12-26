@@ -143,7 +143,18 @@ final class JobProcessChannel implements AutoCloseable {
     <T> CompletableFuture<T> request(String command, Object... args) {
         long id = sequence.incrementAndGet();
         CompletableFuture<Object> future = new CompletableFuture<>();
-        pending.put(id, future);
+        // The process cap bounds the worker-wide number of channels. Take the per-channel
+        // permit before installing the timeout so concurrent requests cannot consume the
+        // reserved control slots or create an unbounded set of timeout tasks.
+        int limit = isControl(command) || isLease(command) ? MAX_PENDING : MAX_PENDING - 8;
+        synchronized (pending) {
+            if (closed.get() || pending.size() >= limit) {
+                future.completeExceptionally(
+                        new IOException("Job channel closed or overloaded: " + command));
+                return (CompletableFuture<T>) (CompletableFuture<?>) future;
+            }
+            pending.put(id, future);
+        }
         future.orTimeout(60, TimeUnit.SECONDS)
                 .whenComplete(
                         (result, error) -> {
@@ -152,14 +163,23 @@ final class JobProcessChannel implements AutoCloseable {
                                 fail(error);
                             }
                         });
-        int limit = isControl(command) || isLease(command) ? MAX_PENDING : MAX_PENDING - 8;
-        if (closed.get() || pending.size() > limit) {
+        if (closed.get()) {
             future.completeExceptionally(
                     new IOException("Job channel closed or overloaded: " + command));
         } else {
             send(id, command, args);
         }
         return (CompletableFuture<T>) (CompletableFuture<?>) future;
+    }
+
+    /**
+     * Preserve headroom for checkpoint replies, cancellation and lease traffic. This observation
+     * only affects new slot grants, never a message already in progress.
+     */
+    boolean underPressure() {
+        return pending.size() >= MAX_PENDING * 3 / 4
+                || outboundBytes.availablePermits() < MAX_FRAME / 4
+                || inboundBytes.availablePermits() < MAX_FRAME / 4;
     }
 
     @Override

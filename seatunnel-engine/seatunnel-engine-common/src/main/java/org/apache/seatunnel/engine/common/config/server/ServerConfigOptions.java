@@ -591,6 +591,80 @@ public class ServerConfigOptions {
                         .withDescription(
                                 "Maximum concurrent child JVMs per worker. Zero runs tasks in worker threads.");
 
+        public static final Option<Integer> JOB_PROCESS_TOTAL_MEMORY_MB =
+                Options.key("job-process-total-memory-mb")
+                        .intType()
+                        .defaultValue(0)
+                        .withDescription(
+                                "Total child memory budget in MiB per worker. Zero uses the process count alone for memory.");
+
+        public static final Option<Integer> JOB_PROCESS_TOTAL_CPU_MILLIS =
+                Options.key("job-process-total-cpu-millis")
+                        .intType()
+                        .defaultValue(0)
+                        .withDescription(
+                                "Aggregate child CPU budget in millicores. Zero disables the aggregate CPU cap.");
+
+        public static final Option<Integer> JOB_PROCESS_MAX_CONCURRENT_STARTS =
+                Options.key("job-process-max-concurrent-starts")
+                        .intType()
+                        .defaultValue(0)
+                        .withDescription(
+                                "Maximum reserved or starting job JVMs. Zero uses the process limit.");
+
+        public static final Option<Integer> JOB_PROCESS_MAX_SLOTS =
+                Options.key("job-process-max-slots")
+                        .intType()
+                        .defaultValue(0)
+                        .withDescription(
+                                "Maximum assigned slots per job JVM. Zero uses the worker slot limits.");
+
+        public static final Option<Boolean> WORKER_LOAD_ENABLED =
+                Options.key("enabled")
+                        .booleanType()
+                        .defaultValue(false)
+                        .withDescription("Pause new process-mode allocations under worker load.");
+
+        public static final Option<Double> WORKER_LOAD_MAX_SYSTEM_CPU_USAGE =
+                Options.key("max-system-cpu-usage")
+                        .doubleType()
+                        .defaultValue(0.8)
+                        .withDescription(
+                                "Sustained system CPU fraction above which to pause allocations.");
+
+        public static final Option<Double> WORKER_LOAD_MAX_SYSTEM_MEMORY_USAGE =
+                Options.key("max-system-memory-usage")
+                        .doubleType()
+                        .defaultValue(0.8)
+                        .withDescription("Maximum used fraction of host or cgroup memory.");
+
+        public static final Option<Double> WORKER_LOAD_MAX_JVM_HEAP_USAGE =
+                Options.key("max-jvm-heap-usage")
+                        .doubleType()
+                        .defaultValue(0.8)
+                        .withDescription(
+                                "Sustained worker JVM heap fraction above which to pause allocations.");
+
+        public static final Option<Double> WORKER_LOAD_MAX_DISK_USAGE =
+                Options.key("max-disk-usage")
+                        .doubleType()
+                        .defaultValue(0.9)
+                        .withDescription(
+                                "Maximum used fraction of the worker working directory filesystem.");
+
+        public static final Option<Integer> WORKER_LOAD_MIN_AVAILABLE_MEMORY_MB =
+                Options.key("min-available-memory-mb")
+                        .intType()
+                        .defaultValue(0)
+                        .withDescription(
+                                "Additional free memory to retain after child allocations, in MiB.");
+
+        public static final Option<String> WORKER_LOAD_PROTECTION =
+                Options.key("worker-load-protection")
+                        .stringType()
+                        .noDefaultValue()
+                        .withDescription("Optional worker admission thresholds for job processes.");
+
         public static final Option<Integer> JOB_PROCESS_HEAP_MB =
                 Options.key("job-process-heap-mb")
                         .intType()
