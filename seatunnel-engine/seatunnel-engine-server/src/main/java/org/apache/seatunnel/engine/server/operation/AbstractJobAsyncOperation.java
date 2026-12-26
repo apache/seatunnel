@@ -18,13 +18,13 @@
 package org.apache.seatunnel.engine.server.operation;
 
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.spi.exception.RetryableHazelcastException;
 
 import java.io.IOException;
-import java.util.concurrent.CompletableFuture;
 
 public abstract class AbstractJobAsyncOperation extends AsyncOperation {
     protected long jobId;
