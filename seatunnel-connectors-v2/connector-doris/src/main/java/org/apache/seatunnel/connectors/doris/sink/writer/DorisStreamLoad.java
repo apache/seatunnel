@@ -394,6 +394,9 @@ public class DorisStreamLoad implements Serializable {
                 throw new DorisConnectorException(DorisConnectorErrorCode.STREAM_LOAD_FAILED, e);
             } finally {
                 pendingLoadFuture = null;
+                if (assembleCsvBatch) {
+                    recordCount = 0;
+                }
                 if (payload != null) {
                     payload.reset();
                 }

@@ -169,7 +169,7 @@ public class DorisStreamLoadTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {0, 16 * 1024 * 1024, 16 * 1024 * 1024 + 1})
+    @ValueSource(ints = {-1, 0, 16 * 1024 * 1024, 16 * 1024 * 1024 + 1})
     void testCsvPipelinePreservesBatchOrderAndLabelsAcrossTheBufferLimit(int batchBytes)
             throws Exception {
         CountDownLatch firstArrived = new CountDownLatch(1);
@@ -233,12 +233,16 @@ public class DorisStreamLoadTest {
                 streamLoad.writeRecord(boundaryRecord.getBytes(StandardCharsets.UTF_8));
                 expectedSecondPayload += "\n" + boundaryRecord;
             }
-            boolean fixed = streamLoad.enqueueFixedBatch();
-            Assertions.assertEquals(batchBytes <= 16 * 1024 * 1024, fixed);
-            if (fixed) {
-                streamLoad.startLoad("unused");
+            if (batchBytes >= 0) {
+                boolean fixed = streamLoad.enqueueFixedBatch();
+                Assertions.assertEquals(batchBytes <= 16 * 1024 * 1024, fixed);
+                if (fixed) {
+                    streamLoad.startLoad("unused");
+                }
             }
             streamLoad.stopLoad();
+            // A non-2PC writer flushes once at prepareCommit and again at close.
+            Assertions.assertNull(streamLoad.stopLoad());
             Assertions.assertEquals(Arrays.asList("batch_1", "batch_2"), labels);
             Assertions.assertEquals(2, payloads.size());
             Assertions.assertEquals("first\nnext line", payloads.get(0));
