@@ -320,8 +320,14 @@ public class PhysicalPlan {
                     jobFullName);
             return false;
         }
-        pipelineList.forEach(jobMaster::releasePipelineResource);
-        return true;
+        boolean allReleased = true;
+        for (SubPlan pipeline : pipelineList) {
+            // Attempt every pipeline even if one release fails. A failed pipeline keeps its
+            // ownership record, so returning false sends its cancel through the existing
+            // pending-cancellation retry path instead of publishing CANCELED with a held slot.
+            allReleased &= jobMaster.releasePipelineResource(pipeline);
+        }
+        return allReleased;
     }
 
     /**

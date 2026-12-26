@@ -124,6 +124,7 @@ class PhysicalPlanPendingCancelRetryTest {
 
         jobMaster = mock(JobMaster.class);
         when(jobMaster.getExecutorService()).thenReturn(executor);
+        when(jobMaster.releasePipelineResource(any())).thenReturn(true);
     }
 
     @AfterEach
@@ -166,6 +167,32 @@ class PhysicalPlanPendingCancelRetryTest {
         Mockito.verify(pipeline, never()).renewCancelRequestsOfRetainedTasks();
 
         assertReleasedAfterRetry(plan, pipeline);
+    }
+
+    @Test
+    void shouldKeepTheStopOwnedWhenAConfirmedTerminationStillFailsToReleaseTheSlot() {
+        PhysicalPlan plan = newPlan();
+        when(vertex.awaitExecutionTerminated(anyLong(), anyLong())).thenReturn(true);
+        when(jobMaster.releasePipelineResource(pipeline)).thenReturn(false, true);
+
+        plan.stopJob();
+
+        Assertions.assertEquals(
+                JobStatus.CANCELING,
+                jobState.get(),
+                "a failed slot release must keep the stop owned instead of publishing CANCELED");
+        Mockito.verify(jobMaster, times(1)).releasePipelineResource(pipeline);
+
+        await().atMost(RETRY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        JobStatus.CANCELED,
+                                        jobState.get(),
+                                        "the retry must finish the stop only after release is confirmed"));
+        verify(jobMaster, times(2)).releasePipelineResource(pipeline);
+        await().atMost(5, TimeUnit.SECONDS)
+                .untilAsserted(() -> Assertions.assertTrue(jobEndFuture.isDone()));
     }
 
     @Test
