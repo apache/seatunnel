@@ -40,6 +40,11 @@ CONF_DIR=${APP_DIR}/config
 APP_JAR=${APP_DIR}/starter/seatunnel-starter.jar
 APP_MAIN="org.apache.seatunnel.core.starter.seatunnel.SeaTunnelClient"
 
+if [[ -n "${SEATUNNEL_REST_URL:-}" && "${_SEATUNNEL_FORCE_JAVA:-}" != 1 ]] && command -v python3 >/dev/null 2>&1; then
+    exec python3 "${PRG_DIR}/seatunnel-rest.py" "$PRG" "$@"
+fi
+unset _SEATUNNEL_FORCE_JAVA
+
 if [ -f "${CONF_DIR}/seatunnel-env.sh" ]; then
     . "${CONF_DIR}/seatunnel-env.sh"
 fi
