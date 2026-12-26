@@ -17,12 +17,14 @@
 
 package org.apache.seatunnel.connectors.seatunnel.mongodb.sink;
 
+import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.connectors.seatunnel.mongodb.exception.MongodbConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.serde.SerializableFunction;
 
 import org.bson.BsonDocument;
+import org.bson.BsonValue;
 
-import java.util.Arrays;
-import java.util.stream.Collectors;
+import static org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT;
 
 public class MongoKeyExtractor implements SerializableFunction<BsonDocument, BsonDocument> {
 
@@ -34,12 +36,40 @@ public class MongoKeyExtractor implements SerializableFunction<BsonDocument, Bso
         primaryKey = options.getPrimaryKey();
     }
 
+    static void validateSchema(String[] primaryKey, SeaTunnelRowType inputType) {
+        for (String key : requirePrimaryKey(primaryKey)) {
+            if (inputType.indexOf(key, false) < 0) {
+                throw new MongodbConnectorException(
+                        ILLEGAL_ARGUMENT,
+                        "Missing primary-key column '" + key + "' in MongoDB sink input schema");
+            }
+        }
+    }
+
+    private static String[] requirePrimaryKey(String[] primaryKey) {
+        if (primaryKey == null || primaryKey.length == 0) {
+            throw new MongodbConnectorException(
+                    ILLEGAL_ARGUMENT,
+                    "MongoDB upserts, updates and deletes require a non-empty primary-key");
+        }
+        return primaryKey;
+    }
+
+    /**
+     * A partial filter could match a different document. An explicit BSON null is a present key.
+     */
     @Override
     public BsonDocument apply(BsonDocument bsonDocument) {
-        return Arrays.stream(primaryKey)
-                .filter(bsonDocument::containsKey)
-                .collect(
-                        Collectors.toMap(
-                                key -> key, bsonDocument::get, (v1, v2) -> v1, BsonDocument::new));
+        BsonDocument filter = new BsonDocument();
+        for (String key : requirePrimaryKey(primaryKey)) {
+            BsonValue value = bsonDocument.get(key);
+            if (value == null) {
+                throw new MongodbConnectorException(
+                        ILLEGAL_ARGUMENT,
+                        "Missing primary-key column '" + key + "' in MongoDB sink document");
+            }
+            filter.append(key, value);
+        }
+        return filter;
     }
 }
