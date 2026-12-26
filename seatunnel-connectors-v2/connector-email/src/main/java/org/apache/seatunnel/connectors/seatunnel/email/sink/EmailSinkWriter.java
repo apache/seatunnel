@@ -31,8 +31,8 @@ import com.sun.mail.util.MailSSLSocketFactory;
 import lombok.extern.slf4j.Slf4j;
 
 import javax.activation.DataHandler;
-import javax.activation.DataSource;
 import javax.activation.FileDataSource;
+import javax.activation.FileTypeMap;
 import javax.mail.Address;
 import javax.mail.Authenticator;
 import javax.mail.BodyPart;
@@ -68,8 +68,18 @@ public class EmailSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
     private final SeaTunnelRowType seaTunnelRowType;
     private final EmailSinkConfig config;
     private final StringBuilder stringBuffer;
+    /**
+     * Temporary file owned exclusively by this writer: created on the first spill or {@link
+     * #createFile()}, and cleared after deletion in {@link #close()} or after a failed spill. A
+     * null value means the writer currently owns no temporary file.
+     */
     private Path tempAttachmentFile;
+
     private boolean hasData;
+    /**
+     * Set when spilling buffered rows fails. A failed spill may leave unsent rows in {@link
+     * #stringBuffer}; {@link #close()} checks this flag and skips sending a partial attachment.
+     */
     private boolean writeFailed = false;
 
     public EmailSinkWriter(SeaTunnelRowType seaTunnelRowType, EmailSinkConfig pluginConfig) {
@@ -159,10 +169,17 @@ public class EmailSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
                 multipart.addBodyPart(messageBodyPart);
                 // accessory
                 messageBodyPart = new MimeBodyPart();
-                DataSource source = new FileDataSource(tempAttachmentFile.toFile());
+                String displayName = resolveAttachmentDisplayName(config.getEmailAttachmentName());
+                FileDataSource source =
+                        new FileDataSource(tempAttachmentFile.toFile()) {
+                            @Override
+                            public String getContentType() {
+                                return FileTypeMap.getDefaultFileTypeMap()
+                                        .getContentType(displayName);
+                            }
+                        };
                 messageBodyPart.setDataHandler(new DataHandler(source));
-                messageBodyPart.setFileName(
-                        resolveAttachmentDisplayName(config.getEmailAttachmentName()));
+                messageBodyPart.setFileName(displayName);
                 multipart.addBodyPart(messageBodyPart);
                 message.setContent(multipart);
 
@@ -213,6 +230,12 @@ public class EmailSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
         log.info("Create File successfully....");
     }
 
+    /**
+     * Spills buffered rows into this writer's temporary file. Ownership of the file begins when it
+     * is created and is released when cleanup deletes it. The buffer is cleared only after the
+     * buffered writer closes without an exception; on failure the owned file is removed, {@link
+     * #writeFailed} disables email delivery in {@link #close()}, and the buffer is left intact.
+     */
     private void flushBuffer(boolean createEmptyFile, String operation) {
         boolean nothingToFlush = stringBuffer.length() == 0;
         if (nothingToFlush && !createEmptyFile) {
@@ -269,6 +292,10 @@ public class EmailSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
         }
     }
 
+    /**
+     * Resolves the MIME display filename. The configured value is used only for attachment metadata
+     * and is never opened as a local file path.
+     */
     private String resolveAttachmentDisplayName(String attachmentName) {
         if (attachmentName == null || attachmentName.trim().isEmpty()) {
             return EmailSinkOptions.EMAIL_ATTACHMENT_NAME.defaultValue();

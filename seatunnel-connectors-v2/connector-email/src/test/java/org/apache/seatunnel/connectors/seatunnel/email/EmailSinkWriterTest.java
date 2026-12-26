@@ -108,29 +108,6 @@ public class EmailSinkWriterTest {
     }
 
     @Test
-    void testCustomDelimiter() {
-        // Create a mock config with custom delimiter
-        Map<String, Object> configMap = new HashMap<>();
-        configMap.put("email_from_address", "test@example.com");
-        configMap.put("email_to_address", "receiver@example.com");
-        configMap.put("email_authorization_code", "code");
-        configMap.put("email_message_headline", "Test");
-        configMap.put("email_message_content", "Test content");
-        configMap.put("email_host", "smtp.example.com");
-        configMap.put("email_transport_protocol", "smtp");
-        configMap.put("email_smtp_auth", true);
-        configMap.put("email_smtp_port", 465);
-        configMap.put("email_attachment_name", "test.csv");
-        configMap.put("email_field_delimiter", "|");
-
-        ReadonlyConfig config = ReadonlyConfig.fromMap(configMap);
-        EmailSinkConfig sinkConfig = new EmailSinkConfig(config);
-
-        Assertions.assertEquals("|", sinkConfig.getEmailFieldDelimiter());
-        Assertions.assertEquals("test.csv", sinkConfig.getEmailAttachmentName());
-    }
-
-    @Test
     void testWritersUseIndependentMailSessions() throws Exception {
         try (FakeSmtpServer serverA = new FakeSmtpServer();
                 FakeSmtpServer serverB = new FakeSmtpServer()) {
@@ -187,7 +164,7 @@ public class EmailSinkWriterTest {
                             rowType(),
                             sinkConfig(
                                     baseConfig(
-                                            "report.csv",
+                                            "report.txt",
                                             "127.0.0.1",
                                             server.port(),
                                             false,
@@ -208,7 +185,10 @@ public class EmailSinkWriterTest {
 
             Assertions.assertDoesNotThrow(writer::close);
             MimeMessage message = parseMessage(server.awaitMessage());
-            Assertions.assertEquals("report.csv", attachmentFileName(message));
+            Assertions.assertEquals("report.txt", attachmentFileName(message));
+            Assertions.assertTrue(
+                    attachmentContentType(message).startsWith("text/plain"),
+                    "Media type should follow the configured display name");
             Assertions.assertEquals(
                     "value1||value3\n1|2|3\ncaf\u00e9|\u00fcber|z\n", attachmentContent(message));
             Assertions.assertFalse(Files.exists(tempAttachment));
@@ -261,31 +241,30 @@ public class EmailSinkWriterTest {
 
     @Test
     void testCloseDeletesAttachmentWhenSendFails() throws Exception {
-        int unusedPort;
-        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            unusedPort = socket.getLocalPort();
+        try (FakeSmtpServer server = FakeSmtpServer.rejectingDelivery()) {
+            EmailSinkWriter writer =
+                    new EmailSinkWriter(
+                            rowType(),
+                            sinkConfig(
+                                    baseConfig(
+                                            "failed-send.csv",
+                                            "127.0.0.1",
+                                            server.port(),
+                                            false,
+                                            "smtp",
+                                            ",")));
+
+            writer.write(new SeaTunnelRow(new Object[] {"value1", "value2", "value3"}));
+            writer.createFile();
+            Path tempAttachment = tempAttachmentFile(writer);
+            Assertions.assertNotNull(tempAttachment);
+            Assertions.assertTrue(Files.exists(tempAttachment));
+
+            Assertions.assertThrows(EmailConnectorException.class, writer::close);
+            Assertions.assertFalse(Files.exists(tempAttachment));
+            Assertions.assertNull(tempAttachmentFile(writer));
+            Assertions.assertEquals(0, server.messageCount());
         }
-        EmailSinkWriter writer =
-                new EmailSinkWriter(
-                        rowType(),
-                        sinkConfig(
-                                baseConfig(
-                                        "failed-send.csv",
-                                        "127.0.0.1",
-                                        unusedPort,
-                                        false,
-                                        "smtp",
-                                        ",")));
-
-        writer.write(new SeaTunnelRow(new Object[] {"value1", "value2", "value3"}));
-        writer.createFile();
-        Path tempAttachment = tempAttachmentFile(writer);
-        Assertions.assertNotNull(tempAttachment);
-        Assertions.assertTrue(Files.exists(tempAttachment));
-
-        Assertions.assertThrows(EmailConnectorException.class, writer::close);
-        Assertions.assertFalse(Files.exists(tempAttachment));
-        Assertions.assertNull(tempAttachmentFile(writer));
     }
 
     @Test
@@ -455,36 +434,35 @@ public class EmailSinkWriterTest {
 
     @Test
     void testSendFailureCleansTempFileAndPreservesConnectorException() throws Exception {
-        int unusedPort;
-        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            unusedPort = socket.getLocalPort();
-        }
         Set<Path> tempFilesBefore = tempEmailFiles();
-        EmailSinkWriter writer =
-                new EmailSinkWriter(
-                        rowType(),
-                        sinkConfig(
-                                baseConfig(
-                                        "send-failure.csv",
-                                        "127.0.0.1",
-                                        unusedPort,
-                                        false,
-                                        "smtp",
-                                        ",")));
+        try (FakeSmtpServer server = FakeSmtpServer.rejectingDelivery()) {
+            EmailSinkWriter writer =
+                    new EmailSinkWriter(
+                            rowType(),
+                            sinkConfig(
+                                    baseConfig(
+                                            "send-failure.csv",
+                                            "127.0.0.1",
+                                            server.port(),
+                                            false,
+                                            "smtp",
+                                            ",")));
 
-        writer.write(new SeaTunnelRow(new Object[] {"value1", "value2", "value3"}));
-        writer.createFile();
-        Path tempAttachment = tempAttachmentFile(writer);
-        Assertions.assertNotNull(tempAttachment);
-        Assertions.assertTrue(Files.exists(tempAttachment));
+            writer.write(new SeaTunnelRow(new Object[] {"value1", "value2", "value3"}));
+            writer.createFile();
+            Path tempAttachment = tempAttachmentFile(writer);
+            Assertions.assertNotNull(tempAttachment);
+            Assertions.assertTrue(Files.exists(tempAttachment));
 
-        EmailConnectorException exception =
-                Assertions.assertThrows(EmailConnectorException.class, writer::close);
-        Assertions.assertTrue(
-                exception.getCause() instanceof MessagingException,
-                "Original send failure should be preserved as the cause");
-        Assertions.assertFalse(Files.exists(tempAttachment));
-        Assertions.assertNull(tempAttachmentFile(writer));
+            EmailConnectorException exception =
+                    Assertions.assertThrows(EmailConnectorException.class, writer::close);
+            Assertions.assertTrue(
+                    exception.getCause() instanceof MessagingException,
+                    "Original send failure should be preserved as the cause");
+            Assertions.assertFalse(Files.exists(tempAttachment));
+            Assertions.assertNull(tempAttachmentFile(writer));
+            Assertions.assertEquals(0, server.messageCount());
+        }
         assertNoNewTempEmailFiles(tempFilesBefore);
     }
 
@@ -552,6 +530,17 @@ public class EmailSinkWriterTest {
         return null;
     }
 
+    private static String attachmentContentType(MimeMessage message) throws Exception {
+        Multipart multipart = (Multipart) message.getContent();
+        for (int i = 0; i < multipart.getCount(); i++) {
+            BodyPart part = multipart.getBodyPart(i);
+            if (part.getFileName() != null) {
+                return part.getContentType();
+            }
+        }
+        return null;
+    }
+
     private static String attachmentContent(MimeMessage message) throws Exception {
         Multipart multipart = (Multipart) message.getContent();
         for (int i = 0; i < multipart.getCount(); i++) {
@@ -609,16 +598,26 @@ public class EmailSinkWriterTest {
     private static final class FakeSmtpServer implements AutoCloseable {
         private final ServerSocket serverSocket;
         private final Thread worker;
+        private final boolean rejectData;
         private final AtomicReference<Throwable> failure = new AtomicReference<>();
         private final StringBuilder receivedData = new StringBuilder();
         private final CountDownLatch messageReceived = new CountDownLatch(1);
         private final AtomicInteger messageCount = new AtomicInteger();
 
         private FakeSmtpServer() throws IOException {
+            this(false);
+        }
+
+        private FakeSmtpServer(boolean rejectData) throws IOException {
+            this.rejectData = rejectData;
             this.serverSocket = new ServerSocket(0, 4, InetAddress.getLoopbackAddress());
             this.worker = new Thread(this::serve, "fake-smtp-server");
             this.worker.setDaemon(true);
             this.worker.start();
+        }
+
+        private static FakeSmtpServer rejectingDelivery() throws IOException {
+            return new FakeSmtpServer(true);
         }
 
         private int port() {
@@ -657,7 +656,7 @@ public class EmailSinkWriterTest {
             try (BufferedReader reader =
                             new BufferedReader(
                                     new InputStreamReader(
-                                            socket.getInputStream(), StandardCharsets.US_ASCII));
+                                            socket.getInputStream(), StandardCharsets.ISO_8859_1));
                     BufferedWriter writer =
                             new BufferedWriter(
                                     new OutputStreamWriter(
@@ -685,8 +684,12 @@ public class EmailSinkWriterTest {
                     } else if (line.startsWith("MAIL FROM") || line.startsWith("RCPT TO")) {
                         writeLine(writer, "250 OK");
                     } else if (line.startsWith("DATA")) {
-                        inData = true;
-                        writeLine(writer, "354 End data with <CR><LF>.<CR><LF>");
+                        if (rejectData) {
+                            writeLine(writer, "554 Transaction failed");
+                        } else {
+                            inData = true;
+                            writeLine(writer, "354 End data with <CR><LF>.<CR><LF>");
+                        }
                     } else if (line.startsWith("QUIT")) {
                         writeLine(writer, "221 Bye");
                         return;

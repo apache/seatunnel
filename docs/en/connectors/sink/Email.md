@@ -105,7 +105,8 @@ parallel tasks or jobs can safely reuse the same attachment name.
 The delimiter used to separate fields in the attachment file. Default is comma `,`.
 
 The attachment has no header row. Field values are written in the upstream schema order. `null`
-values are written as empty strings.
+values are written as empty strings. Attachment content is always encoded as UTF-8, regardless of
+the worker's platform default charset.
 
 ### multi_table_sink_replica [int]
 

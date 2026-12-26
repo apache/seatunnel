@@ -12,8 +12,10 @@ rows in its own temporary file under `java.io.tmpdir` (`seatunnel-email-*.tmp`) 
 file after the send attempt. The connector no longer creates, overwrites, deletes, or reads a file
 with that name in the working directory. Jobs that relied on reading the attachment from
 `email_attachment_name` on local disk should read it from the delivered email instead, or use a
-file sink to persist the data locally. No option names, defaults, or attachment row formats change,
-and parallel tasks or jobs can safely reuse the same display name.
+file sink to persist the data locally. Attachment content is now always encoded as UTF-8 instead
+of the worker's platform default charset, which can change the attachment bytes for non-ASCII
+values on workers that previously used another default. No option names, defaults, or attachment
+row formats change, and parallel tasks or jobs can safely reuse the same display name.
 
 ### IoTDB and IoTDBv2: `zone_id` applies to timestamp conversion
 
