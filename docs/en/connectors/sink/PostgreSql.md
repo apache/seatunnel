@@ -84,7 +84,11 @@ Exactly-once requires XA transaction support in the target database. Set
 | TIMESTAMPTZ(s)                                                                                   | TIMESTAMP_TZ(s)                                                                                                                                |
 | TIME<br/>                                                                                        | TIME                                                                                                                                           |
 | DATE<br/>                                                                                        | DATE                                                                                                                                           |
-| OTHER DATA TYPES                                                                                 | NOT SUPPORTED YET                                                                                                                              |
+| MONEY<br/>                                                                                        | DECIMAL(30, 2)                                                                                                                                 |
+| TIMETZ                                                                                            | TIME                                                                                                                                           |
+| XML<br/>INET<br/>INTERVAL<br/>CIDR<br/>MACADDR<br/>MACADDR8                                       | STRING                                                                                                                                         |
+| Other user-defined types (reported by the JDBC driver as `Types.OTHER`, e.g. enum types)          | STRING                                                                                                                                         |
+| Any other data type not listed above                                                              | NOT SUPPORTED YET                                                                                                                              |
 
 ## Options
 
