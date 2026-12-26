@@ -138,6 +138,12 @@
             <groupId>org.apache.seatunnel</groupId>
             <artifactId>seatunnel-shade-bcprov</artifactId>
             <version>${project.version}</version>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.bouncycastle</groupId>
+                    <artifactId>bcprov-jdk18on</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
     </dependencies>
 

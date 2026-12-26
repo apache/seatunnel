@@ -102,6 +102,32 @@ public class ZetaSQLEngineTest {
     }
 
     @Test
+    public void testSm4SecretArgumentsAreRedactedInExpressionError() {
+        SeaTunnelRowType rowType = simpleRowType();
+        ZetaSQLEngine engine = new ZetaSQLEngine();
+        // A short IV fails deterministically at evaluation time, exercising the expression-error
+        // path that wraps the SQL statement into the exception message.
+        engine.init(
+                "test",
+                "test",
+                rowType,
+                "select SM4_DECRYPT(SM4_ENCRYPT(name, 'mySecretPass'), 'mySecretPass',"
+                        + " 'short-iv') as secret from test");
+        SeaTunnelRowType outType = engine.typeMapping(new ArrayList<>());
+
+        TransformException exception =
+                Assertions.assertThrows(
+                        TransformException.class,
+                        () ->
+                                engine.transformBySQL(
+                                        new SeaTunnelRow(new Object[] {1, "Alice", 20}), outType));
+        String message = exception.getMessage();
+        Assertions.assertFalse(message.contains("mySecretPass"), "Actual: " + message);
+        Assertions.assertFalse(message.contains("short-iv"), "Actual: " + message);
+        Assertions.assertTrue(message.contains("******"), "Actual: " + message);
+    }
+
+    @Test
     public void testSchemaInferenceShouldNotOpenUdf() {
         TrackingUdf trackingUdf = new TrackingUdf("tracking", false);
         ZetaSQLEngine engine = new TestableZetaSQLEngine(Collections.singletonList(trackingUdf));

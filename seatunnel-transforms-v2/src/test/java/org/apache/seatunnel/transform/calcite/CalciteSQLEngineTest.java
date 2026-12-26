@@ -1566,6 +1566,28 @@ class CalciteSQLEngineTest {
     }
 
     @Test
+    void testSm4SecretArgumentsAreRedactedInExpressionError() {
+        // A short IV fails deterministically at execution time, exercising the catch that wraps
+        // the whole SQL statement into the expression error.
+        CalciteSQLEngine engine =
+                createAndInit(
+                        "SELECT SM4_DECRYPT(SM4_ENCRYPT(name, 'mySecretPass'), 'mySecretPass',"
+                                + " 'short-iv') AS secret FROM test_table",
+                        "test_table",
+                        buildRowType());
+
+        TransformException exception =
+                Assertions.assertThrows(
+                        TransformException.class,
+                        () -> exec(engine, new Object[] {1, "Alice", 25}));
+        String message = exception.getMessage();
+        Assertions.assertFalse(message.contains("mySecretPass"), "Actual: " + message);
+        Assertions.assertFalse(message.contains("short-iv"), "Actual: " + message);
+        Assertions.assertTrue(message.contains("******"), "Actual: " + message);
+        engine.close();
+    }
+
+    @Test
     void testInvalidColumnThrows() {
         CalciteSQLEngine engine =
                 new CalciteSQLEngine(

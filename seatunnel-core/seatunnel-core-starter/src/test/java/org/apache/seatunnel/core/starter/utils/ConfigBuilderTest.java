@@ -204,6 +204,36 @@ public class ConfigBuilderTest {
     }
 
     @Test
+    public void testConfigDesensitizationMasksSm4SecretsInSqlText() {
+        Map<String, Object> zetaTransform = new LinkedHashMap<>();
+        zetaTransform.put(
+                "query", "SELECT SM4_DECRYPT(secret, 'mySecretPass', '1234567890123456') AS s");
+
+        Map<String, Object> calciteTransform = new LinkedHashMap<>();
+        calciteTransform.put("sql", "SELECT SM4_ENCRYPT(name, 'mySecretPass') AS cipher FROM t");
+
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("transform", Arrays.asList(zetaTransform, calciteTransform));
+        config.put("field_list", Arrays.asList("SELECT 1", "SM4_ENCRYPT(x, 'mySecretPass')"));
+
+        Map<String, Object> desensitized =
+                ConfigBuilder.configDesensitization(
+                        config, ConfigShadeUtils.getLogDesensitizationOptions(null));
+        List<?> transforms = (List<?>) desensitized.get("transform");
+        String query = (String) ((Map<?, ?>) transforms.get(0)).get("query");
+        String sql = (String) ((Map<?, ?>) transforms.get(1)).get("sql");
+
+        Assertions.assertFalse(query.contains("mySecretPass"), "Actual: " + query);
+        Assertions.assertFalse(query.contains("1234567890123456"), "Actual: " + query);
+        Assertions.assertEquals("SELECT SM4_DECRYPT(secret, '******', '******') AS s", query);
+        Assertions.assertEquals("SELECT SM4_ENCRYPT(name, '******') AS cipher FROM t", sql);
+
+        List<?> fieldList = (List<?>) desensitized.get("field_list");
+        Assertions.assertEquals("SELECT 1", fieldList.get(0));
+        Assertions.assertEquals("SM4_ENCRYPT(x, '******')", fieldList.get(1));
+    }
+
+    @Test
     public void testConfigDesensitizationMasksKafkaJaasConfig() {
         Map<String, Object> jaasConfig = new LinkedHashMap<>();
         jaasConfig.put(

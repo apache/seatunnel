@@ -31,6 +31,7 @@ import org.apache.seatunnel.api.sink.TablePlaceholder;
 import org.apache.seatunnel.common.utils.ConfigValueUtils;
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.common.utils.ParserException;
+import org.apache.seatunnel.common.utils.SqlFunctionSecretMasker;
 import org.apache.seatunnel.core.starter.exception.ConfigCheckException;
 
 import lombok.NonNull;
@@ -185,12 +186,19 @@ public class ConfigBuilder {
                                                                             (Map<String, Object>) v,
                                                                             normalizedSensitiveKeywords,
                                                                             configPath);
+                                                                } else if (v instanceof String) {
+                                                                    return SqlFunctionSecretMasker
+                                                                            .mask((String) v);
                                                                 } else {
                                                                     return v;
                                                                 }
                                                             })
                                                     .collect(Collectors.toList());
                                     m.put(key, newList);
+                                } else if (value instanceof String) {
+                                    // SQL option values may embed SM4 secret literals; mask the
+                                    // key/IV arguments before the parsed config is logged.
+                                    m.put(key, SqlFunctionSecretMasker.mask((String) value));
                                 } else {
                                     m.put(key, value);
                                 }
