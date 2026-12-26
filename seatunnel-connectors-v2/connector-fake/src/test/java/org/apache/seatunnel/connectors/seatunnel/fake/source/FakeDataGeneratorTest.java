@@ -171,6 +171,22 @@ public class FakeDataGeneratorTest {
     }
 
     @ParameterizedTest
+    @CsvSource({", 1", "8, 1", "16, 2", "128, 16"})
+    public void testBinaryVectorByteLength(Integer dimension, int expectedBytes) {
+        String dimensionOption =
+                dimension == null ? "" : "binary.vector.dimension = " + dimension + "\n";
+        Config config =
+                ConfigFactory.parseString(
+                        dimensionOption
+                                + "schema { columns = [{ name = embedding, type = binary_vector }] }");
+        FakeConfig fakeConfig = FakeConfig.buildWithConfig(ReadonlyConfig.fromConfig(config));
+        FakeDataGenerator generator = new FakeDataGenerator(fakeConfig, null);
+
+        ByteBuffer vector = (ByteBuffer) generator.generateFakedRows(1).get(0).getField(0);
+        Assertions.assertEquals(expectedBytes, vector.remaining());
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"fake-vector.conf"})
     public void testVectorParse(String conf) throws FileNotFoundException, URISyntaxException {
         ReadonlyConfig testConfig = getTestConfigFile(conf);
