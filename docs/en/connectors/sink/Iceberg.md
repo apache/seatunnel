@@ -77,13 +77,14 @@ Writing into an existing format version 3 table also accepts `TIMESTAMP_NS` and 
 | iceberg.catalog.config                 | map     | yes      | -                            | Specify the properties for initializing the Iceberg catalog, which can be referenced in this file: [CatalogProperties.java](https://github.com/apache/iceberg/blob/main/core/src/main/java/org/apache/iceberg/CatalogProperties.java)                                                                                                              |
 | hadoop.config                          | map     | no       | -                            | Properties passed through to the Hadoop configuration                                                                                                                                                                                                                                                                     |
 | iceberg.hadoop-conf-path               | string  | no       | -                            | The specified loading paths for the 'core-site.xml', 'hdfs-site.xml', 'hive-site.xml' files.                                                                                                                                                                                                                              |
-| case_sensitive                         | boolean | no       | false                        | If data columns where selected via schema [config], controls whether the match to the schema will be done with case sensitivity.                                                                                                                                                                                          |
+| case_sensitive                         | boolean | no       | false                        | Controls whether column name matching is done case-sensitively.                                                                                                                                                                                                                                                           |
 | iceberg.table.write-props              | map     | no       | -                            | Properties passed through to Iceberg writer initialization, these take precedence, such as 'write.format.default', 'write.target-file-size-bytes', and other settings, can be found with specific parameters at [TableProperties.java](https://github.com/apache/iceberg/blob/main/core/src/main/java/org/apache/iceberg/TableProperties.java). |
 | iceberg.table.auto-create-props        | map     | no       | -                            | Configuration specified by Iceberg during automatic table creation.                                                                                                                                                                                                                                                       |
 | iceberg.table.schema-evolution-enabled | boolean | no       | false                        | Setting to true enables Iceberg tables to support schema evolution during the synchronization process                                                                                                                                                                                                                     |
 | iceberg.table.primary-keys             | string  | no       | -                            | Default comma-separated list of columns that identify a row in tables (primary key)                                                                                                                                                                                                                                       |
 | iceberg.table.partition-keys           | string  | no       | -                            | Default comma-separated list of partition fields to use when creating tables. Supports placeholder `${partition_keys}` for multi-table jobs                                                                                                                                                                                |
 | iceberg.table.upsert-mode-enabled      | boolean | no       | false                        | Set to `true` to enable upsert mode, default is `false`                                                                                                                                                                                                                                                                   |
+| iceberg.table.overwrite-mode-enabled   | boolean | no       | false                        | Atomically replace the target table or branch with the rows from a batch job |
 | schema_save_mode                       | Enum    | no       | CREATE_SCHEMA_WHEN_NOT_EXIST | the schema save mode, please refer to `schema_save_mode` below                                                                                                                                                                                                                                                            |
 | data_save_mode                         | Enum    | no       | APPEND_DATA                  | the data save mode, please refer to `data_save_mode` below                                                                                                                                                                                                                                                                |
 | custom_sql                             | string  | Required when `data_save_mode` is `CUSTOM_PROCESSING` | -                            | Custom `delete` SQL for `CUSTOM_PROCESSING` data save mode, for example `delete from ... where ...`.                                                                                                                                                                                                                     |
@@ -128,6 +129,14 @@ When this option is `true`, `iceberg.table.primary-keys` must be configured expl
 
 Use a comma-separated list, for example `dt,region` or Iceberg transforms such as `days(ts)`. In multi-table jobs, `${partition_keys}` can be used as a placeholder from the upstream table metadata.
 
+### iceberg.table.overwrite-mode-enabled [boolean]
+
+Set to `true` to replace all data on the target table or branch in one Iceberg snapshot. When the input is empty, the sink keeps the existing data and creates no data snapshot.
+
+Use `job.mode = BATCH` without periodic checkpoints. The input must contain only `INSERT` rows. Keep `data_save_mode = APPEND_DATA` and `iceberg.table.upsert-mode-enabled = false`. Choose a schema save mode other than `RECREATE_SCHEMA`, which drops the existing table before writing.
+
+The target table or branch must be owned by this job alone while it runs: the replacement is validated against the branch snapshot seen at commit time, and the job fails with a concurrent-commit conflict if another writer appends to or deletes from the same branch before the replacement is published. The competing data is preserved; re-run the job after the other writer stops.
+
 ### iceberg.table.commit-branch [string]
 
 Write commits to the specified Iceberg branch. Leave it empty to commit to the table's default branch.
@@ -152,6 +161,22 @@ sink {
   }
 }
 ```
+
+### schema_save_mode [Enum]
+
+Before the sink starts writing, controls how the target table schema is handled.
+- `RECREATE_SCHEMA` : Drop the target table if it exists, and then recreate it.
+- `CREATE_SCHEMA_WHEN_NOT_EXIST` : Create the target table if it does not exist, or skip creation if it exists.
+- `ERROR_WHEN_SCHEMA_NOT_EXIST` : Throw an error if the target table does not exist.
+- `IGNORE` : Ignore schema handling and do not perform any schema-related checks or DDL actions.
+
+### data_save_mode [Enum]
+
+Before the sink starts writing, controls how existing data in the target table is handled.
+- `DROP_DATA` : Delete existing data in the target table.
+- `APPEND_DATA` : Keep existing data in the target table and append new data.
+- `CUSTOM_PROCESSING` : Execute user-defined processing. This option requires the `custom_sql` option.
+- `ERROR_WHEN_DATA_EXISTS` : Throw an error if the target table already contains data.
 
 ### custom_sql [string]
 
@@ -245,6 +270,8 @@ sink {
   }
 }
 ```
+
+> Hive metastore compatibility: the Hive catalog is supported with Hive 2.3.9 and 3.1.2. Standalone Hive Metastore 4.x is not supported yet. Against a standalone HMS 4.2.1, the table-level thrift calls fail with `TApplicationException: Invalid method name: 'get_table'` (wrapped by Iceberg as `Failed to get table info from metastore <db>.<table>`), because `get_table` was removed from the HMS 4 Thrift IDL while the connector's Iceberg HiveCatalog still uses the Hive 2.3.x client protocol. This is tracked in [apache/iceberg#12878](https://github.com/apache/iceberg/issues/12878); the connector will pick up HMS 4.x support once an HMS 4-capable Iceberg metastore client is released. HMS distributions that patch the removed methods back in may accept these calls, but that combination is not covered here.
 
 ### Hadoop Catalog
 
