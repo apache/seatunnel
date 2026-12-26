@@ -187,10 +187,7 @@ public class CheckpointCoordinatorFailoverIT {
             Awaitility.await()
                     .atMost(1, TimeUnit.MINUTES)
                     .pollInterval(1, TimeUnit.SECONDS)
-                    .untilAsserted(
-                            () ->
-                                    Assertions.assertEquals(
-                                            1, finalMaster2.getCluster().getMembers().size()));
+                    .untilAsserted(() -> assertMasterReady(finalMaster2, 1));
 
             Awaitility.await()
                     .atMost(5, TimeUnit.MINUTES)
@@ -306,10 +303,7 @@ public class CheckpointCoordinatorFailoverIT {
             Awaitility.await()
                     .atMost(1, TimeUnit.MINUTES)
                     .pollInterval(1, TimeUnit.SECONDS)
-                    .untilAsserted(
-                            () ->
-                                    Assertions.assertEquals(
-                                            1, finalMaster2.getCluster().getMembers().size()));
+                    .untilAsserted(() -> assertMasterReady(finalMaster2, 1));
 
             Awaitility.await()
                     .atMost(3, TimeUnit.MINUTES)
@@ -611,10 +605,7 @@ public class CheckpointCoordinatorFailoverIT {
             Awaitility.await()
                     .atMost(1, TimeUnit.MINUTES)
                     .pollInterval(1, TimeUnit.SECONDS)
-                    .untilAsserted(
-                            () ->
-                                    Assertions.assertEquals(
-                                            2, finalMaster2.getCluster().getMembers().size()));
+                    .untilAsserted(() -> assertMasterReady(finalMaster2, 2));
 
             Awaitility.await()
                     .atMost(2, TimeUnit.MINUTES)
@@ -766,8 +757,7 @@ public class CheckpointCoordinatorFailoverIT {
                     .atMost(2, TimeUnit.MINUTES)
                     .untilAsserted(
                             () -> {
-                                Assertions.assertEquals(
-                                        2, newMaster.getCluster().getMembers().size());
+                                assertMasterReady(newMaster, 2);
                                 Assertions.assertEquals(JobStatus.RUNNING, job.getJobStatus());
                                 CompletedCheckpoint checkpoint =
                                         latestCompletedCheckpoint(newMaster, jobId);
@@ -1029,6 +1019,14 @@ public class CheckpointCoordinatorFailoverIT {
         SeaTunnelServer server =
                 instance.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
         return server.getEngineContext().getStateStores().checkpointCounterStore();
+    }
+
+    private static void assertMasterReady(HazelcastInstanceImpl master, int expectedMembers) {
+        Assertions.assertEquals(expectedMembers, master.getCluster().getMembers().size());
+        // Membership can converge before the new master is ready to serve job status requests.
+        SeaTunnelServer server =
+                master.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        Assertions.assertTrue(server.isCoordinatorActive(), "Waiting for coordinator activation");
     }
 
     /** Reads the current job master from the active SeaTunnel server embedded in the test node. */
