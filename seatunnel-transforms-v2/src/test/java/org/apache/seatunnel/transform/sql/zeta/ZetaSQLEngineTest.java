@@ -17,6 +17,10 @@
 
 package org.apache.seatunnel.transform.sql.zeta;
 
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
@@ -190,8 +194,10 @@ public class ZetaSQLEngineTest {
     public void testOpenUdfWhenExecuteAndCloseOnEngineClose() {
         TrackingUdf trackingUdf = new TrackingUdf("tracking", false);
         ZetaSQLEngine engine = new TestableZetaSQLEngine(Collections.singletonList(trackingUdf));
-        engine.init("test", "test", simpleRowType(), "select id from test");
+        engine.init("test", "test", simpleRowType(), "select tracking(name) from test");
         SeaTunnelRowType outType = engine.typeMapping(new ArrayList<>());
+        engine.openReferencedUdfs();
+        Assertions.assertEquals(1, trackingUdf.getOpenCount());
 
         SeaTunnelRow inputRow = new SeaTunnelRow(new Object[] {1, "Alice", 20});
         engine.transformBySQL(inputRow, outType);
@@ -207,22 +213,142 @@ public class ZetaSQLEngineTest {
 
     @Test
     public void testOpenFailureShouldCloseFailedAndOpenedUdfs() {
-        TrackingUdf firstUdf = new TrackingUdf("first", false);
-        TrackingUdf failedUdf = new TrackingUdf("failed", true);
+        TrackingUdf firstUdf = new TrackingUdf("first_udf", false);
+        TrackingUdf failedUdf = new TrackingUdf("failed_udf", true);
         ZetaSQLEngine engine = new TestableZetaSQLEngine(Arrays.asList(firstUdf, failedUdf));
-        engine.init("test", "test", simpleRowType(), "select id from test");
-        SeaTunnelRowType outType = engine.typeMapping(new ArrayList<>());
+        engine.init(
+                "test",
+                "test",
+                simpleRowType(),
+                "select first_udf(name), failed_udf(name) from test");
+        engine.typeMapping(new ArrayList<>());
 
-        Assertions.assertThrows(
-                TransformException.class,
-                () ->
-                        engine.transformBySQL(
-                                new SeaTunnelRow(new Object[] {1, "Alice", 20}), outType));
+        Assertions.assertThrows(TransformException.class, engine::openReferencedUdfs);
 
         Assertions.assertEquals(1, firstUdf.getOpenCount());
         Assertions.assertEquals(1, firstUdf.getCloseCount());
         Assertions.assertEquals(1, failedUdf.getOpenCount());
         Assertions.assertEquals(1, failedUdf.getCloseCount());
+    }
+
+    @Test
+    public void testPlainProjectionSkipsMetadataSnapshotWithAnUnusedProvider() {
+        TrackingUdf unused = new TrackingUdf("unused", true);
+        ZetaSQLEngine engine = new TestableZetaSQLEngine(Collections.singletonList(unused));
+        CatalogTable input =
+                CatalogTable.of(
+                        TableIdentifier.of("catalog", "db", null, "test"),
+                        TableSchema.builder()
+                                .column(
+                                        PhysicalColumn.of(
+                                                "id",
+                                                BasicType.INT_TYPE,
+                                                10L,
+                                                true,
+                                                new Object(),
+                                                null))
+                                .build(),
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        "test");
+        engine.init("test", "test", input.getSeaTunnelRowType(), "select id from test", input);
+        SeaTunnelRowType output = engine.typeMapping(new ArrayList<>());
+        engine.openReferencedUdfs();
+        Assertions.assertEquals(
+                7,
+                engine.transformBySQL(new SeaTunnelRow(new Object[] {7}), output)
+                        .get(0)
+                        .getField(0));
+        Assertions.assertEquals(0, unused.getOpenCount());
+        engine.close();
+    }
+
+    @Test
+    public void testOnlyReferencedUdfsOpenAtStartup() {
+        TrackingUdf referenced = new TrackingUdf("tracking", false);
+        TrackingUdf unreferenced = new TrackingUdf("unused", true);
+        ZetaSQLEngine engine = new TestableZetaSQLEngine(Arrays.asList(referenced, unreferenced));
+        engine.init(
+                "test",
+                "test",
+                simpleRowType(),
+                "select upper(tracking(name)) from test where tracking(name) = 'a'");
+        engine.typeMapping(new ArrayList<>());
+        Assertions.assertEquals(0, referenced.getOpenCount());
+        engine.openReferencedUdfs();
+        engine.openReferencedUdfs();
+        Assertions.assertEquals(1, referenced.getOpenCount());
+        Assertions.assertEquals(0, unreferenced.getOpenCount());
+        engine.close();
+        Assertions.assertEquals(1, referenced.getCloseCount());
+        Assertions.assertEquals(0, unreferenced.getCloseCount());
+    }
+
+    @Test
+    public void testOpenLinkageErrorClosesFailedAndPreviouslyOpenedUdfs() {
+        TrackingUdf first = new TrackingUdf("first_udf", false);
+        LinkageError missingDependency = new NoClassDefFoundError("test dependency");
+        TrackingUdf failed =
+                new TrackingUdf("failed_udf", false) {
+                    @Override
+                    public void open() throws Exception {
+                        super.open();
+                        throw missingDependency;
+                    }
+                };
+        ZetaSQLEngine engine = new TestableZetaSQLEngine(Arrays.asList(first, failed));
+        engine.init(
+                "test",
+                "test",
+                simpleRowType(),
+                "select first_udf(name), failed_udf(name) from test");
+
+        TransformException failure =
+                Assertions.assertThrows(TransformException.class, engine::openReferencedUdfs);
+        Assertions.assertSame(missingDependency, failure.getCause());
+        Assertions.assertEquals(1, first.getCloseCount());
+        Assertions.assertEquals(1, failed.getCloseCount());
+    }
+
+    @Test
+    public void testTimeZoneUdfOpensBeforeAnyRows() {
+        TrackingUdf zone = new TrackingUdf("zone_udf", false);
+        ZetaSQLEngine engine = new TestableZetaSQLEngine(Collections.singletonList(zone));
+        engine.init(
+                "test",
+                "test",
+                simpleRowType(),
+                "select TIMESTAMP '2025-01-01 00:00:00' AT TIME ZONE zone_udf(name) from test");
+        engine.typeMapping(new ArrayList<>());
+
+        engine.openReferencedUdfs();
+        engine.close();
+
+        Assertions.assertEquals(1, zone.getOpenCount());
+        Assertions.assertEquals(1, zone.getCloseCount());
+    }
+
+    @Test
+    public void testStartupUsesBuiltInPrecedenceAndFindsSpiUdfInUntakenCaseBranch() {
+        TrackingUdf shadowed = new TrackingUdf("UPPER", true);
+        TrackingUdf external = new TrackingUdf("external", false);
+        ZetaSQLEngine engine = new TestableZetaSQLEngine(Arrays.asList(shadowed, external));
+        engine.init(
+                "test",
+                "test",
+                simpleRowType(),
+                "select case when 1 = 1 then UpPeR(name) else ExTeRnAl(name) end from test");
+        SeaTunnelRowType outType = engine.typeMapping(new ArrayList<>());
+
+        engine.openReferencedUdfs();
+        Assertions.assertEquals(0, shadowed.getOpenCount());
+        Assertions.assertEquals(1, external.getOpenCount());
+        List<SeaTunnelRow> rows =
+                engine.transformBySQL(new SeaTunnelRow(new Object[] {1, "Alice", 20}), outType);
+        Assertions.assertEquals("ALICE", rows.get(0).getField(0));
+        engine.close();
+        Assertions.assertEquals(0, shadowed.getCloseCount());
+        Assertions.assertEquals(1, external.getCloseCount());
     }
 
     @Test
@@ -274,7 +400,7 @@ public class ZetaSQLEngineTest {
         }
     }
 
-    private static final class TrackingUdf implements ZetaUDF {
+    private static class TrackingUdf implements ZetaUDF {
         private final String functionName;
         private final boolean failOnOpen;
         private int openCount;
