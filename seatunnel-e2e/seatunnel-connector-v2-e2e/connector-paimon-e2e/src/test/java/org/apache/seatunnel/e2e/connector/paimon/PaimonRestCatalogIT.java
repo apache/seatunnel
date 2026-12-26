@@ -54,6 +54,7 @@ import org.apache.seatunnel.connectors.seatunnel.paimon.source.PaimonSourceSplit
 import org.apache.seatunnel.connectors.seatunnel.paimon.source.PaimonSourceState;
 
 import org.apache.paimon.catalog.Catalog;
+import org.apache.paimon.catalog.Database;
 import org.apache.paimon.data.InternalRow;
 import org.apache.paimon.reader.RecordReaderIterator;
 import org.apache.paimon.rest.RESTCatalogInternalOptions;
@@ -184,6 +185,69 @@ class PaimonRestCatalogIT {
                             new PaimonCatalogLoader(
                                             new PaimonConfig(ReadonlyConfig.fromMap(options)))
                                     .loadCatalog());
+        } finally {
+            Thread.currentThread().setContextClassLoader(previous);
+            server.shutdown();
+        }
+    }
+
+    @Test
+    void testSaveModePersistsDatabasePropsOnRestCatalog() throws Exception {
+        RESTCatalogServer server =
+                new RESTCatalogServer(
+                        directory.toString(),
+                        new BearTokenAuthProvider("test-bearer"),
+                        serverConfig(),
+                        "managed-warehouse");
+        server.start();
+        ClassLoader previous = Thread.currentThread().getContextClassLoader();
+        try {
+            Map<String, Object> options = options(server.getUrl());
+            options.put("token.provider", "bear");
+            options.put("token", "test-bearer");
+            options.put("database", "props_db");
+            options.put("table", "props_table");
+            Map<String, String> databaseProps = new HashMap<>();
+            databaseProps.put(Catalog.COMMENT_PROP, "e2e database");
+            databaseProps.put("department", "data_platform");
+            databaseProps.put("tier", "gold");
+            options.put("paimon.database.props", databaseProps);
+
+            ReadonlyConfig config = ReadonlyConfig.fromMap(options);
+            CatalogTable table =
+                    CatalogTable.of(
+                            TableIdentifier.of("paimon", "props_db", null, "props_table"),
+                            catalogTable().getTableSchema(),
+                            Collections.emptyMap(),
+                            Collections.emptyList(),
+                            "REST database props test");
+            PaimonSink sink =
+                    (PaimonSink)
+                            new PaimonSinkFactory()
+                                    .createSink(
+                                            new TableSinkFactoryContext(
+                                                    table, config, getClass().getClassLoader()))
+                                    .createSink();
+            try (SaveModeHandler handler = sink.getSaveModeHandler().get()) {
+                handler.open();
+                handler.handleSaveMode();
+            }
+
+            try (Catalog rawCatalog =
+                    new PaimonCatalogLoader(new PaimonConfig(config)).loadCatalog()) {
+                Database database = rawCatalog.getDatabase("props_db");
+                assertEquals("data_platform", database.options().get("department"));
+                assertEquals("gold", database.options().get("tier"));
+                assertEquals("e2e database", database.options().get(Catalog.COMMENT_PROP));
+                assertEquals("e2e database", database.comment().orElse(null));
+                assertTrue(rawCatalog.listTables("props_db").contains("props_table"));
+            }
+
+            // Re-running SaveMode on the existing database must remain idempotent.
+            try (SaveModeHandler handler = sink.getSaveModeHandler().get()) {
+                handler.open();
+                handler.handleSaveMode();
+            }
         } finally {
             Thread.currentThread().setContextClassLoader(previous);
             server.shutdown();

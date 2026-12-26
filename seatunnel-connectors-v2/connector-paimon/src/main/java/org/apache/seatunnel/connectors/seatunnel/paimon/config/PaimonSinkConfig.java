@@ -17,20 +17,26 @@
 
 package org.apache.seatunnel.connectors.seatunnel.paimon.config;
 
+import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
+
+import org.apache.seatunnel.api.common.SeaTunnelAPIErrorCode;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.options.SinkConnectorCommonOptions;
 import org.apache.seatunnel.api.sink.DataSaveMode;
 import org.apache.seatunnel.api.sink.SchemaSaveMode;
+import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.connectors.seatunnel.paimon.exception.PaimonConnectorErrorCode;
 import org.apache.seatunnel.connectors.seatunnel.paimon.exception.PaimonConnectorException;
 
 import org.apache.paimon.CoreOptions;
+import org.apache.paimon.catalog.Catalog;
 
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -49,6 +55,8 @@ public class PaimonSinkConfig extends PaimonConfig {
     private final List<String> partitionKeys;
     /** Runtime writer properties from {@code paimon.table.write-props} only. */
     private final Map<String, String> writeProps;
+    /** Database creation properties from {@code paimon.database.props}. */
+    private final Map<String, String> databaseProps;
     /**
      * SaveMode auto-create options from {@code table_options}. Applied only when building the
      * Paimon schema for table creation; not merged into runtime {@link #writeProps}.
@@ -80,6 +88,8 @@ public class PaimonSinkConfig extends PaimonConfig {
                                 .orElse(Collections.emptyMap()));
         // Keep write-props as the runtime writer config only; do not merge table_options here.
         this.writeProps = new HashMap<>(readonlyConfig.get(PaimonSinkOptions.WRITE_PROPS));
+        this.databaseProps =
+                validateDatabaseProps(readonlyConfig.get(PaimonSinkOptions.DATABASE_PROPS));
         this.changelogProducer =
                 Stream.of(CoreOptions.ChangelogProducer.values())
                         .filter(
@@ -115,5 +125,47 @@ public class PaimonSinkConfig extends PaimonConfig {
             merged.putAll(writeProps);
         }
         return merged;
+    }
+
+    /**
+     * Validates {@code paimon.database.props}, rejecting blank keys, keys with leading/trailing
+     * whitespace, null values, and blank {@code owner} values while allowing arbitrary catalog
+     * database property keys to pass through.
+     */
+    public static Map<String, String> validateDatabaseProps(Map<String, String> databaseProps) {
+        if (databaseProps == null || databaseProps.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<String, String> validated = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : databaseProps.entrySet()) {
+            String key = entry.getKey();
+            if (StringUtils.isBlank(key)) {
+                throw new SeaTunnelRuntimeException(
+                        SeaTunnelAPIErrorCode.CONFIG_VALIDATION_FAILED,
+                        "paimon.database.props contains a blank property key.");
+            }
+            if (!key.equals(key.trim())) {
+                throw new SeaTunnelRuntimeException(
+                        SeaTunnelAPIErrorCode.CONFIG_VALIDATION_FAILED,
+                        String.format(
+                                "paimon.database.props property key '%s' must not have leading or trailing whitespace.",
+                                key));
+            }
+            String value = entry.getValue();
+            if (value == null) {
+                throw new SeaTunnelRuntimeException(
+                        SeaTunnelAPIErrorCode.CONFIG_VALIDATION_FAILED,
+                        String.format("paimon.database.props property '%s' has null value.", key));
+            }
+            if (Catalog.OWNER_PROP.equals(key) && StringUtils.isBlank(value)) {
+                throw new SeaTunnelRuntimeException(
+                        SeaTunnelAPIErrorCode.CONFIG_VALIDATION_FAILED,
+                        String.format(
+                                "paimon.database.props property '%s' must not be blank.",
+                                Catalog.OWNER_PROP));
+            }
+            validated.put(key, value);
+        }
+        return validated;
     }
 }

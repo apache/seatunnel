@@ -69,6 +69,13 @@ public class PaimonSinkOptions extends PaimonBaseOptions {
                     .withDescription(
                             "Properties passed through to paimon table initialization, such as 'file.format', 'bucket'(org.apache.paimon.CoreOptions)");
 
+    public static final Option<Map<String, String>> DATABASE_PROPS =
+            Options.key("paimon.database.props")
+                    .mapType()
+                    .defaultValue(new HashMap<>())
+                    .withDescription(
+                            "Properties passed through to Paimon catalog when creating a database, such as 'comment', 'owner', 'location', or custom database properties.");
+
     public static final Option<String> BRANCH =
             Options.key("branch").stringType().noDefaultValue().withDescription("branch");
 }
