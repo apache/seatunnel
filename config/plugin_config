@@ -32,6 +32,7 @@ connector-cdc-mysql
 connector-cdc-oceanbase
 connector-cdc-mongodb
 connector-cdc-sqlserver
+connector-sqlserver-change-tracking
 connector-cdc-postgres
 connector-cdc-oracle
 connector-cdc-tidb
