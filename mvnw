@@ -221,9 +221,9 @@ download_with_retries() {
 
 check_sha256() {
     if command -v sha256sum > /dev/null; then
-        actualSha256=`sha256sum "$1" | cut -d' ' -f1`
+        actualSha256=`sha256sum < "$1" | cut -d' ' -f1`
     elif command -v shasum > /dev/null; then
-        actualSha256=`shasum -a 256 "$1" | cut -d' ' -f1`
+        actualSha256=`shasum -a 256 < "$1" | cut -d' ' -f1`
     else
         echo "Cannot check $3: no sha256sum or shasum" >&2
         rm -f "$1"
@@ -282,7 +282,7 @@ else
         fi
         if [ -z "$MVNW_USERNAME" ] || [ -z "$MVNW_PASSWORD" ]; then
             download_with_retries "$wrapperJarPath" "Maven wrapper" wget "$jarUrl" -O "$wrapperJarPath" \
-                || { use_mirror && download_with_retries "$wrapperJarPath" "Maven wrapper" wget "$mirrorJarUrl" -O "$wrapperJarPath" && check_sha256 "$wrapperJarPath" "$wrapperJarSha256" "The Maven wrapper jar from the mirror"; }
+                || { use_mirror && download_with_retries "$wrapperJarPath" "Maven wrapper" wget "$mirrorJarUrl" -O "$wrapperJarPath" && check_sha256 "$wrapperJarPath" "$wrapperJarSha256" "the Maven wrapper jar from the mirror"; }
         else
             download_with_retries "$wrapperJarPath" "Maven wrapper" wget --http-user="$MVNW_USERNAME" --http-password="$MVNW_PASSWORD" "$jarUrl" -O "$wrapperJarPath"
         fi
@@ -292,7 +292,7 @@ else
         fi
         if [ -z "$MVNW_USERNAME" ] || [ -z "$MVNW_PASSWORD" ]; then
             download_with_retries "$wrapperJarPath" "Maven wrapper" curl -o "$wrapperJarPath" "$jarUrl" -f \
-                || { use_mirror && download_with_retries "$wrapperJarPath" "Maven wrapper" curl -o "$wrapperJarPath" "$mirrorJarUrl" -f && check_sha256 "$wrapperJarPath" "$wrapperJarSha256" "The Maven wrapper jar from the mirror"; }
+                || { use_mirror && download_with_retries "$wrapperJarPath" "Maven wrapper" curl -o "$wrapperJarPath" "$mirrorJarUrl" -f && check_sha256 "$wrapperJarPath" "$wrapperJarSha256" "the Maven wrapper jar from the mirror"; }
         else
             download_with_retries "$wrapperJarPath" "Maven wrapper" curl --user "$MVNW_USERNAME:$MVNW_PASSWORD" -o "$wrapperJarPath" "$jarUrl" -f
         fi
@@ -346,6 +346,7 @@ if [ "$skipDist" = false ] && [ -r "$BASE_DIR/.mvn/wrapper/maven-wrapper.propert
     cr=`printf '\r'`
     while IFS="=" read -r key value || [ -n "$key" ]; do
         key=`printf '%s' "$key" | tr -d ' \t\r'`; value=${value%"$cr"}
+        value=${value#"${value%%[! 	]*}"}
         case "$key" in
             distributionUrl) distUrl="$value" ;;
             distributionBase|zipStoreBase) [ "$value" = "MAVEN_USER_HOME" ] || skipDist=true ;;
@@ -359,18 +360,22 @@ if [ "$skipDist" = false ] && [ "$distUrl" = "$centralDistUrl" ] \
     && { [ -z "$distSha256" ] || [ "$distSha256" = "$distZipSha256" ]; }; then
     distZipDir="${MAVEN_USER_HOME:-$HOME/.m2}/wrapper/dists/apache-maven-3.8.4-bin/52ccbt68d252mdldqsfsn03jlf"
     distZipPath="$distZipDir/apache-maven-3.8.4-bin.zip"
-    distZipPart="$distZipPath.part"
+    distZipPart="$distZipPath.part.$$"
     if [ ! -f "$distZipPath" ] && [ ! -f "$distZipDir/apache-maven-3.8.4/bin/mvn" ] \
         && { command -v wget > /dev/null || command -v curl > /dev/null; }; then
+        if ! command -v sha256sum > /dev/null && ! command -v shasum > /dev/null; then
+            echo "Cannot check the Maven distribution zip: no sha256sum or shasum" >&2
+            exit 1
+        fi
         mkdir -p "$distZipDir" || exit 1
         distZipOut="$distZipPart"
         $cygwin && distZipOut=`cygpath --path --windows "$distZipPart"`
-        fetch_dist() { if command -v wget > /dev/null; then wget "$1" -O "$distZipOut"; else curl -fL -o "$distZipOut" "$1"; fi; }
+        fetch_dist() { if command -v wget > /dev/null; then wget -O "$distZipOut" "$1"; else curl -fL -o "$distZipOut" "$1"; fi; }
         if { download_with_retries "$distZipPart" "Maven distribution" fetch_dist "$centralDistUrl" \
-            && check_sha256 "$distZipPart" "$distZipSha256" "The Maven distribution zip"; } \
+            && check_sha256 "$distZipPart" "$distZipSha256" "the Maven distribution zip"; } \
           || { echo "Maven distribution download from Maven Central failed, trying $mirrorDistUrl ..." >&2
                download_with_retries "$distZipPart" "Maven distribution" fetch_dist "$mirrorDistUrl" \
-               && check_sha256 "$distZipPart" "$distZipSha256" "The Maven distribution zip from the mirror"; }; then
+               && check_sha256 "$distZipPart" "$distZipSha256" "the Maven distribution zip from the mirror"; }; then
             mv -f "$distZipPart" "$distZipPath" || exit 1
         else
             rm -f "$distZipPart"
