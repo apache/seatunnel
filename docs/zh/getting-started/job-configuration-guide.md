@@ -139,9 +139,9 @@ SeaTunnel 内置三种格式，根据配置文件扩展名选择：
 三种格式使用同一条提交命令：
 
 ```shell
-bin/seatunnel.sh --config job.conf -e local
-bin/seatunnel.sh --config job.json -e local
-bin/seatunnel.sh --config job.sql -e local
+bin/seatunnel.sh --config job.conf -m local
+bin/seatunnel.sh --config job.json -m local
+bin/seatunnel.sh --config job.sql -m local
 ```
 
 扩展名匹配由 `ConfigAdapter` SPI 实现，因此可以不改 SeaTunnel 就接入其他格式。接口约定和示例见
@@ -185,5 +185,5 @@ bin/seatunnel.sh --config job.sql -e local
 - 需要先跑通一个可执行示例：查看 [SeaTunnel 引擎快速开始](./locally/quick-start-seatunnel-engine.md)
 - 需要看一条更接近真实业务的完整链路：查看 [场景教程](./recipes/overview.md)
 - 需要具体参数说明：查看 [数据来源连接器总览](../connectors/source-overview.md) 和 [数据写入连接器总览](../connectors/sink-overview.md)
-- 需要了解转换能力：查看 [数据转换总览](../transforms)
+- 需要了解转换能力：查看 [数据转换总览](../transforms/overview.md)
 - 需要理解引擎差异：查看 [执行引擎概览](../engines/overview.md)
