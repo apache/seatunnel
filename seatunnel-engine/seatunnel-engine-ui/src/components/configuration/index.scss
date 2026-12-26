@@ -15,27 +15,26 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.connectors.seatunnel.nebulagraph.sink;
+.configuration-descriptions {
+  // Descriptions defaults to an auto-layout table. The drawer also sets
+  // `word-break: break-word`, which the table inherits. Together they let a long
+  // unbroken value (table paths, SQL snippets, ...) steal almost the whole row
+  // and squeeze the label column down to a single character per line. Use a
+  // fixed two-column layout so both sides keep a readable share.
+  .n-descriptions-table {
+    table-layout: fixed;
+  }
 
-import java.util.Collections;
-import java.util.LinkedHashMap;
-import java.util.Map;
+  .n-descriptions-table-header {
+    width: 35%;
+    // Reset the word-break inherited from the drawer so labels only wrap when
+    // a single word is wider than the label column.
+    word-break: normal;
+    overflow-wrap: break-word;
+  }
 
-final class NebulaGraphVertex {
-
-    private final Object vid;
-    private final Map<String, Object> properties;
-
-    NebulaGraphVertex(Object vid, Map<String, Object> properties) {
-        this.vid = vid;
-        this.properties = Collections.unmodifiableMap(new LinkedHashMap<>(properties));
-    }
-
-    Object getVid() {
-        return vid;
-    }
-
-    Map<String, Object> getProperties() {
-        return properties;
-    }
+  .n-descriptions-table-content {
+    width: 65%;
+    overflow-wrap: break-word;
+  }
 }
