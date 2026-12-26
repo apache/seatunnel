@@ -25,6 +25,7 @@ slug: /getting-started/recipes
 | 从 File 文件数据同步到 StarRocks| [文件到 StarRocks](./file-to-starrocks.md) |
 | 本地 CSV 质量校验、SQL 清洗与 PII 加密输出为分区 JSON（含脏数据隔离） | [本地 CSV 清洗、校验与加密输出](./local-file-cleanse-and-encrypt.md) |
 | CDC 实时多表数据同步 | [多表 CDC](./multi-table-cdc.md) |
+| 将文档和数据库记录处理为 RAG 所需的向量并写入向量数据库 | [RAG Ready 数据处理](../../introduction/rag-data-processing.md) |
 
 ## 阅读示例时建议这样看
 

@@ -25,6 +25,7 @@ The recipes in this section include concrete prerequisites, complete configurati
 | File-based loading into StarRocks | [File to StarRocks](./file-to-starrocks.md) |
 | Local CSV validation, SQL cleansing, and PII encryption into partitioned JSON with quarantine routing | [Local CSV Cleanse, Validate, and Encrypt](./local-file-cleanse-and-encrypt.md) |
 | Multi-table CDC orchestration | [Multi-Table CDC](./multi-table-cdc.md) |
+| Generate embeddings from documents and database rows for RAG and write them to a vector database | [RAG-Ready Data Processing](../../introduction/rag-data-processing.md) |
 
 ## How To Read A Recipe
 
