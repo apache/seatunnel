@@ -26,6 +26,7 @@ import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.MapType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
+import org.apache.seatunnel.api.table.type.SqlType;
 import org.apache.seatunnel.common.exception.CommonError;
 import org.apache.seatunnel.connectors.seatunnel.clickhouse.config.ClickhouseType;
 
@@ -120,6 +121,16 @@ public class ClickhouseTypeConverter
                 }
                 builder.dataType(ClickhouseType.DateTime64);
                 break;
+            case TIMESTAMP_TZ:
+                int scale = column.getScale() == null ? MAX_DATETIME_SCALE : column.getScale();
+                if (scale < 0 || scale > MAX_DATETIME_SCALE) {
+                    throw CommonError.convertToConnectorTypeError(
+                            IDENTIFIER, "TIMESTAMP_TZ with scale " + scale, column.getName());
+                }
+                builder.columnType(
+                        String.format("%s(%s, 'UTC')", ClickhouseType.DateTime64, scale));
+                builder.dataType(ClickhouseType.DateTime64).scale(scale);
+                break;
             case MAP:
                 MapType dataType = (MapType) column.getDataType();
                 SeaTunnelDataType keyType = dataType.getKeyType();
@@ -132,7 +143,7 @@ public class ClickhouseTypeConverter
                                 true,
                                 null,
                                 null);
-                String keyColumnType = reconvert(keyColumn).getColumnType();
+                String keyColumnType = reconvertNestedColumn(keyColumn).getColumnType();
                 Column valueColumn =
                         PhysicalColumn.of(
                                 column.getName() + ".value",
@@ -141,7 +152,7 @@ public class ClickhouseTypeConverter
                                 true,
                                 null,
                                 null);
-                String valueColumnType = reconvert(valueColumn).getColumnType();
+                String valueColumnType = reconvertNestedColumn(valueColumn).getColumnType();
 
                 builder.dataType(ClickhouseType.MAP);
                 builder.columnType(
@@ -164,7 +175,7 @@ public class ClickhouseTypeConverter
                                 true,
                                 null,
                                 null);
-                String arrayKeyColumnType = reconvert(arrayKeyColumn).getColumnType();
+                String arrayKeyColumnType = reconvertNestedColumn(arrayKeyColumn).getColumnType();
                 builder.dataType(ClickhouseType.ARRAY);
                 builder.columnType(
                         String.format("%s(%s)", ClickhouseType.ARRAY, arrayKeyColumnType));
@@ -174,5 +185,18 @@ public class ClickhouseTypeConverter
                         IDENTIFIER, column.getDataType().getSqlType().name(), column.getName());
         }
         return builder.build();
+    }
+
+    /**
+     * Keeps UTC DateTime64 mapping limited to top-level columns. Re-entry through this helper
+     * rejects TIMESTAMP_TZ in nested arrays or maps, while delegation retains the existing mappings
+     * for every other nested type.
+     */
+    private BasicTypeDefine<ClickhouseType> reconvertNestedColumn(Column column) {
+        if (column.getDataType().getSqlType() == SqlType.TIMESTAMP_TZ) {
+            throw CommonError.convertToConnectorTypeError(
+                    IDENTIFIER, "nested TIMESTAMP_TZ", column.getName());
+        }
+        return reconvert(column);
     }
 }

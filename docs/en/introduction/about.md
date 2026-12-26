@@ -74,8 +74,8 @@ You describe the job in a config file, then SeaTunnel runs a pipeline from **Sou
 
 ### 2. Connectors define what you read and write
 
-SeaTunnel supports a broad set of [source connectors](../connectors/source),
-[sink connectors](../connectors/sink), and [transforms](../transforms).
+SeaTunnel supports a broad set of [source connectors](../connectors/source-overview.md),
+[sink connectors](../connectors/sink-overview.md), and [transforms](../transforms/overview.md).
 If you need custom behavior, you can also extend these plugin types.
 
 ### 3. The engine defines where the job runs
@@ -95,7 +95,7 @@ If you already rely on Flink or Spark, SeaTunnel can submit the same connector-b
 
 - [How It Works](how-it-works.md) for the runtime model without the full architecture deep dive
 - [Intro To Config File](concepts/config.md) for how to write real jobs
-- [Connector documentation](../connectors/source) for choosing the systems you want to read from and write to
+- [Connector documentation](../connectors/source-overview.md) for choosing the systems you want to read from and write to
 - [Architecture Overview](../architecture/overview.md) for the deeper system design
 - [FAQ](../faq.md) for common usage, CDC, and configuration questions
 
