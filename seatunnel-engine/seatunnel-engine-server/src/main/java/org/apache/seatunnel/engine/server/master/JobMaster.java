@@ -98,6 +98,7 @@ import com.hazelcast.spi.impl.NodeEngine;
 import lombok.Getter;
 import lombok.NonNull;
 
+import java.io.IOException;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -281,6 +282,8 @@ public class JobMaster {
             logicalVertexIdClassLoaderMap.put(id, logicalVertexClassLoaders.get(i++));
         }
         try {
+            validateTolerableFailedCheckpointsSupport(
+                    logicalDag, logicalVertexIdClassLoaderMap, appClassLoader);
             if (!restart
                     && !logicalDag.isStartWithSavePoint()
                     && ReadonlyConfig.fromMap(logicalDag.getJobConfig().getEnvOptions())
@@ -456,6 +459,8 @@ public class JobMaster {
         jobCheckpointConfig.setCheckpointTimeout(defaultCheckpointConfig.getCheckpointTimeout());
         jobCheckpointConfig.setCheckpointInterval(defaultCheckpointConfig.getCheckpointInterval());
         jobCheckpointConfig.setCheckpointMinPause(defaultCheckpointConfig.getCheckpointMinPause());
+        jobCheckpointConfig.setTolerableFailedCheckpoints(
+                defaultCheckpointConfig.getTolerableFailedCheckpoints());
         jobCheckpointConfig.setRetainAfterJobCancelled(
                 defaultCheckpointConfig.isRetainAfterJobCancelled());
 
@@ -487,6 +492,14 @@ public class JobMaster {
                     Long.parseLong(
                             jobEnv.get(EnvCommonOptions.CHECKPOINT_MIN_PAUSE.key()).toString()));
         }
+        if (jobEnv.containsKey(EnvCommonOptions.CHECKPOINT_TOLERABLE_FAILED_CHECKPOINTS.key())) {
+            jobCheckpointConfig.setTolerableFailedCheckpoints(
+                    Integer.parseInt(
+                            jobEnv.get(
+                                            EnvCommonOptions.CHECKPOINT_TOLERABLE_FAILED_CHECKPOINTS
+                                                    .key())
+                                    .toString()));
+        }
         if (jobEnv.containsKey(EnvCommonOptions.CHECKPOINT_RETAIN_AFTER_JOB_CANCELLED.key())) {
             jobCheckpointConfig.setRetainAfterJobCancelled(
                     Boolean.parseBoolean(
@@ -494,6 +507,43 @@ public class JobMaster {
                                     .toString()));
         }
         return jobCheckpointConfig;
+    }
+
+    private void validateTolerableFailedCheckpointsSupport(
+            LogicalDag logicalDag,
+            Map<Long, ClassLoader> logicalVertexIdClassLoaderMap,
+            ClassLoader appClassLoader)
+            throws IOException {
+        if (!jobCheckpointConfig.isCheckpointEnable()
+                || jobCheckpointConfig.getTolerableFailedCheckpoints() <= 0) {
+            return;
+        }
+        try {
+            for (LogicalVertex vertex : logicalDag.getLogicalVertexMap().values()) {
+                if (!(vertex.getAction() instanceof SinkAction)) {
+                    continue;
+                }
+                SinkAction<?, ?, ?, ?> sinkAction = (SinkAction<?, ?, ?, ?>) vertex.getAction();
+                ClassLoader vertexClassLoader =
+                        logicalVertexIdClassLoaderMap.get(vertex.getVertexId());
+                if (vertexClassLoader != null) {
+                    Thread.currentThread().setContextClassLoader(vertexClassLoader);
+                }
+                if (sinkAction.getSink().createCommitter().isPresent()) {
+                    throw new IllegalArgumentException(
+                            String.format(
+                                    "Sink '%s' uses a direct SinkCommitter, which does not support %s > 0 (configured: %d). "
+                                            + "Set %s = 0 for this job or use a sink backed by SinkAggregatedCommitter.",
+                                    sinkAction.getName(),
+                                    EnvCommonOptions.CHECKPOINT_TOLERABLE_FAILED_CHECKPOINTS.key(),
+                                    jobCheckpointConfig.getTolerableFailedCheckpoints(),
+                                    EnvCommonOptions.CHECKPOINT_TOLERABLE_FAILED_CHECKPOINTS
+                                            .key()));
+                }
+            }
+        } finally {
+            Thread.currentThread().setContextClassLoader(appClassLoader);
+        }
     }
 
     public void initStateFuture() {

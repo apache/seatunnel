@@ -243,8 +243,14 @@ public class ConnectorMetricsCalcContext {
         if (!PluginType.SINK.equals(type)) {
             return;
         }
-        PendingMetrics pending = pendingMetricsByCheckpoint.remove(checkpointId);
-        if (pending == null || pending.isEmpty()) {
+        PendingMetrics pending = new PendingMetrics();
+        pendingMetricsByCheckpoint.forEach(
+                (id, metrics) -> {
+                    if (id <= checkpointId && pendingMetricsByCheckpoint.remove(id, metrics)) {
+                        pending.merge(metrics);
+                    }
+                });
+        if (pending.isEmpty()) {
             return;
         }
         committedCount.inc(pending.getCount());

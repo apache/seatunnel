@@ -228,16 +228,13 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
                 checkpointCommitInfoMap.put(
                         barrier.getId(), Collections.singletonList(aggregatedCommitInfoT));
             }
-            List<AggregatedCommitInfoT> orDefault =
-                    checkpointCommitInfoMap.getOrDefault(barrier.getId(), Collections.emptyList());
-            log.debug("final store commit info size [{}]", orDefault.size());
-            log.debug("final store commit info [{}]", orDefault);
+            List<AggregatedCommitInfoT> pendingCommitInfos =
+                    collectPendingCommitInfosUpTo(barrier.getId());
+            log.debug("final store commit info size [{}]", pendingCommitInfos.size());
+            log.debug("final store commit info [{}]", pendingCommitInfos);
 
             List<byte[]> states =
-                    serializeStates(
-                            aggregatedCommitInfoSerializer,
-                            checkpointCommitInfoMap.getOrDefault(
-                                    barrier.getId(), Collections.emptyList()));
+                    serializeStates(aggregatedCommitInfoSerializer, pendingCommitInfos);
             this.getExecutionContext()
                     .sendToMaster(
                             new TaskAcknowledgeOperation(
@@ -303,16 +300,20 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
     @Override
     public void notifyCheckpointComplete(long checkpointId) throws Exception {
         List<AggregatedCommitInfoT> aggregatedCommitInfo = new ArrayList<>();
+        List<Long> completedCheckpointIds =
+                checkpointCommitInfoMap.keySet().stream()
+                        .filter(key -> key <= checkpointId)
+                        .sorted()
+                        .collect(Collectors.toList());
+        for (Long key : completedCheckpointIds) {
+            List<AggregatedCommitInfoT> value = checkpointCommitInfoMap.remove(key);
+            if (value != null) {
+                aggregatedCommitInfo.addAll(value);
+            }
+            commitInfoCache.remove(key);
+        }
+        commitInfoCache.keySet().removeIf(key -> key <= checkpointId);
         checkpointBarrierCounter.keySet().removeIf(key -> key <= checkpointId);
-        checkpointCommitInfoMap.forEach(
-                (key, value) -> {
-                    if (key > checkpointId) {
-                        return;
-                    }
-                    aggregatedCommitInfo.addAll(value);
-                    checkpointCommitInfoMap.remove(key);
-                    commitInfoCache.remove(key);
-                });
         List<AggregatedCommitInfoT> commit = aggregatedCommitter.commit(aggregatedCommitInfo);
         tryClose(checkpointId);
         if (!CollectionUtils.isEmpty(commit)) {
@@ -323,10 +324,27 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
 
     @Override
     public void notifyCheckpointAborted(long checkpointId) throws Exception {
-        aggregatedCommitter.abort(checkpointCommitInfoMap.get(checkpointId));
-        checkpointCommitInfoMap.remove(checkpointId);
+        List<AggregatedCommitInfoT> aborted = checkpointCommitInfoMap.remove(checkpointId);
+        if (aborted != null) {
+            aggregatedCommitter.abort(aborted);
+        }
         commitInfoCache.remove(checkpointId);
         checkpointBarrierCounter.remove(checkpointId);
         tryClose(checkpointId);
+    }
+
+    private List<AggregatedCommitInfoT> collectPendingCommitInfosUpTo(long checkpointId) {
+        List<AggregatedCommitInfoT> result = new ArrayList<>();
+        checkpointCommitInfoMap.keySet().stream()
+                .filter(key -> key <= checkpointId)
+                .sorted()
+                .forEach(
+                        key -> {
+                            List<AggregatedCommitInfoT> infos = checkpointCommitInfoMap.get(key);
+                            if (infos != null) {
+                                result.addAll(infos);
+                            }
+                        });
+        return result;
     }
 }
