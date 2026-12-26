@@ -54,16 +54,21 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | BINARY<br/>VARBINARY                                                        | BYTES              |
 | GEOGRAPHY<br/>GEOMETRY                                                      | STRING             |
 
+当 Sink 自动建表时，`p > 38` 的 SeaTunnel `DECIMAL(p, s)` 列会被收缩为精度 38，小数位按超出量同步缩减。SeaTunnel `BYTES` 列会建为 Snowflake `GEOMETRY`。
+
 ## 选项
 
 | 名称                          |  类型   | 是否必填 | 默认值 | 描述                                                                                                                                                                                |
 |-------------------------------|---------|----------|---------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | url                           | String  | 是       | -       | JDBC 连接 URL，例如 `jdbc:snowflake://<account_name>.snowflakecomputing.com`。                                                                                                       |
 | driver                        | String  | 是       | -       | JDBC 驱动类名，Snowflake 使用 `net.snowflake.client.jdbc.SnowflakeDriver`。                                                                                                          |
+| schema_save_mode              | Enum    | 否       | CREATE_SCHEMA_WHEN_NOT_EXIST | 写入前如何处理目标表结构：`RECREATE_SCHEMA`、`CREATE_SCHEMA_WHEN_NOT_EXIST`、`ERROR_WHEN_SCHEMA_NOT_EXIST`、`IGNORE`。Snowflake 自动建表时，`p > 38` 的 `DECIMAL(p, s)` 列会被收缩为精度 38。 |
+| data_save_mode                | Enum    | 否       | APPEND_DATA | 写入前如何处理已有数据：`DROP_DATA`、`APPEND_DATA`、`CUSTOM_PROCESSING`（执行配置的 `custom_sql`）、`ERROR_WHEN_DATA_EXISTS`。                                                                       |
+| generate_sink_sql             | Boolean | 否       | false   | 根据 `database`、`table` 和 `primary_keys` 自动生成写入 SQL，而不是使用自定义 `query`。为 `true` 时 `database` 变为必填；请不要设置 `query`，以便使用自动生成的 SQL——非空的 `query` 仍然优先生效。                                          |
 | username                      | String  | 否       | -       | Snowflake 账户用户名。                                                                                                                                                              |
 | password                      | String  | 否       | -       | Snowflake 账户密码。                                                                                                                                                                |
 | query                         | String  | 否       | -       | 写入上游数据的 SQL。优先级高于 `database`/`table` 自动生成的 SQL；设置后会关闭基于目录的优化（无法自动生成 upsert）。                                                              |
-| database                      | String  | 否       | -       | 数据库名。`generate_sink_sql = true` 时与 `table` 一起用于生成 `INSERT`/upsert SQL；与 `query` 互斥，同时设置时 `query` 优先生。                          |
+| database | String | `generate_sink_sql = true` 时必填 | - | 目标数据库。生成写入 SQL 时与 `table` 一起使用。 |
 | table                         | String  | 否       | -       | 目标表名。与 `database` 一起配合 `generate_sink_sql` 生成写入语句。                                                                                                                  |
 | primary_keys                  | Array   | 否       | -       | 主键列。`generate_sink_sql = true` 且 `enable_upsert = true` 时用于构建 upsert（insert-or-update）语句。                                                                             |
 | connection_check_timeout_sec  | Int     | 否       | 30      | 连接校验超时时间（秒）。                                                                                                                                                            |
@@ -76,6 +81,9 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | properties                    | Map     | 否       | -       | 额外的 JDBC 连接参数。`properties` 与 `url` 包含相同键时优先级由驱动决定。                                                                                                          |
 | common-options                |         | 否       | -       | Sink 插件通用参数，详见 [Sink 通用选项](../common-options/sink-common-options.md)。                                                                                                |
 | enable_upsert                 | Boolean | 否       | true    | 在 `primary_keys` 已配置且 `generate_sink_sql = true` 时，生成 upsert 语句。Snowflake 方言没有原生 upsert 语句，upsert 通过客户端侧 insert-or-update 实现；若输入无重复主键，可设为 `false` 使用更快的纯插入路径。                                          |
+| is_primary_key_updated        | Boolean | 否       | true    | 客户端侧 insert-or-update 执行更新部分时，是否更新主键列。                                                                                                                                                  |
+| support_upsert_by_insert_only | Boolean | 否       | false   | 在目标表允许的情况下，以纯插入语句执行 upsert。                                                                                                                                                             |
+| upsert_batch_key_ordered      | Boolean | 否       | false   | 标准 upsert 在刷盘前按主键排序，以减少锁顺序死锁；默认关闭，且不会改变自定义 query 的顺序。                                                                                                                                    |
 
 ## 说明
 
