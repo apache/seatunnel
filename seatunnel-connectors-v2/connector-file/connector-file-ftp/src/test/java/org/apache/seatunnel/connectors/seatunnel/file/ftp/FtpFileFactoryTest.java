@@ -22,6 +22,7 @@ import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileBaseOptions;
+import org.apache.seatunnel.connectors.seatunnel.file.config.FileBaseSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileBaseSourceOptions;
 import org.apache.seatunnel.connectors.seatunnel.file.ftp.sink.FtpFileSinkFactory;
 import org.apache.seatunnel.connectors.seatunnel.file.ftp.source.FtpFileSourceFactory;
@@ -135,6 +136,34 @@ class FtpFileFactoryTest {
                 optionRule
                         .getOptionalOptions()
                         .contains(FileBaseSourceOptions.SORT_FILES_BY_MOD_TIME));
+    }
+
+    @Test
+    void sinkConsumedOptionsAreDeclared() {
+        // Options the file sink reads. --check and --dry-run reject keys the rule does not
+        // declare (ConfigValidator#validateUnknownKeys).
+        Map<String, Object> config = new HashMap<>();
+        config.put(FileBaseSinkOptions.CSV_STRING_QUOTE_MODE.key(), "ALL");
+        config.put(FileBaseSinkOptions.SHEET_NAME.key(), "sheet");
+        config.put(FileBaseSinkOptions.SHEET_MAX_ROWS.key(), 1000);
+        config.put(FileBaseSinkOptions.MAX_ROWS_IN_MEMORY.key(), 100);
+        config.put(FileBaseSinkOptions.MERGE_UPDATE_EVENT.key(), true);
+        config.put(FileBaseSinkOptions.SCHEMA_EVOLUTION_ENABLED.key(), true);
+        OptionRule optionRule = new FtpFileSinkFactory().optionRule();
+        Assertions.assertDoesNotThrow(
+                () ->
+                        ConfigValidator.validateUnknownKeys(
+                                ReadonlyConfig.fromMap(config), optionRule, "FtpFile"));
+
+        // A misspelled key is still rejected
+        config.put("csv_string_quote_mod", "ALL");
+        OptionValidationException exception =
+                Assertions.assertThrows(
+                        OptionValidationException.class,
+                        () ->
+                                ConfigValidator.validateUnknownKeys(
+                                        ReadonlyConfig.fromMap(config), optionRule, "FtpFile"));
+        Assertions.assertTrue(exception.getMessage().contains("[csv_string_quote_mod]"));
     }
 
     private static Map<String, Object> sourceConfig() {

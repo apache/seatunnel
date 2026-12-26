@@ -960,4 +960,249 @@ public class JdbcMysqlSplitIT extends TestSuiteBase implements TestResource {
             }
         }
     }
+
+    /**
+     * Range split queries never match NULL, so the automatic selection must not split by a nullable
+     * unique key: a table with only such a key is read as one split, and a table that also has a
+     * NOT NULL unique key is split by that one. Every row is read once in both cases.
+     */
+    @Test
+    public void testNullableUniqueKeyIsNotChosenAsSplitKey() throws Exception {
+        try (Connection connection = getJdbcConnection();
+                Statement statement = connection.createStatement()) {
+            String nullableOnly = "nullable_unique_key_only";
+            String withNotNull = "nullable_and_not_null_unique_keys";
+            try {
+                // No primary key; the unique key code is nullable and holds 10 NULL values.
+                statement.execute(
+                        "CREATE TABLE "
+                                + MYSQL_DATABASE
+                                + "."
+                                + nullableOnly
+                                + " (id INT NOT NULL, code INT NULL, UNIQUE KEY uk_code (code))");
+                statement.execute(
+                        "CREATE TABLE "
+                                + MYSQL_DATABASE
+                                + "."
+                                + withNotNull
+                                + " (id INT NOT NULL, code INT NULL, no INT NOT NULL,"
+                                + " UNIQUE KEY uk_code (code), UNIQUE KEY uk_no (no))");
+                insertRowsWithNullCodes(connection, nullableOnly, false);
+                insertRowsWithNullCodes(connection, withNotNull, true);
+
+                Map<String, Object> configMap = new HashMap<>();
+                configMap.put("url", mysqlUrlInfo.getUrlWithDatabase().get());
+                configMap.put("driver", "com.mysql.cj.jdbc.Driver");
+                configMap.put("username", MYSQL_USERNAME);
+                configMap.put("password", MYSQL_PASSWORD);
+                configMap.put("split.size", "10");
+
+                try (MySqlCatalog mySqlCatalog =
+                                new MySqlCatalog(
+                                        "mysql",
+                                        MYSQL_USERNAME,
+                                        MYSQL_PASSWORD,
+                                        mysqlUrlInfo,
+                                        null);
+                        DynamicChunkSplitter splitter = getDynamicChunkSplitter(configMap)) {
+                    mySqlCatalog.open();
+
+                    Collection<JdbcSourceSplit> splits =
+                            readEveryIdOnce(splitter, mySqlCatalog, nullableOnly);
+                    Assertions.assertEquals(1, splits.size());
+                    Assertions.assertNull(splits.iterator().next().getSplitKeyName());
+
+                    splits = readEveryIdOnce(splitter, mySqlCatalog, withNotNull);
+                    Assertions.assertTrue(splits.size() > 1, "splits: " + splits.size());
+                    for (JdbcSourceSplit split : splits) {
+                        Assertions.assertEquals("no", split.getSplitKeyName());
+                    }
+                }
+            } finally {
+                statement.execute("DROP TABLE IF EXISTS " + MYSQL_DATABASE + "." + nullableOnly);
+                statement.execute("DROP TABLE IF EXISTS " + MYSQL_DATABASE + "." + withNotNull);
+            }
+        }
+    }
+
+    /**
+     * The default-on hash chunk cap must not change which rows a String-split source reads. With
+     * {@code split.size = 10} and 100 rows MySQL plans 11 hash chunks; an explicit plugin {@code
+     * parallelism = 4} caps them at 4 chunks with residues 0..3, while the opt-out and the absent
+     * plugin parallelism keep the 11 chunks. Every id is read exactly once in all three plans.
+     */
+    @Test
+    public void testStringHashSplitsCapAtExplicitPluginParallelism() throws Exception {
+        String tableName = "hash_shard_cap_string";
+        try (Connection connection = getJdbcConnection();
+                Statement statement = connection.createStatement()) {
+            statement.execute(
+                    "CREATE TABLE "
+                            + MYSQL_DATABASE
+                            + "."
+                            + tableName
+                            + " (id INT NOT NULL, code VARCHAR(32) NOT NULL, PRIMARY KEY (id))");
+            try {
+                try (PreparedStatement insert =
+                        connection.prepareStatement(
+                                "INSERT INTO "
+                                        + MYSQL_DATABASE
+                                        + "."
+                                        + tableName
+                                        + " VALUES (?, ?)")) {
+                    for (int id = 1; id <= 100; id++) {
+                        insert.setInt(1, id);
+                        insert.setString(2, String.format("code%05d", id));
+                        insert.addBatch();
+                    }
+                    insert.executeBatch();
+                }
+                statement.execute("ANALYZE TABLE " + MYSQL_DATABASE + "." + tableName);
+
+                Map<String, Object> configMap = new HashMap<>();
+                configMap.put("url", mysqlUrlInfo.getUrlWithDatabase().get());
+                configMap.put("driver", "com.mysql.cj.jdbc.Driver");
+                configMap.put("user", MYSQL_USERNAME);
+                configMap.put("password", MYSQL_PASSWORD);
+                configMap.put("table_path", MYSQL_DATABASE + "." + tableName);
+                configMap.put("partition_column", "code");
+                configMap.put("split.string-strategy", "hash");
+                configMap.put("split.size", "10");
+
+                TablePath tablePath = TablePath.of(MYSQL_DATABASE, tableName);
+                try (MySqlCatalog mySqlCatalog =
+                        new MySqlCatalog(
+                                "mysql", MYSQL_USERNAME, MYSQL_PASSWORD, mysqlUrlInfo, null)) {
+                    mySqlCatalog.open();
+                    CatalogTable table = mySqlCatalog.getTable(tablePath);
+
+                    configMap.put("parallelism", 4);
+                    Collection<JdbcSourceSplit> cappedSplits =
+                            readEveryIdOnceByStringKey(configMap, table, tablePath, 100);
+                    Assertions.assertEquals(4, cappedSplits.size());
+                    Assertions.assertEquals(
+                            new HashSet<>(Arrays.asList(0, 1, 2, 3)), splitResidues(cappedSplits));
+
+                    configMap.put("split.hash-shard-parallelism-cap", false);
+                    Collection<JdbcSourceSplit> optedOutSplits =
+                            readEveryIdOnceByStringKey(configMap, table, tablePath, 100);
+                    Assertions.assertTrue(
+                            optedOutSplits.size() > cappedSplits.size(),
+                            "the opt-out must keep the uncapped chunk count, but planned "
+                                    + optedOutSplits.size());
+                    Assertions.assertEquals(
+                            11,
+                            optedOutSplits.size(),
+                            "split.size 10 over 100 rows must keep the prior 11 hash chunks");
+
+                    configMap.remove("split.hash-shard-parallelism-cap");
+                    configMap.remove("parallelism");
+                    Collection<JdbcSourceSplit> envParallelismOnlySplits =
+                            readEveryIdOnceByStringKey(configMap, table, tablePath, 100);
+                    Assertions.assertEquals(
+                            optedOutSplits.size(),
+                            envParallelismOnlySplits.size(),
+                            "an env-only parallelism must not change the planned chunk count");
+                }
+            } finally {
+                statement.execute("DROP TABLE IF EXISTS " + MYSQL_DATABASE + "." + tableName);
+            }
+        }
+    }
+
+    /**
+     * Plans the hash chunks of a String partition column from real MySQL metadata, runs every
+     * split, and asserts each expected id is read exactly once: a duplicate fails at once, a row
+     * that no split reads fails the final count.
+     */
+    private Collection<JdbcSourceSplit> readEveryIdOnceByStringKey(
+            Map<String, Object> configMap, CatalogTable table, TablePath tablePath, int rowCount)
+            throws Exception {
+        try (DynamicChunkSplitter splitter = getDynamicChunkSplitter(configMap)) {
+            Collection<JdbcSourceSplit> splits =
+                    splitter.generateSplits(
+                            JdbcSourceTable.builder()
+                                    .tablePath(tablePath)
+                                    .catalogTable(table)
+                                    .partitionColumn("code")
+                                    .build());
+            Set<Integer> ids = new HashSet<>();
+            for (JdbcSourceSplit split : splits) {
+                Assertions.assertEquals("code", split.getSplitKeyName());
+                try (PreparedStatement splitStatement =
+                                splitter.generateSplitStatement(split, table.getTableSchema());
+                        ResultSet resultSet = splitStatement.executeQuery()) {
+                    while (resultSet.next()) {
+                        int id = resultSet.getInt("id");
+                        Assertions.assertTrue(ids.add(id), "duplicated id: " + id);
+                    }
+                }
+            }
+            Assertions.assertEquals(rowCount, ids.size(), "every row must be read exactly once");
+            return splits;
+        }
+    }
+
+    private Set<Integer> splitResidues(Collection<JdbcSourceSplit> splits) {
+        Set<Integer> residues = new HashSet<>();
+        for (JdbcSourceSplit split : splits) {
+            Assertions.assertTrue(
+                    split.getSplitStart() instanceof Integer,
+                    "a hash chunk must carry its residue as an Integer");
+            Assertions.assertTrue(residues.add((Integer) split.getSplitStart()));
+        }
+        return residues;
+    }
+
+    /** Inserts ids 1 to 100; every tenth row has a NULL code. */
+    private void insertRowsWithNullCodes(Connection connection, String table, boolean withNo)
+            throws SQLException {
+        String sql =
+                "INSERT INTO "
+                        + MYSQL_DATABASE
+                        + "."
+                        + table
+                        + (withNo ? " VALUES (?, ?, ?)" : " VALUES (?, ?)");
+        try (PreparedStatement insert = connection.prepareStatement(sql)) {
+            for (int id = 1; id <= 100; id++) {
+                insert.setInt(1, id);
+                insert.setObject(2, id % 10 == 0 ? null : id);
+                if (withNo) {
+                    insert.setInt(3, id);
+                }
+                insert.addBatch();
+            }
+            insert.executeBatch();
+        }
+    }
+
+    /**
+     * Plans the splits of a table filled by {@link #insertRowsWithNullCodes} from its real MySQL
+     * catalog metadata, runs the query of every split, and asserts that each of the 100 ids is read
+     * exactly once: a duplicate fails at once, a row that no split reads fails the final count.
+     *
+     * @return the planned splits, so the caller can check which split key was chosen
+     */
+    private Collection<JdbcSourceSplit> readEveryIdOnce(
+            DynamicChunkSplitter splitter, MySqlCatalog catalog, String tableName)
+            throws Exception {
+        TablePath tablePath = TablePath.of(MYSQL_DATABASE, tableName);
+        CatalogTable table = catalog.getTable(tablePath);
+        Collection<JdbcSourceSplit> splits =
+                splitter.generateSplits(
+                        JdbcSourceTable.builder().tablePath(tablePath).catalogTable(table).build());
+        Set<Integer> ids = new HashSet<>();
+        for (JdbcSourceSplit split : splits) {
+            try (PreparedStatement splitStatement =
+                            splitter.generateSplitStatement(split, table.getTableSchema());
+                    ResultSet resultSet = splitStatement.executeQuery()) {
+                while (resultSet.next()) {
+                    int id = resultSet.getInt("id");
+                    Assertions.assertTrue(ids.add(id), "duplicated id: " + id);
+                }
+            }
+        }
+        Assertions.assertEquals(100, ids.size(), tableName);
+        return splits;
+    }
 }
