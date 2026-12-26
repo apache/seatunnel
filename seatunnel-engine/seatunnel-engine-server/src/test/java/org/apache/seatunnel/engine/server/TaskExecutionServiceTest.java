@@ -843,6 +843,57 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     }
 
     @Test
+    public void testCancelledGroupCompletesWithoutSamplingAStalledClose() throws Exception {
+        TaskExecutionService service = server.getTaskExecutionService();
+        CountDownLatch closing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger closes = new AtomicInteger();
+        Task task =
+                new TestTask(new AtomicBoolean(true), 0, false) {
+                    @Override
+                    public void close() {
+                        closes.incrementAndGet();
+                        closing.countDown();
+                        try {
+                            release.await();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                };
+        TaskGroup group =
+                new TaskGroupDefaultImpl(
+                        newTaskGroupLocation(), "cancelled-close", Lists.newArrayList(task));
+        CompletableFuture<Void> cancel = new CompletableFuture<>();
+        CompletableFuture<TaskExecutionState> result = new CompletableFuture<>();
+        TaskExecutionService.TaskGroupExecutionTracker tracker =
+                service
+                .new TaskGroupExecutionTracker(
+                        cancel, newTaskGroupContext(FLAKE_ID_GENERATOR.newId(), group), result);
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> exit = worker.submit(() -> tracker.completeTask(task, false));
+            try {
+                assertTrue(closing.await(5, TimeUnit.SECONDS));
+                Assertions.assertFalse(result.isDone());
+                cancel.cancel(false);
+                TaskExecutionState terminal = result.get(15, TimeUnit.SECONDS);
+                assertEquals(CANCELED, terminal.getExecutionState());
+                Assertions.assertNull(terminal.getTerminalMetricsSummary());
+                Assertions.assertFalse(exit.isDone());
+            } finally {
+                release.countDown();
+            }
+            exit.get(5, TimeUnit.SECONDS);
+            assertEquals(1, closes.get());
+            assertEquals(CANCELED, result.get().getExecutionState());
+            Assertions.assertNull(result.get().getTerminalMetricsSummary());
+        } finally {
+            worker.shutdownNow();
+        }
+    }
+
+    @Test
     public void testStaleTaskDoneCleansOnlyOwnedGenerationResources() throws Exception {
         TaskExecutionService taskExecutionService = server.getTaskExecutionService();
         TaskGroupLocation location = newTaskGroupLocation();

@@ -1959,6 +1959,12 @@ public class TaskExecutionService implements DynamicMetricsProvider {
 
         private final Set<Long> completedTaskIds = ConcurrentHashMap.newKeySet();
 
+        // Cancellation may release the group while a connector is still inside close().
+        private volatile boolean cancellationGraceExpired;
+
+        // Never read a live connector's counters after releasing a timed-out task.
+        private volatile boolean closeTimedOut;
+
         private final AtomicBoolean closeFailed = new AtomicBoolean(false);
 
         private final AtomicReference<String> closeFailureDetail = new AtomicReference<>();
@@ -1986,7 +1992,53 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                 }
                                 exception(e);
                                 cancelAllTask();
+                                boundCancelledClose();
                             }));
+        }
+
+        /**
+         * Give cancelled writers time to flush their last counters, but never make the job's
+         * terminal state depend on a connector returning from close. A task still executing user
+         * work is not eligible for early completion.
+         */
+        private void boundCancelledClose() {
+            if (future.isDone()) {
+                return;
+            }
+            scheduleCloseCheck(
+                    () -> {
+                        cancellationGraceExpired = true;
+                        for (Task task : taskGroup.getTasks()) {
+                            if (closedTaskIds.contains(task.getTaskID())
+                                    || task.hasEnteredClose()) {
+                                finishStalledClose(task);
+                            }
+                        }
+                    });
+        }
+
+        /** Cancel the pending check as soon as this execution reports its terminal state. */
+        private void scheduleCloseCheck(Runnable check) {
+            try {
+                ScheduledFuture<?> timeout =
+                        scheduledExecutorService.schedule(check, 5, TimeUnit.SECONDS);
+                future.whenComplete((state, error) -> timeout.cancel(false));
+            } catch (RejectedExecutionException shutdown) {
+                logger.warning("Worker shutting down before the cancelled close check", shutdown);
+            }
+        }
+
+        /** Only the winner may decrement the latch. Late close results cannot republish metrics. */
+        private void finishStalledClose(Task task) {
+            if (completedTaskIds.add(task.getTaskID())) {
+                closeTimedOut = true;
+                logger.warning(
+                        "Cancelled task still closing, omitting terminal metrics for "
+                                + taskGroup.getTaskGroupLocation()
+                                + ", task "
+                                + task.getTaskID());
+                taskDone(task);
+            }
         }
 
         /**
@@ -2080,6 +2132,10 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             if (enteredInsideCall) {
                 closedTaskIds.add(taskId);
             } else if (closedTaskIds.add(taskId)) {
+                // The task may have exited its call after the group cancellation deadline.
+                if (cancellationGraceExpired) {
+                    scheduleCloseCheck(() -> finishStalledClose(task));
+                }
                 try {
                     task.close();
                 } catch (Throwable closeErr) {
@@ -2092,6 +2148,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                     + closeErr.getClass().getSimpleName());
                     logger.severe("Close task error for task " + taskId, closeErr);
                 }
+            } else {
+                return;
             }
             String internalCloseFailure = task.getCloseFailureDetail();
             if (internalCloseFailure != null) {
@@ -2130,14 +2188,18 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 TerminalMetricsSummary frozenSummary;
                 synchronized (metricsLifecycleLock) {
                     context.getMetricsFrozen().set(true);
+                    // Never invoke dynamic metric providers concurrently with a stuck close.
+                    // The status reporter supports a missing sample independently of the status.
                     frozenSummary =
-                            freezeTerminalMetrics(
-                                    taskGroup,
-                                    jobRunId,
-                                    attemptSeq,
-                                    executionId,
-                                    closeFailed.get(),
-                                    closeFailureDetail.get());
+                            closeTimedOut
+                                    ? null
+                                    : freezeTerminalMetrics(
+                                            taskGroup,
+                                            jobRunId,
+                                            attemptSeq,
+                                            executionId,
+                                            closeFailed.get(),
+                                            closeFailureDetail.get());
                     finishExecution(taskGroupLocation);
                 }
                 deploymentClaimRegistry.markExited(
