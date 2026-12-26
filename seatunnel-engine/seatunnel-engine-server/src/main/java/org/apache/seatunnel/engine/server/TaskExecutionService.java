@@ -1007,6 +1007,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     () -> {
                         cancellationFutures.put(context, cancellationFuture);
                         cleanupFutures.put(context, cleanupFuture);
+                        if (slotContext != null) {
+                            slotContext.trackCleanup(cleanupFuture);
+                        }
                         taskAsyncFunctionFuture.put(context, new ConcurrentHashMap<>());
                         timerFlushFutures.put(context, new ConcurrentHashMap<>());
                         executionContexts.put(taskGroupLocation, context);

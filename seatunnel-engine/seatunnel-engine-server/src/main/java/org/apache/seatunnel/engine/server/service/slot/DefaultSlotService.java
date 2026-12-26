@@ -222,6 +222,13 @@ public class DefaultSlotService implements SlotService {
                                 drainReason));
                 return;
             }
+            // Reset cannot discard the only reference to an allocation's cleanup result,
+            // including the interval between removing its context and finishing cleanup.
+            if (!releasingSlots.isEmpty() || !contexts.isEmpty() || !assignedSlots.isEmpty()) {
+                LOGGER.warning(
+                        "Ignoring slot reset while allocations or their cleanups are active");
+                return;
+            }
             if (!initStatus) {
                 this.close();
                 init();
@@ -320,6 +327,9 @@ public class DefaultSlotService implements SlotService {
                             releasedSlotId,
                             releasedSequence,
                             assignedSlot,
+                            releasedContext == null
+                                    ? CompletableFuture.completedFuture(null)
+                                    : releasedContext.cleanupCompletion(),
                             releasingSlots);
             releasingSlots.put(releasedSlotId, releasingSlot);
         }
@@ -340,21 +350,20 @@ public class DefaultSlotService implements SlotService {
             releasing.state = SlotReleaseState.CLEANUP_IN_PROGRESS;
             releasing.attemptInFlight = true;
         }
-        if (taskExecutionService == null) {
-            completeSlotRelease(releasing);
-            return;
-        }
-        CompletableFuture<Void> cleanupFuture;
+        CompletableFuture<Void> cleanupFuture = releasing.allocationCleanup;
         try {
-            cleanupFuture =
-                    taskExecutionService.cancelTaskGroupsForSlotAsync(
-                            releasing.jobId, releasing.slotId, releasing.sequence);
+            // Cancellation scans live deployments. An already finished task can have left
+            // that index before the release RPC arrives, so also await its allocation.
+            if (taskExecutionService != null) {
+                CompletableFuture<Void> cancellation =
+                        taskExecutionService.cancelTaskGroupsForSlotAsync(
+                                releasing.jobId, releasing.slotId, releasing.sequence);
+                if (cancellation != null) {
+                    cleanupFuture = CompletableFuture.allOf(cleanupFuture, cancellation);
+                }
+            }
         } catch (Throwable t) {
             handleSlotReleaseFailure(releasing, t, attempt);
-            return;
-        }
-        if (cleanupFuture == null) {
-            completeSlotRelease(releasing);
             return;
         }
         cleanupFuture.whenComplete(
@@ -401,8 +410,7 @@ public class DefaultSlotService implements SlotService {
         }
     }
 
-    private void handleSlotReleaseFailure(
-            ReleasingSlot releasing, Throwable failure, int attempt) {
+    private void handleSlotReleaseFailure(ReleasingSlot releasing, Throwable failure, int attempt) {
         boolean scheduleRetry = false;
         int nextAttempt = 0;
         long delayMillis = 0L;
@@ -675,6 +683,7 @@ public class DefaultSlotService implements SlotService {
         private final int slotId;
         private final String sequence;
         private final SlotProfile slotProfile;
+        private final CompletableFuture<Void> allocationCleanup;
         private final ConcurrentMap<Integer, ReleasingSlot> ownerReleasingSlots;
         private final AtomicBoolean finalized = new AtomicBoolean(false);
         private SlotReleaseState state = SlotReleaseState.RELEASE_PENDING;
@@ -688,11 +697,13 @@ public class DefaultSlotService implements SlotService {
                 int slotId,
                 String sequence,
                 SlotProfile slotProfile,
+                CompletableFuture<Void> allocationCleanup,
                 ConcurrentMap<Integer, ReleasingSlot> ownerReleasingSlots) {
             this.jobId = jobId;
             this.slotId = slotId;
             this.sequence = sequence;
             this.slotProfile = slotProfile;
+            this.allocationCleanup = allocationCleanup;
             this.ownerReleasingSlots = ownerReleasingSlots;
         }
 

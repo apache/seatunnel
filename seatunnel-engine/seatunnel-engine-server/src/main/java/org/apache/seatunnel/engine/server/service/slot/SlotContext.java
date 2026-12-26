@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.service.slot;
 
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 
 import java.util.Objects;
@@ -42,6 +43,20 @@ public class SlotContext {
     private final Long ownerJobId;
     private final String slotSequence;
     private boolean released;
+
+    // This allocation outlives individual task groups. Keep their combined outcome so a
+    // release after terminal notification still observes a failed close.
+    private CompletableFuture<Void> cleanup = CompletableFuture.completedFuture(null);
+
+    /** Called from runIfActive while publishing a deployment, before release can seal the slot. */
+    public synchronized void trackCleanup(CompletableFuture<Void> deploymentCleanup) {
+        cleanup = CompletableFuture.allOf(cleanup, deploymentCleanup);
+    }
+
+    /** Once markReleased has fenced publication this covers every accepted deployment. */
+    synchronized CompletableFuture<Void> cleanupCompletion() {
+        return cleanup;
+    }
 
     public SlotContext(int slotID, TaskExecutionService taskExecutionService) {
         this(slotID, null, null, taskExecutionService);

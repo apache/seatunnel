@@ -1852,10 +1852,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             // Finish Job A cleanup; capacity returns once and Job B can acquire the slot.
             allowClose.countDown();
             await().atMost(5, TimeUnit.SECONDS)
-                    .until(
-                            () ->
-                                    slotService.getWorkerProfile().getUnassignedSlots().length
-                                            == 1);
+                    .until(() -> slotService.getWorkerProfile().getUnassignedSlots().length == 1);
             assertResourceEquals(
                     new ResourceProfile(), getResource(slotService, "assignedResource"));
             assertResourceEquals(expectedTotal, getResource(slotService, "unassignedResource"));
@@ -2132,16 +2129,21 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             assertEquals(1, slotService.getWorkerProfile().getAssignedSlots().length);
             assertEquals(0, slotService.getWorkerProfile().getUnassignedSlots().length);
 
-            // Reset while slot B is releasing; completing cleanupB must not affect the new pool.
+            slotService.reset();
+            Assertions.assertSame(contextB, slotService.getSlotContext(slotB));
             slotService.releaseSlot(jobB, slotB);
             slotService.reset();
-            ResourceProfile unassignedAfterReset =
-                    getResource(slotService, "unassignedResource");
-            ResourceProfile assignedAfterReset = getResource(slotService, "assignedResource");
-            cleanupB.complete(null);
+            Assertions.assertNull(
+                    slotService.requestSlot(jobA, new ResourceProfile()).getSlotProfile());
             assertResourceEquals(
-                    unassignedAfterReset, getResource(slotService, "unassignedResource"));
-            assertResourceEquals(assignedAfterReset, getResource(slotService, "assignedResource"));
+                    slotB.getResourceProfile(), getResource(slotService, "assignedResource"));
+            cleanupB.complete(null);
+            assertEquals(1, slotService.getWorkerProfile().getUnassignedSlots().length);
+            assertResourceEquals(
+                    slotB.getResourceProfile(), getResource(slotService, "unassignedResource"));
+            slotService.reset();
+            Assertions.assertNotNull(
+                    slotService.requestSlot(jobA, new ResourceProfile()).getSlotProfile());
         } finally {
             slotService.close();
         }
@@ -2176,7 +2178,15 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             mockedSlotService.close();
         }
 
-        // Part 2: real task whose close() throws keeps the slot quarantined.
+        assertFailedTaskQuarantinesSlot(false);
+    }
+
+    @Test
+    public void testReleaseAfterFailedTaskCleanupStillDrainsWorker() throws Exception {
+        assertFailedTaskQuarantinesSlot(true);
+    }
+
+    private void assertFailedTaskQuarantinesSlot(boolean releaseAfterCleanup) throws Exception {
         TaskExecutionService spiedService = Mockito.spy(server.getTaskExecutionService());
         Mockito.doNothing()
                 .when(spiedService)
@@ -2215,7 +2225,11 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                     contextA);
             assertTrue(started.await(5, TimeUnit.SECONDS));
 
-            realSlotService.releaseSlot(jobA, slotA);
+            if (releaseAfterCleanup) {
+                spiedService.cancelTaskGroup(location);
+            } else {
+                realSlotService.releaseSlot(jobA, slotA);
+            }
             assertTrue(closeEntered.await(5, TimeUnit.SECONDS));
             allowClose.countDown();
 
@@ -2223,6 +2237,10 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                     getField(spiedService, "cleanupFutures");
             await().atMost(5, TimeUnit.SECONDS)
                     .until(() -> !hasPendingCleanup(cleanupFutures, slotA.getSequence()));
+            if (releaseAfterCleanup) {
+                // No task remains in the cancellation scan. The allocation still owns the failure.
+                realSlotService.releaseSlot(jobA, slotA);
+            }
             await().atMost(5, TimeUnit.SECONDS).until(realSlotService::isDraining);
             assertEquals(0, realSlotService.getWorkerProfile().getUnassignedSlots().length);
             Assertions.assertNull(
@@ -2368,8 +2386,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             // Worker must stop advertising and granting even the unused second slot.
             assertEquals(0, slotService.getWorkerProfile().getUnassignedSlots().length);
             assertResourceEquals(
-                    new ResourceProfile(),
-                    slotService.getWorkerProfile().getUnassignedResource());
+                    new ResourceProfile(), slotService.getWorkerProfile().getUnassignedResource());
             assertResourceEquals(
                     slotA.getResourceProfile(), getResource(slotService, "assignedResource"));
             Assertions.assertNull(
@@ -2433,7 +2450,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             assertResourceEquals(
                     slotA.getResourceProfile(), getResource(slotService, "assignedResource"));
             Assertions.assertNull(
-                    slotService.requestSlot(FLAKE_ID_GENERATOR.newId(), new ResourceProfile())
+                    slotService
+                            .requestSlot(FLAKE_ID_GENERATOR.newId(), new ResourceProfile())
                             .getSlotProfile());
 
             retryCleanup.complete(null);
@@ -2452,7 +2470,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     }
 
     @Test
-    public void testOldGenerationFailureCallbackCannotDrainResetWorker() {
+    public void testResetCannotHideFailureOfReleasingSlot() {
         TaskExecutionService mockedService = Mockito.mock(TaskExecutionService.class);
         CompletableFuture<Void> oldCleanup = new CompletableFuture<>();
         long jobA = FLAKE_ID_GENERATOR.newId();
@@ -2470,22 +2488,16 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             slotService.releaseSlot(jobA, slotA);
             slotService.reset();
 
-            SlotProfile slotB =
-                    slotService.requestSlot(jobB, new ResourceProfile()).getSlotProfile();
-            Assertions.assertNotNull(slotB);
-            assertEquals(slotA.getSlotID(), slotB.getSlotID());
-            Assertions.assertNotEquals(slotA.getSequence(), slotB.getSequence());
-
-            // Late failure callback from pre-reset slotA must not drain or disturb slotB.
+            Assertions.assertNull(
+                    slotService.requestSlot(jobB, new ResourceProfile()).getSlotProfile());
             oldCleanup.completeExceptionally(
                     new TaskExecutionService.NonRetryableCleanupException(
-                            "stale failure", new IOException("old close failed")));
-
-            Assertions.assertFalse(slotService.isDraining());
-            assertTrue(slotService.getFailedSlotReleases().isEmpty());
-            SlotContext contextB = slotService.getSlotContext(slotB);
-            Assertions.assertFalse(contextB.isReleased());
-            assertEquals(jobB, contextB.getOwnerJobId());
+                            "cleanup failed", new IOException("old close failed")));
+            assertTrue(slotService.isDraining());
+            assertEquals(
+                    slotA.getSequence(), slotService.getFailedSlotReleases().get(0).getSequence());
+            Assertions.assertNull(
+                    slotService.requestSlot(jobB, new ResourceProfile()).getSlotProfile());
             Assertions.assertThrows(
                     WrongTargetSlotException.class, () -> slotService.releaseSlot(jobA, slotA));
         } finally {
@@ -2533,8 +2545,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             assertTrue(slotService.isDraining());
             assertEquals(0, slotService.getWorkerProfile().getUnassignedSlots().length);
             assertResourceEquals(
-                    new ResourceProfile(),
-                    slotService.getWorkerProfile().getUnassignedResource());
+                    new ResourceProfile(), slotService.getWorkerProfile().getUnassignedResource());
             Assertions.assertNull(
                     slotService.requestSlot(jobC, new ResourceProfile()).getSlotProfile(),
                     "draining worker must not advertise or grant released healthy slots");
@@ -2712,10 +2723,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
 
             allowRelease.countDown();
             await().atMost(5, TimeUnit.SECONDS)
-                    .until(
-                            () ->
-                                    slotService.getWorkerProfile().getUnassignedSlots().length
-                                            == 1);
+                    .until(() -> slotService.getWorkerProfile().getUnassignedSlots().length == 1);
             SlotProfile slotB =
                     slotService.requestSlot(jobB, new ResourceProfile()).getSlotProfile();
             Assertions.assertNotNull(slotB);
