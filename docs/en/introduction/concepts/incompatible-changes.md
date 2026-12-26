@@ -5,6 +5,10 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Paimon sink: implicit Hive database `owner` when Hadoop user is configured
+
+When `catalog_type = "hive"` and a Hadoop username is configured (via `paimon.hadoop.conf.HADOOP_USER_NAME` / `hadoop.user.name` or `paimon.hadoop.conf-path`), creating a new Paimon database through SaveMode now populates the Paimon database `owner` property from that Hadoop username even when `paimon.database.props` is omitted, and invokes Paimon's `createDatabase(name, ignoreIfExists, properties)` overload. Previously, omitting `paimon.database.props` called the two-argument overload and relied on the Hive Metastore's default owner. Existing databases and non-Hive catalogs are unaffected. To override the owner explicitly, configure `paimon.database.props = { owner = "<owner>" }`; to keep the metastore default owner, do not configure an explicit Hadoop username override.
+
 ### Paimon source: stable split identifiers
 
 Paimon source now uses its generated split ID instead of the underlying Paimon split string

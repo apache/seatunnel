@@ -226,6 +226,14 @@ public class PaimonCatalog implements Catalog, PaimonTable {
         }
     }
 
+    /**
+     * Builds the database properties passed to Paimon when SaveMode creates a new database.
+     *
+     * <p>For Hive catalogs, if {@code owner} is not explicitly set in {@code paimon.database.props}
+     * (including when {@code paimon.database.props} is omitted), this intentionally falls back to
+     * the configured Hadoop username so newly created Hive databases record the configured Hadoop
+     * user as owner instead of leaving the metastore owner unset.
+     */
     private Map<String, String> buildDatabaseProperties() {
         Map<String, String> props = new LinkedHashMap<>(this.databaseProps);
         if (readonlyConfig.get(PaimonBaseOptions.CATALOG_TYPE) == PaimonCatalogEnum.HIVE
