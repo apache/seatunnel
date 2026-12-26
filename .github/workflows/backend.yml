@@ -719,7 +719,7 @@ jobs:
           ./mvnw -B -T 1 -pl :connector-jdbc -am
           -Dtest=DuckDBSourceAndSinkTest -Dsurefire.failIfNoSpecifiedTests=false
           -Dduckdb.version=2.0.1.0 -DskipUT=false -DskipIT=true
-          -Dlicense.skipAddThirdParty=true -Dskip.ui=true --no-snapshot-updates test
+          -Dlicense.skipAddThirdParty=true -Dskip.ui=true --no-snapshot-updates clean verify
       - name: Verify that the native transaction and precision tests ran
         working-directory: seatunnel-connectors-v2/connector-jdbc/target/surefire-reports
         run: |
