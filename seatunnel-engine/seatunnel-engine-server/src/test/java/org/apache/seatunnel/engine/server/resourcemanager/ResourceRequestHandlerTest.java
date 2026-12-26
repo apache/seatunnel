@@ -402,6 +402,70 @@ class ResourceRequestHandlerTest {
     }
 
     @Test
+    void reversedFixedSlotRepliesCannotUndoALaterAssignment() throws Exception {
+        Address address = new Address("localhost", 5801);
+        List<CompletableFuture<SlotAndWorkerProfile>> replies = new ArrayList<>();
+        AbstractResourceManager manager =
+                new AbstractResourceManager(null, new EngineConfig()) {
+                    @Override
+                    protected <E> CompletableFuture<E> sendToMember(
+                            Operation operation, Address target) {
+                        CompletableFuture<SlotAndWorkerProfile> reply = new CompletableFuture<>();
+                        replies.add(reply);
+                        return completedGate(reply);
+                    }
+                };
+        manager.getRegisterWorker().putAll(workers(address));
+        CompletableFuture<List<SlotProfile>> request =
+                manager.applyResources(
+                        42L,
+                        List.of(new ResourceProfile(), new ResourceProfile()),
+                        Collections.emptyMap());
+        assertEquals(2, replies.size());
+        SlotProfile first = slot(address, 1);
+        first.assign(42L);
+        SlotProfile second = slot(address, 2);
+        second.assign(42L);
+        WorkerProfile earlier = workers(address, second).get(address);
+        earlier.setAssignedSlots(new SlotProfile[] {first});
+        WorkerProfile later = workers(address, new SlotProfile[0]).get(address);
+        later.setAssignedSlots(new SlotProfile[] {first, second});
+        // The worker serializes assignments, but the two RPC callbacks can run in reverse.
+        replies.get(1).complete(new SlotAndWorkerProfile(later, second));
+        replies.get(0).complete(new SlotAndWorkerProfile(earlier, first));
+        assertEquals(2, request.get(5, TimeUnit.SECONDS).size());
+        assertEquals(2, manager.getRegisterWorker().get(address).getAssignedSlots().length);
+        assertEquals(0, manager.getRegisterWorker().get(address).getUnassignedSlots().length);
+    }
+
+    @Test
+    void fixedSlotRepliesRespectAllocationAndWorkerGenerations() throws Exception {
+        Address address = new Address("localhost", 5801);
+        AbstractResourceManager manager = new AbstractResourceManager(null, new EngineConfig()) {};
+        SlotProfile old = slot(address, 1);
+        old.assign(42L);
+        SlotProfile next = slot(address, 1);
+        next.assign(42L, "replacement");
+        WorkerProfile full = workers(address, new SlotProfile[0]).get(address);
+        full.setAssignedSlots(new SlotProfile[] {old, slot(address, 2)});
+        WorkerProfile partial = workers(address, slot(address, 2)).get(address);
+        partial.setAssignedSlots(new SlotProfile[] {next});
+        manager.getRegisterWorker().put(address, full);
+        manager.acceptSlotReply(partial, next);
+        assertSame(partial, manager.getRegisterWorker().get(address));
+
+        full.setProcessCapacity(0, Set.of(42L), Set.of(42L), null);
+        partial.setProcessCapacity(0, Set.of(42L), Set.of(42L), null);
+        full.recordProcessUsage(1, 0, "worker", 2, 0);
+        partial.recordProcessUsage(1, 0, "worker", 3, 0);
+        manager.acceptSlotReply(full, old);
+        assertSame(partial, manager.getRegisterWorker().get(address));
+        full.recordProcessUsage(1, 0, "restarted", 1, 0);
+        manager.acceptSlotReply(full, old);
+        assertSame(full, manager.getRegisterWorker().get(address));
+    }
+
+    @Test
     void processAdmissionAppliesToFixedAndDynamicFallback() throws Exception {
         Address address = new Address("localhost", 5801);
         ConcurrentMap<Address, WorkerProfile> workers = workers(address);

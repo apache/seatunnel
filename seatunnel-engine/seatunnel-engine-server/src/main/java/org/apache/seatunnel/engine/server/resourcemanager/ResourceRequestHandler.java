@@ -400,8 +400,9 @@ public class ResourceRequestHandler {
                                         }
                                         // Apply the worker snapshot before dropping the lease so a
                                         // concurrent handler observes the assignment first.
-                                        resourceManager.heartbeat(
-                                                slotAndWorkerProfile.getWorkerProfile());
+                                        resourceManager.acceptSlotReply(
+                                                slotAndWorkerProfile.getWorkerProfile(),
+                                                slotAndWorkerProfile.getSlotProfile());
                                     }
                                 } finally {
                                     releaseReservation.run();

@@ -138,6 +138,16 @@ public class WorkerProfile implements IdentifiedDataSerializable {
         admission.put(REJECTED, Long.toString(rejected));
     }
 
+    /** Sequence numbers are comparable only within the same worker incarnation. */
+    public boolean isNewerProcessSnapshotThan(WorkerProfile other) {
+        return admission != null
+                && other.admission != null
+                && admission.containsKey(INSTANCE)
+                && admission.get(INSTANCE).equals(other.admission.get(INSTANCE))
+                && Long.parseLong(admission.get(SEQUENCE))
+                        > Long.parseLong(other.admission.get(SEQUENCE));
+    }
+
     /** Export only worker totals. The per-job reuse set stays private to resource selection. */
     public Map<String, String> processSummary() {
         if (admission == null) {
