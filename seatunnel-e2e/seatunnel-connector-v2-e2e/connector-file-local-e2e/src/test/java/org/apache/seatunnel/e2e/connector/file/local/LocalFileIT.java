@@ -403,6 +403,12 @@ public class LocalFileIT extends TestSuiteBase {
         helper.execute("/csv/fake_to_local_csv.conf");
         helper.execute("/csv/local_csv_to_assert.conf");
         helper.execute("/csv/local_csv_enable_split_to_assert.conf");
+        helper.execute("/csv/fake_to_local_csv_nested_delimiter.conf");
+        // On Flink the file is written in the TaskManager container, but files are listed in the
+        // JobManager container.
+        if (!container.identifier().getEngineType().equals(EngineType.FLINK)) {
+            helper.execute("/csv/local_csv_nested_delimiter_to_assert.conf");
+        }
         helper.execute("/csv/csv_with_header_to_assert.conf");
         helper.execute("/csv/default_values_to_assert.conf");
         helper.execute("/csv/breakline_csv_to_assert.conf");
@@ -970,6 +976,46 @@ public class LocalFileIT extends TestSuiteBase {
         Assertions.assertEquals(getFileListFromContainer(path).size(), 1);
         helper.execute("/json/fake_to_local_file_json_save_mode.conf");
         Assertions.assertEquals(getFileListFromContainer(path).size(), 1);
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.FLINK, EngineType.SPARK},
+            disabledReason = "The configuration-only --check command is provided by Zeta")
+    public void testConfigCheckAcceptsSinkOptions(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult csv =
+                checkConfig(container, "/csv/fake_to_local_csv_quote_mode_check.conf");
+        Assertions.assertEquals(0, csv.getExitCode(), csv.getStdout() + csv.getStderr());
+
+        Container.ExecResult excel =
+                checkConfig(container, "/excel/fake_to_local_excel_options_check.conf");
+        Assertions.assertEquals(0, excel.getExitCode(), excel.getStdout() + excel.getStderr());
+
+        // A misspelled key must still fail the check
+        Container.ExecResult misspelled =
+                checkConfig(container, "/csv/fake_to_local_csv_misspelled_option_check.conf");
+        String output = misspelled.getStdout() + misspelled.getStderr();
+        Assertions.assertNotEquals(0, misspelled.getExitCode(), output);
+        Assertions.assertTrue(
+                output.contains("unknown option keys: [csv_string_quote_mod]"), output);
+    }
+
+    private Container.ExecResult checkConfig(TestContainer container, String configResource)
+            throws IOException, InterruptedException {
+        container.executeExtraCommands(
+                engineContainer ->
+                        ContainerUtil.copyConnectorJarToContainer(
+                                engineContainer,
+                                configResource,
+                                "seatunnel-connectors-v2",
+                                "connector-",
+                                "seatunnel",
+                                "/tmp/seatunnel"));
+        String configPath = "/tmp/seatunnel/config" + configResource;
+        container.copyFileToContainer(configResource, configPath);
+        return container.executeBaseCommand(new String[] {"--config", configPath, "--check"});
     }
 
     @SneakyThrows
