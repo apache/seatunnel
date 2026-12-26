@@ -34,9 +34,11 @@ import java.util.concurrent.Callable;
 
 class HudiSourceSplitEnumeratorTest {
 
-    private static final HudiSourceSplit FIRST = new HudiSourceSplit("a.parquet", 0);
-    private static final HudiSourceSplit SECOND = new HudiSourceSplit("b.parquet", 1);
-    private static final HudiSourceSplit THIRD = new HudiSourceSplit("c.parquet", 2);
+    private static final HudiSourceSplit FIRST = new HudiSourceSplit("a.parquet", 0, "schema");
+    private static final HudiSourceSplit SECOND = new HudiSourceSplit("b.parquet", 1, "schema");
+    private static final HudiSourceSplit THIRD = new HudiSourceSplit("c.parquet", 2, "schema");
+    private static final HudiSourceState INITIAL_STATE =
+            new HudiSourceState("001", "schema", Collections.emptyList(), false);
 
     private final Set<Integer> readers = new HashSet<>();
     private SourceSplitEnumerator.Context<HudiSourceSplit> context;
@@ -54,7 +56,7 @@ class HudiSourceSplitEnumeratorTest {
         readers.addAll(Arrays.asList(0, 1));
         HudiSourceSplitEnumerator enumerator =
                 new HudiSourceSplitEnumerator(
-                        context, () -> Arrays.asList(FIRST, SECOND, THIRD), null);
+                        context, () -> Arrays.asList(FIRST, SECOND, THIRD), INITIAL_STATE);
 
         enumerator.run();
 
@@ -69,7 +71,8 @@ class HudiSourceSplitEnumeratorTest {
     void shouldKeepSplitsOfMissingReaderUntilItRegisters() throws Exception {
         readers.add(0);
         HudiSourceSplitEnumerator enumerator =
-                new HudiSourceSplitEnumerator(context, () -> Arrays.asList(FIRST, SECOND), null);
+                new HudiSourceSplitEnumerator(
+                        context, () -> Arrays.asList(FIRST, SECOND), INITIAL_STATE);
 
         // Spark runs one enumerator per subtask, which only sees its own reader.
         enumerator.run();
@@ -88,7 +91,8 @@ class HudiSourceSplitEnumeratorTest {
     void shouldReassignReturnedSplits() throws Exception {
         readers.addAll(Arrays.asList(0, 1));
         HudiSourceSplitEnumerator enumerator =
-                new HudiSourceSplitEnumerator(context, () -> Arrays.asList(FIRST, SECOND), null);
+                new HudiSourceSplitEnumerator(
+                        context, () -> Arrays.asList(FIRST, SECOND), INITIAL_STATE);
         enumerator.run();
 
         readers.remove(1);
@@ -104,7 +108,8 @@ class HudiSourceSplitEnumeratorTest {
     @Test
     void shouldNotPlanAgainAfterRestore() throws Exception {
         readers.addAll(Arrays.asList(0, 1));
-        HudiSourceState state = new HudiSourceState(Collections.singletonList(SECOND), true);
+        HudiSourceState state =
+                new HudiSourceState("001", "schema", Collections.singletonList(SECOND), true);
         List<String> plans = new ArrayList<>();
         Callable<List<HudiSourceSplit>> planner =
                 () -> {
@@ -112,12 +117,17 @@ class HudiSourceSplitEnumeratorTest {
                     return Arrays.asList(FIRST, SECOND);
                 };
 
-        new HudiSourceSplitEnumerator(context, planner, state).run();
+        HudiSourceSplitEnumerator enumerator =
+                new HudiSourceSplitEnumerator(context, planner, state);
+        enumerator.run();
 
         Assertions.assertTrue(plans.isEmpty());
         Mockito.verify(context).assignSplit(1, Collections.singletonList(SECOND));
         Mockito.verify(context, Mockito.never()).assignSplit(Mockito.eq(0), Mockito.anyList());
         Mockito.verify(context).signalNoMoreSplits(0);
         Mockito.verify(context).signalNoMoreSplits(1);
+        HudiSourceState saved = enumerator.snapshotState(1L);
+        Assertions.assertEquals("001", saved.getInstant());
+        Assertions.assertEquals("schema", saved.getSchemaFingerprint());
     }
 }

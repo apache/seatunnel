@@ -81,14 +81,17 @@ public class HudiSource
     @Override
     public SourceSplitEnumerator<HudiSourceSplit, HudiSourceState> createEnumerator(
             SourceSplitEnumerator.Context<HudiSourceSplit> context) {
-        return restoreEnumerator(context, null);
+        return restoreEnumerator(context, snapshot.initialState());
     }
 
     @Override
     public SourceSplitEnumerator<HudiSourceSplit, HudiSourceState> restoreEnumerator(
             SourceSplitEnumerator.Context<HudiSourceSplit> context, HudiSourceState state) {
+        // A job that is submitted again with a savepoint resolves the latest commit again, but has
+        // to go on with the commit that it was reading.
+        HudiSnapshot restored = snapshot.restore(state);
         return new HudiSourceSplitEnumerator(
-                context, () -> withAuthentication(snapshot::plan), state);
+                context, () -> withAuthentication(restored::plan), state);
     }
 
     private HudiAuthenticationContext createAuthentication() {

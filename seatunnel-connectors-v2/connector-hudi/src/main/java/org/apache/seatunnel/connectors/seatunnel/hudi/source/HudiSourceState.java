@@ -29,6 +29,12 @@ public class HudiSourceState implements Serializable {
 
     private static final long serialVersionUID = 1L;
 
+    /** The commit that the job reads, null for a table without commits. */
+    private final String instant;
+
+    /** Identifies the table schema that the job was built with. */
+    private final String schemaFingerprint;
+
     /** The splits that have not been assigned to a reader. */
     private final List<HudiSourceSplit> pendingSplits;
 

@@ -67,6 +67,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -76,6 +77,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
+import java.io.Serializable;
 import java.math.BigDecimal;
 import java.nio.file.Path;
 import java.time.LocalDate;
@@ -302,6 +304,129 @@ public class HudiSourceTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void shouldResumeTheCommitOfTheSavedJob(boolean planned) throws Exception {
+        createTable(HoodieTableType.COPY_ON_WRITE, ROW_TYPE, "dt");
+        try (TestWriter writer = new TestWriter(ROW_TYPE, "dt")) {
+            writer.upsert(row(1, "a", "d1"));
+            HudiSourceState state = save(createSource(), planned);
+            writer.upsert(row(1, "later", "d1"), row(2, "later", "d2"));
+
+            // Zeta creates the source again when a job is submitted with a savepoint.
+            HudiSource resubmitted = createSource();
+
+            assertRows(read(resubmitted, 1, state), row(1, "a", "d1"));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void shouldRejectSavedJobAfterSchemaChange(boolean planned) throws Exception {
+        createTable(HoodieTableType.COPY_ON_WRITE, ROW_TYPE, "dt");
+        try (TestWriter writer = new TestWriter(ROW_TYPE, "dt")) {
+            writer.upsert(row(1, "a", "d1"));
+        }
+        HudiSourceState state = save(createSource(), planned);
+        addAmountColumn();
+
+        HudiSource resubmitted = createSource();
+
+        assertSchemaChanged(() -> read(resubmitted, 1, state));
+    }
+
+    @Test
+    void shouldRejectSplitsOfSavedReaderAfterSchemaChange() throws Exception {
+        createTable(HoodieTableType.COPY_ON_WRITE, ROW_TYPE, "dt");
+        try (TestWriter writer = new TestWriter(ROW_TYPE, "dt")) {
+            writer.upsert(row(1, "a", "d1"));
+        }
+        List<HudiSourceSplit> splits = save(createSource(), true).getPendingSplits();
+        addAmountColumn();
+        List<SeaTunnelRow> rows = new ArrayList<>();
+        SourceReader<SeaTunnelRow, HudiSourceSplit> reader =
+                createSource().createReader(Mockito.mock(SourceReader.Context.class));
+        reader.open();
+        try {
+            reader.addSplits(splits);
+
+            assertSchemaChanged(() -> reader.pollNext(new ListCollector(rows)));
+            Assertions.assertTrue(rows.isEmpty());
+        } finally {
+            reader.close();
+        }
+    }
+
+    @Test
+    void shouldFailToResumeCleanedCommit() throws Exception {
+        createTable(HoodieTableType.COPY_ON_WRITE, ROW_TYPE, "dt");
+        try (TestWriter writer = new TestWriter(ROW_TYPE, "dt")) {
+            writer.upsert(row(1, "a", "d1"));
+            HudiSourceState state = save(createSource(), false);
+            for (int i = 0; i < 4; i++) {
+                writer.upsert(row(1, "later" + i, "d1"));
+            }
+            writer.clean();
+            HudiSource resubmitted = createSource();
+
+            HudiConnectorException exception =
+                    Assertions.assertThrows(
+                            HudiConnectorException.class, () -> read(resubmitted, 1, state));
+            Assertions.assertTrue(
+                    exception.getMessage().contains("was cleaned"), exception.getMessage());
+        }
+    }
+
+    @Test
+    void shouldResumeTableThatHadNoCommits() throws Exception {
+        createTable(HoodieTableType.COPY_ON_WRITE, ROW_TYPE, "dt");
+        HudiSourceState state = save(createSource(), false);
+        try (TestWriter writer = new TestWriter(ROW_TYPE, "dt")) {
+            writer.upsert(row(1, "later", "d1"));
+        }
+
+        assertRows(read(createSource(), 1, state));
+    }
+
+    private void addAmountColumn() {
+        SeaTunnelRowType evolved =
+                new SeaTunnelRowType(
+                        new String[] {"id", "name", "dt", "amount"},
+                        new SeaTunnelDataType[] {
+                            BasicType.INT_TYPE,
+                            BasicType.STRING_TYPE,
+                            BasicType.STRING_TYPE,
+                            BasicType.DOUBLE_TYPE
+                        });
+        try (TestWriter writer = new TestWriter(evolved, "dt")) {
+            writer.upsert(row(2, "b", "d2", 1.5d));
+        }
+    }
+
+    private static void assertSchemaChanged(Executable executable) {
+        HudiConnectorException exception =
+                Assertions.assertThrows(HudiConnectorException.class, executable);
+        Assertions.assertTrue(
+                exception.getMessage().contains("has changed since the saved job was created"),
+                exception.getMessage());
+    }
+
+    /** Saves the job before any reader has registered. */
+    @SuppressWarnings("unchecked")
+    private static HudiSourceState save(HudiSource source, boolean planned) throws Exception {
+        SourceSplitEnumerator.Context<HudiSourceSplit> context =
+                Mockito.mock(SourceSplitEnumerator.Context.class);
+        Mockito.when(context.currentParallelism()).thenReturn(1);
+        SourceSplitEnumerator<HudiSourceSplit, HudiSourceState> enumerator =
+                source.createEnumerator(context);
+        if (planned) {
+            enumerator.run();
+        }
+        HudiSourceState state = copy(enumerator.snapshotState(1L));
+        Assertions.assertEquals(planned, !state.getPendingSplits().isEmpty());
+        return state;
+    }
+
     @Test
     void shouldReadNothingFromTableWithoutCommits() throws Exception {
         createTable(HoodieTableType.COPY_ON_WRITE, ROW_TYPE, "dt");
@@ -329,12 +454,14 @@ public class HudiSourceTest {
         try (TestWriter writer = new TestWriter(ROW_TYPE, null)) {
             writer.upsert(row(1, "a", "d1"));
         }
-        HudiSourceReader reader =
-                (HudiSourceReader)
-                        createSource().createReader(Mockito.mock(SourceReader.Context.class));
+        HudiSource source = createSource();
+        String schemaFingerprint = save(source, true).getSchemaFingerprint();
+        SourceReader<SeaTunnelRow, HudiSourceSplit> reader =
+                source.createReader(Mockito.mock(SourceReader.Context.class));
         reader.open();
         reader.addSplits(
-                Collections.singletonList(new HudiSourceSplit(tablePath + "/missing.parquet", 0)));
+                Collections.singletonList(
+                        new HudiSourceSplit(tablePath + "/missing.parquet", 0, schemaFingerprint)));
         try {
             HudiConnectorException exception =
                     Assertions.assertThrows(
@@ -401,21 +528,30 @@ public class HudiSourceTest {
 
     /** The engines ship the source to the workers, so use a deserialized copy. */
     private HudiSource createSource() throws Exception {
-        HudiSource source =
+        return copy(
                 new HudiSource(
-                        ReadonlyConfig.fromMap(Collections.singletonMap("table_path", tablePath)));
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        try (ObjectOutputStream output = new ObjectOutputStream(bytes)) {
-            output.writeObject(source);
-        }
-        try (ObjectInputStream input =
-                new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
-            return (HudiSource) input.readObject();
-        }
+                        ReadonlyConfig.fromMap(Collections.singletonMap("table_path", tablePath))));
     }
 
     @SuppressWarnings("unchecked")
+    private static <T extends Serializable> T copy(T object) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ObjectOutputStream output = new ObjectOutputStream(bytes)) {
+            output.writeObject(object);
+        }
+        try (ObjectInputStream input =
+                new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+            return (T) input.readObject();
+        }
+    }
+
     private static List<SeaTunnelRow> read(HudiSource source, int parallelism) throws Exception {
+        return read(source, parallelism, null);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<SeaTunnelRow> read(
+            HudiSource source, int parallelism, HudiSourceState state) throws Exception {
         List<SeaTunnelRow> rows = new ArrayList<>();
         Map<Integer, SourceReader<SeaTunnelRow, HudiSourceSplit>> readers = new HashMap<>();
         Set<Integer> finished = new HashSet<>();
@@ -440,7 +576,9 @@ public class HudiSourceTest {
                 .signalNoMoreSplits(Mockito.anyInt());
 
         SourceSplitEnumerator<HudiSourceSplit, HudiSourceState> enumerator =
-                source.createEnumerator(context);
+                state == null
+                        ? source.createEnumerator(context)
+                        : source.restoreEnumerator(context, state);
         enumerator.open();
         for (int i = 0; i < parallelism; i++) {
             int subtask = i;

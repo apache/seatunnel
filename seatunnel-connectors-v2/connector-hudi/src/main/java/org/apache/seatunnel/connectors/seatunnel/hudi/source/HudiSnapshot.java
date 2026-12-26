@@ -48,10 +48,12 @@ import lombok.Getter;
 
 import java.io.IOException;
 import java.io.Serializable;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.connectors.seatunnel.hudi.util.SchemaUtil.convertSeaTunnelType;
@@ -59,7 +61,8 @@ import static org.apache.seatunnel.connectors.seatunnel.hudi.util.SchemaUtil.con
 /**
  * The latest completed commit of a COPY_ON_WRITE table and its schema. It is resolved once when the
  * job is created, so that every enumerator plans the same files even if the table is written
- * meanwhile. The methods have to run with the identity that may access the table.
+ * meanwhile. The methods that take a configuration have to run with the identity that may access
+ * the table.
  */
 public class HudiSnapshot implements Serializable {
 
@@ -85,6 +88,37 @@ public class HudiSnapshot implements Serializable {
 
     public Schema getSchema() {
         return new Schema.Parser().parse(avroSchema);
+    }
+
+    /** The state of a job that has not planned this snapshot yet. */
+    public HudiSourceState initialState() {
+        return new HudiSourceState(instant, schemaFingerprint(), Collections.emptyList(), false);
+    }
+
+    /**
+     * Returns the snapshot that the saved job was reading. Its rows only fit into the resumed job
+     * if the table still has the same schema, because the job is built with the latest one.
+     */
+    public HudiSnapshot restore(HudiSourceState state) {
+        checkSchema(state.getSchemaFingerprint());
+        return new HudiSnapshot(tablePath, state.getInstant(), avroSchema, catalogTable);
+    }
+
+    /** Fails if a saved job was built with another table schema. */
+    public void checkSchema(String savedFingerprint) {
+        if (!schemaFingerprint().equals(savedFingerprint)) {
+            throw new HudiConnectorException(
+                    HudiErrorCode.READ_TABLE_FAILED,
+                    String.format(
+                            "The schema of Hudi table %s has changed since the saved job was"
+                                    + " created. Submit the job without the saved state to read"
+                                    + " the latest commit.",
+                            tablePath));
+        }
+    }
+
+    private String schemaFingerprint() {
+        return UUID.nameUUIDFromBytes(avroSchema.getBytes(StandardCharsets.UTF_8)).toString();
     }
 
     public static HudiSnapshot latest(Configuration configuration, String tablePath)
@@ -144,9 +178,10 @@ public class HudiSnapshot implements Serializable {
         checkNotCleaned(metaClient);
 
         Collections.sort(files);
+        String schemaFingerprint = schemaFingerprint();
         List<HudiSourceSplit> splits = new ArrayList<>(files.size());
         for (String file : files) {
-            splits.add(new HudiSourceSplit(file, splits.size()));
+            splits.add(new HudiSourceSplit(file, splits.size(), schemaFingerprint));
         }
         return splits;
     }

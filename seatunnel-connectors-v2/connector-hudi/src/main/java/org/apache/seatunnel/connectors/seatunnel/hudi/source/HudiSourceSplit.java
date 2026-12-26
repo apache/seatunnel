@@ -36,6 +36,9 @@ public class HudiSourceSplit implements SourceSplit {
     /** Position in the path-ordered plan, used to spread the files evenly over the readers. */
     private final int index;
 
+    /** Identifies the table schema that the job was built with when the file was planned. */
+    private final String schemaFingerprint;
+
     @Override
     public String splitId() {
         return filePath;

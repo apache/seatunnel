@@ -53,6 +53,7 @@ public class HudiSourceReader implements SourceReader<SeaTunnelRow, HudiSourceSp
 
     private final Context context;
     private final Supplier<HudiAuthenticationContext> authenticationFactory;
+    private final HudiSnapshot snapshot;
     private final Schema schema;
     private final SeaTunnelRowType rowType;
     private final String tableId;
@@ -66,6 +67,7 @@ public class HudiSourceReader implements SourceReader<SeaTunnelRow, HudiSourceSp
             HudiSnapshot snapshot) {
         this.context = context;
         this.authenticationFactory = authenticationFactory;
+        this.snapshot = snapshot;
         this.schema = snapshot.getSchema();
         this.rowType = snapshot.getCatalogTable().getSeaTunnelRowType();
         this.tableId = snapshot.getCatalogTable().getTablePath().toString();
@@ -81,6 +83,7 @@ public class HudiSourceReader implements SourceReader<SeaTunnelRow, HudiSourceSp
         synchronized (output.getCheckpointLock()) {
             HudiSourceSplit split = splits.poll();
             if (split != null) {
+                snapshot.checkSchema(split.getSchemaFingerprint());
                 // A checkpoint sees either the whole split or none of it.
                 read(split, output);
                 return;

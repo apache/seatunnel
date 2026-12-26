@@ -42,6 +42,13 @@ Hudi 源连接器读取 `COPY_ON_WRITE` 类型的 Apache Hudi 表的最新快照
 如果文件写入之后表新增了列，或列类型被放宽（例如从 `int` 改为 `long`），这些文件会按表的最新 schema 读取，
 其中新增的列为 null。
 
+## 检查点与恢复
+
+检查点会等待当前基础文件读取完毕，因此 `checkpoint.timeout` 必须大于读取表中最大基础文件所需的时间。
+
+从 savepoint 恢复的作业会继续读取原来的提交，即使表中已有更新的提交。在作业结束之前，Hudi cleaner 必须保留该提交。
+如果作业创建之后表的 schema 发生了变化，恢复的作业会在继续读取数据之前报错。此时请不使用 savepoint 重新提交作业，以读取最新的提交。
+
 ## 数据类型映射
 
 | Hudi 表 schema 中的 Avro 类型                         | SeaTunnel 数据类型 |

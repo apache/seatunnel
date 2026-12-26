@@ -43,6 +43,15 @@ Incremental, CDC and time travel queries are not supported.
 Files that were written before a column was added or widened, for example from `int` to `long`, are read with the latest
 schema of the table. Added columns are null in those files.
 
+## Checkpoint and restore
+
+A checkpoint waits until the base file that is being read is finished, so `checkpoint.timeout` has to be longer than it
+takes to read the largest base file of the table.
+
+A job that is resumed from a savepoint goes on with the commit that it was reading, even if the table has newer commits.
+The Hudi cleaner has to retain this commit until the job is finished. If the table schema has changed since the job was
+created, the resumed job fails before it reads any more rows. Submit it without the savepoint to read the latest commit.
+
 ## Data Type Mapping
 
 | Avro type in the Hudi table schema                        | SeaTunnel Data type |

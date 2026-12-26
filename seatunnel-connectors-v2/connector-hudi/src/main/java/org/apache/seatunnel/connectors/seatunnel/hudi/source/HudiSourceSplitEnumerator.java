@@ -35,6 +35,8 @@ public class HudiSourceSplitEnumerator
 
     private final Context<HudiSourceSplit> context;
     private final Callable<List<HudiSourceSplit>> planner;
+    private final String instant;
+    private final String schemaFingerprint;
     private final Object stateLock = new Object();
 
     // Guarded by stateLock.
@@ -42,17 +44,20 @@ public class HudiSourceSplitEnumerator
     private boolean planned;
     private boolean running;
 
-    /** @param state the state to restore, or null to start with a new plan */
+    /**
+     * @param planner lists the files of the commit in the state, unless they were planned already
+     * @param state the initial state of the snapshot or a state to restore
+     */
     public HudiSourceSplitEnumerator(
             Context<HudiSourceSplit> context,
             Callable<List<HudiSourceSplit>> planner,
             HudiSourceState state) {
         this.context = context;
         this.planner = planner;
-        if (state != null) {
-            pendingSplits.addAll(state.getPendingSplits());
-            planned = state.isPlanned();
-        }
+        this.instant = state.getInstant();
+        this.schemaFingerprint = state.getSchemaFingerprint();
+        this.pendingSplits.addAll(state.getPendingSplits());
+        this.planned = state.isPlanned();
     }
 
     @Override
@@ -119,7 +124,8 @@ public class HudiSourceSplitEnumerator
     @Override
     public HudiSourceState snapshotState(long checkpointId) {
         synchronized (stateLock) {
-            return new HudiSourceState(new ArrayList<>(pendingSplits), planned);
+            return new HudiSourceState(
+                    instant, schemaFingerprint, new ArrayList<>(pendingSplits), planned);
         }
     }
 
