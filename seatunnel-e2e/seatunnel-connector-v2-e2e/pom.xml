@@ -60,6 +60,7 @@
         <module>connector-amplitude-e2e</module>
         <module>connector-aha-e2e</module>
         <module>connector-http-e2e</module>
+        <module>connector-convex-e2e</module>
         <module>connector-http-solr-e2e</module>
         <module>connector-open-data-dc-e2e</module>
         <module>connector-paypal-e2e</module>
