@@ -262,7 +262,18 @@ public class KafkaSourceReader
                 throw new IOException(
                         "Kafka source gate split digest mismatch: " + preparedSplit.getSplitId());
             }
-            restoredSplits.add(deserializeSplit(serializedSplit));
+            KafkaSourceSplit split = deserializeSplit(serializedSplit);
+            if (!split.splitId().equals(preparedSplit.getSplitId())) {
+                throw new IOException(
+                        "Kafka source gate split ID mismatch: " + preparedSplit.getSplitId());
+            }
+            restoredSplits.add(split);
+        }
+        // Gate restore bypasses addSplitsBack. Report ownership synchronously before reader
+        // registration lets discovery resolve startup offsets for any unassigned partitions.
+        if (!restoredSplits.isEmpty()) {
+            context.sendSourceEventToEnumerator(
+                    new KafkaSourceSplitEnumerator.RestoredGateSplits(restoredSplits));
         }
         synchronized (gateLock) {
             stagedSplits.clear();

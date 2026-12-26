@@ -18,6 +18,7 @@
 package org.apache.seatunnel.connectors.seatunnel.kafka.source;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceGateState;
 import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.table.catalog.TablePath;
@@ -47,6 +48,7 @@ import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Map;
 import java.util.SortedMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
@@ -81,6 +83,48 @@ class KafkaSourceReaderGateTest {
     }
 
     @Test
+    void restoreReportsGateOwnershipBeforeActivation() throws Exception {
+        for (boolean open : new boolean[] {false, true}) {
+            KafkaSourceReader reader = newReader(true);
+            SourceReader.Context context = (SourceReader.Context) getField(reader, "context");
+            Map<TopicPartition, KafkaSourceSplit> assigned = new HashMap<>();
+            KafkaSourceSplitEnumerator enumerator =
+                    new KafkaSourceSplitEnumerator(
+                            null, null, new HashMap<>(), assigned, true, true);
+            Mockito.doAnswer(
+                            invocation -> {
+                                enumerator.handleSourceEvent(0, invocation.getArgument(0));
+                                return null;
+                            })
+                    .when(context)
+                    .sendSourceEventToEnumerator(Mockito.any(SourceEvent.class));
+
+            KafkaSourceSplit split = split(10L);
+            reader.restoreGateState(
+                    new SourceGateState(
+                            open, true, Collections.singletonList(preparedSplit(split))));
+
+            Assertions.assertEquals(0, enumerator.currentUnassignedSplitSize());
+            Assertions.assertEquals(10L, assigned.get(split.getTopicPartition()).getStartOffset());
+            Assertions.assertEquals(10L, reader.snapshotState(1L).get(0).getStartOffset());
+        }
+    }
+
+    @Test
+    void inconsistentGateSplitMustNotReportOwnership() throws Exception {
+        KafkaSourceReader reader = newReader(true);
+        SourceGateState.PreparedSplit valid = preparedSplit(split(10L));
+        SourceGateState.PreparedSplit invalid =
+                new SourceGateState.PreparedSplit(
+                        "other-0", valid.getSerializedSplit(), valid.getSerializedSplitDigest());
+        SourceGateState state = new SourceGateState(true, false, Arrays.asList(valid, invalid));
+
+        Assertions.assertThrows(IOException.class, () -> reader.restoreGateState(state));
+        Mockito.verify((SourceReader.Context) getField(reader, "context"), Mockito.never())
+                .sendSourceEventToEnumerator(Mockito.any(SourceEvent.class));
+    }
+
+    @Test
     void snapshotStateShouldNotPopulateCheckpointOffsetsWhenGateClosed() throws Exception {
         KafkaSourceReader reader = newReader(true);
         reader.prepareClosedGate();
@@ -88,6 +132,8 @@ class KafkaSourceReaderGateTest {
 
         Assertions.assertEquals(1, reader.snapshotState(1L).size());
         Assertions.assertTrue(checkpointOffsetMap(reader).isEmpty());
+        Mockito.verify((SourceReader.Context) getField(reader, "context"), Mockito.never())
+                .sendSourceEventToEnumerator(Mockito.any(SourceEvent.class));
     }
 
     @Test

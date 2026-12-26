@@ -504,12 +504,13 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
                 Assertions.assertEquals(0, source.get(2, TimeUnit.MINUTES).getExitCode());
             }
 
+            // Replay from EARLIEST duplicates orders 1-3; a reset to LATEST skips order 4.
+            produceLookupFact(kafka, 4, 2);
             String restoreJob = String.valueOf(JobIdGenerator.newJobId());
             CompletableFuture<Container.ExecResult> restored =
                     runLookupJob(container, config, restoreJob, sourceJob);
             try {
                 awaitLookupJobRunning(container, restoreJob, restored);
-                produceLookupFact(kafka, 4, 2);
                 awaitLookupRows(
                         Arrays.asList(
                                 Arrays.asList(1, "Alice"),
