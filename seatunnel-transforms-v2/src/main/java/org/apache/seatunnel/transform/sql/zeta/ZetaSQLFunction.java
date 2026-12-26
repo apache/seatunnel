@@ -499,7 +499,7 @@ public class ZetaSQLFunction {
         if (builtIn != null) {
             return builtIn.evaluate(functionName, args, targetType);
         }
-        ZetaUDF udf = findUdf(functionName);
+        ZetaUDF udf = findUdf(functionName, udfList);
         if (udf != null) {
             udfInitializer.accept(udf);
             if (udf.requiresContext() && udfContext != null) {
@@ -515,14 +515,14 @@ public class ZetaSQLFunction {
     /**
      * Finds the SPI provider selected by a parsed function call without evaluating its arguments.
      */
-    ZetaUDF findReferencedUdf(String functionName) {
+    static ZetaUDF findReferencedUdf(String functionName, List<ZetaUDF> udfList) {
         if (isMultiIf(functionName) || findBuiltInFunction(functionName) != null) {
             return null;
         }
-        return findUdf(functionName);
+        return findUdf(functionName, udfList);
     }
 
-    private ZetaUDF findUdf(String functionName) {
+    private static ZetaUDF findUdf(String functionName, List<ZetaUDF> udfList) {
         for (ZetaUDF udf : udfList) {
             if (udf.functionName().equalsIgnoreCase(functionName)) {
                 return udf;

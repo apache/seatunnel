@@ -88,6 +88,7 @@ public class ZetaSQLEngine implements SQLEngine {
 
     private Integer allColumnsCount = null;
     private ZetaUDFContext initializationContext;
+    private List<ZetaUDF> referencedUdfs = Collections.emptyList();
     private final List<ZetaUDF> openedUdfs = new ArrayList<>();
     private volatile Set<ZetaUDF> openedUdfSet = Collections.emptySet();
 
@@ -127,9 +128,11 @@ public class ZetaSQLEngine implements SQLEngine {
         this.sql = sql;
 
         udfList = loadUDFs();
-        // An engine with no providers cannot use table metadata. Avoid serializing it during
-        // planning and startup, including for schemas containing non-serializable defaults.
-        udfContext = new ZetaUDFContext(udfList.isEmpty() ? null : inputCatalogTable);
+        parseSQL();
+        // An installed provider does not imply that this query uses it. Snapshot metadata
+        // only for functions that resolve to a UDF after built-in precedence is applied.
+        referencedUdfs = udfList.isEmpty() ? Collections.emptyList() : resolveReferencedUdfs();
+        udfContext = new ZetaUDFContext(referencedUdfs.isEmpty() ? null : inputCatalogTable);
         initializationContext = udfContext.initializationContext();
 
         this.zetaSQLType = new ZetaSQLType(inputRowType, udfList);
@@ -137,7 +140,6 @@ public class ZetaSQLEngine implements SQLEngine {
                 new ZetaSQLFunction(inputRowType, zetaSQLType, udfList, udfContext, this::openUdf);
         this.zetaSQLFilter = new ZetaSQLFilter(zetaSQLFunction, zetaSQLType);
 
-        parseSQL();
         this.referencedInputColumns = collectReferencedInputColumns();
     }
 
@@ -173,6 +175,12 @@ public class ZetaSQLEngine implements SQLEngine {
 
     @Override
     public void openReferencedUdfs() {
+        for (ZetaUDF udf : referencedUdfs) {
+            openUdf(udf);
+        }
+    }
+
+    private List<ZetaUDF> resolveReferencedUdfs() {
         Set<String> names = new LinkedHashSet<>();
         ExpressionVisitorAdapter visitor =
                 new ExpressionVisitorAdapter() {
@@ -212,12 +220,14 @@ public class ZetaSQLEngine implements SQLEngine {
                 }
             }
         }
+        List<ZetaUDF> resolved = new ArrayList<>();
         for (String name : names) {
-            ZetaUDF udf = zetaSQLFunction.findReferencedUdf(name);
+            ZetaUDF udf = ZetaSQLFunction.findReferencedUdf(name, udfList);
             if (udf != null) {
-                openUdf(udf);
+                resolved.add(udf);
             }
         }
+        return resolved;
     }
 
     private void parseSQL() {

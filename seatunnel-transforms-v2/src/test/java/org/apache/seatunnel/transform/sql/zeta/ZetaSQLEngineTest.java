@@ -17,6 +17,10 @@
 
 package org.apache.seatunnel.transform.sql.zeta;
 
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
@@ -153,6 +157,38 @@ public class ZetaSQLEngineTest {
         Assertions.assertEquals(1, firstUdf.getCloseCount());
         Assertions.assertEquals(1, failedUdf.getOpenCount());
         Assertions.assertEquals(1, failedUdf.getCloseCount());
+    }
+
+    @Test
+    public void testPlainProjectionSkipsMetadataSnapshotWithAnUnusedProvider() {
+        TrackingUdf unused = new TrackingUdf("unused", true);
+        ZetaSQLEngine engine = new TestableZetaSQLEngine(Collections.singletonList(unused));
+        CatalogTable input =
+                CatalogTable.of(
+                        TableIdentifier.of("catalog", "db", null, "test"),
+                        TableSchema.builder()
+                                .column(
+                                        PhysicalColumn.of(
+                                                "id",
+                                                BasicType.INT_TYPE,
+                                                10L,
+                                                true,
+                                                new Object(),
+                                                null))
+                                .build(),
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        "test");
+        engine.init("test", "test", input.getSeaTunnelRowType(), "select id from test", input);
+        SeaTunnelRowType output = engine.typeMapping(new ArrayList<>());
+        engine.openReferencedUdfs();
+        Assertions.assertEquals(
+                7,
+                engine.transformBySQL(new SeaTunnelRow(new Object[] {7}), output)
+                        .get(0)
+                        .getField(0));
+        Assertions.assertEquals(0, unused.getOpenCount());
+        engine.close();
     }
 
     @Test
