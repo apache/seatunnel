@@ -464,7 +464,9 @@ public class CoordinatorService {
                     PendingJobDiagnostic diagnostic =
                             PendingDiagnosticsCollector.collectJobDiagnostic(
                                     pendingJobInfo, Collections.emptyMap(), getResourceManager());
-                    pendingJobInfo.recordSnapshot(diagnostic);
+                    // Recorded with the filter it was built under -- no filter here -- so a
+                    // later tag-filtered request can tell that it describes other workers.
+                    pendingJobInfo.recordSnapshot(diagnostic, Collections.emptyMap());
                 } catch (Exception e) {
                     logger.warning(
                             String.format(
@@ -2305,7 +2307,12 @@ public class CoordinatorService {
         ResourceManager resourceManager = getResourceManager();
         List<PendingJobDiagnostic> diagnostics = new ArrayList<>();
         for (PendingJobInfo jobInfo : selectedJobs) {
-            PendingJobDiagnostic diagnostic = jobInfo.getLastSnapshot();
+            // Reuse the retained snapshot only when it was built under this request's tag
+            // filter. The scheduler records its snapshot with no tags, so reusing it for a
+            // tag-filtered request mixed a tag-scoped clusterSnapshot (below) with job
+            // diagnostics computed cluster-wide -- blockingJobIds in particular then named
+            // jobs holding slots on workers this job can never be placed on.
+            PendingJobDiagnostic diagnostic = jobInfo.getLastSnapshot(tags);
             if (diagnostic == null) {
                 diagnostic =
                         PendingDiagnosticsCollector.collectJobDiagnostic(

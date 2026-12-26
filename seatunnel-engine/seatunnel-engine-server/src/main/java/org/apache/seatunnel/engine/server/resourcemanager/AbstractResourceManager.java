@@ -448,6 +448,13 @@ public abstract class AbstractResourceManager implements ResourceManager {
         return filterWorkerByTag(tags).size();
     }
 
+    @Override
+    public ConcurrentMap<Address, WorkerProfile> getRegisterWorker(Map<String, String> tags) {
+        // Same predicate as workerCount and the slot getters above, so a caller reporting a
+        // count beside a list cannot describe two different populations.
+        return filterWorkerByTag(tags);
+    }
+
     private ConcurrentMap<Address, WorkerProfile> filterWorkerByTag(Map<String, String> tagFilter) {
         if (tagFilter == null || tagFilter.isEmpty()) {
             return registerWorker;

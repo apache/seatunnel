@@ -308,6 +308,17 @@ public class PendingDiagnosticsCollectorTest {
                 Collections.singletonMap("region", "test"));
     }
 
+    private static WorkerProfile taggedWorker(Address address, Map<String, String> attributes) {
+        return new WorkerProfile(
+                address,
+                new ResourceProfile(CPU.of(4), Memory.of(4096)),
+                new ResourceProfile(CPU.of(2), Memory.of(2048)),
+                false,
+                new SlotProfile[] {slot(address, 0, 900L)},
+                new SlotProfile[] {slot(address, 1, 0L)},
+                attributes);
+    }
+
     private static SlotProfile slot(Address address, int slotId, long ownerJobId) {
         SlotProfile slot =
                 new SlotProfile(address, slotId, new ResourceProfile(), "slot-" + slotId);
@@ -315,5 +326,82 @@ public class PendingDiagnosticsCollectorTest {
             slot.assign(ownerJobId);
         }
         return slot;
+    }
+
+    /**
+     * A tag-filtered cluster snapshot must describe one population.
+     *
+     * <p>Reported in review of #14163: {@code collectClusterSnapshot} computed its slot counts and
+     * {@code workerCount} with the caller's tags but took {@code workers} from the unfiltered
+     * collector, so a tag-filtered response listed workers -- and, through each entry's {@code
+     * runningJobIds}, jobs -- from pools the queried job can never be placed on.
+     */
+    @Test
+    public void testClusterSnapshotWorkersHonourTheTagFilter() throws UnknownHostException {
+        ResourceManager resourceManager = Mockito.mock(ResourceManager.class);
+        Address etl = new Address("localhost", 5801);
+        Address ml = new Address("localhost", 5802);
+
+        ConcurrentMap<Address, WorkerProfile> all = new ConcurrentHashMap<>();
+        all.put(etl, taggedWorker(etl, Collections.singletonMap("group", "etl")));
+        all.put(ml, taggedWorker(ml, Collections.singletonMap("group", "ml")));
+        ConcurrentMap<Address, WorkerProfile> etlOnly = new ConcurrentHashMap<>();
+        etlOnly.put(etl, all.get(etl));
+
+        Map<String, String> filter = Collections.singletonMap("group", "etl");
+        Mockito.when(resourceManager.getRegisterWorker()).thenReturn(all);
+        Mockito.when(resourceManager.getRegisterWorker(filter)).thenReturn(etlOnly);
+        Mockito.when(resourceManager.getAssignedSlots(filter))
+                .thenReturn(Collections.singletonList(slot(etl, 0, 900L)));
+        Mockito.when(resourceManager.getUnassignedSlots(filter))
+                .thenReturn(Collections.singletonList(slot(etl, 1, 0L)));
+        Mockito.when(resourceManager.workerCount(filter)).thenReturn(1);
+
+        PendingClusterSnapshot snapshot =
+                PendingDiagnosticsCollector.collectClusterSnapshot(resourceManager, filter);
+
+        Assertions.assertEquals(1, snapshot.getWorkerCount());
+        Assertions.assertEquals(1, snapshot.getWorkers().size(), "workers must match workerCount");
+        Assertions.assertEquals(etl.toString(), snapshot.getWorkers().get(0).getAddress());
+        Assertions.assertEquals(2, snapshot.getTotalSlots());
+    }
+
+    @Test
+    public void testClusterSnapshotWithoutTagsStillDescribesEveryWorker()
+            throws UnknownHostException {
+        // The untagged request is the common one and must be unchanged.
+        ResourceManager resourceManager = Mockito.mock(ResourceManager.class);
+        Address etl = new Address("localhost", 5801);
+        Address ml = new Address("localhost", 5802);
+
+        ConcurrentMap<Address, WorkerProfile> all = new ConcurrentHashMap<>();
+        all.put(etl, taggedWorker(etl, Collections.singletonMap("group", "etl")));
+        all.put(ml, taggedWorker(ml, Collections.singletonMap("group", "ml")));
+        Mockito.when(resourceManager.getRegisterWorker()).thenReturn(all);
+        Mockito.when(resourceManager.workerCount(Collections.emptyMap())).thenReturn(2);
+
+        PendingClusterSnapshot snapshot =
+                PendingDiagnosticsCollector.collectClusterSnapshot(
+                        resourceManager, Collections.emptyMap());
+
+        Assertions.assertEquals(2, snapshot.getWorkers().size());
+    }
+
+    @Test
+    public void testUnfilteredWorkerSnapshotDoesNotConsultTheFilteredGetter()
+            throws UnknownHostException {
+        // /resource/workers reports the whole cluster, so the no-argument overload must keep
+        // reading the unfiltered map rather than passing an empty filter down.
+        ResourceManager resourceManager = Mockito.mock(ResourceManager.class);
+        Address address = new Address("localhost", 5801);
+        ConcurrentMap<Address, WorkerProfile> all = new ConcurrentHashMap<>();
+        all.put(address, taggedWorker(address, Collections.singletonMap("group", "etl")));
+        Mockito.when(resourceManager.getRegisterWorker()).thenReturn(all);
+
+        WorkerResourceSnapshot snapshot =
+                PendingDiagnosticsCollector.collectWorkerResourceSnapshot(resourceManager);
+
+        Assertions.assertEquals(1, snapshot.getWorkers().size());
+        Mockito.verify(resourceManager, Mockito.never()).getRegisterWorker(Mockito.anyMap());
     }
 }

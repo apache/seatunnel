@@ -211,6 +211,18 @@ public interface ResourceManager {
     ConcurrentMap<Address, WorkerProfile> getRegisterWorker();
 
     /**
+     * Returns the registered workers a job carrying {@code tags} could be placed on.
+     *
+     * <p>Completes the tag-aware set alongside {@link #getUnassignedSlots(Map)}, {@link
+     * #getAssignedSlots(Map)} and {@link #workerCount(Map)}, so a caller reporting several of them
+     * together describes one population rather than mixing a filtered count with an unfiltered
+     * list.
+     *
+     * @param tags the tag filter; {@code null} or empty means every registered worker
+     */
+    ConcurrentMap<Address, WorkerProfile> getRegisterWorker(Map<String, String> tags);
+
+    /**
      * Captures master-side counters and latency measurements for slot-request operations.
      *
      * @return an observability snapshot of successful, capacity-rejected, and failed worker RPCs;
