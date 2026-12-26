@@ -60,6 +60,8 @@ import lombok.Getter;
 import lombok.NonNull;
 import lombok.SneakyThrows;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -1693,9 +1695,15 @@ public class CheckpointCoordinator {
                             if (state.getCheckpointId() >= checkpointId) {
                                 return;
                             }
-                            CompletedCheckpoint stored =
-                                    serializer.deserialize(
-                                            state.getStates(), CompletedCheckpoint.class);
+                            CompletedCheckpoint stored;
+                            try {
+                                stored =
+                                        serializer.deserialize(
+                                                state.getStates(), CompletedCheckpoint.class);
+                            } catch (IOException e) {
+                                throw new UncheckedIOException(
+                                        "Failed to read checkpoint " + state.getCheckpointId(), e);
+                            }
                             if (stored.getJobId() == jobId
                                     && stored.getPipelineId() == pipelineId
                                     && stored.getCheckpointId() == state.getCheckpointId()
