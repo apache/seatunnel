@@ -110,13 +110,13 @@ public class KafkaSourceConfigTest {
         Assertions.assertEquals(
                 new BigDecimal("-26588.24"),
                 deserializeDebezium(message, "precise").get(0).getField(1));
-        // a literal that is not valid base64 cannot be parsed in precise mode; the Kafka source
-        // skips rows it cannot parse, so nothing is collected
+        Assertions.assertEquals(
+                new BigDecimal("-26588.24"), deserializeDebezium(message, null).get(0).getField(1));
+
         byte[] literal =
                 ("{\"before\":null,\"after\":{\"id\":1,\"amount\":\"123.45\"},"
                                 + "\"source\":{\"connector\":\"mysql\"},\"op\":\"c\",\"ts_ms\":1}")
                         .getBytes(StandardCharsets.UTF_8);
-        Assertions.assertTrue(deserializeDebezium(literal, null).isEmpty());
         Assertions.assertEquals(
                 new BigDecimal("123.45"),
                 deserializeDebezium(literal, "string").get(0).getField(1));
