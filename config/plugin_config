@@ -82,6 +82,7 @@ connector-http-mailchimp
 connector-http-freshdesk
 connector-http-amplitude
 connector-http-aha
+connector-http-appsflyer
 connector-http-feishu
 connector-http-gitlab
 connector-http-github
