@@ -10,8 +10,8 @@
 
 ## SeaTunnel 支持哪些数据来源和数据目的地？
 SeaTunnel 支持多种数据源来源和数据目的地，您可以在官网找到详细的列表：
-SeaTunnel 支持的数据来源(Source)列表：[Source List](./connectors/source)
-SeaTunnel 支持的数据目的地(Sink)列表：[Sink List](./connectors/sink)
+SeaTunnel 支持的数据来源(Source)列表：[Source List](./connectors/source-overview.md)
+SeaTunnel 支持的数据目的地(Sink)列表：[Sink List](./connectors/sink-overview.md)
 
 ## SeaTunnel 是否支持批处理和流处理？
 SeaTunnel 支持批流一体，SeaTunnel 可以设置批处理和流处理两种模式。您可以根据具体的业务场景和需求选择合适的处理模式。批处理适合定时数据同步场景，而流处理适合实时同步和数据变更捕获 (CDC) 场景。
@@ -21,7 +21,7 @@ Spark 和 Flink 不是必需的，SeaTunnel 可以支持 Zeta、Spark 和 Flink 
 社区对 Zeta 的支持力度是最大的，功能也更丰富。
 
 ## SeaTunnel 支持的数据转换功能有哪些？
-SeaTunnel 支持多种数据转换功能，包括字段映射、数据过滤、数据格式转换等。可以通过在配置文件中定义 `transform` 模块来实现数据转换。详情请参考 SeaTunnel [Transform 文档](./transforms)。
+SeaTunnel 支持多种数据转换功能，包括字段映射、数据过滤、数据格式转换等。可以通过在配置文件中定义 `transform` 模块来实现数据转换。详情请参考 SeaTunnel [Transform 文档](./transforms/overview.md)。
 
 ## SeaTunnel 是否可以自定义数据清洗规则？
 SeaTunnel 支持自定义数据清洗规则。可以在 `transform` 模块中配置自定义规则，例如清理脏数据、删除无效记录或字段转换。
@@ -30,7 +30,7 @@ SeaTunnel 支持自定义数据清洗规则。可以在 `transform` 模块中配
 SeaTunnel 支持增量数据同步。例如通过 CDC 连接器实现对数据库的增量同步，适用于需要实时捕获数据变更的场景。
 
 ## SeaTunnel 目前支持哪些数据源的 CDC ？
-目前支持 MongoDB CDC、MySQL CDC、Opengauss CDC、Oracle CDC、PostgreSQL CDC、Sql Server CDC、TiDB CDC、DB2 CDC、OceanBase CDC、Vitess CDC等，更多请查阅[Source](./connectors/source)。
+目前支持 MongoDB CDC、MySQL CDC、Opengauss CDC、Oracle CDC、PostgreSQL CDC、Sql Server CDC、TiDB CDC、DB2 CDC、OceanBase CDC、Vitess CDC等，更多请查阅[Source](./connectors/source-overview.md)。
 
 ## SeaTunnel CDC 同步需要的权限如何开启？
 这样就可以了。
