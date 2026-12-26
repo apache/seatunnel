@@ -36,13 +36,21 @@ import org.apache.seatunnel.connectors.seatunnel.common.source.SingleSplitReader
 import java.util.Collections;
 import java.util.List;
 
-/** Bounded discovery source for Slack conversations.list and users.list. */
+/** Bounded Slack discovery and conversation history source. */
 public class SlackSource extends AbstractSingleSplitSource<SeaTunnelRow> {
 
     private final SlackSourceConfig config;
+    private final SlackHistorySourceConfig history;
 
     public SlackSource(ReadonlyConfig options) {
-        this.config = new SlackSourceConfig(options);
+        if (options.getSourceMap().containsKey(SlackHistorySourceOptions.CHANNELS.key())) {
+            SlackSourceConfig.validateOptions(options, SlackSourceFactory.historyRule());
+            this.history = new SlackHistorySourceConfig(options);
+            this.config = null;
+        } else {
+            this.history = null;
+            this.config = new SlackSourceConfig(options);
+        }
     }
 
     @Override
@@ -57,13 +65,16 @@ public class SlackSource extends AbstractSingleSplitSource<SeaTunnelRow> {
 
     @Override
     public void setJobContext(JobContext context) {
-        if (context.getJobMode() != JobMode.BATCH) {
+        if (history == null && context.getJobMode() != JobMode.BATCH) {
             throw SlackSourceConfig.failure("Slack source supports BATCH only");
         }
     }
 
     @Override
     public List<CatalogTable> getProducedCatalogTables() {
+        if (history != null) {
+            return historyTables();
+        }
         TableSchema.Builder schema = TableSchema.builder();
         if (config.resource == SlackSourceConfig.Resource.CONVERSATIONS) {
             addColumn(schema, "id", BasicType.STRING_TYPE, false);
@@ -109,6 +120,32 @@ public class SlackSource extends AbstractSingleSplitSource<SeaTunnelRow> {
                         null));
     }
 
+    private static List<CatalogTable> historyTables() {
+        TableSchema.Builder schema = TableSchema.builder();
+        for (String field :
+                new String[] {
+                    "channel_id", "ts", "thread_ts", "user", "text", "type", "subtype", "raw_json"
+                }) {
+            schema.column(
+                    PhysicalColumn.of(
+                            field,
+                            BasicType.STRING_TYPE,
+                            0,
+                            !field.equals("channel_id")
+                                    && !field.equals("ts")
+                                    && !field.equals("raw_json"),
+                            null,
+                            null));
+        }
+        return Collections.singletonList(
+                CatalogTable.of(
+                        TableIdentifier.of("default", "default", "slack_history"),
+                        schema.build(),
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        "Bounded Slack conversation history"));
+    }
+
     private static void addColumn(
             TableSchema.Builder schema, String name, SeaTunnelDataType<?> type, boolean nullable) {
         schema.column(PhysicalColumn.of(name, type, 0, nullable, null, null));
@@ -116,6 +153,8 @@ public class SlackSource extends AbstractSingleSplitSource<SeaTunnelRow> {
 
     @Override
     public AbstractSingleSplitReader<SeaTunnelRow> createReader(SingleSplitReaderContext context) {
-        return new SlackSourceReader(config, context);
+        return history == null
+                ? new SlackSourceReader(config, context)
+                : new SlackHistorySourceReader(history, context);
     }
 }

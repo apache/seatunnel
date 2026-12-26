@@ -20,6 +20,7 @@ package org.apache.seatunnel.connectors.seatunnel.slack.source;
 import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.ConfigValidator;
+import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.api.options.MultiTableCommonOptions;
 import org.apache.seatunnel.api.options.MultiTableFailurePolicy;
@@ -83,7 +84,7 @@ final class SlackSourceConfig implements Serializable {
     final int maxBytes;
 
     @SuppressWarnings("unchecked")
-    SlackSourceConfig(ReadonlyConfig options) {
+    static void validateOptions(ReadonlyConfig options, OptionRule rule) {
         if (get(options, MultiTableCommonOptions.MULTI_TABLE_FAILURE_POLICY)
                 != MultiTableFailurePolicy.FAIL_FAST) {
             throw failure("Slack source supports only multi_table.failure_policy=FAIL_FAST");
@@ -100,14 +101,17 @@ final class SlackSourceConfig implements Serializable {
                 validation.put("multi_table", nested);
             }
         }
-        ConfigValidator.validateUnknownKeys(
-                ReadonlyConfig.fromMap(validation), new SlackSourceFactory().optionRule(), "Slack");
+        ConfigValidator.validateUnknownKeys(ReadonlyConfig.fromMap(validation), rule, "Slack");
         if (options.getSourceMap().containsKey("schema")) {
             throw failure("Slack source uses a fixed schema");
         }
         if (get(options, EnvCommonOptions.PARALLELISM) != 1) {
             throw failure("Slack source requires parallelism=1");
         }
+    }
+
+    SlackSourceConfig(ReadonlyConfig options) {
+        validateOptions(options, SlackSourceFactory.discoveryRule());
         token = get(options, SlackSourceOptions.TOKEN);
         if (token == null || token.length() > 8192 || !token.matches("[A-Za-z0-9._~+/-]+=*")) {
             throw failure("Invalid token (value withheld)");
