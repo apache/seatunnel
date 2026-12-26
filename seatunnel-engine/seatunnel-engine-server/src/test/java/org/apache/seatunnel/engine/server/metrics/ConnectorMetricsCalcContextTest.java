@@ -98,6 +98,32 @@ public class ConnectorMetricsCalcContextTest {
                 0, metricsContext.counter(SINK_COMMITTED_COUNT + "#" + TABLE_ID).getCount());
     }
 
+    @Test
+    public void testCommitMergesCarriedForwardPendingMetrics() {
+        SeaTunnelMetricsContext metricsContext = new SeaTunnelMetricsContext();
+        ConnectorMetricsCalcContext calcContext =
+                new ConnectorMetricsCalcContext(
+                        metricsContext,
+                        PluginType.SINK,
+                        true,
+                        Collections.singletonList(TablePath.of(TABLE_ID)));
+
+        calcContext.updateMetrics(createRowWithTableId(TABLE_ID, "A"), TABLE_ID);
+        calcContext.sealCheckpointMetrics(1L);
+        calcContext.updateMetrics(createRowWithTableId(TABLE_ID, "B"), TABLE_ID);
+        calcContext.sealCheckpointMetrics(2L);
+
+        // Checkpoint 1 failed and was tolerated; completing checkpoint 2 commits both batches.
+        calcContext.commitPendingMetrics(2L);
+
+        Assertions.assertEquals(2, metricsContext.counter(SINK_COMMITTED_COUNT).getCount());
+        Assertions.assertEquals(
+                2, metricsContext.counter(SINK_COMMITTED_COUNT + "#" + TABLE_ID).getCount());
+        Assertions.assertEquals(
+                metricsContext.counter(SINK_WRITE_BYTES).getCount(),
+                metricsContext.counter(SINK_COMMITTED_BYTES).getCount());
+    }
+
     private SeaTunnelRow createRowWithTableId(String tableId, String payload) {
         SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, payload});
         row.setTableId(tableId);

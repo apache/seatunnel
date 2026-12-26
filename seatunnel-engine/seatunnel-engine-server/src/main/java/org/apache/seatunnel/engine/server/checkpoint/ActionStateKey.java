@@ -40,8 +40,4 @@ public class ActionStateKey implements Serializable {
     public static ActionStateKey of(Action action) {
         return new ActionStateKey("ActionStateKey - " + action.getName());
     }
-
-    public static ActionStateKey ofCommitter(Action action) {
-        return new ActionStateKey("ActionStateKey - " + action.getName() + " - committer");
-    }
 }
