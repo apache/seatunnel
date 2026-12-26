@@ -59,8 +59,19 @@ public class IcebergBatchSplitEnumerator extends AbstractSplitEnumerator {
     }
 
     @Override
+    boolean failOnAssignmentError() {
+        return true;
+    }
+
+    @Override
     public void run() throws Exception {
         Set<Integer> readers = context.registeredReaders();
+        synchronized (stateLock) {
+            // A retry or restore can have pending splits even after the last table was scanned.
+            if (!pendingSplits.isEmpty()) {
+                assignPendingSplits(readers);
+            }
+        }
         while (!pendingTables.isEmpty()) {
             synchronized (stateLock) {
                 checkThrowInterruptedException();
