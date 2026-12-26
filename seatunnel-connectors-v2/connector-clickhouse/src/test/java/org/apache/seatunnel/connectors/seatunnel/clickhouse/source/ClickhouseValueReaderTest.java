@@ -23,6 +23,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
+import org.apache.seatunnel.connectors.seatunnel.clickhouse.exception.ClickhouseConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.clickhouse.shard.Shard;
 import org.apache.seatunnel.connectors.seatunnel.clickhouse.sink.file.ClickhouseTable;
 import org.apache.seatunnel.connectors.seatunnel.clickhouse.source.split.ClickhouseSourceSplit;
@@ -31,6 +32,7 @@ import org.apache.seatunnel.connectors.seatunnel.clickhouse.util.ClickhouseProxy
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import com.clickhouse.client.ClickHouseColumn;
@@ -48,11 +50,17 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -261,6 +269,7 @@ public class ClickhouseValueReaderTest {
                 sourceTable, ClickhouseSourceTable.class, "isSqlStrategyRead", true);
 
         when(sourceTable.getClickhouseTable().getSortingKey()).thenReturn("id");
+        sourceTable.setFilterQuery("age > 18");
 
         // In Keyset mode, we expect multiple batches without relying on sqlOffset
         List<SeaTunnelRow> firstBatch = createMockRows(BATCH_SIZE);
@@ -285,8 +294,11 @@ public class ClickhouseValueReaderTest {
 
         Assertions.assertFalse(reader.hasNext());
 
+        ArgumentCaptor<String> queries = ArgumentCaptor.forClass(String.class);
         Mockito.verify(mockProxy, Mockito.times(3))
-                .batchFetchRecords(any(), eq(sourceTable.getTablePath()), any());
+                .batchFetchRecords(queries.capture(), eq(sourceTable.getTablePath()), any());
+        Assertions.assertTrue(queries.getAllValues().get(0).contains("WHERE (age > 18)"));
+        Assertions.assertTrue(queries.getAllValues().get(1).contains("AND (age > 18)"));
     }
 
     @Test
@@ -382,6 +394,161 @@ public class ClickhouseValueReaderTest {
                 .thenReturn("id, name, age, non_existent_field");
         result = (boolean) isAllSortKeyInRowTypeMethod.invoke(reader);
         Assertions.assertFalse(result);
+    }
+
+    @Test
+    public void testStreamReaderSurfacesAsyncQueryFailure() throws ClickHouseException {
+        // Force the streaming (asynchronous) read strategy.
+        ReflectionUtils.setField(
+                reader, ClickhouseValueReader.class, "shouldUseStreamReader", true);
+
+        // The asynchronous thread fails while executing the streaming query.
+        ClickHouseRequest mockRequest = Mockito.mock(ClickHouseRequest.class);
+        ClickHouseRequest mockQueryRequest = Mockito.mock(ClickHouseRequest.class);
+        Mockito.when(mockProxy.getClickhouseConnection()).thenReturn(mockRequest);
+        Mockito.when(mockRequest.query(any(String.class))).thenReturn(mockQueryRequest);
+        Mockito.when(mockQueryRequest.executeAndWait())
+                .thenThrow(ClickHouseException.of("simulated query failure", node));
+
+        // The failure must be reported instead of being silently turned into an end of stream.
+        ClickhouseConnectorException exception =
+                Assertions.assertThrows(
+                        ClickhouseConnectorException.class,
+                        () ->
+                                Assertions.assertTimeoutPreemptively(
+                                        Duration.ofSeconds(30), () -> reader.hasNext()));
+        Assertions.assertTrue(
+                String.valueOf(exception).contains("simulated query failure")
+                        || (exception.getCause() != null
+                                && String.valueOf(exception.getCause())
+                                        .contains("simulated query failure")),
+                "the query failure should be preserved: " + exception);
+    }
+
+    /**
+     * A reader that is waiting for its next batch must fail on interrupt instead of swallowing it:
+     * the wait loop has to end, the interrupt has to be reported as a read failure, and the
+     * interrupt flag has to stay set so the engine can still observe the cancellation.
+     */
+    @Test
+    public void testStreamReaderHasNextFailsOnInterruptWhileWaitingForBatch() throws Exception {
+        // Force the streaming (asynchronous) read strategy.
+        ReflectionUtils.setField(
+                reader, ClickhouseValueReader.class, "shouldUseStreamReader", true);
+
+        // Keep the streaming query in flight, so the reader waits for its first batch (eos stays
+        // false) and enters the polling branch of StreamValueReader#hasNext().
+        CountDownLatch queryStarted = new CountDownLatch(1);
+        CountDownLatch releaseQuery = new CountDownLatch(1);
+        ClickHouseRequest mockRequest = Mockito.mock(ClickHouseRequest.class);
+        ClickHouseRequest mockQueryRequest = Mockito.mock(ClickHouseRequest.class);
+        Mockito.when(mockProxy.getClickhouseConnection()).thenReturn(mockRequest);
+        Mockito.when(mockRequest.query(any(String.class))).thenReturn(mockQueryRequest);
+        Mockito.when(mockQueryRequest.executeAndWait())
+                .thenAnswer(
+                        invocation -> {
+                            queryStarted.countDown();
+                            releaseQuery.await(30, TimeUnit.SECONDS);
+                            return Mockito.mock(ClickHouseResponse.class);
+                        });
+
+        AtomicReference<Throwable> thrown = new AtomicReference<>();
+        AtomicBoolean interruptFlagRestored = new AtomicBoolean();
+        Thread consumer =
+                new Thread(
+                        () -> {
+                            try {
+                                reader.hasNext();
+                            } catch (Throwable t) {
+                                interruptFlagRestored.set(Thread.currentThread().isInterrupted());
+                                thrown.set(t);
+                            }
+                        },
+                        "clickhouse-reader-interrupt-test");
+        consumer.setDaemon(true);
+        try {
+            consumer.start();
+            Assertions.assertTrue(
+                    queryStarted.await(30, TimeUnit.SECONDS),
+                    "the streaming query should have been started");
+
+            consumer.interrupt();
+            consumer.join(30_000);
+            Assertions.assertFalse(
+                    consumer.isAlive(), "hasNext() swallowed the interrupt and kept polling");
+        } finally {
+            releaseQuery.countDown();
+            consumer.interrupt();
+        }
+
+        Throwable failure = thrown.get();
+        Assertions.assertTrue(
+                failure instanceof ClickhouseConnectorException,
+                "the interrupt should fail the read: " + failure);
+        Assertions.assertTrue(
+                failure.getCause() instanceof InterruptedException,
+                "the interrupt should be preserved as the cause: " + failure);
+        Assertions.assertTrue(
+                interruptFlagRestored.get(),
+                "the interrupt flag should be restored so the cancellation stays visible");
+    }
+
+    @Test
+    public void testStreamReaderCloseReleasesBlockedProducer() throws Exception {
+        ReflectionUtils.setField(
+                reader, ClickhouseValueReader.class, "shouldUseStreamReader", true);
+
+        CountDownLatch queueFilled = new CountDownLatch(1);
+        CountDownLatch responseClosed = new CountDownLatch(1);
+        AtomicReference<Thread> producer = new AtomicReference<>();
+        ClickHouseRecord record = createMockClickHouseRecords().get(0);
+        ClickHouseRequest request = Mockito.mock(ClickHouseRequest.class);
+        ClickHouseRequest query = Mockito.mock(ClickHouseRequest.class);
+        ClickHouseResponse response = Mockito.mock(ClickHouseResponse.class);
+        when(mockProxy.getClickhouseConnection()).thenReturn(request);
+        when(request.query(any(String.class))).thenReturn(query);
+        when(query.executeAndWait()).thenReturn(response);
+        when(response.records())
+                .thenReturn(
+                        () ->
+                                IntStream.range(0, 4 * BATCH_SIZE)
+                                        .mapToObj(
+                                                index -> {
+                                                    if (index == 2 * BATCH_SIZE) {
+                                                        producer.set(Thread.currentThread());
+                                                        queueFilled.countDown();
+                                                    }
+                                                    return record;
+                                                })
+                                        .iterator());
+        Mockito.doAnswer(
+                        invocation -> {
+                            responseClosed.countDown();
+                            return null;
+                        })
+                .when(response)
+                .close();
+
+        try {
+            Assertions.assertTrue(
+                    Assertions.assertTimeoutPreemptively(
+                            Duration.ofSeconds(10), () -> reader.hasNext()));
+            Assertions.assertTrue(queueFilled.await(5, TimeUnit.SECONDS));
+            reader.close();
+            Assertions.assertTrue(responseClosed.await(5, TimeUnit.SECONDS));
+        } finally {
+            if (producer.get() != null) {
+                producer.get().interrupt();
+            }
+            reader.close();
+        }
+    }
+
+    @Test
+    public void testReaderAcceptsLegacyTableWithoutTimestampScales() {
+        sourceTable.setTimestampTzScales(null);
+        Assertions.assertDoesNotThrow(() -> new ClickhouseValueReader(split, rowType, sourceTable))
+                .close();
     }
 
     private void initStreamValueReaderMock() throws ClickHouseException {

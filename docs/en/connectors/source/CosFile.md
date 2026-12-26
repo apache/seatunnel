@@ -53,44 +53,61 @@ To use this connector you need put hadoop-cos-{hadoop.version}-{version}.jar and
 
 ## Options
 
-| name                       | type    | required | default value               |
-|----------------------------|---------|----------|-----------------------------|
-| path                       | string  | yes      | -                           |
-| file_format_type           | string  | yes      | -                           |
-| bucket                     | string  | yes      | -                           |
-| secret_id                  | string  | yes      | -                           |
-| secret_key                 | string  | yes      | -                           |
-| region                     | string  | yes      | -                           |
-| read_columns               | list    | no       | -                           |
-| read_partitions | list | no | - |
-| delimiter/field_delimiter  | string  | no       | \001 for text and , for csv |
-| row_delimiter              | string  | no       | \n                          |
-| parse_partition_from_path  | boolean | no       | true                        |
-| skip_header_row_number     | long    | no       | 0                           |
-| date_format                | string  | no       | yyyy-MM-dd                  |
-| datetime_format            | string  | no       | yyyy-MM-dd HH:mm:ss         |
-| time_format                | string  | no       | HH:mm:ss                    |
-| schema                     | config  | no       | -                           |
-| sheet_name                 | string  | no       | -                           |
-| excel_engine               | string  | no       | POI                         |
-| poi_excel_max_file_size    | long    | no       | 52428800                    |
-| xml_row_tag                | string  | no       | -                           |
-| xml_use_attr_format        | boolean | no       | -                           |
-| csv_use_header_line        | boolean | no       | false                       |
-| file_filter_pattern        | string  | no       | -                           |
-| filename_extension         | string  | no       | -                           |
-| compress_codec             | string  | no       | none                        |
-| archive_compress_codec     | string  | no       | none                        |
-| encoding                   | string  | no       | UTF-8                       |
-| binary_chunk_size          | int     | no       | 1024                        |
-| binary_complete_file_mode  | boolean | no       | false                       |
-| common-options             |         | no       | -                           |
-| file_filter_modified_start | string  | no       | -                           | 
-| file_filter_modified_end   | string  | no       | -                           | 
-| quote_char                 | string  | no       | "                           |
-| escape_char                | string  | no       | -                           |
-| recursive_file_scan        | boolean | no       | true                        |
-| sort_files_by_modification_time | boolean | no       | false                       |
+| name                       | type    | required | default value               | Description |
+|----------------------------|---------|----------|-----------------------------|-------------|
+| path                       | string  | yes      | -                           | The COS path to read, can have sub paths. See `parse_partition_from_path` for format requirements. |
+| file_format_type           | string  | yes      | -                           | Supported types: `text` `csv` `parquet` `orc` `json` `excel` `xml` `binary` `markdown` `pdf` |
+| bucket                     | string  | yes      | -                           | The bucket address of the COS file system, for example `cosn://seatunnel-test`. |
+| secret_id                  | string  | yes      | -                           | The secret ID for COS authentication. |
+| secret_key                 | string  | yes      | -                           | The secret key for COS authentication. |
+| region                     | string  | yes      | -                           | The region of the COS service. |
+| read_columns               | list    | no       | -                           | Column projection list for field mapping. |
+| read_partitions            | list    | no       | -                           | The partitions that the user wants to read, e.g. `["year=2024"]`. When set, only these partitions are read. |
+| delimiter/field_delimiter  | string  | no       | \001                        | **delimiter** is deprecated after 2.3.5, use **field_delimiter** instead. Field delimiter for text files. |
+| row_delimiter              | string  | no       | \n                          | Row delimiter for text files, default `\n`. |
+| parse_partition_from_path  | boolean | no       | true                        | Whether to parse partition keys and values from the file path. |
+| skip_header_row_number     | long    | no       | 0                           | Number of header lines to skip, only for txt and csv. |
+| null_format                | string  | no       | -                           | Only used when file_format_type is text or csv. Defines which string is read as `null`, e.g. `\N`. |
+| date_format                | string  | no       | yyyy-MM-dd                  | Date format for string-to-date conversion, supports `yyyy-MM-dd` `yyyy.MM.dd` `yyyy/MM/dd`. |
+| datetime_format            | string  | no       | yyyy-MM-dd HH:mm:ss         | Datetime format for string-to-datetime conversion, supports `yyyy-MM-dd HH:mm:ss` `yyyy.MM.dd HH:mm:ss` `yyyy/MM/dd HH:mm:ss` `yyyyMMddHHmmss`. |
+| time_format                | string  | no       | HH:mm:ss                    | Time format for string-to-time conversion, supports `HH:mm:ss` `HH:mm:ss.SSS`. |
+| schema                     | config  | no       | -                           | Upstream data schema, required when file_format_type is text, json, excel, xml, or csv. |
+| sheet_name                 | string  | no       | -                           | Workbook sheet to read, only for excel. |
+| excel_engine               | string  | no       | POI                         | Excel reading engine, supports `POI` (default) and `EasyExcel`. |
+| poi_excel_max_file_size    | long    | no       | 52428800                    | Max Excel file size in bytes for POI engine, default 50 MB. |
+| xml_row_tag | string | conditional | - | Tag name of data rows in XML files, only for xml. Required when reading `xml` files. |
+| xml_use_attr_format | boolean | conditional | - | Whether to use tag attribute format for XML data, only for xml. Required when reading `xml` files. |
+| csv_use_header_line        | boolean | no       | false                       | Whether to use the header line to parse CSV files matching RFC 4180. |
+| file_filter_pattern        | string  | no       | -                           | Regex pattern for filtering files by name or path. |
+| filename_extension         | string  | no       | -                           | Filter files by the specified file extension, e.g. `csv`, `.txt`, `json`, or `.xml`. |
+| compress_codec             | string  | no       | none                        | File compression codec, supports `lzo` and `none`. |
+| archive_compress_codec     | string  | no       | none                        | Archive compression codec, supports `zip` `tar` `tar.gz` `gz` `none`. |
+| encoding                   | string  | no       | UTF-8                       | File encoding, only for json, text, csv, xml. |
+| binary_chunk_size          | int     | no       | 1024                        | Chunk size in bytes for reading binary files, default 1024. |
+| binary_complete_file_mode  | boolean | no       | false                       | Whether to read the entire file as a single chunk, only for binary. |
+| common-options             |         | no       | -                           | Source plugin common parameters, see [Source Common Options](../common-options/source-common-options.md). |
+| file_filter_modified_start | string  | no       | -                           | Filter files by modification start time (inclusive), format `yyyy-MM-dd HH:mm:ss`. |
+| file_filter_modified_end   | string  | no       | -                           | Filter files by modification end time (exclusive), format `yyyy-MM-dd HH:mm:ss`. |
+| quote_char                 | string  | no       | "                           | Single character that encloses CSV fields. |
+| escape_char                | string  | no       | -                           | Single character for escaping quotes or special characters inside CSV fields. |
+| recursive_file_scan        | boolean | no       | true                        | Whether to scan subdirectories recursively, default true. |
+| sort_files_by_modification_time | boolean | no       | false                       | Whether to sort files by modification time in descending order. When enabled, schema inference uses the latest file when reading evolving schemas. |
+| excel_use_header_line      | boolean | no       | false                       | Use the first Excel row as column headers for name-based mapping. Only used when `file_format_type` is `excel`. |
+| markdown_rag_metadata_enabled | boolean | no     | false                       | Append RAG-oriented metadata columns when reading markdown files. Only valid when `file_format_type` is `markdown`. |
+| pdf_rag_metadata_enabled   | boolean | no       | false                       | Append RAG-oriented metadata columns when reading PDF files. Only valid when `file_format_type` is `pdf`. |
+| sync_mode                  | string  | no       | full                        | File sync mode. `update` compares source objects with `target_path` and reads only new or changed objects. Update mode currently supports binary format only. |
+| target_path                | string  | no       | -                           | Required when `sync_mode=update`. Target base path used for comparison and normally the same as the sink `path`. |
+| target_hadoop_conf         | map     | no       | -                           | Optional Hadoop configuration for the target filesystem when `sync_mode=update`. |
+| update_strategy            | string  | no       | distcp                      | Comparison strategy used by update mode. Supported values are `distcp` and `strict`. |
+| compare_mode               | string  | no       | len_mtime                   | Comparison mode used by update mode. Supported values are `len_mtime` and `checksum`; checksum requires `update_strategy=strict`. |
+| update_compare_parallelism | int     | no       | 8                           | Maximum parallelism for target metadata lookups. Valid range is `1-64`. |
+| update_compare_bulk_threshold | int  | no       | 0                           | Positive values switch comparison to a directory listing when that many candidates share a target parent. `0` disables automatic bulk listing. |
+
+> Note: the CosFile source does not support file splitting (`enable_file_split` / `file_split_size`
+> are not available) and does not support continuous file discovery: `discovery_mode`,
+> `scan_interval`, `start_mode`, `post_sync_action`, `backup_path` and the `retention_*` options
+> documented for other file connectors are not read by this connector. A CosFile source job always
+> enumerates files once and finishes after reading them.
 
 ### path [string]
 
@@ -199,7 +216,7 @@ Each extracted element is converted to a document-element row with the following
 - `page_number`: Page number (default: 1)
 - `position_index`: Position index within the document
 - `parent_id`: ID of the parent element
-- `child_ids`: Comma-separated list of child element IDs
+- `child_ids`: Direct child element IDs as an `ARRAY<STRING>`; an empty array for a leaf element
 
 When either `markdown_rag_metadata_enabled` or `pdf_rag_metadata_enabled` is set to `true`, SeaTunnel appends the following RAG metadata fields after `child_ids` for the corresponding file type:
 - `source_uri`: Source file path or URI
@@ -357,13 +374,13 @@ The maximum Excel file size in bytes that the POI engine can read. The default v
 
 ### xml_row_tag [string]
 
-Only need to be configured when file_format is xml.
+Only need to be configured when file_format is xml. Required when reading `xml` files.
 
 Specifies the tag name of the data rows within the XML file.
 
 ### xml_use_attr_format [boolean]
 
-Only need to be configured when file_format is xml.
+Only need to be configured when file_format is xml. Required when reading `xml` files.
 
 Specifies Whether to process data using the tag attribute format.
 
@@ -450,10 +467,10 @@ The compress codec of archive files and the details that supported as the follow
 
 | archive_compress_codec | file_format        | archive_compress_suffix |
 |------------------------|--------------------|-------------------------|
-| ZIP                    | txt,json,excel,xml | .zip                    |
-| TAR                    | txt,json,excel,xml | .tar                    |
-| TAR_GZ                 | txt,json,excel,xml | .tar.gz                 |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                    | txt,json,csv,excel,xml | .zip                    |
+| TAR                    | txt,json,csv,excel,xml | .tar                    |
+| TAR_GZ                 | txt,json,csv,excel,xml | .tar.gz                 |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 Note: gz compressed excel file needs to compress the original file or specify the file suffix, such as e2e.xls ->e2e_test.xls.gz

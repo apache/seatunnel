@@ -38,8 +38,13 @@ public class SeaTunnelRowSerializerFactory {
                         .getProperty(LoadConstants.FORMAT_KEY)
                         .toLowerCase(),
                 seaTunnelRowType,
-                dorisSinkConfig.getStreamLoadProps().getProperty(LoadConstants.FIELD_DELIMITER_KEY),
+                dorisSinkConfig
+                        .getStreamLoadProps()
+                        .getProperty(
+                                LoadConstants.FIELD_DELIMITER_KEY,
+                                LoadConstants.FIELD_DELIMITER_DEFAULT),
                 dorisSinkConfig.getEnableDelete(),
-                dorisSinkConfig.isCaseSensitive());
+                dorisSinkConfig.isCaseSensitive(),
+                dorisSinkConfig.getDatetimeTimezone());
     }
 }

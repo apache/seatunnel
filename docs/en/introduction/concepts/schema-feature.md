@@ -144,18 +144,18 @@ columns = [
 | smallint     | `java.lang.Short`                                  | -32768 to 32767 General. 0 to 65535 unsigned*. Specify the maximum number of digits in parentheses.                                                                                                                                                                                                                                                         |
 | int          | `java.lang.Integer`                                | All numbers from -2,147,483,648 to 2,147,483,647 are allowed.                                                                                                                                                                                                                                                                                               |
 | bigint       | `java.lang.Long`                                   | All numbers between -9,223,372,036,854,775,808 and 9,223,372,036,854,775,807 are allowed.                                                                                                                                                                                                                                                                   |
-| float        | `java.lang.Float`                                  | Float-precision numeric data from -1.79E+308 to 1.79E+308.                                                                                                                                                                                                                                                                                                  |
+| float        | `java.lang.Float`                                  | Float-precision numeric data from -3.4028235E+38 to 3.4028235E+38.                                                                                                                                                                                                                                                                                          |
 | double       | `java.lang.Double`                                 | Double precision floating point. Handle most decimals.                                                                                                                                                                                                                                                                                                      |
-| decimal      | `java.math.BigDecimal`                             | Double type stored as a string, allowing a fixed decimal point.                                                                                                                                                                                                                                                                                             |
+| decimal      | `java.math.BigDecimal`                             | Fixed-precision decimal number with user-defined precision and scale, backed by `java.math.BigDecimal`.                                                                                                                                                                                                                                                     |
 | null         | `java.lang.Void`                                   | null                                                                                                                                                                                                                                                                                                                                                        |
 | bytes        | `byte[]`                                           | bytes                                                                                                                                                                                                                                                                                                                                                       |
 | date         | `java.time.LocalDate`                              | Only the date is stored. From January 1, 0001 to December 31, 9999.                                                                                                                                                                                                                                                                                         |
-| time         | `java.time.LocalTime`                              | Only store time. Accuracy is 100 nanoseconds.                                                                                                                                                                                                                                                                                                               |
+| time         | `java.time.LocalTime`                              | Only store time. Nanosecond precision (up to 9 fractional digits), backed by `java.time.LocalTime`.                                                                                                                                                                                                                                                          |
 | timestamp    | `java.time.LocalDateTime`                          | Stores date and time information without time zone. Represents the time of an event in local time. It does not include any offset or zone information.                                                                                                                                           |
 | timestamp_tz | `java.time.OffsetDateTime`                         | Stores date and time information with an offset from UTC. It includes both the local date-time and the offset from UTC, providing more precise temporal information when working with multiple time zones.                                                                                     |
 | row          | `org.apache.seatunnel.api.table.type.SeaTunnelRowType` | Row type, can be nested.                                                                                                                                                                                                                                                                                                                                    |
 | map          | `java.util.Map`                                    | A Map is an object that maps keys to values. The key type includes `int` `string` `boolean` `tinyint` `smallint` `bigint` `float` `double` `decimal` `date` `time` `timestamp` `null` , and the value type includes `int` `string` `boolean` `tinyint` `smallint` `bigint` `float` `double` `decimal` `date` `time` `timestamp` `null` `array` `map` `row`. |
-| array        | `ValueType[]`                                      | A array is a data type that represents a collection of elements. The element type includes `int` `string` `boolean` `tinyint` `smallint` `bigint` `float` `double`.                                                                                                                                                                                         |
+| array        | `ValueType[]`                                      | A array is a data type that represents a collection of elements. The element type includes `int` `string` `boolean` `tinyint` `smallint` `bigint` `float` `double` `map` and a nested `array`.                                                                                                                                                             |
 
 #### How to declare type supported
 
@@ -165,9 +165,9 @@ SeaTunnel provides a simple and direct way to declare basic types. Basic type ke
 
 When declaring complex types (such as **decimal**, **array**, **map**, and **row**), pay attention to specific considerations.
 - When declaring a decimal type, precision and scale settings are required, and the type definition follows the format `decimal(precision, scale)`. It's essential to emphasize that the declaration of the decimal type must be enclosed in `"`; you cannot use the type name directly, as with basic types. For example, when declaring a decimal field with precision 10 and scale 2, you specify the field type as `"decimal(10,2)"`.
-- When declaring an array type, you need to specify the element type, and the type definition follows the format `array<T>`, where `T` represents the element type. The element type includes `int`,`string`,`boolean`,`tinyint`,`smallint`,`bigint`,`float` and `double`. Similar to the decimal type declaration, it also be enclosed in `"`. For example, when declaring a field with an array of integers, you specify the field type as `"array<int>"`.
+- When declaring an array type, you need to specify the element type, and the type definition follows the format `array<T>`, where `T` represents the element type. The element type includes `int`,`string`,`boolean`,`tinyint`,`smallint`,`bigint`,`float`,`double`, a `map<K,V>` and a nested `array<T>`. Similar to the decimal type declaration, it also be enclosed in `"`. For example, when declaring a field with an array of integers, you specify the field type as `"array<int>"`; an array of string-to-int maps is `"array<map<string, int>>"`.
 - When declaring a map type, you need to specify the key and value types. The map type definition follows the format `map<K,V>`, where `K` represents the key type and `V` represents the value type. `K` can be any basic type and decimal type, and `V` can be any type supported by SeaTunnel. Similar to previous type declarations, the map type declaration must be enclosed in double quotes. For example, when declaring a field with map type, where the key type is string and the value type is integer, you can declare the field as `"map<string, int>"`.
-- When declaring a row type, you need to define a [HOCON](https://github.com/lightbend/config/blob/main/HOCON.md) object to describe the fields and their types. The field types can be any type supported by SeaTunnel. For example, when declaring a row type containing an integer field `a` and a string field `b`, you can declare it as `{a = int, b = string}`. Enclosing the definition in `"` as a string is also acceptable, so `"{a = int, b = string}"` is equivalent to `{a = int, c = string}`. Since HOCON is compatible with JSON, `"{\"a\":\"int\", \"b\":\"string\"}"` is equivalent to `"{a = int, b = string}"`.
+- When declaring a row type, you need to define a [HOCON](https://github.com/lightbend/config/blob/main/HOCON.md) object to describe the fields and their types. The field types can be any type supported by SeaTunnel. For example, when declaring a row type containing an integer field `a` and a string field `b`, you can declare it as `{a = int, b = string}`. Enclosing the definition in `"` as a string is also acceptable, so `"{a = int, b = string}"` is equivalent to `{a = int, b = string}`. Since HOCON is compatible with JSON, `"{\"a\":\"int\", \"b\":\"string\"}"` is equivalent to `"{a = int, b = string}"`.
 
 Here is an example of complex type declarations:
 
@@ -193,19 +193,19 @@ schema {
 
 ### PrimaryKey
 
-Primary key is a config used to define the primary key in schema, it contains name, columns field.
+Primary key is a config used to define the primary key in schema, it contains name, columnNames field.
 
 ```
 primaryKey {
     name = id
-    columns = [id]
+    columnNames = [id]
 }
 ```
 
-| Field   | Required | Default Value |            Description            |
-|:--------|:---------|:--------------|-----------------------------------|
-| name    | Yes      | -             | The name of the primaryKey        |
-| columns | Yes      | -             | The column list in the primaryKey |
+| Field       | Required | Default Value |            Description            |
+|:------------|:---------|:--------------|-----------------------------------|
+| name        | Yes      | -             | The name of the primaryKey        |
+| columnNames | Yes      | -             | The column list in the primaryKey |
 
 ### ConstraintKeys
 
@@ -215,7 +215,7 @@ Constraint keys is a list of config used to define the constraint keys in schema
 constraintKeys = [
       {
          constraintName = "id_index"
-         constraintType = KEY
+         constraintType = INDEX_KEY
          constraintColumns = [
             {
                 columnName = "id"
@@ -229,7 +229,7 @@ constraintKeys = [
 | Field             | Required | Default Value |                                                                Description                                                                |
 |:------------------|:---------|:--------------|-------------------------------------------------------------------------------------------------------------------------------------------|
 | constraintName    | Yes      | -             | The name of the constraintKey                                                                                                             |
-| constraintType    | No       | KEY           | The type of the constraintKey                                                                                                             |
+| constraintType    | Yes      | -             | The type of the constraintKey. Supported values are listed in [What constraintType supported at now](#what-constrainttype-supported-at-now). |
 | constraintColumns | Yes      | -             | The column list in the constraintKey. Each column must contain `columnName`. For `INDEX_KEY`/`UNIQUE_KEY`/`FOREIGN_KEY`, `sortType` is supported (ASC/DESC, default ASC). For `VECTOR_INDEX_KEY`, `indexName` is optional; `indexType` and `metricType` are optional at the schema parsing level but may be required by specific connectors that create vector indexes (e.g., Milvus). |
 
 #### What constraintType supported at now

@@ -173,7 +173,7 @@ All connectors follow a standardized structure:
 | Source entry | `[Name]Source.java`, `[Name]SourceReader.java`, `[Name]SourceSplitEnumerator.java`, `[Name]SourceSplit.java` | Read data, split work, and expose a unified Source contract |
 | Sink entry | `[Name]Sink.java`, `[Name]SinkWriter.java` | Buffer, write, and commit data to the target system |
 | Configuration | `config/[Name]Config.java` | Define connector options, validation rules, and defaults |
-| SPI registration | `META-INF/services/TableSourceFactory`, `META-INF/services/TableSinkFactory` | Register factories for discovery and runtime loading |
+| SPI registration | `META-INF/services/org.apache.seatunnel.api.table.factory.Factory` | Register factories for discovery and runtime loading (`ServiceLoader` discovers all `Factory` implementations and filters them by `TableSourceFactory`/`TableSinkFactory`) |
 
 **Discovery Mechanism**: Java SPI (Service Provider Interface) for dynamic connector loading.
 
@@ -380,7 +380,7 @@ stateDiagram-v2
 |--------|-------------------------------|----------------|
 | `seatunnel-api` | `source`, `sink`, `transform`, `table` | Defines the core APIs, table model, and engine-neutral abstractions |
 | `seatunnel-connectors-v2` | `connector-jdbc`, `connector-kafka`, `connector-cdc-mysql` | Implements source and sink connectors |
-| `seatunnel-transforms-v2` | `transform-sql`, `transform-filter` | Provides reusable transform implementations |
+| `seatunnel-transforms-v2` | `src/main/java/org/apache/seatunnel/transform` (`sql`, `filter`, etc.) | Provides reusable transform implementations |
 | `seatunnel-engine` | `seatunnel-engine-core`, `seatunnel-engine-server`, `seatunnel-engine-storage` | Hosts Zeta execution, scheduling, and checkpoint storage |
 | `seatunnel-translation` | `seatunnel-translation-flink`, `seatunnel-translation-spark` | Adapts SeaTunnel APIs to different execution engines |
 | `seatunnel-formats` | `seatunnel-format-json`, `seatunnel-format-avro` | Handles data format serialization and parsing |

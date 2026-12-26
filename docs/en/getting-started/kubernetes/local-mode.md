@@ -58,12 +58,12 @@ spec:
   restartPolicy: Never
   containers:
     - name: seatunnel
-      image: seatunnel:3.0.0
+      image: seatunnel:3.1.0
       imagePullPolicy: IfNotPresent
       command:
         - /bin/sh
         - -c
-        - /opt/seatunnel/bin/seatunnel.sh --config /data/seatunnel.streaming.conf -e local
+        - /opt/seatunnel/bin/seatunnel.sh --config /data/seatunnel.streaming.conf -m local
       env:
         - name: SEATUNNEL_HOME
           value: /opt/seatunnel
