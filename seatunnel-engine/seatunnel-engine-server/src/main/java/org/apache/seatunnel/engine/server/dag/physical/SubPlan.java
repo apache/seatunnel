@@ -140,6 +140,8 @@ public class SubPlan {
      */
     private volatile boolean cancelRequested = false;
 
+    private boolean resumeSuspendedTasks;
+
     public volatile boolean isRunning = false;
 
     private Map<TaskGroupLocation, SlotProfile> slotProfiles;
@@ -606,21 +608,28 @@ public class SubPlan {
      *
      * @return
      */
-    private boolean prepareRestorePipeline() {
+    private boolean prepareRestorePipeline(boolean resume) {
         synchronized (restoreLock) {
             try {
-                pipelineRestoreNum.getAndIncrement();
-                // Record why this run ended before anything clears it: reset() runs just below
-                // and initStateFuture() replaces errorByPhysicalVertex outright.
-                retainRestoreCause(pipelineRestoreNum.get(), errorByPhysicalVertex.get());
-                log.info(
-                        String.format(
-                                "Restore time %s, pipeline %s",
-                                pipelineRestoreNum + "", pipelineFullName));
+                if (!resume) {
+                    pipelineRestoreNum.getAndIncrement();
+                    // Record why this run ended before anything clears it: reset() runs just below
+                    // and initStateFuture() replaces errorByPhysicalVertex outright.
+                    retainRestoreCause(pipelineRestoreNum.get(), errorByPhysicalVertex.get());
+                    log.info(
+                            String.format(
+                                    "Restore time %s, pipeline %s",
+                                    pipelineRestoreNum + "", pipelineFullName));
+                } else {
+                    log.info("Rescheduling {} after member suspension", pipelineFullName);
+                }
                 jobMaster.clearPipelineMetricsForRestore(getPipelineLocation());
                 reset();
                 jobMaster.getCheckpointManager().reportedPipelineRunning(pipelineId, false);
                 jobMaster.getPhysicalPlan().addPipelineEndCallback(this);
+                if (resume) {
+                    return true;
+                }
                 log.info(
                         "Wait {}s and then restore the pipeline {}",
                         pipelineRestoreIntervalSeconds,
@@ -686,7 +695,19 @@ public class SubPlan {
     }
 
     /** restore the pipeline state after new Master Node active */
-    public synchronized void restorePipelineState() {
+    public void restorePipelineState() {
+        restorePipelineState(false);
+    }
+
+    /** Reschedule tasks stopped by the member guard once, independently of job failure retries. */
+    public synchronized void restorePipelineState(boolean resumedAfterMemberLoss) {
+        resumeSuspendedTasks =
+                resumedAfterMemberLoss
+                        && getPipelineState() == PipelineStatus.RUNNING
+                        && (physicalVertexList.stream()
+                                        .anyMatch(PhysicalVertex::wasMissingOnRestore)
+                                || coordinatorVertexList.stream()
+                                        .anyMatch(PhysicalVertex::wasMissingOnRestore));
         // if PipelineStatus is less than RUNNING, we need cancel it and reschedule.
         getPhysicalVertexList()
                 .forEach(
@@ -877,7 +898,15 @@ public class SubPlan {
                 break;
             case FAILED:
             case CANCELED:
-                if (checkNeedRestore(state) && prepareRestorePipeline()) {
+                boolean resume =
+                        resumeSuspendedTasks
+                                && state == PipelineStatus.FAILED
+                                && !cancelRequested
+                                && jobMaster.isNeedRestore()
+                                && !MultiTableFailureHelper.isIsolatedFailure(
+                                        errorByPhysicalVertex.get());
+                resumeSuspendedTasks = false;
+                if ((resume || checkNeedRestore(state)) && prepareRestorePipeline(resume)) {
                     jobMaster.releasePipelineResource(this);
                     jobMaster.preApplyResources(this);
                     restorePipeline();

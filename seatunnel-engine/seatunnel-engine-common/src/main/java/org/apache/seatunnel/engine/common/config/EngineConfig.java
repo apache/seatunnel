@@ -42,6 +42,8 @@ import static com.hazelcast.internal.util.Preconditions.checkPositive;
 @Data
 public class EngineConfig {
 
+    private int minActiveMembers =
+            ServerConfigOptions.MasterServerConfigOptions.MIN_ACTIVE_MEMBERS.defaultValue();
     private int backupCount =
             ServerConfigOptions.MasterServerConfigOptions.BACKUP_COUNT.defaultValue();
     private int printExecutionInfoInterval =
@@ -136,6 +138,11 @@ public class EngineConfig {
             ServerConfigOptions.STAIN_TRACE_FILE_FLUSH_INTERVAL_SECONDS.defaultValue();
 
     private MetadataConfig metadataConfig = ServerConfigOptions.METADATA.defaultValue();
+
+    public void setMinActiveMembers(int minActiveMembers) {
+        checkPositive(minActiveMembers, "min-active-members must be > 0");
+        this.minActiveMembers = minActiveMembers;
+    }
 
     public void setBackupCount(int newBackupCount) {
         checkBackupCount(newBackupCount, 0);
