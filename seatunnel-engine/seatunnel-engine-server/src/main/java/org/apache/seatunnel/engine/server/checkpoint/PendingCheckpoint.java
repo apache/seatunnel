@@ -31,10 +31,12 @@ import lombok.Getter;
 import lombok.Setter;
 
 import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
 
 public class PendingCheckpoint implements Checkpoint {
@@ -50,6 +52,8 @@ public class PendingCheckpoint implements Checkpoint {
     private final CheckpointType checkpointType;
 
     private final Set<Long> notYetAcknowledgedTasks;
+
+    private final Set<TaskLocation> closingIdleTasks = ConcurrentHashMap.newKeySet();
 
     private final Map<Long, TaskStatistics> taskStatistics;
 
@@ -118,14 +122,29 @@ public class PendingCheckpoint implements Checkpoint {
         return new PassiveCompletableFuture<>(completableFuture);
     }
 
+    protected Set<TaskLocation> getClosingIdleTasks() {
+        return Collections.unmodifiableSet(closingIdleTasks);
+    }
+
     public void acknowledgeTask(
             TaskLocation taskLocation,
             List<ActionSubtaskState> states,
             SubtaskStatus subtaskStatus) {
+        acknowledgeTask(taskLocation, states, subtaskStatus, false);
+    }
+
+    public void acknowledgeTask(
+            TaskLocation taskLocation,
+            List<ActionSubtaskState> states,
+            SubtaskStatus subtaskStatus,
+            boolean closingIdleTask) {
         LOG.debug("acknowledgeTask states [{}]", states);
         boolean exist = notYetAcknowledgedTasks.remove(taskLocation.getTaskID());
         if (!exist) {
             return;
+        }
+        if (closingIdleTask) {
+            closingIdleTasks.add(taskLocation);
         }
         TaskStatistics statistics = taskStatistics.get(taskLocation.getTaskVertexId());
 

@@ -148,8 +148,6 @@ public class CheckpointCoordinator {
      */
     private final Set<TaskLocation> readyToCloseIdleTask;
 
-    private final Set<TaskLocation> closingIdleTask;
-
     /**
      * Tracks idle subtasks that have fully completed their close procedure.
      *
@@ -248,7 +246,6 @@ public class CheckpointCoordinator {
         this.checkpointIdCounter = checkpointIdCounter;
         this.readyToCloseStartingTask = new CopyOnWriteArraySet<>();
         this.readyToCloseIdleTask = new CopyOnWriteArraySet<>();
-        this.closingIdleTask = new CopyOnWriteArraySet<>();
         this.closedIdleTask = new CopyOnWriteArraySet<>();
 
         LOG.info(
@@ -1309,9 +1306,10 @@ public class CheckpointCoordinator {
             }
             pipelineTaskStatus.clear();
             readyToCloseStartingTask.clear();
-            readyToCloseIdleTask.clear();
-            closingIdleTask.clear();
-            closedIdleTask.clear();
+            synchronized (readyToCloseIdleTask) {
+                readyToCloseIdleTask.clear();
+                closedIdleTask.clear();
+            }
             pendingCounter.set(0);
             schemaChanging.set(false);
             // Only remove the persisted ready-to-close state when the coordinator truly ends
@@ -1370,17 +1368,17 @@ public class CheckpointCoordinator {
                 location.getJobId(),
                 ackOperation.getBarrier().toString());
 
-        if (ackOperation.getBarrier().getCheckpointType().notFinalCheckpoint()
-                && ackOperation.getBarrier().prepareClose(location)) {
-            closingIdleTask.add(location);
-        }
+        boolean closingIdleTask =
+                ackOperation.getBarrier().getCheckpointType().notFinalCheckpoint()
+                        && ackOperation.getBarrier().prepareClose(location);
 
         pendingCheckpoint.acknowledgeTask(
                 location,
                 ackOperation.getStates(),
                 pendingCheckpoint.getCheckpointType().isSavepoint()
                         ? SubtaskStatus.SAVEPOINT_PREPARE_CLOSE
-                        : SubtaskStatus.RUNNING);
+                        : SubtaskStatus.RUNNING,
+                closingIdleTask);
 
         if (checkpointMonitorService != null) {
             checkpointMonitorService.onCheckpointAcknowledge(
@@ -1489,12 +1487,11 @@ public class CheckpointCoordinator {
         PendingCheckpoint pendingCheckpoint = pendingCheckpoints.remove(checkpointId);
         if (pendingCheckpoint != null) {
             pendingCheckpoint.abortCheckpointTimeoutFutureWhenIsCompleted();
+            // Mark idle tasks closed only after notifyCompleted delivers their final checkpoint
+            // notification so they can exit PREPARE_CLOSE, and before decrementing pendingCounter
+            // so the next checkpoint skips them.
+            pendingCheckpoint.getClosingIdleTasks().forEach(this::completedCloseIdleTask);
         }
-        // Mark idle tasks closed only after notifyCompleted delivers their final checkpoint
-        // notification so they can exit PREPARE_CLOSE, and before decrementing pendingCounter
-        // so the next checkpoint skips them.
-        closingIdleTask.forEach(this::completedCloseIdleTask);
-        closingIdleTask.clear();
         pendingCounter.decrementAndGet();
 
         if (isCompleted()) {

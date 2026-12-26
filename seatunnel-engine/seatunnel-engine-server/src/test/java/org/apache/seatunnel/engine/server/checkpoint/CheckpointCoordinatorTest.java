@@ -1778,6 +1778,79 @@ public class CheckpointCoordinatorTest
         }
     }
 
+    @Test
+    void testNotifyFailureCleansUpClosingIdleTasksWithoutLeakingClosedState() throws Exception {
+        TaskLocation idleReader = new TaskLocation(new TaskGroupLocation(1L, 1, 70), 0, 0);
+        TaskLocation activeReader = new TaskLocation(new TaskGroupLocation(1L, 1, 71), 0, 0);
+        TaskLocation enumerator = new TaskLocation(new TaskGroupLocation(1L, 1, 72), 0, 0);
+
+        try (IdleCloseNotifyFixture fixture =
+                new IdleCloseNotifyFixture(
+                        enumerator,
+                        new HashSet<>(Arrays.asList(idleReader, activeReader, enumerator)),
+                        null,
+                        1L)) {
+            fixture.coordinator.readyToCloseIdleTask(idleReader);
+            CheckpointBarrier barrier1 = fixture.triggerCheckpoint();
+            Assertions.assertTrue(barrier1.prepareClose(idleReader));
+
+            fixture.failNotificationsFor(Collections.singleton(activeReader));
+            fixture.acknowledgeAndComplete(barrier1, idleReader, activeReader, enumerator);
+
+            Mockito.verify(fixture.manager).handleCheckpointError(1, false);
+            Assertions.assertTrue(fixture.coordinator.getClosedIdleTask().isEmpty());
+        }
+    }
+
+    @Test
+    void testStaleCheckpointCompletionDoesNotPrematurelyCloseInFlightIdleTask() throws Exception {
+        TaskLocation idleReader = new TaskLocation(new TaskGroupLocation(1L, 1, 80), 0, 0);
+        TaskLocation activeReader = new TaskLocation(new TaskGroupLocation(1L, 1, 81), 0, 0);
+        TaskLocation enumerator = new TaskLocation(new TaskGroupLocation(1L, 1, 82), 0, 0);
+
+        try (IdleCloseNotifyFixture fixture =
+                new IdleCloseNotifyFixture(
+                        enumerator,
+                        new HashSet<>(Arrays.asList(idleReader, activeReader, enumerator)),
+                        null,
+                        2L)) {
+            fixture.coordinator.readyToCloseIdleTask(idleReader);
+            CheckpointBarrier barrier2 = fixture.triggerCheckpoint();
+            Assertions.assertTrue(barrier2.prepareClose(idleReader));
+
+            // idleReader ACKs checkpoint #2 (including a duplicate ACK) while #2 is still pending.
+            fixture.coordinator.acknowledgeTask(
+                    new TaskAcknowledgeOperation(idleReader, barrier2, Collections.emptyList()));
+            fixture.coordinator.acknowledgeTask(
+                    new TaskAcknowledgeOperation(idleReader, barrier2, Collections.emptyList()));
+
+            // A stale completion for an already-removed checkpoint #1 must not close #2's idle
+            // task.
+            CompletedCheckpoint staleCp1 =
+                    new CompletedCheckpoint(
+                            1L,
+                            1,
+                            1L,
+                            System.currentTimeMillis() - 1000,
+                            CheckpointType.CHECKPOINT_TYPE,
+                            System.currentTimeMillis(),
+                            Collections.emptyMap(),
+                            Collections.emptyMap());
+            fixture.coordinator.completePendingCheckpoint(staleCp1);
+            Assertions.assertTrue(fixture.coordinator.getClosedIdleTask().isEmpty());
+
+            // Checkpoint #2 must still notify idleReader and only mark it closed afterward.
+            fixture.resetCompletedFuture();
+            CompletedCheckpoint cp2 =
+                    fixture.acknowledgeAndComplete(barrier2, activeReader, enumerator);
+            Assertions.assertEquals(2L, cp2.getCheckpointId());
+            Assertions.assertEquals(fixture.allTasks, fixture.finishedNotified(2L));
+            Assertions.assertEquals(
+                    Collections.singleton(idleReader), fixture.coordinator.getClosedIdleTask());
+            fixture.verifyNoCheckpointError();
+        }
+    }
+
     private final class IdleCloseNotifyFixture implements AutoCloseable {
         final Set<TaskLocation> allTasks;
         final IMap<Object, Object> state;
@@ -1900,6 +1973,10 @@ public class CheckpointCoordinatorTest
             ReflectionUtils.setField(coordinator, "isAllTaskReady", new AtomicBoolean(true));
             coordinator.startSavepoint();
             return awaitTriggeredBarrier();
+        }
+
+        void resetCompletedFuture() {
+            completedRef.set(new CompletableFuture<>());
         }
 
         CheckpointBarrier awaitTriggeredBarrier() throws Exception {
