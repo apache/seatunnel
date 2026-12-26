@@ -32,6 +32,7 @@ import org.apache.seatunnel.core.starter.validation.ConfigValidationResult;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
@@ -56,6 +57,35 @@ public class SeaTunnelConfValidateCommandTest {
         SeaTunnelConfValidateCommand command = new SeaTunnelConfValidateCommand(args);
 
         Assertions.assertDoesNotThrow(command::execute);
+    }
+
+    @Test
+    public void testStaticDryRunValidatesTimerFlushWindow(@TempDir Path directory)
+            throws Exception {
+        String config =
+                "env { job.mode = BATCH, sink.flush { interval = 500, "
+                        + "window { start = \"23:00\", end = \"06:00\", timezone = \"UTC\" } } }\n"
+                        + "source { FakeSource { plugin_output = output, row.num = 10, "
+                        + "schema { fields { id = int } } } }\n"
+                        + "sink { InMemory { plugin_input = output } }";
+        Path job = directory.resolve("timer-flush-window.conf");
+        Files.write(job, config.getBytes(StandardCharsets.UTF_8));
+        SeaTunnelConfValidateCommand command =
+                new SeaTunnelConfValidateCommand(buildArgsFromPath(job.toString()));
+        Assertions.assertDoesNotThrow(command::execute);
+
+        Files.write(job, config.replace("end = \"06:00\", ", "").getBytes(StandardCharsets.UTF_8));
+        ConfigCheckException error =
+                Assertions.assertThrows(ConfigCheckException.class, command::execute);
+        Assertions.assertTrue(error.getMessage().contains("sink.flush.window.end"));
+        String nullWindow =
+                config.replace(
+                        "window { start = \"23:00\", end = \"06:00\", timezone = \"UTC\" }",
+                        "window = null");
+        Files.write(job, nullWindow.getBytes(StandardCharsets.UTF_8));
+        ConfigCheckException malformed =
+                Assertions.assertThrows(ConfigCheckException.class, command::execute);
+        Assertions.assertTrue(malformed.getMessage().contains("sink.flush.window"));
     }
 
     @Test

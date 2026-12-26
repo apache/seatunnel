@@ -17,10 +17,18 @@
 
 package org.apache.seatunnel.api.options;
 
+import org.apache.seatunnel.api.configuration.util.Condition;
+import org.apache.seatunnel.api.configuration.util.Conditions;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
+import org.apache.seatunnel.api.signal.FlushWindowValidator;
 import org.apache.seatunnel.api.table.factory.Factory;
 
 import com.google.auto.service.AutoService;
+
+import java.util.Map;
+
+import static org.apache.seatunnel.api.options.EnvCommonOptions.SINK_FLUSH_INTERVAL;
+import static org.apache.seatunnel.api.options.EnvCommonOptions.SINK_FLUSH_WINDOW;
 
 @AutoService(Factory.class)
 public class EnvOptionRule implements Factory {
@@ -50,7 +58,21 @@ public class EnvOptionRule implements Factory {
                         MultiTableCommonOptions.MULTI_TABLE_FAILURE_POLICY,
                         EnvCommonOptions.CUSTOM_PARAMETERS,
                         EnvCommonOptions.NODE_TAG_FILTER,
-                        EnvCommonOptions.SINK_FLUSH_INTERVAL)
+                        SINK_FLUSH_INTERVAL)
+                .optional(
+                        EnvCommonOptions.SINK_FLUSH_WINDOW_START,
+                        FlushWindowValidator.field(EnvCommonOptions.SINK_FLUSH_WINDOW_START))
+                .optional(
+                        EnvCommonOptions.SINK_FLUSH_WINDOW_END,
+                        FlushWindowValidator.field(EnvCommonOptions.SINK_FLUSH_WINDOW_END))
+                .optional(
+                        EnvCommonOptions.SINK_FLUSH_WINDOW_TIMEZONE,
+                        FlushWindowValidator.field(EnvCommonOptions.SINK_FLUSH_WINDOW_TIMEZONE))
+                .optional(SINK_FLUSH_WINDOW, flushWindowCondition())
                 .build();
+    }
+
+    private static Condition<Map<String, Object>> flushWindowCondition() {
+        return Conditions.extension(SINK_FLUSH_WINDOW, new FlushWindowValidator());
     }
 }

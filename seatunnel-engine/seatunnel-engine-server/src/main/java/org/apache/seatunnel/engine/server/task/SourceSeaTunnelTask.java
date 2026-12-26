@@ -20,6 +20,8 @@ package org.apache.seatunnel.engine.server.task;
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.serialization.Serializer;
+import org.apache.seatunnel.api.signal.TimerFlushOptions;
+import org.apache.seatunnel.api.signal.TimerFlushWindow;
 import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceEvent;
@@ -45,6 +47,7 @@ import com.hazelcast.logging.Logger;
 import lombok.Getter;
 import lombok.NonNull;
 
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -131,7 +134,9 @@ public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunne
             CompletableFuture<Void> completableFuture,
             MetricsContext metricsContext) {
 
-        long flushIntervalMs = ReadonlyConfig.fromMap(envOption).get(SINK_FLUSH_INTERVAL);
+        ReadonlyConfig timerOptions = TimerFlushOptions.fromJobEnv(envOption);
+        long flushIntervalMs = timerOptions.get(SINK_FLUSH_INTERVAL);
+        TimerFlushWindow window = TimerFlushWindow.fromConfig(timerOptions);
         if (flushIntervalMs > 0 && flushIntervalMs < 100) {
             LOGGER.warning(
                     String.format(
@@ -147,7 +152,9 @@ public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunne
                 taskLocation,
                 completableFuture,
                 metricsContext,
-                flushIntervalMs);
+                flushIntervalMs,
+                window,
+                Clock.systemUTC());
     }
 
     @Override
