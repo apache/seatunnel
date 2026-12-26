@@ -166,8 +166,15 @@ public class TransformExecuteProcessor
     protected DataStream<SeaTunnelRow> flinkTransform(
             SeaTunnelTransform transform, DataStream<SeaTunnelRow> stream) {
         if (transform instanceof SeaTunnelFlatMapTransform) {
-            return stream.flatMap(
-                    new ArrayFlatMap(transform), TypeInformation.of(SeaTunnelRow.class));
+            // An operator rather than DataStream#flatMap: it flushes rows the transform holds back
+            // before a checkpoint barrier and at the end of a bounded input.
+            return stream.transform(
+                    String.format("%s-Transform", transform.getPluginName()),
+                    TypeInformation.of(SeaTunnelRow.class),
+                    new TransformFlatMapOperator(
+                            flinkRuntimeEnvironment
+                                    .getStreamExecutionEnvironment()
+                                    .clean(new ArrayFlatMap(transform))));
         }
 
         return stream.transform(
@@ -261,6 +268,8 @@ public class TransformExecuteProcessor
         @Override
         public void flatMap(SeaTunnelRow row, Collector<SeaTunnelRow> collector) {
             if (SchemaEvolutionControlMessage.isSchemaBroadcast(row)) {
+                // Held rows carry the schema from before the change, so they leave first.
+                flush(collector);
                 if (SchemaEvolutionControlMessage.isFilteredSchemaChange(row)) {
                     collector.collect(row);
                 } else {
@@ -277,7 +286,22 @@ public class TransformExecuteProcessor
                     ((SeaTunnelFlatMapTransform<SeaTunnelRow>) transform).flatMap(row);
             if (CollectionUtils.isNotEmpty(rows)) {
                 for (SeaTunnelRow rowResult : rows) {
-                    SchemaEvolutionControlMessage.copyRequiredSchemaChange(row, rowResult);
+                    // A row released from an earlier input keeps its own schema dependency.
+                    if (SchemaEvolutionControlMessage.requiredSchemaChangeId(rowResult) == null) {
+                        SchemaEvolutionControlMessage.copyRequiredSchemaChange(row, rowResult);
+                    }
+                    collector.collect(rowResult);
+                }
+            }
+        }
+
+        /**
+         * Emits the rows the transform holds back, see {@link SeaTunnelFlatMapTransform#flush()}.
+         */
+        void flush(Collector<SeaTunnelRow> collector) {
+            List<SeaTunnelRow> rows = ((SeaTunnelFlatMapTransform<SeaTunnelRow>) transform).flush();
+            if (CollectionUtils.isNotEmpty(rows)) {
+                for (SeaTunnelRow rowResult : rows) {
                     collector.collect(rowResult);
                 }
             }

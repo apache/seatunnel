@@ -35,7 +35,10 @@ import org.testcontainers.utility.MountableFile;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 import java.util.stream.Stream;
 
@@ -88,6 +91,49 @@ public class TestLLMIT extends TestSuiteBase implements TestResource {
         Container.ExecResult execResult =
                 container.executeJob("/llm_transform/llm_openai_transform.conf");
         Assertions.assertEquals(0, execResult.getExitCode());
+    }
+
+    @TestTemplate
+    public void testLLMWithOpenAIBatch(TestContainer container)
+            throws IOException, InterruptedException {
+        // Five rows with process_batch_size = 2 must reach the mock in three requests (2, 2, 1).
+        mockServerCall("clear?type=LOG", "{\"path\": \"/v4/chat/completions\"}", 200);
+        Container.ExecResult execResult =
+                container.executeJob("/llm_transform/llm_openai_transform_batch.conf");
+        Assertions.assertEquals(0, execResult.getExitCode());
+        mockServerCall(
+                "verify",
+                "{\"httpRequest\": {\"path\": \"/v4/chat/completions\"},"
+                        + " \"times\": {\"atLeast\": 3, \"atMost\": 3}}",
+                202);
+    }
+
+    /** Calls the mock server's own API; it answers 202 to a verify that holds and 406 otherwise. */
+    private void mockServerCall(String operation, String body, int expectedStatus)
+            throws IOException {
+        URL url =
+                new URL(
+                        String.format(
+                                "http://%s:%d/mockserver/%s",
+                                mockserverContainer.getHost(),
+                                mockserverContainer.getMappedPort(1080),
+                                operation));
+        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+        try {
+            connection.setConnectTimeout(5000);
+            connection.setReadTimeout(5000);
+            connection.setRequestMethod("PUT");
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Content-Type", "application/json");
+            try (OutputStream out = connection.getOutputStream()) {
+                out.write(body.getBytes(StandardCharsets.UTF_8));
+            }
+            int status = connection.getResponseCode();
+            Assertions.assertEquals(
+                    expectedStatus, status, "mockserver " + operation + " answered " + status);
+        } finally {
+            connection.disconnect();
+        }
     }
 
     @TestTemplate

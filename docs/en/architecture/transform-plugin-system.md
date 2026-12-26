@@ -46,6 +46,7 @@ The transform system is built around a small set of contracts:
 - `SeaTunnelTransform`: the base runtime contract
 - `SeaTunnelMapTransform`: one-input to one-output row transformation
 - `SeaTunnelFlatMapTransform`: one-input to zero-or-more output rows
+  Its `flush()` returns the rows a transform still holds back (for example to send them to a model in one batch); engines call it before a checkpoint barrier (Zeta, Flink), on a flush signal (Zeta), before a schema change and at the end of the input (on Spark: the end of each partition). Transforms that emit every row at once keep the empty default.
 - `TableTransform`: wrapper that creates a runtime transform instance
 - `TableTransformFactory`: SPI entry point used for discovery and creation
 - `TableTransformFactoryContext`: factory context carrying `ReadonlyConfig`, class loader, and upstream `CatalogTable` metadata

@@ -46,6 +46,7 @@ Transform 体系主要围绕下面这些契约构建：
 - `SeaTunnelTransform`：基础运行时契约
 - `SeaTunnelMapTransform`：一进一出的行转换
 - `SeaTunnelFlatMapTransform`：一进零到多出的行转换
+  其 `flush()` 返回 transform 暂存尚未输出的行（例如为了把多行一次性发给模型）；引擎会在 checkpoint barrier 之前（Zeta、Flink）、flush 信号到达时（Zeta）、schema 变更之前以及输入结束时（Spark 上为每个分区结束时）调用它。每行都即时输出的 transform 保持默认的空实现即可。
 - `TableTransform`：用于创建运行时 transform 实例的包装层
 - `TableTransformFactory`：基于 SPI 的工厂入口
 - `TableTransformFactoryContext`：向工厂传递 `ReadonlyConfig`、类加载器和上游 `CatalogTable` 元数据的上下文

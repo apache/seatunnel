@@ -21,7 +21,7 @@ more.
 | model                      | string | yes                                   |               |
 | api_key                    | string | conditional (required for OPENAI, DOUBAO, MICROSOFT) |             |
 | api_path                   | string | no                                    | provider-specific, see below |
-| process_batch_size         | int    | no                                    | 100           |
+| process_batch_size         | int    | no                                    | 1             |
 | custom_config              | map    | conditional (required for CUSTOM)     |               |
 | custom_response_parse      | string | no                                    |               |
 | custom_request_headers     | map    | no                                    |               |
@@ -29,8 +29,6 @@ more.
 | table_transform            | array  | no                                    |               |
 | table_match_regex          | string | no                                    | `.*`          |
 | rule_match_mode            | enum   | no                                    | FIRST_MATCH   |
-
-> Note: `process_batch_size` is accepted by the LLM transform factory for compatibility and defaults to `100`, but the LLM transform does not currently consume it: every row is sent to the model as a single-element request, so changing this option does not alter batching behavior.
 
 > Note: for multi-table processing, the transform also accepts `table_transform`, `table_match_regex` and `rule_match_mode`; see [Multi-Table Transform](transform-multi-table.md).
 
@@ -129,6 +127,8 @@ This option is required when `model_provider` is `OPENAI`, `DOUBAO` or `MICROSOF
 
 This option is not used when `model_provider` is `CUSTOM`; in that case the request is fully described by `custom_config`.
 
+CUSTOM requests use a 20-second connection timeout and a 20-second socket read timeout. These limits apply to both single-row and batched requests.
+
 ### api_path
 
 The API path to use for the model provider. In most cases, you do not need to change this configuration. If you
@@ -141,6 +141,38 @@ When unset, a provider-specific built-in default path is used, for example OPENA
 and ZHIPU `https://open.bigmodel.cn/api/paas/v4/chat/completions`. Among the supported LLM
 providers, MICROSOFT and CUSTOM have no built-in default and require this option to be set
 (for MICROSOFT it is mandatory, see the tip above).
+
+### process_batch_size
+
+The number of rows sent to the model in one request. The default `1` sends one request per row.
+
+With a larger value the transform holds rows back until the batch is full and sends them together;
+the model answers with one value per row, in order, and each row gets its value. A partial batch is
+sent at the end of the input and, before that, at the engine's flush points: on Zeta at every
+checkpoint (`checkpoint.interval`, 5 minutes by default) and at every flush signal when
+`sink.flush.interval` is set; on Flink at every checkpoint in streaming mode; on Spark at the end of
+each partition or micro-batch. In a streaming job a row can therefore wait up to that interval, so
+set `sink.flush.interval` (Zeta) or a shorter checkpoint interval when latency matters. Fewer
+requests mean fewer rate-limit rejections; rows per request are bounded by the model's context size.
+
+Flink event-time timestamps are not preserved per row when batching is enabled. A full batch
+inherits the triggering record's timestamp. A checkpoint or end-of-input flush emits rows without
+a timestamp. Keep `process_batch_size = 1` when downstream operators depend on event time.
+
+If the model returns an unreadable response or the wrong number of answers, the transform logs the category and retries those rows individually. Authentication, rate-limit, transport, and other provider request failures fail the task immediately. Row order and row
+metadata (table, row kind) are unchanged by batching. `inference_batch_size` is accepted as an
+alias of this option. If both keys are configured, `process_batch_size` takes precedence.
+Java extensions should use `LLMTransformConfig.PROCESS_BATCH_SIZE`. The old
+`INFERENCE_BATCH_SIZE` field remains available for code compiled against earlier releases.
+
+If a Zeta timer-triggered flush fails, the source task fails before a later
+checkpoint can acknowledge the buffered input. Flushes run synchronously with checkpoints. Allow enough checkpoint time for one model call and, after an invalid batch response, up to one call per buffered row. Batch sizes above 100 produce a startup warning. Choose the size for the provider's context window and the job's checkpoint timeout.
+
+```hocon
+process_batch_size = 20
+```
+
+A batch size above 1 enables buffering for that rule, including rules in `table_transform`. Jobs with the default size of 1 keep the per-row map contract. Provider failures report the error category and HTTP status when available. Input rows and provider response bodies are excluded from the failure details.
 
 ### custom_config
 
@@ -205,7 +237,8 @@ The `custom_request_body` option supports placeholders:
 Transform plugin common parameters, please refer to [Transform Plugin](common-options/common-options.md) for details
 
 ## tips
-The API interface usually has a rate limit, which can be configured with Seatunnel's speed limit to ensure smooth operation of the task.
+The API interface usually has a rate limit. Sending several rows per request with `process_batch_size`
+reduces the number of requests, and SeaTunnel's speed limit bounds the row rate to ensure smooth operation of the task.
 For details about Seatunnel speed limit Settings, please refer to [speed-limit](../introduction/configuration/speed-limit.md) for details.
 
 ## Example OPENAI
