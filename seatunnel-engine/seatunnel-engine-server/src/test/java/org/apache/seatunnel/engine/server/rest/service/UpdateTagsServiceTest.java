@@ -17,8 +17,11 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.engine.server.MemberVersionCheck;
+
 import org.junit.jupiter.api.Test;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -98,5 +101,36 @@ class UpdateTagsServiceTest {
         assertFalse(summary.contains("api-token"));
         assertFalse(summary.contains("sensitive-value"));
         assertFalse(summary.contains("production"));
+    }
+
+    @Test
+    void testNewTagsKeepTheMemberVersion() {
+        Map<String, String> previous = new HashMap<>();
+        previous.put("group", "a");
+        previous.put(MemberVersionCheck.VERSION_ATTRIBUTE, "3.2.0");
+        Map<String, String> tags = new HashMap<>();
+        tags.put("group", "b");
+
+        UpdateTagsService.keepMemberVersion(tags, previous);
+
+        assertEquals("b", tags.get("group"));
+        assertEquals("3.2.0", tags.get(MemberVersionCheck.VERSION_ATTRIBUTE));
+        assertEquals(2, tags.size());
+        assertEquals(
+                UpdateTagsService.summarizeTagsForAudit(Collections.singletonMap("group", "b")),
+                UpdateTagsService.summarizeTagsForAudit(tags));
+    }
+
+    @Test
+    void testMemberVersionCannotBeSetAsATag() {
+        Map<String, String> tags = new HashMap<>();
+        tags.put(MemberVersionCheck.VERSION_ATTRIBUTE, "9.9.9");
+
+        UpdateTagsService.keepMemberVersion(
+                tags, Collections.singletonMap(MemberVersionCheck.VERSION_ATTRIBUTE, "3.2.0"));
+        assertEquals("3.2.0", tags.get(MemberVersionCheck.VERSION_ATTRIBUTE));
+
+        UpdateTagsService.keepMemberVersion(tags, Collections.emptyMap());
+        assertFalse(tags.containsKey(MemberVersionCheck.VERSION_ATTRIBUTE));
     }
 }

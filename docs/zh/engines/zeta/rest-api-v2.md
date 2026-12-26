@@ -972,6 +972,8 @@ seatunnel:
 
 每个成员的请求会被并行发出，并共享一个统一截止时间（`seatunnel.engine.health-metrics-timeout-seconds`，默认 `3` 秒）。每个已知成员的条目均包含 `uuid`、`localMember` 和当前的字符串型 `tags`，包括带 `error` 的条目。超时条目还包含 `host`、`port` 和 `error: "timeout"`；分发或响应失败也会带有对应的 `error` 标记。任何能读取该接口的人（包括启用成员 REST 监听时能访问该端口的人）都能看到 tags。tags 只能用于非敏感的调度元数据，不能存放凭据或令牌。
 
+每个成员条目（包括带有 `error` 标记的条目）还包含 `version`，即该成员上报的 SeaTunnel 版本；未上报版本的成员没有该字段。
+
 
 </details>
 
@@ -1446,7 +1448,7 @@ curl --location 'http://127.0.0.1:8080/submit-job/upload?restoreMode=CHECKPOINT&
 
 #### 更新节点tags
 ##### 请求体
-`/update-tags` 保留旧版扁平 `Map` 契约：每个顶层 key 都是 tag 名，对应的 value 就是该 tag 的值。建议使用字符串值；为保持兼容，服务端会把非字符串值转换为字符串（null 转为空字符串），不会拒绝。嵌套对象会转换为 Java map 的字符串表示形式，不会作为对象保存。该接口不保留任何特殊 key，因此名为 `uuid` 或 `tags` 的 key 也只会作为普通 tag 存储，不会被解释为目标成员或嵌套的 tag map。请求始终作用于响应该请求的 REST 节点；如需更新指定节点，请把请求发送到该节点自己的 REST 地址。
+`/update-tags` 保留旧版扁平 `Map` 契约：每个顶层 key 都是 tag 名，对应的 value 就是该 tag 的值。建议使用字符串值；为保持兼容，服务端会把非字符串值转换为字符串（null 转为空字符串），不会拒绝。嵌套对象会转换为 Java map 的字符串表示形式，不会作为对象保存。两个标签更新接口都会忽略对保留成员属性 `seatunnel.version` 的修改。名为 `uuid` 或 `tags` 的 key 也只会作为普通 tag 存储，不会被解释为目标成员或嵌套的 tag map。请求始终作用于响应该请求的 REST 节点；如需更新指定节点，请把请求发送到该节点自己的 REST 地址。
 
 旧版接口仍可通过 Hazelcast 成员 REST 监听端口访问，该端口不继承 Jetty 的 Basic Auth 或双向 TLS；必须把成员端口限制在可信客户端范围内。tag 更新会整体替换现有映射，并发修改可能被覆盖。
 

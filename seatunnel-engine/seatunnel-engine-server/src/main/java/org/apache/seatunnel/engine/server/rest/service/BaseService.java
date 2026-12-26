@@ -44,6 +44,7 @@ import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.core.job.VertexInfo;
 import org.apache.seatunnel.engine.server.CoordinatorService;
+import org.apache.seatunnel.engine.server.MemberVersionCheck;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.dag.DAGUtils;
 import org.apache.seatunnel.engine.server.diagnostic.JobRuntimeDiagnostics;
@@ -1475,7 +1476,19 @@ public abstract class BaseService {
         memberMetrics.add("uuid", member.getUuid().toString());
         memberMetrics.add("localMember", member.localMember());
         JsonObject tags = new JsonObject();
-        member.getAttributes().forEach((key, value) -> tags.add(key, value == null ? "" : value));
+        synchronized (member) {
+            member.getAttributes()
+                    .forEach(
+                            (key, value) -> {
+                                if (MemberVersionCheck.VERSION_ATTRIBUTE.equals(key)) {
+                                    if (value != null) {
+                                        memberMetrics.add("version", value);
+                                    }
+                                } else {
+                                    tags.add(key, value == null ? "" : value);
+                                }
+                            });
+        }
         memberMetrics.add("tags", tags);
         return memberMetrics;
     }

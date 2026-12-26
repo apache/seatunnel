@@ -24,17 +24,25 @@ import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory
 import org.apache.seatunnel.engine.server.rest.RestHttpGetCommandProcessor;
 import org.apache.seatunnel.engine.server.rest.RestHttpPostCommandProcessor;
 
+import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.ClusterState;
+import com.hazelcast.cluster.Member;
 import com.hazelcast.instance.impl.DefaultNodeExtension;
 import com.hazelcast.instance.impl.Node;
 import com.hazelcast.internal.ascii.TextCommandService;
 import com.hazelcast.internal.ascii.TextCommandServiceImpl;
+import com.hazelcast.internal.cluster.impl.JoinMessage;
+import com.hazelcast.internal.cluster.impl.JoinRequest;
+import com.hazelcast.spi.properties.ClusterProperty;
 import io.prometheus.client.Collector.MetricFamilySamples;
 import io.prometheus.client.CollectorRegistry;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NonNull;
 
+import java.util.ArrayList;
 import java.util.Enumeration;
+import java.util.List;
 import java.util.Map;
 
 import static com.hazelcast.internal.ascii.TextCommandConstants.TextCommandType.HTTP_GET;
@@ -44,6 +52,18 @@ public class NodeExtension extends DefaultNodeExtension {
     private final NodeExtensionCommon extCommon;
     @Getter private final CollectorRegistry collectorRegistry;
     @Getter private final SeaTunnelServer seaTunnelServer;
+
+    /**
+     * Read once, because the tags of a member can be replaced at runtime and the version must not
+     * go away with them.
+     */
+    private final String memberVersion;
+
+    private final AcceptedJoinVersions acceptedJoinVersions;
+
+    /** Why the last member was refused. The refused member itself only fails to start. */
+    @Getter(AccessLevel.PACKAGE)
+    private volatile String lastJoinRefusal;
 
     /**
      * Creates the Engine extension of one Hazelcast node.
@@ -63,6 +83,15 @@ public class NodeExtension extends DefaultNodeExtension {
         seaTunnelServer = new SeaTunnelServer(seaTunnelConfig, resourceManagerFactory);
         extCommon = new NodeExtensionCommon(node, seaTunnelServer);
         collectorRegistry = new CollectorRegistry(true);
+        memberVersion =
+                seaTunnelConfig
+                        .getHazelcastConfig()
+                        .getMemberAttributeConfig()
+                        .getAttribute(MemberVersionCheck.VERSION_ATTRIBUTE);
+        acceptedJoinVersions =
+                new AcceptedJoinVersions(
+                        node.getProperties()
+                                .getMillis(ClusterProperty.MAX_WAIT_SECONDS_BEFORE_JOIN));
     }
 
     /** Returns process-wide metrics followed by metrics for this node. */
@@ -82,6 +111,51 @@ public class NodeExtension extends DefaultNodeExtension {
     public void afterStart() {
         super.afterStart();
         extCommon.afterStart();
+    }
+
+    /**
+     * Refuses a member whose SeaTunnel version cannot be mixed with the versions already in the
+     * cluster. Hazelcast only calls this on the master.
+     */
+    @Override
+    public void validateJoinRequest(JoinMessage joinMessage) {
+        super.validateJoinRequest(joinMessage);
+        if (!(joinMessage instanceof JoinRequest)) {
+            return;
+        }
+        Map<String, String> joiningAttributes = ((JoinRequest) joinMessage).getAttributes();
+        String joiningVersion =
+                joiningAttributes == null
+                        ? null
+                        : joiningAttributes.get(MemberVersionCheck.VERSION_ATTRIBUTE);
+        long now = System.currentTimeMillis();
+        List<String> memberVersions = new ArrayList<>();
+        List<Address> memberAddresses = new ArrayList<>();
+        for (Member member : node.getClusterService().getMembers()) {
+            memberVersions.add(member.getAttribute(MemberVersionCheck.VERSION_ATTRIBUTE));
+            memberAddresses.add(member.getAddress());
+        }
+        // The member list speaks for its members, also after one of them has left.
+        acceptedJoinVersions.removeAll(memberAddresses);
+        memberVersions.addAll(acceptedJoinVersions.versionsOfOthers(joinMessage.getAddress(), now));
+        try {
+            MemberVersionCheck.validateJoin(memberVersion, memberVersions, joiningVersion);
+        } catch (IllegalStateException e) {
+            lastJoinRefusal = e.getMessage();
+            throw e;
+        }
+        acceptedJoinVersions.add(joinMessage.getAddress(), joiningVersion, now);
+    }
+
+    /** A member that is in the member list is no longer waiting to be added. */
+    @Override
+    public void onMemberListChange() {
+        super.onMemberListChange();
+        List<Address> memberAddresses = new ArrayList<>();
+        for (Member member : node.getClusterService().getMembers()) {
+            memberAddresses.add(member.getAddress());
+        }
+        acceptedJoinVersions.removeAll(memberAddresses);
     }
 
     @Override

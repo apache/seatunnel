@@ -5,6 +5,16 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta members are checked for their version when they join
+
+Each Zeta member now reports its SeaTunnel version, and the master refuses a member that cannot be mixed with the versions already in the cluster. Within one major version, a member is not refused as long as the cluster then holds at most one minor version and the next one, for example 3.2.x and 3.3.x. Not being refused does not mean that running two versions in one cluster is supported.
+
+A member of a release that does not report a version is refused as well. This affects a cluster that is restarted one node at a time across this upgrade: once a master runs the new version, nodes still on the old release can no longer join. Upgrade as described in [Upgrade SeaTunnel (Zeta)](../../engines/zeta/upgrade.md).
+
+A master on an older release does not perform this check, and members that are already in the cluster stay when a node on the new version becomes master.
+
+The version is stored as the member attribute `seatunnel.version`, next to the tags of a node. It is listed with the tags of a worker, is kept when the tags are updated through the REST API, and cannot be set as a tag.
+
 ### IoTDB and IoTDBv2: `zone_id` applies to timestamp conversion
 
 - **Behavior change**: An explicit sink `zone_id` now controls conversion of SeaTunnel `TIMESTAMP` (`LocalDateTime`) values to epoch milliseconds as well as the IoTDB client session. Previously, conversion always used UTC even when a different client time zone was configured. This affects the timestamp key in both connectors and the table-model TIME and TIMESTAMP FIELD columns in IoTDBv2. Both sources now accept the optional `zone_id` to convert epoch milliseconds to `TIMESTAMP` using the same zone and configure the client session.

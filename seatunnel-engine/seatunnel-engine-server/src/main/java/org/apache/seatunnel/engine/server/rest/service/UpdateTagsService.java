@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.rest.service;
 
 import org.apache.seatunnel.common.utils.JsonUtils;
+import org.apache.seatunnel.engine.server.MemberVersionCheck;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 
 import com.hazelcast.cluster.impl.MemberImpl;
@@ -66,11 +67,15 @@ public class UpdateTagsService extends BaseService {
 
     private JsonObject updateTags(Map<String, Object> tagParams, MemberImpl localMember) {
         Map<String, String> tags = toStringTags(tagParams);
-        // updateAttribute replaces the whole tag set, so the previous size is read first. Only
-        // counts are logged on purpose: tag keys and values are arbitrary operator input and may
-        // carry secrets, so their content must never reach the server log.
-        int previousTagCount = localMember.getAttributes().size();
-        localMember.updateAttribute(tags);
+        // Both REST endpoints replace the entire attribute map. Preserve the version across
+        // concurrent replacements, even when different service instances handle the requests.
+        int previousTagCount;
+        synchronized (localMember) {
+            Map<String, String> previousTags = localMember.getAttributes();
+            previousTagCount = userTagCount(previousTags);
+            keepMemberVersion(tags, previousTags);
+            localMember.updateAttribute(tags);
+        }
         log.info(
                 "Node tags updated: node={}, previousTags={}, tags={}",
                 localMember.getAddress(),
@@ -142,10 +147,27 @@ public class UpdateTagsService extends BaseService {
      * @return the number of tags without any tag content.
      */
     static String summarizeTagsForAudit(Map<String, String> tags) {
-        return summarizeTagCountForAudit(tags.size());
+        return summarizeTagCountForAudit(userTagCount(tags));
     }
 
     private static String summarizeTagCountForAudit(int tagCount) {
         return tagCount + " tag(s)";
+    }
+
+    private static int userTagCount(Map<String, String> tags) {
+        return tags.size() - (tags.containsKey(MemberVersionCheck.VERSION_ATTRIBUTE) ? 1 : 0);
+    }
+
+    /**
+     * The SeaTunnel version of a member is stored with its tags but is not a tag that can be set:
+     * the new tags keep the version the member already reports.
+     */
+    static void keepMemberVersion(Map<String, String> tags, Map<String, String> previousTags) {
+        String version = previousTags.get(MemberVersionCheck.VERSION_ATTRIBUTE);
+        if (version == null) {
+            tags.remove(MemberVersionCheck.VERSION_ATTRIBUTE);
+        } else {
+            tags.put(MemberVersionCheck.VERSION_ATTRIBUTE, version);
+        }
     }
 }

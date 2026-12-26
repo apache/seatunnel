@@ -660,6 +660,8 @@ network:
 
 每个成员的请求会被并行发出，并共享一个统一截止时间（`seatunnel.engine.health-metrics-timeout-seconds`，默认 `3` 秒）。在截止时间内未应答的成员会以 `{"host": "10.0.0.1", "port": 5801, "error": "timeout"}` 的形式返回；请求分发或响应失败时也会带有对应的 `error` 标记。健康成员还会额外包含 `isMaster` 与示例中的连接信息（`host`、`port`）。
 
+每个成员条目（包括带有 `error` 标记的条目）还包含 `version`，即该成员上报的 SeaTunnel 版本；未上报版本的成员没有该字段。
+
 
 </details>
 

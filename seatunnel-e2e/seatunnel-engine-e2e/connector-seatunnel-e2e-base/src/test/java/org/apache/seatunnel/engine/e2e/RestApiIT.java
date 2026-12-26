@@ -1393,6 +1393,10 @@ public class RestApiIT {
                         .findFirst()
                         .orElseThrow(
                                 () -> new AssertionError("no localMember entry in " + members));
+        Object version = localMember.get("version");
+        Assertions.assertNotNull(version);
+        Assertions.assertFalse(
+                ((Map<?, ?>) localMember.get("tags")).containsKey("seatunnel.version"));
         String localUuid = String.valueOf(localMember.get("uuid"));
         Assertions.assertEquals(
                 node1.getCluster().getLocalMember().getUuid().toString(), localUuid);
@@ -1432,7 +1436,10 @@ public class RestApiIT {
                 .statusCode(200)
                 .body("workers", equalTo("1"));
 
-        given().body(tagRequest(localUuid, "{\"zone\": \"prod\"}"))
+        given().body(
+                        tagRequest(
+                                localUuid,
+                                "{\"zone\": \"prod\", \"seatunnel.version\": \"9.9.9\"}"))
                 .post(jettyBase + RestConstant.REST_URL_UPDATE_LOCAL_MEMBER_TAGS)
                 .then()
                 .statusCode(200)
@@ -1444,6 +1451,8 @@ public class RestApiIT {
                 .body("totalSlot", equalTo("20"))
                 .body("workers", equalTo("1"));
 
+        Assertions.assertEquals(
+                version, node1.getCluster().getLocalMember().getAttribute("seatunnel.version"));
         given().body(tagRequest(localUuid, "{\"zone\": \"legacy-port\"}"))
                 .post(hazelcastBase + RestConstant.REST_URL_UPDATE_LOCAL_MEMBER_TAGS)
                 .then()
@@ -1458,6 +1467,8 @@ public class RestApiIT {
                 .then()
                 .statusCode(200)
                 .body("message", equalTo("update node tags done."));
+        Assertions.assertEquals(
+                version, node1.getCluster().getLocalMember().getAttribute("seatunnel.version"));
         given().get(jettyBase + RestConstant.REST_URL_OVERVIEW + "?zone=prod")
                 .then()
                 .statusCode(200)
