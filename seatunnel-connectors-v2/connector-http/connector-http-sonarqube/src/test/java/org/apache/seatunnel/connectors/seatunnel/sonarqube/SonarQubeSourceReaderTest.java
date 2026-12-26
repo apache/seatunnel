@@ -841,6 +841,9 @@ class SonarQubeSourceReaderTest {
                                         while ((line = input.readLine()) != null
                                                 && !line.isEmpty()) {}
                                         OutputStream output = socket.getOutputStream();
+                                        // A reusable 407 makes HttpClient drain the challenge body.
+                                        // Closing would cause a second CONNECT to this
+                                        // single-request peer.
                                         String headers =
                                                 "HTTP/1.1 "
                                                         + (scenario == 1 ? "407 " : "403 ")
@@ -854,7 +857,9 @@ class SonarQubeSourceReaderTest {
                                                                         + marker
                                                                         + "\"\r\n"
                                                                 : "")
-                                                        + "Connection: close\r\n\r\n";
+                                                        + (scenario == 1
+                                                                ? "Connection: keep-alive\r\n\r\n"
+                                                                : "Connection: close\r\n\r\n");
                                         output.write(headers.getBytes(StandardCharsets.US_ASCII));
                                         output.flush();
                                         sentHeaders.countDown();
