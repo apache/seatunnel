@@ -14,6 +14,12 @@
 - 移除 `DirtyRecordCollector.init(Config, CatalogTable)` 和 `checkThreshold()`。请实现 `init(Config)`，在收集方法内执行自定义阈值检查，并使用收集方法接收的 `CatalogTable` 获取记录元数据。
 - 移除接收环境配置、Sink 配置和表元数据的六参数 `DefaultSinkWriterContext` 构造方法。请在规划阶段解析收集器，再传入四参数构造方法 `(subtask, parallelism, eventListener, collector)`。策略对象必须可序列化，Worker 资源应延迟创建；规划端和 Worker 的每个实例分别拥有自己的资源，并通过 `close()` 释放。
 
+### Zeta 引擎：实时指标 REST 转发新增集群内部操作
+
+- **行为变更**：落到 Worker 或 Standby 节点的实时指标 REST 请求（`/metrics/realtime/jobs`、`/metrics/realtime/jobs/{jobId}/vertices`、`/metrics/realtime/jobs/{jobId}/edges`）现在会通过新增的 Hazelcast 内部操作（`GetRealtimeMetricsOperation`，注册在 `ResourceDataSerializerHook` 中）转发到活跃 Master，返回实时快照或在切主、超时、关闭实时指标时返回 HTTP `503`，不再直接返回 HTTP `404`。
+- **影响**：由于在 `ResourceDataSerializerHook` 中新增了 `IdentifiedDataSerializable` 类型 ID，在混部滚动升级期间，旧版本 Master 无法反序列化新版本 Worker 或 Standby 转发过来的 `GetRealtimeMetricsOperation`。
+- **迁移指南**：升级集群时请同步升级全部节点，或先升级 Master 节点再升级 Worker/Standby 节点；在活跃 Master 仍为旧版本期间，避免向已升级的 Worker/Standby 节点发起实时指标 REST 请求。
+
 ### IoTDB 与 IoTDBv2：`zone_id` 应用于时间戳转换
 
 - **行为变更**：显式配置的 Sink `zone_id` 现在既设置 IoTDB 客户端会话时区，也决定如何将 SeaTunnel `TIMESTAMP`（`LocalDateTime`）转换为纪元毫秒值。此前，即使客户端配置了其他时区，转换也始终使用 UTC。影响范围包括两个连接器的时间戳键，以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。两个 Source 现在都支持可选的 `zone_id`，按该时区将纪元毫秒值转换为 `TIMESTAMP`，并设置客户端会话时区。

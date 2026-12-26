@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.NodeExtension;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
@@ -47,7 +48,7 @@ import java.io.StringWriter;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -56,6 +57,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -84,7 +87,7 @@ class RealtimeMetricsServletTest {
         Map<String, Object> expectedEdges = new HashMap<>();
         expectedEdges.put("bucketMs", 5000L);
         expectedEdges.put("edges", Collections.emptyList());
-        when(future.join()).thenReturn(expectedEdges);
+        when(future.get(anyLong(), eq(TimeUnit.MILLISECONDS))).thenReturn(expectedEdges);
 
         HttpServletRequest request = mock(HttpServletRequest.class);
         when(request.getPathInfo()).thenReturn("/jobs/42/edges");
@@ -147,7 +150,7 @@ class RealtimeMetricsServletTest {
                 .thenReturn(invocationBuilder);
         when(invocationBuilder.setAsync()).thenReturn(invocationBuilder);
         when(invocationBuilder.invoke()).thenReturn(future);
-        when(future.join()).thenReturn(null);
+        when(future.get(anyLong(), eq(TimeUnit.MILLISECONDS))).thenReturn(null);
 
         HttpServletRequest workerRequest = mock(HttpServletRequest.class);
         when(workerRequest.getPathInfo()).thenReturn("/jobs");
@@ -222,8 +225,8 @@ class RealtimeMetricsServletTest {
                 .thenReturn(invocationBuilder);
         when(invocationBuilder.setAsync()).thenReturn(invocationBuilder);
         when(invocationBuilder.invoke()).thenReturn(future);
-        when(future.join())
-                .thenThrow(new CompletionException(new TargetNotMemberException("master left")));
+        when(future.get(anyLong(), eq(TimeUnit.MILLISECONDS)))
+                .thenThrow(new ExecutionException(new TargetNotMemberException("master left")));
 
         HttpServletRequest request = mock(HttpServletRequest.class);
         when(request.getPathInfo()).thenReturn("/jobs");
@@ -234,11 +237,86 @@ class RealtimeMetricsServletTest {
                 .sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE, "Master node unavailable");
 
         // Non-transient runtime failures must propagate instead of being masked as 503.
-        doThrow(new IllegalStateException("unexpected failure")).when(future).join();
+        doThrow(new ExecutionException(new IllegalStateException("unexpected failure")))
+                .when(future)
+                .get(anyLong(), eq(TimeUnit.MILLISECONDS));
         HttpServletResponse failureResponse = mock(HttpServletResponse.class);
         assertThrows(
                 IllegalStateException.class,
                 () -> new RealtimeMetricsServlet(workerEngine).doGet(request, failureResponse));
+    }
+
+    @Test
+    void shouldReturn503AndCancelWhenForwardedReadTimesOut() throws Exception {
+        Address masterAddress = new Address("127.0.0.1", 5801);
+        NodeEngineImpl workerEngine = mockNodeEngine(false, null, masterAddress);
+        OperationServiceImpl operationService = mock(OperationServiceImpl.class);
+        InvocationBuilder invocationBuilder = mock(InvocationBuilder.class);
+        @SuppressWarnings("unchecked")
+        InvocationFuture<Object> future = mock(InvocationFuture.class);
+        CompletableFuture<Object> incomplete = new CompletableFuture<>();
+
+        when(workerEngine.getOperationService()).thenReturn(operationService);
+        when(operationService.createInvocationBuilder(
+                        eq(SeaTunnelServer.SERVICE_NAME), any(Operation.class), eq(masterAddress)))
+                .thenReturn(invocationBuilder);
+        when(invocationBuilder.setAsync()).thenReturn(invocationBuilder);
+        when(invocationBuilder.invoke()).thenReturn(future);
+        when(future.get(anyLong(), any(TimeUnit.class)))
+                .thenAnswer(inv -> incomplete.get(inv.getArgument(0), inv.getArgument(1)));
+        when(future.cancel(anyBoolean())).thenAnswer(inv -> incomplete.cancel(inv.getArgument(0)));
+
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getPathInfo()).thenReturn("/jobs");
+        HttpServletResponse response = mock(HttpServletResponse.class);
+
+        long startNs = System.nanoTime();
+        new RealtimeMetricsServlet(workerEngine, 50L).doGet(request, response);
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+
+        verify(response)
+                .sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE, "Master node timed out");
+        assertTrue(incomplete.isCancelled(), "timed-out future should be cancelled");
+        assertTrue(elapsedMs < 2000L, "forwarded read should return near the configured deadline");
+    }
+
+    @Test
+    void shouldReturn503AndRestoreInterruptWhenForwardedReadIsInterrupted() throws Exception {
+        Address masterAddress = new Address("127.0.0.1", 5801);
+        NodeEngineImpl workerEngine = mockNodeEngine(false, null, masterAddress);
+        OperationServiceImpl operationService = mock(OperationServiceImpl.class);
+        InvocationBuilder invocationBuilder = mock(InvocationBuilder.class);
+        @SuppressWarnings("unchecked")
+        InvocationFuture<Object> future = mock(InvocationFuture.class);
+        CompletableFuture<Object> incomplete = new CompletableFuture<>();
+
+        when(workerEngine.getOperationService()).thenReturn(operationService);
+        when(operationService.createInvocationBuilder(
+                        eq(SeaTunnelServer.SERVICE_NAME), any(Operation.class), eq(masterAddress)))
+                .thenReturn(invocationBuilder);
+        when(invocationBuilder.setAsync()).thenReturn(invocationBuilder);
+        when(invocationBuilder.invoke()).thenReturn(future);
+        when(future.get(anyLong(), any(TimeUnit.class)))
+                .thenAnswer(inv -> incomplete.get(inv.getArgument(0), inv.getArgument(1)));
+        when(future.cancel(anyBoolean())).thenAnswer(inv -> incomplete.cancel(inv.getArgument(0)));
+
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getPathInfo()).thenReturn("/jobs");
+        HttpServletResponse response = mock(HttpServletResponse.class);
+
+        Thread.currentThread().interrupt();
+        try {
+            new RealtimeMetricsServlet(workerEngine, 1000L).doGet(request, response);
+            verify(response)
+                    .sendError(
+                            HttpServletResponse.SC_SERVICE_UNAVAILABLE,
+                            "Master request interrupted");
+            assertTrue(incomplete.isCancelled(), "interrupted future should be cancelled");
+            assertTrue(
+                    Thread.currentThread().isInterrupted(), "interrupt status should be preserved");
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     @Test

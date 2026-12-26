@@ -15,6 +15,12 @@ These changes apply to the development dirty-data API introduced by #10502.
 - `DirtyRecordCollector.init(Config, CatalogTable)` and `checkThreshold()` are removed. Implement `init(Config)` and enforce custom thresholds inside collection methods. Use the `CatalogTable` passed to collection methods for row metadata.
 - The six-argument `DefaultSinkWriterContext` constructor accepting environment config, sink config and a catalog table is removed. Resolve the collector during planning and pass it to the four-argument constructor `(subtask, parallelism, eventListener, collector)`. Keep the policy serializable and create worker resources lazily; each planning or worker instance owns its resources and must release them in `close()`.
 
+### Zeta Engine: realtime metrics REST forwarding adds a cluster operation
+
+- **Behavior change**: Realtime metrics REST endpoints (`/metrics/realtime/jobs`, `/metrics/realtime/jobs/{jobId}/vertices`, `/metrics/realtime/jobs/{jobId}/edges`) landing on a worker or standby node are now forwarded to the active master via a new internal Hazelcast operation (`GetRealtimeMetricsOperation`, registered in `ResourceDataSerializerHook`), returning the master snapshot or HTTP `503` (on failover, timeout, or disabled metrics) instead of HTTP `404`.
+- **Impact**: Because this adds a new `IdentifiedDataSerializable` type ID to `ResourceDataSerializerHook`, an older master cannot decode `GetRealtimeMetricsOperation` forwarded by a newer worker or standby node during a mixed-version cluster rollout.
+- **Migration Guide**: Perform a coordinated cluster upgrade or upgrade master nodes before worker and standby nodes. Avoid sending realtime metrics REST requests to upgraded worker/standby nodes while the active master is still running an older version.
+
 ### IoTDB and IoTDBv2: `zone_id` applies to timestamp conversion
 
 - **Behavior change**: An explicit sink `zone_id` now controls conversion of SeaTunnel `TIMESTAMP` (`LocalDateTime`) values to epoch milliseconds as well as the IoTDB client session. Previously, conversion always used UTC even when a different client time zone was configured. This affects the timestamp key in both connectors and the table-model TIME and TIMESTAMP FIELD columns in IoTDBv2. Both sources now accept the optional `zone_id` to convert epoch milliseconds to `TIMESTAMP` using the same zone and configure the client session.

@@ -40,10 +40,36 @@ import java.util.Map;
 @Getter
 public class GetRealtimeMetricsOperation extends Operation implements IdentifiedDataSerializable {
 
+    /**
+     * Sentinel value used for {@link #jobId} and {@link #windowMs} when targeting the cluster-wide
+     * {@link RealtimeMetricsService#ENDPOINT_JOBS} list endpoint, where neither parameter applies.
+     */
+    public static final long UNUSED_PARAM = -1L;
+
+    /**
+     * Serialized route selector ({@link RealtimeMetricsService#ENDPOINT_JOBS}, {@link
+     * RealtimeMetricsService#ENDPOINT_EDGES}, or {@link RealtimeMetricsService#ENDPOINT_VERTICES}).
+     */
     private String endpoint;
+
+    /**
+     * Serialized target job ID for job-scoped endpoints ({@code edges} and {@code vertices}); set
+     * to {@link #UNUSED_PARAM} ({@code -1L}) for {@code jobs}.
+     */
     private long jobId;
+
+    /**
+     * Serialized clamped lookback window in milliseconds for {@code edges} and {@code vertices};
+     * set to {@link #UNUSED_PARAM} ({@code -1L}) for {@code jobs}.
+     */
     private long windowMs;
 
+    /**
+     * Execution-scoped result populated on the receiving master during {@link #run()} and returned
+     * to Hazelcast through {@link #getResponse()}. Not part of the request wire format in {@link
+     * #writeInternal}/{@link #readInternal}; {@code null} indicates realtime metrics are disabled
+     * on the master.
+     */
     private Map<String, Object> response;
 
     public GetRealtimeMetricsOperation() {}

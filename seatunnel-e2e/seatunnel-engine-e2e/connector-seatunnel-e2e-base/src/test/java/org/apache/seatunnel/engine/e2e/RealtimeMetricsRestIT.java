@@ -24,6 +24,7 @@ import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 
 import org.awaitility.Awaitility;
@@ -60,6 +61,7 @@ public class RealtimeMetricsRestIT {
 
     private static final String HOST = "http://localhost:";
 
+    private String testClusterName;
     private HazelcastInstanceImpl node;
     private SeaTunnelClient engineClient;
     private SeaTunnelConfig config;
@@ -67,7 +69,7 @@ public class RealtimeMetricsRestIT {
 
     @BeforeEach
     void beforeEach() throws Exception {
-        String testClusterName = TestUtils.getClusterName("RealtimeMetricsRestIT");
+        testClusterName = TestUtils.getClusterName("RealtimeMetricsRestIT");
         config = ConfigProvider.locateAndGetSeaTunnelConfig();
         config.getEngineConfig().getHttpConfig().setPort(getAvailablePort());
         config.getEngineConfig().getHttpConfig().setEnabled(true);
@@ -235,6 +237,122 @@ public class RealtimeMetricsRestIT {
                                         "queueSize should not exceed queueCapacity");
                             }
                         });
+    }
+
+    @Test
+    public void testRealtimeMetricsForwardedFromNonMasterNode() {
+        SeaTunnelConfig workerConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
+        int workerHttpPort = getAvailablePort();
+        workerConfig.getEngineConfig().getHttpConfig().setPort(workerHttpPort);
+        workerConfig.getEngineConfig().getHttpConfig().setEnabled(true);
+        workerConfig.getHazelcastConfig().setClusterName(testClusterName);
+        workerConfig.getEngineConfig().getSlotServiceConfig().setDynamicSlot(false);
+        workerConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(2);
+
+        HazelcastInstanceImpl workerNode =
+                SeaTunnelServerStarter.createWorkerHazelcastInstance(workerConfig);
+        try {
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            2,
+                                            workerNode.getCluster().getMembers().size(),
+                                            "worker node should join the cluster"));
+
+            SeaTunnelServer workerServer =
+                    workerNode.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+            Assertions.assertFalse(
+                    workerServer.isMasterNode(),
+                    "worker node must serve as a non-master forwarding member");
+
+            String workerBaseUrl = HOST + workerHttpPort;
+            long jobId = jobProxy.getJobId();
+
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> given().get(workerBaseUrl + "/overview").then().statusCode(200));
+
+            given().get(workerBaseUrl + "/metrics/realtime/jobs/not-a-number/edges")
+                    .then()
+                    .statusCode(400);
+
+            Awaitility.await()
+                    .atMost(2, TimeUnit.MINUTES)
+                    .untilAsserted(
+                            () -> {
+                                List<Map<String, Object>> jobs =
+                                        given().get(workerBaseUrl + "/metrics/realtime/jobs")
+                                                .then()
+                                                .statusCode(200)
+                                                .extract()
+                                                .path("jobs");
+                                Assertions.assertNotNull(jobs);
+                                boolean found =
+                                        jobs.stream()
+                                                .anyMatch(
+                                                        m ->
+                                                                m != null
+                                                                        && String.valueOf(jobId)
+                                                                                .equals(
+                                                                                        String
+                                                                                                .valueOf(
+                                                                                                        m
+                                                                                                                .get(
+                                                                                                                        "jobId"))));
+                                Assertions.assertTrue(
+                                        found,
+                                        "job not found via non-master /metrics/realtime/jobs");
+                            });
+
+            Awaitility.await()
+                    .atMost(2, TimeUnit.MINUTES)
+                    .untilAsserted(
+                            () -> {
+                                Map<String, Object> resp =
+                                        given().get(
+                                                        workerBaseUrl
+                                                                + "/metrics/realtime/jobs/"
+                                                                + jobId
+                                                                + "/vertices?windowMs=600000")
+                                                .then()
+                                                .statusCode(200)
+                                                .extract()
+                                                .as(Map.class);
+                                Assertions.assertNotNull(resp);
+                                Assertions.assertNotNull(resp.get("bucketMs"));
+                                List<Map<String, Object>> vertices =
+                                        (List<Map<String, Object>>) resp.get("vertices");
+                                Assertions.assertNotNull(vertices);
+                                Assertions.assertFalse(vertices.isEmpty(), "vertices is empty");
+                            });
+
+            Awaitility.await()
+                    .atMost(2, TimeUnit.MINUTES)
+                    .untilAsserted(
+                            () -> {
+                                Map<String, Object> resp =
+                                        given().get(
+                                                        workerBaseUrl
+                                                                + "/metrics/realtime/jobs/"
+                                                                + jobId
+                                                                + "/edges?windowMs=600000")
+                                                .then()
+                                                .statusCode(200)
+                                                .extract()
+                                                .as(Map.class);
+                                Assertions.assertNotNull(resp);
+                                Assertions.assertNotNull(resp.get("bucketMs"));
+                                List<Map<String, Object>> edges =
+                                        (List<Map<String, Object>>) resp.get("edges");
+                                Assertions.assertNotNull(edges);
+                                Assertions.assertFalse(edges.isEmpty(), "edges is empty");
+                            });
+        } finally {
+            workerNode.shutdown();
+        }
     }
 
     private static void assertRatio01(Object value) {

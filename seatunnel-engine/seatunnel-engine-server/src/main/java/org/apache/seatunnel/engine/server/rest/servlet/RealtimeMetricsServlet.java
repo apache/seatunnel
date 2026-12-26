@@ -28,13 +28,16 @@ import com.hazelcast.core.MemberLeftException;
 import com.hazelcast.spi.exception.TargetDisconnectedException;
 import com.hazelcast.spi.exception.TargetNotMemberException;
 import com.hazelcast.spi.impl.NodeEngineImpl;
+import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import javax.servlet.ServletException;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import java.io.IOException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * REST entry point for active-master realtime observability snapshots.
@@ -47,17 +50,28 @@ public class RealtimeMetricsServlet extends BaseServlet {
 
     private static final long DEFAULT_WINDOW_MS = TimeUnit.MINUTES.toMillis(3);
     private static final long MAX_WINDOW_MS = TimeUnit.MINUTES.toMillis(10);
+    static final long DEFAULT_FORWARD_TIMEOUT_MS = TimeUnit.SECONDS.toMillis(5);
+
+    private final long forwardTimeoutMs;
 
     public RealtimeMetricsServlet(NodeEngineImpl nodeEngine) {
+        this(nodeEngine, DEFAULT_FORWARD_TIMEOUT_MS);
+    }
+
+    RealtimeMetricsServlet(NodeEngineImpl nodeEngine, long forwardTimeoutMs) {
         super(nodeEngine);
+        if (forwardTimeoutMs <= 0L) {
+            throw new IllegalArgumentException("forwardTimeoutMs must be positive");
+        }
+        this.forwardTimeoutMs = forwardTimeoutMs;
     }
 
     /**
      * Handles realtime metrics read endpoints under {@code /metrics/realtime}.
      *
      * <p>Serves locally on the current master; on any other node the read is forwarded to the
-     * master via {@link GetRealtimeMetricsOperation}, since realtime windows only exist in the
-     * master's memory.
+     * master via {@link GetRealtimeMetricsOperation} with a bounded wait, since realtime windows
+     * only exist in the master's memory.
      */
     @Override
     protected void doGet(HttpServletRequest req, HttpServletResponse resp)
@@ -75,11 +89,37 @@ public class RealtimeMetricsServlet extends BaseServlet {
                 resp.sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE, "No master node");
                 return;
             }
+            InvocationFuture<Object> future = null;
             try {
-                response =
+                future =
                         NodeEngineUtil.sendOperationToMemberNode(
-                                        nodeEngine, forwardOperation, masterAddress)
-                                .join();
+                                nodeEngine, forwardOperation, masterAddress);
+                response = future.get(forwardTimeoutMs, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException e) {
+                // cancel() releases the local future; the remote read is side-effect free.
+                future.cancel(false);
+                resp.sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE, "Master node timed out");
+                return;
+            } catch (InterruptedException e) {
+                future.cancel(false);
+                Thread.currentThread().interrupt();
+                resp.sendError(
+                        HttpServletResponse.SC_SERVICE_UNAVAILABLE, "Master request interrupted");
+                return;
+            } catch (ExecutionException e) {
+                Throwable cause = e.getCause() != null ? e.getCause() : e;
+                if (isTransientMasterFailure(cause)) {
+                    resp.sendError(
+                            HttpServletResponse.SC_SERVICE_UNAVAILABLE, "Master node unavailable");
+                    return;
+                }
+                if (cause instanceof RuntimeException) {
+                    throw (RuntimeException) cause;
+                }
+                if (cause instanceof Error) {
+                    throw (Error) cause;
+                }
+                throw new ServletException("Failed to forward realtime metrics request", cause);
             } catch (RuntimeException e) {
                 if (isTransientMasterFailure(e)) {
                     resp.sendError(
@@ -112,7 +152,10 @@ public class RealtimeMetricsServlet extends BaseServlet {
             HttpServletRequest req, HttpServletResponse resp) throws IOException {
         String path = req.getPathInfo();
         if (path == null || path.isEmpty() || "/".equals(path) || "/jobs".equals(path)) {
-            return new GetRealtimeMetricsOperation(RealtimeMetricsService.ENDPOINT_JOBS, -1L, -1L);
+            return new GetRealtimeMetricsOperation(
+                    RealtimeMetricsService.ENDPOINT_JOBS,
+                    GetRealtimeMetricsOperation.UNUSED_PARAM,
+                    GetRealtimeMetricsOperation.UNUSED_PARAM);
         }
 
         String[] parts = path.split("/");
