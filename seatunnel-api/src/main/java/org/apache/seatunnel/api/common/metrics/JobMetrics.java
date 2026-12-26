@@ -74,10 +74,13 @@ public final class JobMetrics implements Serializable {
         }
         Map<String, List<Measurement>> metricsMap = new HashMap<>();
         metrics.forEach((key, value) -> metricsMap.put(key, new ArrayList<>(value)));
-        //// Because if a job is restarted, the running node might change, so we need to remove the
-        // node information.
+        //// Because if a job is restarted, the running node or execution might change, so we need
+        // to
+        // remove the node and execution information.
         Set<String> keysToExclude =
-                new HashSet<>(Arrays.asList(MetricTags.MEMBER, MetricTags.ADDRESS));
+                new HashSet<>(
+                        Arrays.asList(
+                                MetricTags.MEMBER, MetricTags.ADDRESS, MetricTags.EXECUTION_ID));
         jobMetrics.metrics.forEach(
                 (key, value) ->
                         metricsMap.merge(
