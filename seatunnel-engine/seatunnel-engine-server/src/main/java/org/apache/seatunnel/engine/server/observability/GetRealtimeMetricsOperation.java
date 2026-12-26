@@ -72,6 +72,9 @@ public class GetRealtimeMetricsOperation extends Operation implements Identified
         if (service == null) {
             return null;
         }
+        if (endpoint == null) {
+            return Collections.emptyMap();
+        }
         switch (endpoint) {
             case RealtimeMetricsService.ENDPOINT_JOBS:
                 Map<String, Object> out = new HashMap<>();
