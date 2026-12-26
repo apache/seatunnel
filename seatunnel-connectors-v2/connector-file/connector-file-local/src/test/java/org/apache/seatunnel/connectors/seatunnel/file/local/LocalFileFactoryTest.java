@@ -208,6 +208,64 @@ class LocalFileFactoryTest {
         }
     }
 
+    @Test
+    void sinkConsumedOptionsAreDeclared() {
+        // Options the file sink reads. --check and --dry-run reject keys the rule does not
+        // declare (ConfigValidator#validateUnknownKeys).
+        Map<String, Object> config = new HashMap<>();
+        config.put(FileBaseSinkOptions.CSV_STRING_QUOTE_MODE.key(), "ALL");
+        config.put(FileBaseSinkOptions.SHEET_NAME.key(), "sheet");
+        config.put(FileBaseSinkOptions.SHEET_MAX_ROWS.key(), 1000);
+        config.put(FileBaseSinkOptions.MAX_ROWS_IN_MEMORY.key(), 100);
+        config.put(FileBaseSinkOptions.MERGE_UPDATE_EVENT.key(), true);
+        config.put(FileBaseSinkOptions.SCHEMA_EVOLUTION_ENABLED.key(), true);
+        OptionRule optionRule = new LocalFileSinkFactory().optionRule();
+        Assertions.assertDoesNotThrow(
+                () ->
+                        ConfigValidator.validateUnknownKeys(
+                                ReadonlyConfig.fromMap(config), optionRule, "LocalFile"));
+
+        // A misspelled key is still rejected
+        config.put("csv_string_quote_mod", "ALL");
+        OptionValidationException exception =
+                Assertions.assertThrows(
+                        OptionValidationException.class,
+                        () ->
+                                ConfigValidator.validateUnknownKeys(
+                                        ReadonlyConfig.fromMap(config), optionRule, "LocalFile"));
+        Assertions.assertTrue(exception.getMessage().contains("[csv_string_quote_mod]"));
+    }
+
+    @Test
+    void sinkFormatOptionsPassValidation() {
+        OptionRule optionRule = new LocalFileSinkFactory().optionRule();
+
+        Map<String, Object> csv = sinkConfig("csv");
+        csv.put(FileBaseSinkOptions.CSV_STRING_QUOTE_MODE.key(), "ALL");
+        Assertions.assertDoesNotThrow(() -> validate(csv, optionRule));
+
+        Map<String, Object> excel = sinkConfig("excel");
+        excel.put(FileBaseSinkOptions.SHEET_NAME.key(), "sheet");
+        excel.put(FileBaseSinkOptions.SHEET_MAX_ROWS.key(), 1000);
+        excel.put(FileBaseSinkOptions.MAX_ROWS_IN_MEMORY.key(), 100);
+        excel.put(FileBaseSinkOptions.SCHEMA_EVOLUTION_ENABLED.key(), true);
+        Assertions.assertDoesNotThrow(() -> validate(excel, optionRule));
+
+        Map<String, Object> canalJson = sinkConfig("canal_json");
+        canalJson.put(FileBaseSinkOptions.MERGE_UPDATE_EVENT.key(), true);
+        Assertions.assertDoesNotThrow(() -> validate(canalJson, optionRule));
+
+        // sheet_name and max_rows_in_memory have no default, so they must stay optional
+        Assertions.assertDoesNotThrow(() -> validate(sinkConfig("excel"), optionRule));
+    }
+
+    private static Map<String, Object> sinkConfig(String format) {
+        Map<String, Object> config = new HashMap<>();
+        config.put(FileBaseOptions.FILE_PATH.key(), "/sink");
+        config.put(FileBaseSinkOptions.FILE_FORMAT_TYPE.key(), format);
+        return config;
+    }
+
     private static Map<String, Object> sourceConfig() {
         Map<String, Object> config = new HashMap<>();
         config.put(FileBaseOptions.FILE_PATH.key(), "/source");
