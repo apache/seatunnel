@@ -61,6 +61,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.TestTemplate;
 import org.testcontainers.containers.Container;
+import org.testcontainers.containers.ExecConfig;
 import org.testcontainers.utility.MountableFile;
 
 import java.io.File;
@@ -111,6 +112,77 @@ public class PaimonIT extends TestSuiteBase implements TestResource {
                         "/tmp/seatunnel_mnt/paimon/default.db/st_test_p1/schema/schema-0");
                 container.execInContainer("chmod", "777", "-R", "/tmp/seatunnel_mnt/");
             };
+
+    @TestTemplate
+    public void testNotBetweenSourcePredicate(TestContainer container) throws Exception {
+        Options options = new Options();
+        options.set("warehouse", HOST_VOLUME_MOUNT_PATH + "/paimon");
+        Identifier input = Identifier.create("default", "not_between_input");
+        Identifier output = Identifier.create("default", "not_between_output");
+        try (Catalog catalog = CatalogFactory.createCatalog(CatalogContext.create(options))) {
+            catalog.createDatabase("default", true);
+            catalog.dropTable(input, true);
+            catalog.dropTable(output, true);
+            try {
+                Schema schema =
+                        Schema.newBuilder()
+                                .column("v", DataTypes.INT())
+                                .option("bucket", "-1")
+                                .option("file.format", "avro")
+                                .build();
+                catalog.createTable(input, schema, false);
+                catalog.createTable(output, schema, false);
+                BatchWriteBuilder builder = catalog.getTable(input).newBatchWriteBuilder();
+                try (BatchTableWrite writer = builder.newWrite();
+                        BatchTableCommit commit = builder.newCommit()) {
+                    for (Integer value : new Integer[] {0, 1, 2, 3, 4, null}) {
+                        writer.write(GenericRow.of(value));
+                    }
+                    commit.commit(writer.prepareCommit());
+                }
+                // The fixture is created after container setup; Flink runs as a different user.
+                container.executeExtraCommands(
+                        worker -> {
+                            Container.ExecResult permissions =
+                                    worker.execInContainer(
+                                            ExecConfig.builder()
+                                                    .user("root")
+                                                    .command(
+                                                            new String[] {
+                                                                "chmod",
+                                                                "-R",
+                                                                "a+rwX",
+                                                                CONTAINER_VOLUME_MOUNT_PATH
+                                                                        + "/paimon/default.db/not_between_input",
+                                                                CONTAINER_VOLUME_MOUNT_PATH
+                                                                        + "/paimon/default.db/not_between_output"
+                                                            })
+                                                    .build());
+                            Assertions.assertEquals(
+                                    0, permissions.getExitCode(), permissions.getStderr());
+                        });
+                Container.ExecResult result = container.executeJob("/paimon_not_between.conf");
+                Assertions.assertEquals(
+                        0, result.getExitCode(), result.getStdout() + result.getStderr());
+                ReadBuilder read = catalog.getTable(output).newReadBuilder();
+                List<Integer> values = new ArrayList<>();
+                try (RecordReader<InternalRow> rows =
+                                read.newRead().createReader(read.newScan().plan());
+                        RecordReaderIterator<InternalRow> iterator =
+                                new RecordReaderIterator<>(rows)) {
+                    while (iterator.hasNext()) {
+                        values.add(iterator.next().getInt(0));
+                    }
+                }
+                Collections.sort(values);
+                Assertions.assertEquals(
+                        Arrays.asList(0, 4), values, result.getStdout() + result.getStderr());
+            } finally {
+                catalog.dropTable(output, true);
+                catalog.dropTable(input, true);
+            }
+        }
+    }
 
     @TestTemplate
     public void testWriteAndReadPaimon(TestContainer container)

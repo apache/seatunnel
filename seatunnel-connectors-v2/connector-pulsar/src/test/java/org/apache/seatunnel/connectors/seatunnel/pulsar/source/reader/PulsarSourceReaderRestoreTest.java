@@ -42,6 +42,8 @@ import org.apache.seatunnel.connectors.seatunnel.pulsar.source.enumerator.discov
 import org.apache.seatunnel.connectors.seatunnel.pulsar.source.enumerator.topic.TopicPartition;
 import org.apache.seatunnel.connectors.seatunnel.pulsar.source.split.PulsarPartitionSplit;
 
+import org.apache.pulsar.client.api.Consumer;
+import org.apache.pulsar.client.api.ConsumerBuilder;
 import org.apache.pulsar.client.api.Message;
 import org.apache.pulsar.client.api.MessageId;
 import org.apache.pulsar.client.api.PulsarClient;
@@ -444,6 +446,81 @@ class PulsarSourceReaderRestoreTest {
         Assertions.assertSame(PulsarConfigUtil.class.getClassLoader(), splitCloseClassLoader.get());
         Assertions.assertSame(
                 PulsarConfigUtil.class.getClassLoader(), clientCloseClassLoader.get());
+    }
+
+    @Test
+    void shouldSeekNewSplitWithPausedConsumerAndResumeAfterSeek() throws Exception {
+        List<String> calls = new ArrayList<>();
+        PulsarPartitionSplit split =
+                new PulsarPartitionSplit(
+                        new TopicPartition("persistent://public/default/orders", 0),
+                        StopCursor.never());
+
+        newSplitReaderThread(split, calls).open();
+
+        // The broker must send nothing before the seek, or the split can end on such a message.
+        Assertions.assertEquals(
+                Arrays.asList("startPaused(true)", "subscribe", "seek", "resume"), calls);
+    }
+
+    @Test
+    void shouldNotPauseConsumerOfSplitWithConsumedPosition() throws Exception {
+        List<String> calls = new ArrayList<>();
+        PulsarPartitionSplit split =
+                new PulsarPartitionSplit(
+                        new TopicPartition("persistent://public/default/orders", 0),
+                        StopCursor.never());
+        split.setLatestConsumedId(MessageId.earliest);
+
+        newSplitReaderThread(split, calls).open();
+
+        Assertions.assertEquals(Arrays.asList("startPaused(false)", "subscribe"), calls);
+    }
+
+    /** Split reader thread whose client records the consumer builder and consumer calls. */
+    private static PulsarSplitReaderThread newSplitReaderThread(
+            PulsarPartitionSplit split, List<String> calls) {
+        Consumer<?> consumer =
+                (Consumer<?>)
+                        Proxy.newProxyInstance(
+                                Consumer.class.getClassLoader(),
+                                new Class<?>[] {Consumer.class},
+                                (proxy, method, args) -> {
+                                    if ("seek".equals(method.getName())
+                                            || "resume".equals(method.getName())) {
+                                        calls.add(method.getName());
+                                    }
+                                    return null;
+                                });
+        Object builder =
+                Proxy.newProxyInstance(
+                        ConsumerBuilder.class.getClassLoader(),
+                        new Class<?>[] {ConsumerBuilder.class},
+                        (proxy, method, args) -> {
+                            if ("startPaused".equals(method.getName())) {
+                                calls.add("startPaused(" + args[0] + ")");
+                            } else if ("subscribe".equals(method.getName())) {
+                                calls.add("subscribe");
+                                return consumer;
+                            }
+                            return proxy;
+                        });
+        PulsarClient client =
+                (PulsarClient)
+                        Proxy.newProxyInstance(
+                                PulsarClient.class.getClassLoader(),
+                                new Class<?>[] {PulsarClient.class},
+                                (proxy, method, args) ->
+                                        "newConsumer".equals(method.getName()) ? builder : null);
+        return new PulsarSplitReaderThread(
+                null,
+                split,
+                client,
+                PulsarConsumerConfig.builder().subscriptionName("seatunnel-sub").build(),
+                100,
+                50L,
+                StartCursor.earliest(),
+                new org.apache.seatunnel.common.Handover<>());
     }
 
     private static PulsarConsumerMetadata createMetadata(TablePath tablePath) {
