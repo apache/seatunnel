@@ -52,6 +52,14 @@ public class TestReplaceIT extends TestSuiteBase {
     }
 
     @TestTemplate
+    public void testReplaceDuplicateFields(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult execResult =
+                container.executeJob("/replace/replace_transform_duplicate_fields.conf");
+        Assertions.assertEquals(0, execResult.getExitCode());
+    }
+
+    @TestTemplate
     public void testReplaceMultiTableMultiField(TestContainer container)
             throws IOException, InterruptedException {
         Container.ExecResult execResult =
