@@ -29,6 +29,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ResetResourc
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerProfileOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOperationStats;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
@@ -261,9 +262,15 @@ public abstract class AbstractResourceManager implements ResourceManager {
                         + event.getMember().getAddress());
         Address workerAddress = event.getMember().getAddress();
         if (slotAllocationStrategy instanceof SystemLoadStrategy) {
-            ((SystemLoadStrategy) slotAllocationStrategy).removeWorkerLoad(workerAddress);
+            registerWorker.compute(
+                    workerAddress,
+                    (address, previous) -> {
+                        ((SystemLoadStrategy) slotAllocationStrategy).removeWorkerLoad(address);
+                        return null;
+                    });
+        } else {
+            registerWorker.remove(workerAddress);
         }
-        registerWorker.remove(workerAddress);
         releaseFixedSlotReservationsForWorker(workerAddress);
     }
 
@@ -411,25 +418,34 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public void heartbeat(WorkerProfile workerProfile) {
-        if (!registerWorker.containsKey(workerProfile.getAddress())) {
-            log.info("received new worker register: " + workerProfile.getAddress());
-            sendToMember(new ResetResourceOperation(), workerProfile.getAddress()).join();
+        Address workerAddress = workerProfile.getAddress();
+        boolean registering = !registerWorker.containsKey(workerAddress);
+        if (registering) {
+            log.info("received new worker register: " + workerAddress);
+            sendToMember(new ResetResourceOperation(), workerAddress).join();
         } else {
-            log.debug("received worker heartbeat from: " + workerProfile.getAddress());
+            log.debug("received worker heartbeat from: " + workerAddress);
         }
-        registerWorker.put(workerProfile.getAddress(), workerProfile);
 
-        this.updateWorkerLoad(workerProfile);
-    }
-
-    /** Update worker load info. */
-    private void updateWorkerLoad(WorkerProfile workerProfile) {
-        if (slotAllocationStrategy instanceof SystemLoadStrategy
-                && Objects.nonNull(workerProfile.getSystemLoadInfo())) {
-            ((SystemLoadStrategy) slotAllocationStrategy)
-                    .updateWorkerLoad(
-                            workerProfile.getAddress(), workerProfile.getSystemLoadInfo());
+        if (slotAllocationStrategy instanceof SystemLoadStrategy) {
+            SystemLoadInfo load = workerProfile.getSystemLoadInfo();
+            if (load != null) {
+                // Serialize sample publication with removal for this address. An ordinary
+                // heartbeat must not recreate the entry if the worker left in the meantime.
+                registerWorker.compute(
+                        workerAddress,
+                        (address, previous) -> {
+                            if (!registering && previous == null) {
+                                return null;
+                            }
+                            ((SystemLoadStrategy) slotAllocationStrategy)
+                                    .updateWorkerLoad(address, load);
+                            return workerProfile;
+                        });
+                return;
+            }
         }
+        registerWorker.put(workerAddress, workerProfile);
     }
 
     @Override

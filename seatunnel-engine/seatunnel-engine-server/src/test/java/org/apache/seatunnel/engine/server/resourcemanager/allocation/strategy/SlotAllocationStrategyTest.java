@@ -47,6 +47,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -225,6 +226,34 @@ class SlotAllocationStrategyTest {
 
         strategy.setWorkerAssignedSlots(null);
         assertNull(strategy.getWorkerAssignedSlots());
+    }
+
+    @Test
+    void departureDuringHeartbeatCannotRecreateTheLoadHistory() {
+        EngineConfig config = new EngineConfig();
+        config.getSlotServiceConfig().setAllocateStrategy(AllocateStrategy.SYSTEM_LOAD);
+        StandaloneResourceManager manager =
+                new StandaloneResourceManager(mock(NodeEngine.class), config);
+        try {
+            SystemLoadStrategy strategy = (SystemLoadStrategy) manager.getSlotAllocationStrategy();
+            manager.getRegisterWorker().put(workerOneAddress, workerOne);
+            MembershipServiceEvent event = mock(MembershipServiceEvent.class, RETURNS_DEEP_STUBS);
+            when(event.getMember().getAddress()).thenReturn(workerOneAddress);
+
+            // Deliver the removal after the registration check, while extracting the load sample.
+            when(workerOne.getSystemLoadInfo())
+                    .thenAnswer(
+                            invocation -> {
+                                manager.memberRemoved(event);
+                                return new SystemLoadInfo(0.1, 0.1);
+                            });
+            manager.heartbeat(workerOne);
+
+            assertFalse(manager.getRegisterWorker().containsKey(workerOneAddress));
+            assertFalse(strategy.hasLoadInfo(workerOneAddress));
+        } finally {
+            manager.close();
+        }
     }
 
     @Test
