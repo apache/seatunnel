@@ -23,6 +23,7 @@ import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.factory.TableSinkFactoryContext;
+import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
 import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
@@ -31,12 +32,16 @@ import org.apache.seatunnel.api.table.type.MapType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.api.table.type.SqlType;
 import org.apache.seatunnel.connectors.seatunnel.clickhouse.catalog.ClickhouseCatalog;
 import org.apache.seatunnel.connectors.seatunnel.clickhouse.exception.ClickhouseConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.clickhouse.sink.client.ClickhouseSinkFactory;
+import org.apache.seatunnel.connectors.seatunnel.clickhouse.source.ClickhouseSourceFactory;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
+import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
+import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 import org.apache.seatunnel.e2e.common.util.ContainerUtil;
 
 import org.awaitility.Awaitility;
@@ -45,6 +50,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
+import org.junit.jupiter.api.Timeout;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.testcontainers.containers.ClickHouseContainer;
@@ -403,6 +409,190 @@ public class ClickhouseIT extends TestSuiteBase implements TestResource {
         for (String tableName : MULTI_SINK_TABLES) {
             Assertions.assertEquals(100, countData(tableName));
             clearTable(tableName);
+        }
+    }
+
+    @TestTemplate
+    public void testLegacySourceReadsLocalTimestamps(TestContainer testContainer) throws Exception {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(
+                    "CREATE TABLE default.source_dst_legacy "
+                            + "(id Int32, ts DateTime64(6, 'America/New_York')) ENGINE = MergeTree ORDER BY id");
+            statement.execute(
+                    "CREATE TABLE default.sink_dst_legacy "
+                            + "(id Int32, ts DateTime64(6, 'UTC')) ENGINE = MergeTree ORDER BY id");
+            statement.execute(
+                    "INSERT INTO default.source_dst_legacy SELECT 1, "
+                            + "fromUnixTimestamp64Micro(1730611800123456) UNION ALL SELECT 2, "
+                            + "fromUnixTimestamp64Micro(1730615400123456)");
+
+            Container.ExecResult result =
+                    testContainer.executeJob("/clickhouse_source_legacy_timestamp.conf");
+            Assertions.assertEquals(
+                    0, result.getExitCode(), result.getStdout() + result.getStderr());
+            try (ResultSet rows =
+                    statement.executeQuery(
+                            "SELECT id, toString(ts) FROM default.sink_dst_legacy ORDER BY id")) {
+                Assertions.assertTrue(rows.next());
+                Assertions.assertEquals(1, rows.getInt(1));
+                Assertions.assertEquals("2024-11-03 01:30:00.123456", rows.getString(2));
+                Assertions.assertTrue(rows.next());
+                Assertions.assertEquals(2, rows.getInt(1));
+                Assertions.assertEquals("2024-11-03 01:30:00.123456", rows.getString(2));
+                Assertions.assertFalse(rows.next());
+            }
+        } finally {
+            dropTable("default.source_dst_legacy");
+            dropTable("default.sink_dst_legacy");
+        }
+    }
+
+    @TestTemplate
+    @Timeout(180)
+    @DisabledOnContainer(
+            value = {},
+            type = EngineType.SPARK,
+            disabledReason = "Spark's TIMESTAMP_TZ conversion only preserves milliseconds")
+    public void testSourceReadsOffsetTimestampsWithPagination(TestContainer testContainer)
+            throws Exception {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(
+                    "CREATE TABLE default.source_dst_aware (id Int32, "
+                            + "ts DateTime64(9, 'America/New_York'), "
+                            + "observed Nullable(DateTime64(6, 'Asia/Kathmandu')), "
+                            + "ordinary DateTime64(6)) ENGINE = MergeTree ORDER BY (ts, id)");
+            statement.execute(
+                    "CREATE TABLE default.sink_dst_aware (id Int32, ts DateTime64(9, 'UTC'), "
+                            + "observed Nullable(DateTime64(6, 'UTC')), ordinary DateTime64(6)) "
+                            + "ENGINE = MergeTree ORDER BY id");
+            statement.execute(
+                    "INSERT INTO default.source_dst_aware "
+                            + "SELECT id, fromUnixTimestamp64Nano(epoch), "
+                            + "if(id = 2, NULL, fromUnixTimestamp64Micro(1730611800123456)), "
+                            + "toDateTime64('2024-11-03 04:30:00.987654', 6, 'UTC') "
+                            + "FROM values('id Int32, epoch Int64', "
+                            + "(1, 1730611800123456789), (2, 1730611800123456790), "
+                            + "(3, 1730615400123456789), (4, 1730608200123456789))");
+
+            ReadonlyConfig config =
+                    ReadonlyConfig.fromMap(
+                            Map.of(
+                                    "host",
+                                    container.getHost() + ":" + container.getMappedPort(8123),
+                                    "username",
+                                    container.getUsername(),
+                                    "password",
+                                    container.getPassword(),
+                                    "table_path",
+                                    "default.source_dst_aware",
+                                    "read_timestamp_tz",
+                                    true));
+            SeaTunnelRowType sourceRowType =
+                    new ClickhouseSourceFactory()
+                            .createSource(
+                                    new TableSourceFactoryContext(
+                                            config, Thread.currentThread().getContextClassLoader()))
+                            .createSource()
+                            .getProducedCatalogTables()
+                            .get(0)
+                            .getSeaTunnelRowType();
+            Assertions.assertEquals(
+                    SqlType.TIMESTAMP_TZ, sourceRowType.getFieldType(1).getSqlType());
+            Assertions.assertEquals(
+                    SqlType.TIMESTAMP_TZ, sourceRowType.getFieldType(2).getSqlType());
+            Assertions.assertEquals(SqlType.TIMESTAMP, sourceRowType.getFieldType(3).getSqlType());
+
+            for (String configFile :
+                    Arrays.asList(
+                            "/clickhouse_source_offset_timestamp.conf",
+                            "/clickhouse_source_offset_timestamp_sql.conf",
+                            "/clickhouse_source_offset_timestamp_complex_sql.conf")) {
+                Container.ExecResult result = testContainer.executeJob(configFile);
+                Assertions.assertEquals(
+                        0, result.getExitCode(), result.getStdout() + result.getStderr());
+                try (ResultSet rows =
+                        statement.executeQuery(
+                                "SELECT id, toUnixTimestamp64Nano(ts), "
+                                        + "toUnixTimestamp64Micro(observed), toString(ordinary) "
+                                        + "FROM default.sink_dst_aware ORDER BY id")) {
+                    long[] epochs = {
+                        1730611800123456789L, 1730611800123456790L, 1730615400123456789L
+                    };
+                    for (int index = 0; index < epochs.length; index++) {
+                        Assertions.assertTrue(rows.next(), "Missing row for " + configFile);
+                        Assertions.assertEquals(index + 1, rows.getInt(1));
+                        Assertions.assertEquals(epochs[index], rows.getLong(2));
+                        long observed = rows.getLong(3);
+                        if (index == 1) {
+                            Assertions.assertTrue(rows.wasNull());
+                        } else {
+                            Assertions.assertFalse(rows.wasNull());
+                            Assertions.assertEquals(1730611800123456L, observed);
+                        }
+                        Assertions.assertEquals("2024-11-03 04:30:00.987654", rows.getString(4));
+                    }
+                    Assertions.assertFalse(
+                            rows.next(), "Duplicate or filtered row for " + configFile);
+                }
+                statement.execute("TRUNCATE TABLE default.sink_dst_aware");
+            }
+        } finally {
+            dropTable("default.source_dst_aware");
+            dropTable("default.sink_dst_aware");
+        }
+    }
+
+    @TestTemplate
+    @Timeout(120)
+    @DisabledOnContainer(
+            value = {},
+            type = EngineType.SPARK,
+            disabledReason = "Spark's TIMESTAMP_TZ conversion only preserves milliseconds")
+    public void testSourceReadsNullableTimestampSortKey(TestContainer testContainer)
+            throws Exception {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(
+                    "CREATE TABLE default.source_dst_nullable "
+                            + "(id Int32, ts Nullable(DateTime64(6, 'America/New_York'))) "
+                            + "ENGINE = MergeTree ORDER BY (ts, id) SETTINGS allow_nullable_key = 1");
+            statement.execute(
+                    "CREATE TABLE default.sink_dst_nullable "
+                            + "(id Int32, ts Nullable(DateTime64(6, 'UTC'))) "
+                            + "ENGINE = MergeTree ORDER BY id");
+            statement.execute(
+                    "INSERT INTO default.source_dst_nullable "
+                            + "SELECT 1, fromUnixTimestamp64Micro(1730611800123456) "
+                            + "UNION ALL SELECT 2, NULL "
+                            + "UNION ALL SELECT 3, NULL "
+                            + "UNION ALL SELECT 4, fromUnixTimestamp64Micro(1730615400123456)");
+
+            for (String configFile :
+                    Arrays.asList(
+                            "/clickhouse_source_nullable_timestamp_key.conf",
+                            "/clickhouse_source_nullable_timestamp_key_sql.conf")) {
+                Container.ExecResult result = testContainer.executeJob(configFile);
+                Assertions.assertEquals(
+                        0, result.getExitCode(), result.getStdout() + result.getStderr());
+                try (ResultSet rows =
+                        statement.executeQuery(
+                                "SELECT id, toUnixTimestamp64Micro(ts) "
+                                        + "FROM default.sink_dst_nullable ORDER BY id")) {
+                    Assertions.assertTrue(rows.next());
+                    Assertions.assertEquals(1, rows.getInt(1));
+                    Assertions.assertEquals(1730611800123456L, rows.getLong(2));
+                    for (int id = 2; id <= 3; id++) {
+                        Assertions.assertTrue(rows.next(), "Missing nullable key row " + id);
+                        Assertions.assertEquals(id, rows.getInt(1));
+                        rows.getLong(2);
+                        Assertions.assertTrue(rows.wasNull());
+                    }
+                    Assertions.assertFalse(rows.next(), "Duplicate row or filter was dropped");
+                }
+                statement.execute("TRUNCATE TABLE default.sink_dst_nullable");
+            }
+        } finally {
+            dropTable("default.source_dst_nullable");
+            dropTable("default.sink_dst_nullable");
         }
     }
 
