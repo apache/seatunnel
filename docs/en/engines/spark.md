@@ -138,7 +138,7 @@ sink {
 }
 ```
 
-If you need more transform options, see [Transforms Catalog](../transforms) and [Transform Common Options](../transforms/common-options/common-options.md).
+If you need more transform options, see [Transforms Catalog](../transforms/overview.md) and [Transform Common Options](../transforms/common-options/common-options.md).
 
 ## Running From A Source Checkout
 
@@ -154,5 +154,5 @@ The example entry point is:
 
 - [Quick Start With Spark](../getting-started/locally/quick-start-spark.md)
 - [Spark Translation Layer](../architecture/api-design/spark-translation-layer.md)
-- [Transforms Catalog](../transforms)
+- [Transforms Catalog](../transforms/overview.md)
 - [SeaTunnel Engine](./zeta/about.md) if you want to compare against the default engine
