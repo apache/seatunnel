@@ -38,6 +38,7 @@ connector-cdc-tidb
 connector-cdc-vitess
 connector-clickhouse
 connector-datahub
+connector-databricks-lakehouse
 connector-databend
 connector-dingtalk
 connector-doris
