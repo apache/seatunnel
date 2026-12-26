@@ -88,6 +88,7 @@ connector-http-github
 connector-http-open-data-dc
 connector-http-jira
 connector-http-solr
+connector-http-easypost
 connector-http-klaviyo
 connector-http-stripe
 connector-http-paypal
