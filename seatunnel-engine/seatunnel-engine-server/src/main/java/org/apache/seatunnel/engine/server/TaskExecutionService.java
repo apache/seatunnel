@@ -51,7 +51,10 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupUtils;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TaskTracker;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
+import org.apache.seatunnel.engine.server.service.slot.SlotContext;
+import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.NotifyTaskStatusOperation;
@@ -73,14 +76,15 @@ import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
 import lombok.SneakyThrows;
 
-import java.io.IOException;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
@@ -106,7 +110,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
-import java.util.stream.Stream;
 
 import static com.hazelcast.jet.impl.util.ExceptionUtil.withTryCatch;
 import static com.hazelcast.jet.impl.util.Util.uncheckRun;
@@ -217,6 +220,17 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * same context is then used here so a cancel request is delivered to the active generation.
      */
     private final ConcurrentMap<TaskGroupContext, CompletableFuture<Void>> cancellationFutures =
+            new ConcurrentHashMap<>();
+
+    /**
+     * Cleanup completion signal for each concrete task-group deployment.
+     *
+     * <p>The entry is published atomically alongside {@code cancellationFutures} and {@code
+     * executionContexts} (under {@code SlotContext#runIfActive} when present) and is removed and
+     * completed only after task termination, {@code Task#close()}, classloader recycling, and
+     * async/timer cancellation finish.
+     */
+    private final ConcurrentMap<TaskGroupContext, CompletableFuture<Void>> cleanupFutures =
             new ConcurrentHashMap<>();
 
     /**
@@ -369,26 +383,25 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      */
     private void submitThreadShareTask(
             TaskGroupExecutionTracker taskGroupExecutionTracker, List<Task> tasks) {
-        Stream<TaskTracker> taskTrackerStream =
-                tasks.stream()
-                        .map(
-                                t -> {
-                                    if (!taskGroupExecutionTracker
-                                            .executionCompletedExceptionally()) {
-                                        try {
-                                            TaskTracker taskTracker =
-                                                    new TaskTracker(t, taskGroupExecutionTracker);
-                                            taskTracker.task.init();
-                                            return taskTracker;
-                                        } catch (Exception e) {
-                                            taskGroupExecutionTracker.exception(e);
-                                            taskGroupExecutionTracker.taskDone(t);
-                                        }
-                                    }
-                                    return null;
-                                });
-        if (!taskGroupExecutionTracker.executionCompletedExceptionally()) {
-            taskTrackerStream.forEach(threadShareTaskQueue::add);
+        for (Task t : tasks) {
+            if (!taskGroupExecutionTracker.executionCompletedExceptionally()) {
+                try {
+                    TaskTracker taskTracker = new TaskTracker(t, taskGroupExecutionTracker);
+                    taskTracker.task.init();
+                    if (!taskGroupExecutionTracker.executionCompletedExceptionally()) {
+                        threadShareTaskQueue.add(taskTracker);
+                    } else {
+                        taskGroupExecutionTracker.taskDone(t);
+                    }
+                } catch (Exception e) {
+                    taskGroupExecutionTracker.exception(e);
+                    taskGroupExecutionTracker.taskDone(t);
+                }
+            } else {
+                // Ensure completionLatch reaches zero if cancellation won right after context
+                // publication and before cooperative tasks were enqueued.
+                taskGroupExecutionTracker.taskDone(t);
+            }
         }
     }
 
@@ -446,9 +459,40 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * @return the deployment state indicating success or failure
      */
     public TaskDeployState deployTask(@NonNull Data taskImmutableInformation) {
+        return deployTask(taskImmutableInformation, null);
+    }
+
+    /**
+     * Deploys a task from serialized data bound to the given worker slot allocation.
+     *
+     * @param taskImmutableInformation serialized task information
+     * @param slotProfile slot allocation profile owning this deployment, or {@code null} for legacy
+     *     callers without slot metadata
+     * @return the deployment state indicating success or failure
+     */
+    public TaskDeployState deployTask(
+            @NonNull Data taskImmutableInformation, SlotProfile slotProfile) {
+        return deployTask(taskImmutableInformation, slotProfile, null);
+    }
+
+    /**
+     * Deploys a task from serialized data bound to the given worker slot allocation and fenced
+     * against concurrent release via {@code slotContext}.
+     *
+     * @param taskImmutableInformation serialized task information
+     * @param slotProfile slot allocation profile owning this deployment, or {@code null} for legacy
+     *     callers without slot metadata
+     * @param slotContext worker-local allocation handle returned by {@code SlotService}, or {@code
+     *     null} for legacy callers
+     * @return the deployment state indicating success or failure
+     */
+    public TaskDeployState deployTask(
+            @NonNull Data taskImmutableInformation,
+            SlotProfile slotProfile,
+            SlotContext slotContext) {
         TaskGroupImmutableInformation taskImmutableInfo =
                 nodeEngine.getSerializationService().toObject(taskImmutableInformation);
-        return deployTask(taskImmutableInfo);
+        return deployTask(taskImmutableInfo, slotProfile, slotContext);
     }
 
     /**
@@ -472,6 +516,50 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * @return the deployment state indicating success or failure
      */
     public TaskDeployState deployTask(@NonNull TaskGroupImmutableInformation taskImmutableInfo) {
+        return deployTask(taskImmutableInfo, null);
+    }
+
+    /**
+     * Deploys a task group from TaskGroupImmutableInformation bound to the given worker slot
+     * allocation.
+     *
+     * <p>When an active context already exists at the same {@link TaskGroupLocation}, a matching
+     * slot allocation (same slot ID and allocation sequence) is treated as an idempotent
+     * master-failover reattach even if the new master generated a fresh {@code executionId}. A
+     * different slot allocation indicates a stale context from a prior attempt and fails loudly so
+     * the caller retries instead of silently running the old task group.
+     *
+     * @param taskImmutableInfo the task group information
+     * @param slotProfile slot allocation profile owning this deployment, or {@code null} for legacy
+     *     callers without slot metadata
+     * @return the deployment state indicating success or failure
+     */
+    public TaskDeployState deployTask(
+            @NonNull TaskGroupImmutableInformation taskImmutableInfo, SlotProfile slotProfile) {
+        return deployTask(taskImmutableInfo, slotProfile, null);
+    }
+
+    /**
+     * Deploys a task group from TaskGroupImmutableInformation bound to the given worker slot
+     * allocation and fenced against concurrent slot release via {@code slotContext}.
+     *
+     * <p>When {@code slotContext} is supplied, publication into {@code executionContexts} and its
+     * execution-scoped maps executes atomically inside {@link SlotContext#runIfActive(Runnable)}.
+     * Lock ordering is strictly {@code TaskExecutionService -> SlotContext}; {@code
+     * DefaultSlotService} uses {@code DefaultSlotService -> SlotContext} and runs task cancellation
+     * outside its monitor.
+     *
+     * @param taskImmutableInfo the task group information
+     * @param slotProfile slot allocation profile owning this deployment, or {@code null} for legacy
+     *     callers without slot metadata
+     * @param slotContext worker-local allocation handle returned by {@code SlotService}, or {@code
+     *     null} for legacy callers
+     * @return the deployment state indicating success or failure
+     */
+    public TaskDeployState deployTask(
+            @NonNull TaskGroupImmutableInformation taskImmutableInfo,
+            SlotProfile slotProfile,
+            SlotContext slotContext) {
         logger.info(
                 String.format(
                         "received deploying task executionId [%s]",
@@ -480,6 +568,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         // References owned by this deployment attempt until TaskGroupContext is published.
         List<Collection<URL>> acquiredClassLoaderJars = new ArrayList<>();
         try {
+            validateSlotAllocation(taskImmutableInfo.getJobId(), slotProfile, slotContext);
             List<Set<ConnectorJarIdentifier>> connectorJarIdentifiersList =
                     taskImmutableInfo.getConnectorJarIdentifiers();
             List<Data> taskData = taskImmutableInfo.getTasksData();
@@ -533,18 +622,70 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                             taskGroup.getTaskGroupLocation(), taskImmutableInfo.getExecutionId()));
 
             synchronized (this) {
-                if (executionContexts.containsKey(taskGroup.getTaskGroupLocation())) {
+                TaskGroupContext existingContext =
+                        executionContexts.get(taskGroup.getTaskGroupLocation());
+                if (existingContext != null) {
+                    if (slotContext != null && slotContext.isReleased()) {
+                        WrongTargetSlotException released =
+                                releasedSlotException(
+                                        slotContext,
+                                        taskGroup.getTaskGroupLocation(),
+                                        taskImmutableInfo.getExecutionId());
+                        releaseClassLoadersAfterFailedDeployment(
+                                taskImmutableInfo.getJobId(), acquiredClassLoaderJars, released);
+                        acquiredClassLoaderJars.clear();
+                        logger.warning(released.getMessage());
+                        return TaskDeployState.failed(released);
+                    }
+                    if (isDifferentSlotAllocation(existingContext, slotProfile)) {
+                        IllegalStateException conflict =
+                                new IllegalStateException(
+                                        String.format(
+                                                "TaskGroupLocation %s is still active under slot"
+                                                        + " (id=%s, sequence=%s, executionId=%d),"
+                                                        + " refusing deploy for slot"
+                                                        + " (id=%s, sequence=%s, executionId=%d)",
+                                                taskGroup.getTaskGroupLocation(),
+                                                existingContext.getSlotId(),
+                                                existingContext.getSlotSequence(),
+                                                existingContext.getExecutionId(),
+                                                slotProfile.getSlotID(),
+                                                slotProfile.getSequence(),
+                                                taskImmutableInfo.getExecutionId()));
+                        releaseClassLoadersAfterFailedDeployment(
+                                taskImmutableInfo.getJobId(), acquiredClassLoaderJars, conflict);
+                        acquiredClassLoaderJars.clear();
+                        logger.warning(conflict.getMessage());
+                        return TaskDeployState.failed(conflict);
+                    }
                     // Task is actively running (present in executionContexts, not
-                    // finishedExecutionContexts). This happens during master failover: the new
-                    // master restores state and tries to re-deploy tasks that never stopped on
-                    // the worker. Return success so the master reconnects without interrupting
-                    // the running task. The worker will notify the master of the terminal state
-                    // via NotifyTaskStatusOperation when the task eventually completes.
+                    // finishedExecutionContexts) on the same retained slot allocation (or deployed
+                    // without slot metadata). This happens during master failover: the new master
+                    // restores state and tries to re-deploy tasks that never stopped on the worker,
+                    // possibly with a newly generated executionId. Return success so the master
+                    // reconnects without interrupting the running task.
+                    if (slotContext != null && !slotContext.runIfActive(() -> {})) {
+                        WrongTargetSlotException released =
+                                releasedSlotException(
+                                        slotContext,
+                                        taskGroup.getTaskGroupLocation(),
+                                        taskImmutableInfo.getExecutionId());
+                        releaseClassLoadersAfterFailedDeployment(
+                                taskImmutableInfo.getJobId(), acquiredClassLoaderJars, released);
+                        acquiredClassLoaderJars.clear();
+                        logger.warning(released.getMessage());
+                        return TaskDeployState.failed(released);
+                    }
                     logger.warning(
                             String.format(
-                                    "TaskGroupLocation %s already exists and is active, "
-                                            + "skipping redeploy for master failover recovery",
-                                    taskGroup.getTaskGroupLocation()));
+                                    "TaskGroupLocation %s already exists and is active"
+                                            + " (executionId=%d, incomingExecutionId=%d),"
+                                            + " skipping redeploy for master failover recovery",
+                                    taskGroup.getTaskGroupLocation(),
+                                    existingContext == null
+                                            ? -1L
+                                            : existingContext.getExecutionId(),
+                                    taskImmutableInfo.getExecutionId()));
                     // Release classloaders acquired during deserialization
                     for (Map.Entry<Long, Collection<URL>> entry : taskJars.entrySet()) {
                         classLoaderService.releaseClassLoader(
@@ -564,7 +705,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                             releaseClassLoadersAfterFailedDeployment(
                                     taskImmutableInfo.getJobId(), acquiredClassLoaderJars, failure);
                             acquiredClassLoaderJars.clear();
-                        });
+                        },
+                        slotProfile,
+                        slotContext);
                 // Publication is a monotonic ownership transfer. The context may already have
                 // completed and left executionContexts by the time deployment returns.
                 if (classLoaderOwnershipTransferred.get()) {
@@ -635,6 +778,19 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      *     publication
      * @return future completed with this task group's terminal execution state
      */
+    private static boolean isDifferentSlotAllocation(
+            TaskGroupContext existingContext, SlotProfile incomingSlot) {
+        if (existingContext == null
+                || incomingSlot == null
+                || existingContext.getSlotId() == null
+                || existingContext.getSlotSequence() == null
+                || incomingSlot.getSequence() == null) {
+            return false;
+        }
+        return !Objects.equals(existingContext.getSlotId(), incomingSlot.getSlotID())
+                || !Objects.equals(existingContext.getSlotSequence(), incomingSlot.getSequence());
+    }
+
     PassiveCompletableFuture<TaskExecutionState> deployLocalTask(
             long executionId,
             @NonNull TaskGroup taskGroup,
@@ -642,6 +798,105 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             ConcurrentHashMap<Long, Collection<URL>> jars,
             Runnable onContextPublished,
             Consumer<Throwable> onFailureBeforeContextPublished) {
+        return deployLocalTask(
+                executionId,
+                taskGroup,
+                classLoaders,
+                jars,
+                onContextPublished,
+                onFailureBeforeContextPublished,
+                null);
+    }
+
+    private static void validateSlotAllocation(
+            long jobId, SlotProfile slotProfile, SlotContext slotContext) {
+        if (slotContext == null) {
+            if (slotProfile != null
+                    && slotProfile.getSequence() != null
+                    && slotProfile.getOwnerJobID() != jobId) {
+                throw new WrongTargetSlotException(
+                        String.format(
+                                "Slot profile %s does not belong to job %d", slotProfile, jobId));
+            }
+            return;
+        }
+        if (slotProfile != null
+                && !slotContext.matchesAllocation(
+                        slotProfile.getOwnerJobID(),
+                        slotProfile.getSlotID(),
+                        slotProfile.getSequence())) {
+            throw new WrongTargetSlotException(
+                    String.format(
+                            "Slot context (jobId=%s, slotId=%d, sequence=%s) does not match slot"
+                                    + " profile %s",
+                            slotContext.getOwnerJobId(),
+                            slotContext.getSlotID(),
+                            slotContext.getSlotSequence(),
+                            slotProfile));
+        }
+        if (!slotContext.matchesAllocation(
+                jobId, slotContext.getSlotID(), slotContext.getSlotSequence())) {
+            throw new WrongTargetSlotException(
+                    String.format(
+                            "Slot context (jobId=%s, slotId=%d, sequence=%s) does not belong to"
+                                    + " job %d",
+                            slotContext.getOwnerJobId(),
+                            slotContext.getSlotID(),
+                            slotContext.getSlotSequence(),
+                            jobId));
+        }
+        if (slotContext.isReleased()) {
+            throw new WrongTargetSlotException(
+                    String.format(
+                            "Slot allocation (jobId=%s, slotId=%d, sequence=%s) is already"
+                                    + " released",
+                            slotContext.getOwnerJobId(),
+                            slotContext.getSlotID(),
+                            slotContext.getSlotSequence()));
+        }
+    }
+
+    private static WrongTargetSlotException releasedSlotException(
+            SlotContext slotContext, TaskGroupLocation taskGroupLocation, long executionId) {
+        return new WrongTargetSlotException(
+                String.format(
+                        "Slot allocation (jobId=%s, slotId=%d, sequence=%s) was released before"
+                                + " task group %s (executionId=%d) could be published",
+                        slotContext.getOwnerJobId(),
+                        slotContext.getSlotID(),
+                        slotContext.getSlotSequence(),
+                        taskGroupLocation,
+                        executionId));
+    }
+
+    PassiveCompletableFuture<TaskExecutionState> deployLocalTask(
+            long executionId,
+            @NonNull TaskGroup taskGroup,
+            @NonNull ConcurrentHashMap<Long, ClassLoader> classLoaders,
+            ConcurrentHashMap<Long, Collection<URL>> jars,
+            Runnable onContextPublished,
+            Consumer<Throwable> onFailureBeforeContextPublished,
+            SlotProfile slotProfile) {
+        return deployLocalTask(
+                executionId,
+                taskGroup,
+                classLoaders,
+                jars,
+                onContextPublished,
+                onFailureBeforeContextPublished,
+                slotProfile,
+                null);
+    }
+
+    PassiveCompletableFuture<TaskExecutionState> deployLocalTask(
+            long executionId,
+            @NonNull TaskGroup taskGroup,
+            @NonNull ConcurrentHashMap<Long, ClassLoader> classLoaders,
+            ConcurrentHashMap<Long, Collection<URL>> jars,
+            Runnable onContextPublished,
+            Consumer<Throwable> onFailureBeforeContextPublished,
+            SlotProfile slotProfile,
+            SlotContext slotContext) {
         CompletableFuture<TaskExecutionState> resultFuture = new CompletableFuture<>();
         resultFuture.whenCompleteAsync(
                 withTryCatch(
@@ -677,6 +932,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                             taskGroup.getTaskGroupLocation()));
             Collection<Task> tasks = taskGroup.getTasks();
             CompletableFuture<Void> cancellationFuture = new CompletableFuture<>();
+            CompletableFuture<Void> cleanupFuture = new CompletableFuture<>();
             ConcurrentMap<Long, TaskExecutionContext> taskExecutionContextMap =
                     new ConcurrentHashMap<>();
             final Map<Boolean, List<Task>> byCooperation =
@@ -709,10 +965,25 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                                 return true;
                                             }));
             TaskGroupLocation taskGroupLocation = taskGroup.getTaskGroupLocation();
+            Integer boundSlotId =
+                    slotProfile != null
+                            ? Integer.valueOf(slotProfile.getSlotID())
+                            : (slotContext == null ? null : slotContext.getSlotID());
+            String boundSlotSequence =
+                    slotProfile != null
+                            ? slotProfile.getSequence()
+                            : (slotContext == null ? null : slotContext.getSlotSequence());
             TaskGroupContext context =
-                    new TaskGroupContext(executionId, taskGroup, classLoaders, jars);
+                    new TaskGroupContext(
+                            executionId,
+                            taskGroup,
+                            classLoaders,
+                            jars,
+                            boundSlotId,
+                            boundSlotSequence);
             TaskGroupExecutionTracker executionTracker =
-                    new TaskGroupExecutionTracker(cancellationFuture, context, resultFuture);
+                    new TaskGroupExecutionTracker(
+                            cancellationFuture, cleanupFuture, context, resultFuture);
 
             // Publish a deployment in two phases:
             //
@@ -726,13 +997,32 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             // context through ConcurrentHashMap#get, the preceding resource registrations are also
             // visible to that thread. Reversing the order would allow cancelTaskGroup() to observe
             // an active context before its cancellation future exists and lose the cancel request.
-            // No service-wide lock is required: publication is one-way, and cleanup uses the
-            // context's execution ID rather than TaskGroupLocation to address the exact deployment.
-            cancellationFutures.put(context, cancellationFuture);
-            taskAsyncFunctionFuture.put(context, new ConcurrentHashMap<>());
-            timerFlushFutures.put(context, new ConcurrentHashMap<>());
-            executionContexts.put(taskGroupLocation, context);
-            contextPublished = true;
+            // When a SlotContext is present, SlotContext#runIfActive serializes this publication
+            // against DefaultSlotService#releaseSlot marking that allocation released:
+            // - If release wins first, publication is refused with WrongTargetSlotException.
+            // - If publication wins first, release's subsequent cancelTaskGroupsForSlot scan is
+            //   guaranteed by happens-before to observe and cancel this context.
+            AtomicBoolean published = new AtomicBoolean(false);
+            Runnable publishContext =
+                    () -> {
+                        cancellationFutures.put(context, cancellationFuture);
+                        cleanupFutures.put(context, cleanupFuture);
+                        if (slotContext != null) {
+                            slotContext.trackCleanup(cleanupFuture);
+                        }
+                        taskAsyncFunctionFuture.put(context, new ConcurrentHashMap<>());
+                        timerFlushFutures.put(context, new ConcurrentHashMap<>());
+                        executionContexts.put(taskGroupLocation, context);
+                        published.set(true);
+                    };
+            if (slotContext != null) {
+                if (!slotContext.runIfActive(publishContext)) {
+                    throw releasedSlotException(slotContext, taskGroupLocation, executionId);
+                }
+            } else {
+                publishContext.run();
+            }
+            contextPublished = published.get();
             onContextPublished.run();
             submitThreadShareTask(executionTracker, byCooperation.get(true));
             submitBlockingTask(executionTracker, byCooperation.get(false));
@@ -741,10 +1031,15 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     String.format(
                             "deploying TaskGroup %s success", taskGroup.getTaskGroupLocation()));
         } catch (Throwable t) {
-            logger.severe(ExceptionUtils.getMessage(t));
             if (!contextPublished) {
                 onFailureBeforeContextPublished.accept(t);
+                if (t instanceof WrongTargetSlotException) {
+                    // Allocation was released before publication; propagate so deployTask returns
+                    // TaskDeployState.failed(...) without reporting a bogus FAILED task status.
+                    throw (WrongTargetSlotException) t;
+                }
             }
+            logger.severe(ExceptionUtils.getMessage(t));
             resultFuture.completeExceptionally(t);
         }
         return new PassiveCompletableFuture<>(resultFuture);
@@ -832,6 +1127,157 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         } else {
             logger.warning(
                     String.format("need cancel taskId : %s is not exist", taskGroupLocation));
+        }
+    }
+
+    /**
+     * Cancels active task groups bound to the given job and slot allocation.
+     *
+     * <p>Matching both slot ID and allocation sequence ensures a delayed release for an older
+     * allocation never cancels a newer deployment at the same {@link TaskGroupLocation}.
+     *
+     * @param jobId owner job ID
+     * @param slotId released slot ID
+     * @param slotSequence unique sequence token of the released allocation
+     * @return number of active task-group contexts signalled for cancellation
+     */
+    public int cancelTaskGroupsForSlot(long jobId, int slotId, String slotSequence) {
+        return initiateSlotTaskGroupCancellation(jobId, slotId, slotSequence).cancelledCount;
+    }
+
+    /**
+     * Cancels active task groups bound to the given job and slot allocation and returns a future
+     * that completes only after all matching task groups have terminated and finished required
+     * resource cleanup.
+     *
+     * <p>The scan covers both active {@code executionContexts} and deployments still completing
+     * cleanup in {@code cleanupFutures}, so a task group that already left {@code
+     * executionContexts} while recycling classloaders or cancelling timers still delays slot reuse
+     * until cleanup finishes.
+     *
+     * @param jobId owner job ID
+     * @param slotId released slot ID
+     * @param slotSequence unique sequence token of the released allocation
+     * @return future completing normally once every matching task group finishes cleanup, or
+     *     exceptionally if cancellation or required cleanup fails
+     */
+    public CompletableFuture<Void> cancelTaskGroupsForSlotAsync(
+            long jobId, int slotId, String slotSequence) {
+        return initiateSlotTaskGroupCancellation(jobId, slotId, slotSequence).cleanupFuture;
+    }
+
+    private SlotCancellationResult initiateSlotTaskGroupCancellation(
+            long jobId, int slotId, String slotSequence) {
+        if (slotSequence == null) {
+            return new SlotCancellationResult(0, CompletableFuture.completedFuture(null));
+        }
+        Set<TaskGroupContext> matchingContexts = new LinkedHashSet<>();
+        for (Map.Entry<TaskGroupLocation, TaskGroupContext> entry : executionContexts.entrySet()) {
+            TaskGroupContext context = entry.getValue();
+            if (matchesSlotAllocation(entry.getKey(), context, jobId, slotId, slotSequence)) {
+                matchingContexts.add(context);
+            }
+        }
+        for (TaskGroupContext context : cleanupFutures.keySet()) {
+            TaskGroup taskGroup = context.getTaskGroup();
+            TaskGroupLocation location =
+                    taskGroup == null ? null : taskGroup.getTaskGroupLocation();
+            if (matchesSlotAllocation(location, context, jobId, slotId, slotSequence)) {
+                matchingContexts.add(context);
+            }
+        }
+        int cancelled = 0;
+        Throwable cancelFailure = null;
+        List<CompletableFuture<Void>> pendingCleanups = new ArrayList<>();
+        for (TaskGroupContext context : matchingContexts) {
+            // Capture the cleanup future before requesting cancellation so a fast teardown cannot
+            // remove the entry between cancel and lookup.
+            CompletableFuture<Void> cleanupFuture = cleanupFutures.get(context);
+            if (cleanupFuture != null) {
+                pendingCleanups.add(cleanupFuture);
+            }
+            CompletableFuture<Void> cancellationFuture = cancellationFutures.get(context);
+            if (cancellationFuture != null) {
+                TaskGroup taskGroup = context.getTaskGroup();
+                TaskGroupLocation location =
+                        taskGroup == null ? null : taskGroup.getTaskGroupLocation();
+                try {
+                    logger.info(
+                            String.format(
+                                    "Cancelling task group %s (executionId=%d) because slot"
+                                            + " (id=%d, sequence=%s) was released",
+                                    location, context.getExecutionId(), slotId, slotSequence));
+                    cancellationFuture.cancel(false);
+                    cancelled++;
+                } catch (CancellationException ignore) {
+                    // Already cancelled.
+                } catch (Throwable t) {
+                    logger.severe(
+                            String.format(
+                                    "Failed to request cancellation for task group %s"
+                                            + " (executionId=%d) on slot (id=%d, sequence=%s)",
+                                    location, context.getExecutionId(), slotId, slotSequence),
+                            t);
+                    cancelFailure = combineFailure(cancelFailure, t);
+                }
+            }
+        }
+        CompletableFuture<Void> allCleanups;
+        if (pendingCleanups.isEmpty()) {
+            allCleanups = new CompletableFuture<>();
+            if (cancelFailure != null) {
+                allCleanups.completeExceptionally(cancelFailure);
+            } else {
+                allCleanups.complete(null);
+            }
+        } else {
+            CompletableFuture<Void> joined =
+                    CompletableFuture.allOf(pendingCleanups.toArray(new CompletableFuture[0]));
+            if (cancelFailure == null) {
+                allCleanups = joined;
+            } else {
+                Throwable finalCancelFailure = cancelFailure;
+                allCleanups = new CompletableFuture<>();
+                joined.whenComplete(
+                        (ignored, cleanupFailure) -> {
+                            allCleanups.completeExceptionally(
+                                    combineFailure(finalCancelFailure, cleanupFailure));
+                        });
+            }
+        }
+        return new SlotCancellationResult(cancelled, allCleanups);
+    }
+
+    private static boolean matchesSlotAllocation(
+            TaskGroupLocation location,
+            TaskGroupContext context,
+            long jobId,
+            int slotId,
+            String slotSequence) {
+        return location != null
+                && context != null
+                && location.getJobId() == jobId
+                && Objects.equals(context.getSlotId(), slotId)
+                && Objects.equals(context.getSlotSequence(), slotSequence);
+    }
+
+    private static Throwable combineFailure(Throwable first, Throwable second) {
+        if (first == null) {
+            return second;
+        }
+        if (second != null && first != second) {
+            first.addSuppressed(second);
+        }
+        return first;
+    }
+
+    private static final class SlotCancellationResult {
+        private final int cancelledCount;
+        private final CompletableFuture<Void> cleanupFuture;
+
+        private SlotCancellationResult(int cancelledCount, CompletableFuture<Void> cleanupFuture) {
+            this.cancelledCount = cancelledCount;
+            this.cleanupFuture = cleanupFuture;
         }
     }
 
@@ -1319,16 +1765,18 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 }
                 taskGroupExecutionTracker.exception(e);
             } finally {
-                taskGroupExecutionTracker.taskDone(t);
+                Throwable closeFailure = null;
                 if (result == null || !result.isDone()) {
                     try {
                         tracker.task.close();
-                    } catch (IOException e) {
+                    } catch (Throwable e) {
+                        closeFailure = e;
                         logger.severe("Close task error", e);
                     }
                 }
+                Thread.currentThread().setContextClassLoader(oldClassLoader);
+                taskGroupExecutionTracker.taskDone(t, closeFailure);
             }
-            Thread.currentThread().setContextClassLoader(oldClassLoader);
         }
     }
 
@@ -1528,6 +1976,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
 
         private final AtomicInteger completionLatch;
         private final AtomicReference<Throwable> executionException = new AtomicReference<>();
+        private final AtomicReference<Throwable> cleanupException = new AtomicReference<>();
 
         private final AtomicBoolean isCancel = new AtomicBoolean(false);
 
@@ -1536,11 +1985,23 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         /** The concrete deployment whose tasks and resources are tracked by this instance. */
         private final TaskGroupContext context;
 
+        /** Completes after all tasks terminate and required cleanup finishes for this context. */
+        private final CompletableFuture<Void> cleanupFuture;
+
         TaskGroupExecutionTracker(
                 @NonNull CompletableFuture<Void> cancellationFuture,
                 @NonNull TaskGroupContext context,
                 @NonNull CompletableFuture<TaskExecutionState> future) {
+            this(cancellationFuture, new CompletableFuture<>(), context, future);
+        }
+
+        TaskGroupExecutionTracker(
+                @NonNull CompletableFuture<Void> cancellationFuture,
+                @NonNull CompletableFuture<Void> cleanupFuture,
+                @NonNull TaskGroupContext context,
+                @NonNull CompletableFuture<TaskExecutionState> future) {
             this.future = future;
+            this.cleanupFuture = cleanupFuture;
             this.context = context;
             this.taskGroup = context.getTaskGroup();
             this.completionLatch = new AtomicInteger(taskGroup.getTasks().size());
@@ -1567,6 +2028,18 @@ public class TaskExecutionService implements DynamicMetricsProvider {
          */
         void exception(Throwable t) {
             executionException.compareAndSet(null, t);
+        }
+
+        void recordCleanupFailure(Throwable t) {
+            if (t == null) {
+                return;
+            }
+            if (!cleanupException.compareAndSet(null, t)) {
+                Throwable first = cleanupException.get();
+                if (first != null && first != t) {
+                    first.addSuppressed(t);
+                }
+            }
         }
 
         /**
@@ -1606,8 +2079,18 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             } catch (CancellationException ignore) {
                 // ignore
             }
-            cancelAsyncFunctionFutures(context);
-            cancelTimerFlushFutures(context);
+            try {
+                cancelAsyncFunctionFutures(context);
+            } catch (Throwable t) {
+                recordCleanupFailure(t);
+                logger.severe("cancel async function failed", t);
+            }
+            try {
+                cancelTimerFlushFutures(context);
+            } catch (Throwable t) {
+                recordCleanupFailure(t);
+                logger.severe("cancel timer-flush tasks failed", t);
+            }
         }
 
         /**
@@ -1628,6 +2111,11 @@ public class TaskExecutionService implements DynamicMetricsProvider {
          * @param task the task that completed
          */
         void taskDone(Task task) {
+            taskDone(task, null);
+        }
+
+        void taskDone(Task task, Throwable closeFailure) {
+            recordCleanupFailure(closeFailure);
             TaskGroupLocation taskGroupLocation = taskGroup.getTaskGroupLocation();
             logger.info(
                     String.format(
@@ -1674,8 +2162,17 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         private void recycleClassLoader(
                 TaskGroupLocation taskGroupLocation, TaskGroupContext context) {
             context.setClassLoaders(null);
-            for (Collection<URL> jars : context.getJars().values()) {
-                classLoaderService.releaseClassLoader(taskGroupLocation.getJobId(), jars);
+            Map<Long, Collection<URL>> jarsByTask = context.getJars();
+            if (jarsByTask == null) {
+                return;
+            }
+            for (Collection<URL> jars : jarsByTask.values()) {
+                try {
+                    classLoaderService.releaseClassLoader(taskGroupLocation.getJobId(), jars);
+                } catch (Throwable t) {
+                    recordCleanupFailure(t);
+                    logger.severe("recycle classloader failed", t);
+                }
             }
         }
 
@@ -1717,22 +2214,55 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             try {
                 recycleClassLoader(taskGroupLocation, context);
             } catch (Throwable t) {
+                recordCleanupFailure(t);
                 logger.severe("recycle classloader failed", t);
             }
             try {
                 cancelAsyncFunctionFutures(context);
             } catch (Throwable t) {
+                recordCleanupFailure(t);
                 logger.severe("cancel async function failed", t);
             }
             try {
                 cancelTimerFlushFutures(context);
             } catch (Throwable t) {
+                recordCleanupFailure(t);
                 logger.severe("cancel timer-flush tasks failed", t);
+            }
+            cleanupFutures.remove(context, cleanupFuture);
+            Throwable cleanupFailure = cleanupException.get();
+            if (cleanupFailure != null) {
+                // Once the context leaves executionContexts and cleanupFutures, re-calling
+                // cancelTaskGroupsForSlotAsync cannot re-run task close or safely decrement
+                // classloader ref counts, so mark this failure non-retryable to force worker drain.
+                cleanupFuture.completeExceptionally(
+                        new NonRetryableCleanupException(
+                                String.format(
+                                        "Non-retryable cleanup failure for task group %s"
+                                                + " (executionId=%d, slotId=%s, slotSequence=%s)",
+                                        taskGroupLocation,
+                                        context.getExecutionId(),
+                                        context.getSlotId(),
+                                        context.getSlotSequence()),
+                                cleanupFailure));
+            } else {
+                cleanupFuture.complete(null);
             }
         }
 
         boolean executionCompletedExceptionally() {
             return executionException.get() != null;
+        }
+    }
+
+    /**
+     * Signals a cleanup failure that occurred after a task group already left {@code
+     * executionContexts} and {@code cleanupFutures}, where blindly retrying slot cancellation would
+     * falsely report success or corrupt classloader reference counts.
+     */
+    public static final class NonRetryableCleanupException extends RuntimeException {
+        public NonRetryableCleanupException(String message, Throwable cause) {
+            super(message, cause);
         }
     }
 
