@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.connectors.cdc.base.source.progress;
 
-import org.apache.seatunnel.api.cdc.CdcProgressPosition;
+import org.apache.seatunnel.api.source.SourcePosition;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
 
 import java.util.Map;
@@ -30,7 +30,7 @@ public final class CdcProgressPositions {
 
     private CdcProgressPositions() {}
 
-    public static CdcProgressPosition fromOffset(String positionType, Offset offset) {
+    public static SourcePosition fromOffset(String positionType, Offset offset) {
         if (offset == null) {
             return null;
         }
@@ -38,8 +38,13 @@ public final class CdcProgressPositions {
         if (values == null || values.isEmpty()) {
             return null;
         }
-        CdcProgressPosition position =
-                CdcProgressPosition.copyOfNonNullValues(positionType, SCHEMA_VERSION, values);
-        return position.getValues().isEmpty() ? null : position;
+        Map<String, String> copy = new java.util.LinkedHashMap<>();
+        values.forEach(
+                (key, value) -> {
+                    if (key != null && value != null) {
+                        copy.put(key, value);
+                    }
+                });
+        return copy.isEmpty() ? null : new SourcePosition(positionType, SCHEMA_VERSION, copy);
     }
 }

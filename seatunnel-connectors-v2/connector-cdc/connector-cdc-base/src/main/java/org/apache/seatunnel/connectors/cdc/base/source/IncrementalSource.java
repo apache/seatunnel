@@ -25,7 +25,6 @@ import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
-import org.apache.seatunnel.api.source.SupportCdcProgress;
 import org.apache.seatunnel.api.source.SupportCoordinate;
 import org.apache.seatunnel.api.source.SupportSchemaChangeBehavior;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
@@ -103,7 +102,6 @@ import java.util.stream.Collectors;
 @Slf4j
 public abstract class IncrementalSource<T, C extends SourceConfig>
         implements SeaTunnelSource<T, SourceSplitBase, PendingSplitsState>,
-                SupportCdcProgress,
                 SupportCoordinate,
                 SupportSchemaChangeBehavior {
 
@@ -395,8 +393,7 @@ public abstract class IncrementalSource<T, C extends SourceConfig>
                             assignerContext, incrementalParallelism, offsetFactory);
         }
 
-        return new IncrementalSourceEnumerator(
-                enumeratorContext, splitAssigner, getPluginName(), cdcProgressPositionType());
+        return new IncrementalSourceEnumerator(enumeratorContext, splitAssigner);
     }
 
     @Override
@@ -470,8 +467,7 @@ public abstract class IncrementalSource<T, C extends SourceConfig>
             throw new UnsupportedOperationException(
                     "Unsupported restored PendingSplitsState: " + checkpointState);
         }
-        return new IncrementalSourceEnumerator(
-                enumeratorContext, splitAssigner, getPluginName(), cdcProgressPositionType());
+        return new IncrementalSourceEnumerator(enumeratorContext, splitAssigner);
     }
 
     private static void validateRestoredState(

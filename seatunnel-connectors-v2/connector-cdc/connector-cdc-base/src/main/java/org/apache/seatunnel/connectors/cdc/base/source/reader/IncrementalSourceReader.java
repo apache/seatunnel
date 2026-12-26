@@ -17,11 +17,10 @@
 
 package org.apache.seatunnel.connectors.cdc.base.source.reader;
 
-import org.apache.seatunnel.api.cdc.CdcProgressProvider;
-import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceReader;
+import org.apache.seatunnel.api.source.SourceReaderMetrics;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.catalog.TablePath;
@@ -75,8 +74,7 @@ import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.ch
 @Slf4j
 public class IncrementalSourceReader<T, C extends SourceConfig>
         extends SingleThreadMultiplexSourceReaderBase<
-                SourceRecords, T, SourceSplitBase, SourceSplitStateBase>
-        implements CdcProgressProvider<CdcReaderProgressReport> {
+                SourceRecords, T, SourceSplitBase, SourceSplitStateBase> {
 
     private final Map<String, SnapshotSplit> finishedUnackedSplits;
 
@@ -173,6 +171,7 @@ public class IncrementalSourceReader<T, C extends SourceConfig>
             signalEndOfInput();
         } else {
             super.pollNext(output);
+            cdcProgressTracker.publishIfDue();
         }
     }
 
@@ -360,7 +359,7 @@ public class IncrementalSourceReader<T, C extends SourceConfig>
     }
 
     @Override
-    public CdcReaderProgressReport getCdcProgress() {
+    public SourceReaderMetrics getReaderMetrics() {
         return cdcProgressTracker.current();
     }
 

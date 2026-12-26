@@ -17,16 +17,14 @@
 
 package org.apache.seatunnel.connectors.seatunnel.cdc.mysql;
 
-import org.apache.seatunnel.api.cdc.CdcProgressLifecycle;
-import org.apache.seatunnel.api.cdc.CdcProgressPosition;
-import org.apache.seatunnel.api.cdc.CdcProgressProvider;
-import org.apache.seatunnel.api.cdc.CdcReaderProgressReport;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.options.ConnectorCommonOptions;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceEvent;
+import org.apache.seatunnel.api.source.SourcePosition;
 import org.apache.seatunnel.api.source.SourceReader;
+import org.apache.seatunnel.api.source.SourceReaderMetrics;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
@@ -542,20 +540,19 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
                     records.stream().sorted().collect(Collectors.toList()));
 
             // The restored split belongs to reader 1 in both checkpoint formats.
-            CdcReaderProgressReport report =
+            SourceReaderMetrics report =
                     Assertions.assertInstanceOf(
-                            CdcReaderProgressReport.class,
-                            ((CdcProgressProvider<?>) readers.get(1)).getCdcProgress());
-            Assertions.assertEquals("MySQL-CDC", report.getConnectorType());
-            Assertions.assertEquals(CdcProgressLifecycle.COMPLETED, report.getLifecycle());
+                            SourceReaderMetrics.class, readers.get(1).getReaderMetrics());
+            Assertions.assertEquals("MySQL-CDC", report.getDetails().get("connector"));
+            Assertions.assertEquals("COMPLETED", report.getPhase());
             Assertions.assertTrue(report.getLastPositionChangeAt() > 0L);
-            CdcProgressPosition position = report.getCurrentConsumedPosition().getValue();
+            SourcePosition position = report.getPosition().getValue();
             Assertions.assertNotNull(position);
-            Assertions.assertEquals("MYSQL_BINLOG", position.getType());
+            Assertions.assertEquals("MYSQL_BINLOG", position.getFamily());
             Assertions.assertEquals(1, position.getSchemaVersion());
-            Assertions.assertEquals(start.getFilename(), position.getValues().get("file"));
+            Assertions.assertEquals(start.getFilename(), position.getCoordinates().get("file"));
             Assertions.assertTrue(
-                    Long.parseLong(position.getValues().get("pos")) >= start.getPosition());
+                    Long.parseLong(position.getCoordinates().get("pos")) >= start.getPosition());
         } finally {
             for (SourceReader<SeaTunnelRow, SourceSplitBase> reader : readers) {
                 reader.close();

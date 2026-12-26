@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.connectors.cdc.base.source.enumerator;
 
-import org.apache.seatunnel.api.cdc.CdcEnumeratorProgressReport;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
 import org.apache.seatunnel.connectors.cdc.base.config.SourceConfig;
 import org.apache.seatunnel.connectors.cdc.base.dialect.DataSourceDialect;
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.PendingSplitsState;
@@ -88,9 +88,8 @@ public class SnapshotOnlySplitAssigner<C extends SourceConfig>
     }
 
     @Override
-    public CdcEnumeratorProgressReport getCdcEnumeratorProgress(
-            String connectorType, String positionType) {
-        return snapshotSplitAssigner.getCdcEnumeratorProgress(connectorType, positionType);
+    public SourceEnumeratorMetrics getCdcEnumeratorProgress() {
+        return snapshotSplitAssigner.getCdcEnumeratorProgress();
     }
 
     @Override

@@ -130,16 +130,19 @@ public class IncrementalSourceRecordEmitter<T>
                                 : null;
                 long previousRevision = stream == null ? 0 : stream.getPositionRevision();
                 boolean wasCatchingUp = stream != null && !stream.isEnterPureIncrementPhase();
+                outputCollector.emitted = false;
                 processElement(next, collector, splitState);
                 markEnterPureIncrementPhase(next, splitState);
                 if (cdcProgressTracker != null) {
                     try {
-                        if (stream != null && stream.getPositionRevision() == previousRevision) {
+                        if (!outputCollector.emitted
+                                || (stream != null
+                                        && stream.getPositionRevision() == previousRevision)) {
                             if (wasCatchingUp && stream.isEnterPureIncrementPhase()) {
                                 cdcProgressTracker.recordCatchUpCompleted(splitState);
                             }
-                        } else if (cdcProgressTracker.shouldRecordEmission(splitState)) {
-                            cdcProgressTracker.recordEmission(
+                        } else {
+                            cdcProgressTracker.observeEmission(
                                     splitState,
                                     metricsTimestampAvailable
                                             ? messageTimestamp
@@ -281,16 +284,19 @@ public class IncrementalSourceRecordEmitter<T>
 
     private class OutputCollector<T> implements Collector<T> {
         private Collector<T> output;
+        private boolean emitted;
 
         @Override
         public void collect(T record) {
             output.collect(record);
+            emitted = true;
         }
 
         @Override
         public void collect(SchemaChangeEvent event) {
             eventListener.onEvent(event);
             output.collect(event);
+            emitted = true;
         }
 
         @Override

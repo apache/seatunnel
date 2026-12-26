@@ -19,7 +19,8 @@ package org.apache.seatunnel.connectors.cdc.base.source.enumerator;
 
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 
-import org.apache.seatunnel.api.cdc.CdcEnumeratorProgressReport;
+import org.apache.seatunnel.api.source.MetricValue;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
 import org.apache.seatunnel.connectors.cdc.base.config.SourceConfig;
 import org.apache.seatunnel.connectors.cdc.base.dialect.DataSourceDialect;
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.HybridPendingSplitsState;
@@ -50,6 +51,7 @@ public class HybridSplitAssigner<C extends SourceConfig>
     private final SnapshotSplitAssigner<C> snapshotSplitAssigner;
 
     private final IncrementalSplitAssigner<C> incrementalSplitAssigner;
+    private volatile SourceEnumeratorMetrics latestProgress;
 
     public HybridSplitAssigner(
             SplitAssigner.Context<C> context,
@@ -91,15 +93,24 @@ public class HybridSplitAssigner<C extends SourceConfig>
             IncrementalSplitAssigner<C> incrementalSplitAssigner) {
         this.snapshotSplitAssigner = snapshotSplitAssigner;
         this.incrementalSplitAssigner = incrementalSplitAssigner;
+        publishProgress();
     }
 
     @Override
     public void open() {
         snapshotSplitAssigner.open();
+        incrementalSplitAssigner.open();
+        publishProgress();
     }
 
     @Override
     public Optional<SourceSplitBase> getNext() {
+        Optional<SourceSplitBase> split = nextSplit();
+        publishProgress();
+        return split;
+    }
+
+    private Optional<SourceSplitBase> nextSplit() {
         if (!snapshotSplitAssigner.noMoreSplits()) {
             // snapshot assigner still have remaining splits, assign split from it
             return snapshotSplitAssigner.getNext();
@@ -129,6 +140,7 @@ public class HybridSplitAssigner<C extends SourceConfig>
     public void onCompletedSplits(List<SnapshotSplitWatermark> completedSplitWatermarks) {
         snapshotSplitAssigner.onCompletedSplits(completedSplitWatermarks);
         incrementalSplitAssigner.onCompletedSplits(completedSplitWatermarks);
+        publishProgress();
     }
 
     @Override
@@ -144,6 +156,7 @@ public class HybridSplitAssigner<C extends SourceConfig>
         }
         snapshotSplitAssigner.addSplits(snapshotSplits);
         incrementalSplitAssigner.addSplits(incrementalSplits);
+        publishProgress();
     }
 
     @Override
@@ -157,6 +170,7 @@ public class HybridSplitAssigner<C extends SourceConfig>
     public void notifyCheckpointComplete(long checkpointId) {
         snapshotSplitAssigner.notifyCheckpointComplete(checkpointId);
         incrementalSplitAssigner.notifyCheckpointComplete(checkpointId);
+        publishProgress();
     }
 
     @VisibleForTesting
@@ -170,16 +184,44 @@ public class HybridSplitAssigner<C extends SourceConfig>
     }
 
     public boolean completedSnapshotPhase(List<TableId> tableIds) {
-        return Arrays.asList(
-                        snapshotSplitAssigner.completedSnapshotPhase(tableIds),
-                        incrementalSplitAssigner.completedSnapshotPhase(tableIds))
-                .stream()
-                .allMatch(Predicate.isEqual(true));
+        boolean completed =
+                Arrays.asList(
+                                snapshotSplitAssigner.completedSnapshotPhase(tableIds),
+                                incrementalSplitAssigner.completedSnapshotPhase(tableIds))
+                        .stream()
+                        .allMatch(Predicate.isEqual(true));
+        publishProgress();
+        return completed;
     }
 
     @Override
-    public CdcEnumeratorProgressReport getCdcEnumeratorProgress(
-            String connectorType, String positionType) {
-        return snapshotSplitAssigner.getCdcEnumeratorProgress(connectorType, positionType);
+    public SourceEnumeratorMetrics getCdcEnumeratorProgress() {
+        return latestProgress;
+    }
+
+    private void publishProgress() {
+        latestProgress = currentProgress();
+    }
+
+    private SourceEnumeratorMetrics currentProgress() {
+        SourceEnumeratorMetrics snapshot = snapshotSplitAssigner.getCdcEnumeratorProgress();
+        if (!snapshotSplitAssigner.isCompleted()
+                || snapshot.getInFlightSplitCount().getValue() != 0) {
+            return snapshot;
+        }
+        SourceEnumeratorMetrics stream = incrementalSplitAssigner.getCdcEnumeratorProgress();
+        if (snapshot.getAssignedSplitCount().getValue() == 0) {
+            return stream;
+        }
+        int completed = snapshot.getCompletedSplitCount().getValue();
+        int active = stream.getInFlightSplitCount().getValue();
+        return new SourceEnumeratorMetrics(
+                stream.getPhase(),
+                stream.getPendingSplitCount(),
+                MetricValue.exact(completed + active),
+                stream.getInFlightSplitCount(),
+                snapshot.getCompletedSplitCount(),
+                snapshot.getUnsplitUnitCount(),
+                java.util.Collections.emptyMap());
     }
 }

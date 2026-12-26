@@ -64,7 +64,8 @@ class IncrementalSourceReaderCompatibilityTest {
                         Mockito.mock(SourceConfig.class),
                         Mockito.mock(DebeziumDeserializationSchema.class));
         try {
-            Assertions.assertEquals("UNKNOWN", reader.getCdcProgress().getConnectorType());
+            Assertions.assertEquals(
+                    "UNKNOWN", reader.getReaderMetrics().getDetails().get("connector"));
         } finally {
             reader.close();
         }
