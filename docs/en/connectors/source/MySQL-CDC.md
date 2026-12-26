@@ -311,6 +311,9 @@ sink {
 }
 ```
 ### Support schema evolution
+
+MySQL column names are case-insensitive, and so is schema evolution: when a DDL statement names an existing column in another case, for example `AFTER NAME` for the column `name`, the change is applied to that column.
+
 ```
 env {
   # You can set engine configuration here
@@ -362,7 +365,7 @@ Use these SeaTunnel-owned canonical names:
 | `add.column`    | add a column                                                              |
 | `drop.column`   | drop a column                                                             |
 | `modify.column` | change a column's type/attributes, name unchanged                         |
-| `change.column` | rename a column, optionally re-type                                       |
+| `change.column` | rename a column: `CHANGE COLUMN` (may also re-type it) or `RENAME COLUMN` |
 | `update.columns`| group alias for all four column-level changes above                        |
 
 Precedence is deterministic:
