@@ -34,7 +34,7 @@ different API endpoints.
 | rule_match_mode                | enum   | no       | `FIRST_MATCH` | How multiple `table_transform` entries with the same `table_path` are evaluated.                                                                                         |
 | model_retry_max_attempts       | int    | no       | 1             | Maximum attempts for one remote model request. The default value `1` keeps the previous no-retry behavior.                                                              |
 | model_retry_backoff_ms         | long   | no       | 1000          | Initial backoff in milliseconds before retrying a remote model request.                                                                                                  |
-| model_retry_max_backoff_ms     | long   | no       | 10000         | Maximum backoff in milliseconds before retrying a remote model request.                                                                                                  |
+| model_retry_max_backoff_ms     | long   | no       | 10000         | Maximum local backoff and accepted `Retry-After` delay in milliseconds. With `0`, local backoff stays fixed and the provider limit is 10000 ms. |
 | model_request_timeout_ms       | int    | no       | 20000         | Request timeout in milliseconds for remote model calls.                                                                                                                  |
 
 ## Precision Support
@@ -80,6 +80,25 @@ The default retry behavior is compatible with previous jobs: `model_retry_max_at
 once. When you configure a value greater than 1, retryable failures such as rate limiting, timeout, and temporary remote
 service errors can be retried with backoff. Authentication failures, configuration errors, response parse failures, and
 response count mismatches are not retried.
+
+For the HTTP embedding adapters `OPENAI`, `DOUBAO`, `QIANFAN`, `ZHIPU`, and `CUSTOM`, retryable failures
+in embedding invocation responses honor the provider's `Retry-After` response header. Both non-negative integer seconds and
+HTTP-date values (for example, `Wed, 21 Oct 2015 07:28:00 GMT`) are supported. A past HTTP-date adds
+no provider delay. Missing or malformed headers fall back to the configured local backoff.
+
+Before another attempt, SeaTunnel waits for the longer of the local backoff and the provider delay.
+If the provider delay exceeds `model_retry_max_backoff_ms`, the invocation fails without retrying early.
+With `model_retry_max_backoff_ms = 0`, the local backoff stays fixed at `model_retry_backoff_ms`
+and each provider delay is limited to the default of 10000 ms. A delay of exactly 10000 ms is accepted.
+
+For example, `Retry-After: 30` stops the invocation with either the default limit or a zero setting.
+To allow that delay, set `model_retry_max_backoff_ms` to at least `30000`. A positive setting also
+enables increasing local backoff. With `model_retry_max_attempts = 1`, no retry occurs.
+
+This header handling applies only to these HTTP adapters, not to SDK-managed calls such as `AMAZON`
+Bedrock. It does not enable retries for non-retryable errors or change the AWS SDK retry policy.
+Qianfan OAuth token acquisition remains outside the common invocation runtime; this change does not
+add retries to that constructor-time token request.
 
 For every request batch, the number of returned vectors must match the number of inputs. If the provider returns fewer or
 more vectors than requested, the request fails and the transform does not emit possibly misaligned vectors.
