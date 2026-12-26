@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 import com.hazelcast.cluster.Member;
+import com.hazelcast.config.NetworkConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 
 import java.io.IOException;
@@ -47,6 +48,7 @@ import static org.awaitility.Awaitility.await;
 /** Starts members that report different SeaTunnel versions in one JVM. */
 class MemberVersionJoinTest {
 
+    private final int firstPort = TestUtils.getAvailablePort(8);
     private final List<HazelcastInstanceImpl> instances = new ArrayList<>();
 
     @AfterEach
@@ -235,6 +237,11 @@ class MemberVersionJoinTest {
             String clusterName, boolean master, String version, Map<String, String> properties) {
         SeaTunnelConfig config = ConfigProvider.locateAndGetSeaTunnelConfig();
         config.getHazelcastConfig().setClusterName(clusterName);
+        NetworkConfig network = config.getHazelcastConfig().getNetworkConfig();
+        network.setPort(firstPort).setPortCount(8).setPortAutoIncrement(true);
+        network.getJoin()
+                .getTcpIpConfig()
+                .setMembers(List.of("127.0.0.1:" + firstPort, "127.0.0.1:" + (firstPort + 1)));
         properties.forEach(config.getHazelcastConfig()::setProperty);
         config.getEngineConfig()
                 .setClusterRole(

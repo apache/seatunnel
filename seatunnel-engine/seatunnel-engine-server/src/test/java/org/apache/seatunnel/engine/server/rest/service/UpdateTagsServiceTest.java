@@ -19,14 +19,89 @@ package org.apache.seatunnel.engine.server.rest.service;
 
 import org.apache.seatunnel.engine.server.MemberVersionCheck;
 
-import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 class UpdateTagsServiceTest {
+
+    @Test
+    void shouldPreserveLegacyTagNames() {
+        Map<String, Object> nestedTag = new HashMap<>();
+        nestedTag.put("region", "us");
+        Map<String, Object> request = new HashMap<>();
+        request.put("uuid", "legacy-member-tag");
+        request.put("tags", nestedTag);
+        request.put("number", 42);
+        request.put("empty", null);
+
+        Map<String, String> tags = UpdateTagsService.toStringTags(request);
+        assertEquals("legacy-member-tag", tags.get("uuid"));
+        assertEquals(nestedTag.toString(), tags.get("tags"));
+        assertEquals("42", tags.get("number"));
+        assertEquals("", tags.get("empty"));
+    }
+
+    @Test
+    void shouldExtractStructuredTags() {
+        Map<String, Object> tags = new HashMap<>();
+        tags.put("environment", "production");
+        Map<String, Object> request = new HashMap<>();
+        request.put("uuid", "target-member");
+        request.put("tags", tags);
+
+        assertEquals(tags, UpdateTagsService.extractStructuredTagParams(request));
+    }
+
+    @Test
+    void shouldRejectStructuredRequestWithoutTagsObject() {
+        Map<String, Object> request = new HashMap<>();
+        request.put("uuid", "target-member");
+        request.put("tags", "not-an-object");
+
+        IllegalArgumentException error =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> UpdateTagsService.extractStructuredTagParams(request));
+        assertTrue(error.getMessage().contains("tags field"));
+    }
+
+    @Test
+    void shouldRejectNonStringStructuredTagValues() {
+        Map<String, Object> tags = new HashMap<>();
+        Map<String, Object> request = new HashMap<>();
+        request.put("tags", tags);
+
+        for (Object value : new Object[] {42, null, new HashMap<String, Object>()}) {
+            tags.put("zone", value);
+            IllegalArgumentException error =
+                    assertThrows(
+                            IllegalArgumentException.class,
+                            () -> UpdateTagsService.extractStructuredTagParams(request));
+            assertEquals("Tag values must be strings.", error.getMessage());
+        }
+    }
+
+    @Test
+    void shouldExcludeTagContentFromAuditSummary() {
+        Map<String, String> tags = new HashMap<>();
+        tags.put("api-token", "sensitive-value");
+        tags.put("zone", "production");
+
+        String summary = UpdateTagsService.summarizeTagsForAudit(tags);
+
+        assertEquals("2 tag(s)", summary);
+        assertFalse(summary.contains("api-token"));
+        assertFalse(summary.contains("sensitive-value"));
+        assertFalse(summary.contains("production"));
+    }
 
     @Test
     void testNewTagsKeepTheMemberVersion() {
@@ -38,9 +113,12 @@ class UpdateTagsServiceTest {
 
         UpdateTagsService.keepMemberVersion(tags, previous);
 
-        Assertions.assertEquals("b", tags.get("group"));
-        Assertions.assertEquals("3.2.0", tags.get(MemberVersionCheck.VERSION_ATTRIBUTE));
-        Assertions.assertEquals(2, tags.size());
+        assertEquals("b", tags.get("group"));
+        assertEquals("3.2.0", tags.get(MemberVersionCheck.VERSION_ATTRIBUTE));
+        assertEquals(2, tags.size());
+        assertEquals(
+                UpdateTagsService.summarizeTagsForAudit(Collections.singletonMap("group", "b")),
+                UpdateTagsService.summarizeTagsForAudit(tags));
     }
 
     @Test
@@ -50,9 +128,9 @@ class UpdateTagsServiceTest {
 
         UpdateTagsService.keepMemberVersion(
                 tags, Collections.singletonMap(MemberVersionCheck.VERSION_ATTRIBUTE, "3.2.0"));
-        Assertions.assertEquals("3.2.0", tags.get(MemberVersionCheck.VERSION_ATTRIBUTE));
+        assertEquals("3.2.0", tags.get(MemberVersionCheck.VERSION_ATTRIBUTE));
 
         UpdateTagsService.keepMemberVersion(tags, Collections.emptyMap());
-        Assertions.assertFalse(tags.containsKey(MemberVersionCheck.VERSION_ATTRIBUTE));
+        assertFalse(tags.containsKey(MemberVersionCheck.VERSION_ATTRIBUTE));
     }
 }
