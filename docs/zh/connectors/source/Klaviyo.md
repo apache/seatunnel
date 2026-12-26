@@ -38,7 +38,7 @@ import ChangeLog from '../changelog/connector-http-klaviyo.md';
 | schema                      | Config | 否       | -      | 输出字段结构。`format = "json"` 时必须配置。 |
 | json_field                  | Config | 否       | -      | 用 JSONPath 把返回字段映射到输出列，必须和 `schema` 一起使用。 |
 | content_field               | String | 否       | -      | 用 JSONPath 选出需要按行解析的数组或对象。 |
-| pageing                     | Config | 否       | -      | 分页配置，见 [分页](#分页)。 |
+| pageing                     | Config | 否       | -      | 继承自 HTTP 连接器规则的分页配置。**本连接器不会应用该配置**：`KlaviyoSource` 构建 reader 时未传入分页上下文，无论如何配置 `pageing`，来源都只读取一次响应。见 [分页](#分页)。 |
 | keep_params_as_form         | Boolean | 否      | false  | 是否把 `params` 作为表单字段放入请求体提交，而不是作为 URL 查询参数。用于兼容旧行为。 |
 | keep_page_param_as_http_param | Boolean | 否    | false  | 是否把分页参数写入 `params`。用于兼容旧行为。 |
 | poll_interval_millis        | int    | 否       | -      | 流模式下的请求间隔，单位毫秒。 |
@@ -46,6 +46,9 @@ import ChangeLog from '../changelog/connector-http-klaviyo.md';
 | retry_backoff_multiplier_ms | int    | 否       | 100    | 重试退避时间倍数，单位毫秒。 |
 | retry_backoff_max_ms        | int    | 否       | 10000  | 最大重试退避时间，单位毫秒。 |
 | json_filed_missed_return_null | boolean | 否     | false  | `json_field` 中配置的字段缺失时，是否返回 `null`。 |
+| enable_multi_lines          | boolean | 否       | false  | 解析前是否将响应体按行拆分。 |
+| connect_timeout_ms          | int    | 否       | 12000  | HTTP 连接超时时间，单位毫秒。 |
+| socket_timeout_ms           | int    | 否       | 60000  | HTTP socket（读取）超时时间，单位毫秒。 |
 | common-options              | config | 否       | -      | 源连接器通用配置，见 [源通用选项](../common-options/source-common-options.md)。 |
 
 ### 认证
@@ -86,7 +89,7 @@ schema = {
 
 ### 分页
 
-目标 API 需要分页参数时，可以配置 `pageing`。
+`pageing` 会被选项规则接受，但**本连接器不会应用该配置**：`KlaviyoSource` 构建 reader 时未传入分页上下文，无论如何配置 `pageing`，来源都只读取一次响应，任务仍会正常完成。请不要依赖这里的 `pageing`；读取后续分页需要连接器补充支持后才能生效。下表子选项的默认值与 HTTP 基础选项保持一致。
 
 | 名称 | 类型 | 是否必填 | 默认值 | 说明 |
 |------|------|----------|--------|------|
