@@ -1,0 +1,10 @@
+{
+  "type": "service_account",
+  "project_id": "seatunnel-drive-fixture",
+  "private_key_id": "fixture-key-id",
+  "private_key": "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC0WRrKUJcNwmhM\nnYO2OhFEqW7M/Lu/FN6suo0SmbkAjKw547Y1mBlHxQw42Rvy8pqs8nuOsIzhljZ4\nQZHF65wcIH7KowVp9RVRLIndXVB7wNDQ1WIS+/5SX/u5r11PdxLKEEE0ZtcJk3LX\nvugV3u2skpuUEMFFrA6S3mN175EnTlBFdJkiitieoELRkLnMjQK676feT25r+rpH\ngpxNTVU4jEN2TDA4cEZHuYKtUZnEknqq7kX3hKNf2EZje7oZKrCLCFRrWpI7ySQy\nnI4CNLg4auzKJjdd49W6H970DOgXzevkCXPiAgYgUJIZN3s7Eak+1jWy8ULSsUzV\n4H95utv5AgMBAAECggEAHUvyQwD8y30+wIoVSNy9obfyagtORm1R+kuNui1Nn84P\noOchr4AcmeDj1OJJR4SV5YK4g/FLLs7eMgKDdzGIg7Xa/aOmL/8NA57mwGvgX1IZ\nudWdX8nJbRaZh6GkrfwrtGEX7owcN4/ZJ+dOaqsdqfCLpG26WnfnoCp54WvVhRr4\nCUKv6KuZjWysuylsK4igw1KwsDExXoSR5ubjbjbn1ILowefTN9ElgO5kVspMJSbi\nXhCOfX0O8W13nFwxNwWwFQHQlYs1+7TpFou+a4+wGjiCenZOtRHg4JGxxXfRucor\nCCZQUp63WZV2fEY3AJyH8ueQPVm45KF6OYC727cq3wKBgQD+oiTwHSfjx1t7Tksf\nrzTkyutF6RUJWF+DHykqoDsvDmMQ0KwdxIbscsA6sY+1/34OTzNTGTa1cG0iCV0V\nFDLy+/7wqJLc9lRbPTqiY/imldYDIW7rIbDEFTl4xPNO+VWKiZMoWFy50lgrdG7u\n/yZJD4rjs9RgyG71Hpw8u2A04wKBgQC1UOU6RYibgCfiUwDgwmsWFnCpmCwP0t0E\nDltBa7y9Z8UDzSe/94L+lzi5gVa9yTsmNGiUwig7Ci0U8UuDVmgV++eFvNBFm0/O\njehdE6t0fLz/OqtuUMsCnM1+wFU7aY2W3lv6Jp5SRdjh+ZsInwyVBA0CU1LWOZK8\nkv5yJNWecwKBgA7ArC0xMz9yLG2vcpDKYOEklI7/WxWohhgdtQ/gKq2mQr0VqfMr\nkLmgSFzeLrpXrCD+G7YjztSiR+Bh9H+lJPKJARNGYQPmTarfmEcSTbSxF64kwL1k\nvU4PAL5rgsE/luIo6Fq9C9pEQpF59HdqVviCqwRYReS5mBwhguHN5VwLAoGARdiZ\n1S7ABxcBRkAvUGXUlreiQtKp9paGKW/WW4dDN7tnu6UmMN8KCUT7xwo5/fYs4PTD\nbLq2gLfU0gJ50mhQxFc7wtsPaCECR1GHN4PCQqdirvdM3rwk2CbLSo6QxshMkNer\nmtuRlaPufm6G+HU8hZL/5+ttN7UJ/7aoahQibl0CgYEAnoDFcXUm1c5DaYfySAd6\nTEB2GH9Y2RdrbVLPvGcI94uHgH+gUXT9SMGPeYycku4J78fYM9lXTRXkOqo75D4+\nnP2jJw7qNXDq95l7ltubtTTGJWafGiYi2xgJVpue9rGlvtBTUTsxcRihRZg22U3A\n/pHISfjXoRvY+yKe/0c9y6M=\n-----END PRIVATE KEY-----\n",
+  "client_email": "drive-fixture@seatunnel-drive-fixture.iam.gserviceaccount.com",
+  "client_id": "123456789012345678901",
+  "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+  "token_uri": "http://drive-fixture:8080/token"
+}
