@@ -185,8 +185,8 @@ public class InstallPluginScriptTest {
     }
 
     /**
-     * Verifies that snapshot versions retain Maven metadata resolution instead of using a direct
-     * release URL.
+     * Verifies that snapshot versions use Maven metadata resolution but request a stable installed
+     * filename so refreshing a snapshot replaces the previous JAR.
      */
     @Test
     public void testSnapshotUsesMavenFallback() throws Exception {
@@ -202,8 +202,14 @@ public class InstallPluginScriptTest {
         Assertions.assertEquals(0, exitCode);
         String arguments =
                 new String(Files.readAllBytes(capturedArguments), StandardCharsets.UTF_8);
-        Assertions.assertTrue(arguments.contains("-Dversion=3.1.1-SNAPSHOT"));
-        Assertions.assertTrue(arguments.contains("-DartifactId=connector-fake"));
+        Assertions.assertTrue(arguments.contains("maven-dependency-plugin:3.1.1:copy"));
+        Assertions.assertTrue(
+                arguments.contains(
+                        "-Dartifact=org.apache.seatunnel:connector-fake:3.1.1-SNAPSHOT:jar"));
+        Assertions.assertTrue(arguments.lines().anyMatch("-Dmdep.useBaseVersion=true"::equals));
+        Assertions.assertTrue(arguments.lines().anyMatch("-Dmdep.overWriteSnapshots=true"::equals));
+        Assertions.assertTrue(
+                arguments.contains("-DoutputDirectory=" + distribution.resolve("connectors")));
     }
 
     /**
@@ -230,8 +236,14 @@ public class InstallPluginScriptTest {
         Assertions.assertEquals(0, exitCode);
         String arguments =
                 new String(Files.readAllBytes(capturedArguments), StandardCharsets.UTF_8);
-        Assertions.assertTrue(arguments.contains("-Dversion=" + RELEASE_VERSION));
-        Assertions.assertTrue(arguments.contains("-DartifactId=connector-fake"));
+        Assertions.assertTrue(arguments.contains("maven-dependency-plugin:3.1.1:copy"));
+        Assertions.assertTrue(
+                arguments.contains(
+                        "-Dartifact=org.apache.seatunnel:connector-fake:"
+                                + RELEASE_VERSION
+                                + ":jar"));
+        Assertions.assertTrue(
+                arguments.contains("-DoutputDirectory=" + distribution.resolve("connectors")));
     }
 
     /**
