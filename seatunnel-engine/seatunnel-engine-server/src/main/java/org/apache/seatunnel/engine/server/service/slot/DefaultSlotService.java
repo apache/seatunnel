@@ -50,6 +50,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** The slot service of seatunnel server, used for manage slot in worker. */
@@ -74,6 +75,7 @@ public class DefaultSlotService implements SlotService {
     private final TaskExecutionService taskExecutionService;
     private ConcurrentMap<Integer, SlotContext> contexts;
     private String slotServiceSequence;
+    private final AtomicLong workerProfileVersion = new AtomicLong();
 
     private volatile CentralProcessor processor;
     private volatile long[] previousCpuTicks;
@@ -311,6 +313,7 @@ public class DefaultSlotService implements SlotService {
         workerProfile.setUnassignedResource(unassignedResource.get());
         workerProfile.setAttributes(nodeEngine.getLocalMember().getAttributes());
         workerProfile.setDynamicSlot(config.isDynamicSlot());
+        workerProfile.setProfileVersion(workerProfileVersion.incrementAndGet());
         return workerProfile;
     }
 

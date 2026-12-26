@@ -27,6 +27,7 @@ import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 import lombok.Data;
+import lombok.EqualsAndHashCode;
 
 import java.io.IOException;
 import java.util.Map;
@@ -52,6 +53,18 @@ public class WorkerProfile implements IdentifiedDataSerializable {
     private Map<String, String> attributes;
 
     private SystemLoadInfo systemLoadInfo;
+
+    /**
+     * Monotonic revision of the slot snapshot, assigned by the worker when the snapshot is built.
+     *
+     * <p>Snapshots travel through several independent paths (periodic heartbeat, slot request
+     * response, explicit sync after release), so their arrival order at the master can differ from
+     * the order in which the worker captured them. The master compares this revision with the one
+     * it already has and ignores an older snapshot instead of letting it regress the cached slot
+     * view. A value of zero identifies snapshots built without a slot service (for example test
+     * fixtures) and is always accepted.
+     */
+    @EqualsAndHashCode.Exclude private long profileVersion;
 
     public WorkerProfile(Address address) {
         this.address = address;
@@ -105,6 +118,7 @@ public class WorkerProfile implements IdentifiedDataSerializable {
         out.writeBoolean(dynamicSlot);
         out.writeObject(attributes);
         out.writeObject(systemLoadInfo);
+        out.writeLong(profileVersion);
     }
 
     @Override
@@ -125,5 +139,6 @@ public class WorkerProfile implements IdentifiedDataSerializable {
         dynamicSlot = in.readBoolean();
         attributes = in.readObject();
         systemLoadInfo = in.readObject();
+        profileVersion = in.readLong();
     }
 }

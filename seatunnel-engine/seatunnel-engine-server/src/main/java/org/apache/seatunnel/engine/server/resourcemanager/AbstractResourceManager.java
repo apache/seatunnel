@@ -535,15 +535,39 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public void heartbeat(WorkerProfile workerProfile) {
-        if (!registerWorker.containsKey(workerProfile.getAddress())) {
-            log.info("received new worker register: " + workerProfile.getAddress());
-            sendToMember(new ResetResourceOperation(), workerProfile.getAddress()).join();
+        Address workerAddress = workerProfile.getAddress();
+        if (!registerWorker.containsKey(workerAddress)) {
+            log.info("received new worker register: " + workerAddress);
+            sendToMember(new ResetResourceOperation(), workerAddress).join();
         } else {
-            log.debug("received worker heartbeat from: " + workerProfile.getAddress());
+            log.debug("received worker heartbeat from: " + workerAddress);
         }
-        registerWorker.put(workerProfile.getAddress(), workerProfile);
 
-        this.updateWorkerLoad(workerProfile);
+        // The same slot snapshot reaches the master through several independent paths (periodic
+        // heartbeat, slot request response, explicit sync after release), so responses can arrive
+        // in an order different from the order in which the worker built them. Apply only a
+        // snapshot that is not older than the one already cached for this worker.
+        AtomicBoolean applied = new AtomicBoolean();
+        registerWorker.compute(
+                workerAddress,
+                (address, current) -> {
+                    if (current != null
+                            && workerProfile.getProfileVersion() > 0
+                            && current.getProfileVersion() > workerProfile.getProfileVersion()) {
+                        log.debug(
+                                "ignoring stale worker profile {} (current version {}, incoming version {})",
+                                address,
+                                current.getProfileVersion(),
+                                workerProfile.getProfileVersion());
+                        return current;
+                    }
+                    applied.set(true);
+                    return workerProfile;
+                });
+
+        if (applied.get()) {
+            this.updateWorkerLoad(workerProfile);
+        }
     }
 
     /** Update worker load info. */

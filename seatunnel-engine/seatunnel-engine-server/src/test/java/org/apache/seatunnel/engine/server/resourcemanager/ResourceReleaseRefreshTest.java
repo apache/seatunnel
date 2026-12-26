@@ -231,6 +231,68 @@ public class ResourceReleaseRefreshTest {
         Assertions.assertFalse(resourceManager.slotActiveCheck(healthySlot));
     }
 
+    @Test
+    public void testOutOfOrderReleaseRefreshesDoNotRegressTheSlotView() throws Exception {
+        Address worker = new Address("localhost", 5801);
+        SlotProfile slot0 = new SlotProfile(worker, 0, new ResourceProfile(), "sequence-0");
+        SlotProfile slot1 = new SlotProfile(worker, 1, new ResourceProfile(), "sequence-1");
+        SlotProfile slot2 = new SlotProfile(worker, 2, new ResourceProfile(), "sequence-2");
+        TestResourceManager resourceManager =
+                new TestResourceManager(
+                        nodeEngineWithMember(worker),
+                        workerProfile(worker, new SlotProfile[] {slot0, slot1, slot2}),
+                        workerProfile(worker, new SlotProfile[] {}));
+        resourceManager.deferResponses();
+
+        Assertions.assertTrue(resourceManager.slotActiveCheck(slot0));
+        Assertions.assertTrue(resourceManager.slotActiveCheck(slot1));
+        Assertions.assertTrue(resourceManager.slotActiveCheck(slot2));
+
+        // JobMaster releases the three task groups of this worker independently, as three
+        // concurrent single-slot release batches.
+        CompletableFuture<Void> release0 = resourceManager.releaseResource(JOB_ID, slot0);
+        CompletableFuture<Void> release1 = resourceManager.releaseResource(JOB_ID, slot1);
+        CompletableFuture<Void> release2 = resourceManager.releaseResource(JOB_ID, slot2);
+        Assertions.assertEquals(3, resourceManager.pendingReleaseResponses.size());
+
+        resourceManager.completeNextRelease();
+        resourceManager.completeNextRelease();
+        resourceManager.completeNextRelease();
+        Assertions.assertEquals(3, resourceManager.pendingRefreshResponses.size());
+
+        // The worker builds the three refreshed snapshots in order: after release 0 it has one
+        // free slot (version 2), after release 1 two free slots (version 3), and after release 2
+        // all three slots are free (version 4). The responses arrive in the opposite order.
+        resourceManager
+                .pendingRefreshResponses
+                .get(2)
+                .complete(
+                        versionedWorkerProfile(worker, new SlotProfile[] {slot0, slot1, slot2}, 4));
+        resourceManager
+                .pendingRefreshResponses
+                .get(1)
+                .complete(versionedWorkerProfile(worker, new SlotProfile[] {slot0, slot1}, 3));
+        resourceManager
+                .pendingRefreshResponses
+                .get(0)
+                .complete(versionedWorkerProfile(worker, new SlotProfile[] {slot0}, 2));
+
+        release0.get(10, TimeUnit.SECONDS);
+        release1.get(10, TimeUnit.SECONDS);
+        release2.get(10, TimeUnit.SECONDS);
+
+        // The older snapshots must not bring the released slots back. The master must see all
+        // three slots as free, so the next three-slot allocation can succeed.
+        Assertions.assertFalse(resourceManager.slotActiveCheck(slot0));
+        Assertions.assertFalse(resourceManager.slotActiveCheck(slot1));
+        Assertions.assertFalse(resourceManager.slotActiveCheck(slot2));
+        Assertions.assertEquals(
+                3,
+                resourceManager.getUnassignedSlots(Collections.emptyMap()).size(),
+                "the refreshed slot view must expose all three released slots");
+        Assertions.assertEquals(4, resourceManager.registerWorker.get(worker).getProfileVersion());
+    }
+
     private static NodeEngine nodeEngineWithMember(Address... workers) {
         NodeEngine nodeEngine = Mockito.mock(NodeEngine.class, Mockito.RETURNS_DEEP_STUBS);
         for (Address worker : workers) {
@@ -241,14 +303,30 @@ public class ResourceReleaseRefreshTest {
     }
 
     private static WorkerProfile workerProfile(Address worker, SlotProfile[] assignedSlots) {
-        return new WorkerProfile(
-                worker,
-                new ResourceProfile(),
-                new ResourceProfile(),
-                false,
-                assignedSlots,
-                new SlotProfile[] {},
-                Collections.emptyMap());
+        return workerProfile(worker, assignedSlots, new SlotProfile[] {}, 0);
+    }
+
+    private static WorkerProfile versionedWorkerProfile(
+            Address worker, SlotProfile[] unassignedSlots, long profileVersion) {
+        return workerProfile(worker, new SlotProfile[] {}, unassignedSlots, profileVersion);
+    }
+
+    private static WorkerProfile workerProfile(
+            Address worker,
+            SlotProfile[] assignedSlots,
+            SlotProfile[] unassignedSlots,
+            long profileVersion) {
+        WorkerProfile workerProfile =
+                new WorkerProfile(
+                        worker,
+                        new ResourceProfile(),
+                        new ResourceProfile(),
+                        false,
+                        assignedSlots,
+                        unassignedSlots,
+                        Collections.emptyMap());
+        workerProfile.setProfileVersion(profileVersion);
+        return workerProfile;
     }
 
     private static class TestResourceManager extends AbstractResourceManager {
@@ -259,7 +337,12 @@ public class ResourceReleaseRefreshTest {
         private final Set<Address> releaseFailures = ConcurrentHashMap.newKeySet();
         private final Set<Address> refreshFailures = ConcurrentHashMap.newKeySet();
         private final List<Address> refreshAddresses = new CopyOnWriteArrayList<>();
+        private final List<CompletableFuture<Object>> pendingReleaseResponses =
+                new CopyOnWriteArrayList<>();
+        private final List<CompletableFuture<Object>> pendingRefreshResponses =
+                new CopyOnWriteArrayList<>();
         private final boolean resetOperationFails;
+        private boolean deferResponses;
         private int releaseCalls;
         private int refreshCalls;
 
@@ -304,6 +387,14 @@ public class ResourceReleaseRefreshTest {
             refreshFailures.add(worker);
         }
 
+        private void deferResponses() {
+            deferResponses = true;
+        }
+
+        private void completeNextRelease() {
+            pendingReleaseResponses.remove(0).complete(null);
+        }
+
         @SuppressWarnings("unchecked")
         @Override
         protected <E> CompletableFuture<E> sendToMember(Operation operation, Address address) {
@@ -314,6 +405,11 @@ public class ResourceReleaseRefreshTest {
                     failed.completeExceptionally(
                             new IllegalStateException("simulated release failure for " + address));
                     return (CompletableFuture<E>) failed;
+                }
+                if (deferResponses) {
+                    CompletableFuture<Object> response = new CompletableFuture<>();
+                    pendingReleaseResponses.add(response);
+                    return (CompletableFuture<E>) response;
                 }
                 return (CompletableFuture<E>)
                         CompletableFuture.completedFuture(staleReleaseResponse);
@@ -327,6 +423,11 @@ public class ResourceReleaseRefreshTest {
                             new IllegalStateException(
                                     "simulated profile refresh failure for " + address));
                     return (CompletableFuture<E>) failed;
+                }
+                if (deferResponses) {
+                    CompletableFuture<Object> response = new CompletableFuture<>();
+                    pendingRefreshResponses.add(response);
+                    return (CompletableFuture<E>) response;
                 }
                 return (CompletableFuture<E>)
                         CompletableFuture.completedFuture(refreshedWorkerProfile);
