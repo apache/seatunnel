@@ -98,6 +98,14 @@ but each source table is assigned to one Flink sink subtask. See
 [Flink routing and recovery](../configuration/schema-evolution.md#flink-routing-and-recovery)
 for connector requirements and the restrictions on shared physical destinations.
 
+### DES SQL functions: versioned ciphertext with a per-value IV
+
+`DES_ENCRYPT` in SQL/Zeta and Calcite now returns `STDES1:` followed by standard Base64 of the concatenated bytes `IV || ciphertext`. The first 8 decoded bytes are the IV; all remaining bytes are the DES/CBC/PKCS5Padding ciphertext. Each actual evaluation draws a random IV. Calcite may reuse one result for identical expressions within a row. Do not rely on duplicate projections producing distinct ciphertext. `DES_DECRYPT` reads both this format and historical Base64 ciphertext; old runtimes cannot decrypt new output.
+
+Before upgrading writers, upgrade all readers, including consumers outside SeaTunnel, and allow sufficient target-column capacity for the prefix and IV. Do not use encrypted values as deterministic join, deduplication, or replay keys. Existing ciphertext is not rewritten automatically. Encryption errors now fail instead of returning unencrypted input; malformed versioned ciphertext also fails rather than returning the supplied value. Legacy invalid-ciphertext behavior remains unchanged.
+
+The SQL signatures, null handling and password interpretation are unchanged. DES remains a legacy algorithm with a 56-bit effective key and CBC does not authenticate ciphertext; this format change does not make it a modern authenticated encryption scheme.
+
 ### Http sink: `array_mode = true` sends each row as a JSON object
 
 - **Behavior change: the elements of the request body are JSON objects instead of strings**
