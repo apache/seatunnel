@@ -19,11 +19,14 @@ package org.apache.seatunnel.engine.server.dag.physical;
 
 import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.engine.common.config.JobConfig;
+import org.apache.seatunnel.engine.common.job.JobResult;
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.master.JobMaster;
@@ -35,15 +38,19 @@ import com.hazelcast.map.IMap;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -52,9 +59,17 @@ import static org.mockito.Mockito.when;
 
 /**
  * Covers checkpoint coordinator restore decisions for running pipelines with an intentionally
- * closed idle source reader.
+ * closed idle source reader, the restore-cause retention and the terminal state a rejected
+ * replacement admission must publish.
  */
 class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
+
+    /**
+     * Default {@code job.retry.times} of the fixture. A capacity-rejected restore has to consume
+     * one restore round per attempt instead of ending the pipeline after the in-place admission
+     * loop.
+     */
+    private static final int MAX_RESTORE_ATTEMPTS_WITH_CAPACITY_REJECTION = 3;
 
     @Test
     void shouldKeepCheckpointCoordinatorStartedWithFinishedIdlePhysicalTask() {
@@ -392,21 +407,272 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
         return (Boolean) method.invoke(subPlan);
     }
 
-    private SubPlan newSubPlan(
-            ExecutorService executorService,
-            List<PhysicalVertex> physicalVertexList,
-            List<PhysicalVertex> coordinatorVertexList) {
+    /**
+     * A rejected replacement admission must end the run in a terminal state, so the plan reports a
+     * failed job instead of a finished one.
+     *
+     * <p>This is the reported defect: {@link SubPlan#prepareRestorePipeline()} resets the run to
+     * {@code CREATED} and installs a new completion future, so completing that future with the
+     * reset state made {@link PhysicalPlan} count the pipeline as finished and a single-pipeline
+     * job report {@code FINISHED} even though its replacement slots were never admitted. The test
+     * drives the real {@link SubPlan}, {@link PhysicalPlan} and job state transitions; only the
+     * slot allocation is mocked, because making a real fixed-capacity cluster fail its ownership
+     * write is a different test.
+     */
+    @Test
+    void shouldEndJobAsFailedWhenRestoreAdmissionIsRejected() throws Exception {
+        assertJobWithRejectedRestoreAdmission(
+                false, JobMaster.PreApplyResult.OWNERSHIP_UNCONFIRMED, JobStatus.FAILED);
+    }
+
+    /**
+     * A rejected replacement admission must not skip the configured restore budget: a capacity
+     * shortfall is a temporary cluster property, so the pipeline has to wait {@code
+     * job.retry.interval.seconds} and consume one of {@code job.retry.times} instead of ending
+     * after the short in-place admission loop.
+     */
+    @Test
+    void shouldConsumeTheConfiguredRestoreBudgetWhenReplacementCapacityIsRejected()
+            throws Exception {
+        assertJobWithRejectedRestoreAdmission(
+                false, JobMaster.PreApplyResult.CAPACITY_REJECTED, JobStatus.FAILED);
+    }
+
+    /**
+     * A capacity-rejected restore must actually wait {@code job.retry.interval.seconds} between
+     * admission rounds, not merely count them. The first round resets the run to {@code CREATED}; a
+     * later round that re-entered the reset would throw on the non-end state and skip the wait,
+     * exhausting the remaining budget back-to-back. With a nonzero interval the gap between
+     * consecutive admission attempts must therefore be at least the configured interval.
+     */
+    @Test
+    void shouldWaitTheConfiguredIntervalBetweenCapacityRejectedRestoreRounds() throws Exception {
+        List<Long> admissionAttemptNanos = new ArrayList<>();
+        assertJobWithRejectedRestoreAdmission(
+                false,
+                JobMaster.PreApplyResult.CAPACITY_REJECTED,
+                JobStatus.FAILED,
+                1,
+                admissionAttemptNanos);
+        Assertions.assertEquals(
+                MAX_RESTORE_ATTEMPTS_WITH_CAPACITY_REJECTION,
+                admissionAttemptNanos.size(),
+                "a capacity rejection must be retried once per configured restore round");
+        long minGapNanos = TimeUnit.MILLISECONDS.toNanos(900);
+        for (int i = 1; i < admissionAttemptNanos.size(); i++) {
+            long gapNanos = admissionAttemptNanos.get(i) - admissionAttemptNanos.get(i - 1);
+            Assertions.assertTrue(
+                    gapNanos >= minGapNanos,
+                    "a capacity-rejected restore round must wait job.retry.interval.seconds before"
+                            + " the next admission, gap was "
+                            + TimeUnit.NANOSECONDS.toMillis(gapNanos)
+                            + "ms");
+        }
+    }
+
+    /**
+     * A cancellation that arrives while the replacement admission is pending must win over the
+     * failure, exactly as it does for a worker failure: the job was asked to stop, so the rejected
+     * run ends {@code CANCELED} instead of {@code FAILED}.
+     */
+    @Test
+    void shouldEndJobAsCanceledWhenRestoreAdmissionIsRejectedAfterCancelRequest() throws Exception {
+        assertJobWithRejectedRestoreAdmission(
+                true, JobMaster.PreApplyResult.OWNERSHIP_UNCONFIRMED, JobStatus.CANCELED);
+    }
+
+    /**
+     * An engine-driven stop cancels a run too, even when no cancellation reached the pipeline yet.
+     */
+    @Test
+    void shouldTreatTheJobStateAsACancelOrStopRequest() {
+        PhysicalPlan physicalPlan = mock(PhysicalPlan.class);
+        JobMaster jobMaster = mock(JobMaster.class);
+        when(jobMaster.getPhysicalPlan()).thenReturn(physicalPlan);
+
+        ExecutorService executorService = Executors.newSingleThreadExecutor();
+        try {
+            SubPlan subPlan =
+                    newSubPlan(
+                            executorService,
+                            Collections.singletonList(mockPhysicalVertex(ExecutionState.FAILED)),
+                            Collections.emptyList());
+            subPlan.setJobMaster(jobMaster);
+
+            when(physicalPlan.getJobStatus()).thenReturn(JobStatus.RUNNING);
+            Assertions.assertFalse(subPlan.isCancelOrStopRequested());
+            when(physicalPlan.getJobStatus()).thenReturn(JobStatus.FAILING);
+            Assertions.assertFalse(subPlan.isCancelOrStopRequested());
+            when(physicalPlan.getJobStatus()).thenReturn(JobStatus.CANCELING);
+            Assertions.assertTrue(subPlan.isCancelOrStopRequested());
+            when(physicalPlan.getJobStatus()).thenReturn(JobStatus.CANCELED);
+            Assertions.assertTrue(subPlan.isCancelOrStopRequested());
+
+            // The request can reach the pipeline before the job state does; it must count as well.
+            when(physicalPlan.getJobStatus()).thenReturn(JobStatus.RUNNING);
+            subPlan.markCancelRequested();
+            Assertions.assertTrue(subPlan.isCancelOrStopRequested());
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    /**
+     * Runs a one-pipeline job whose failed pipeline prepares a restore and is then rejected by the
+     * replacement admission, and checks the job and pipeline status the plan publishes.
+     */
+    private void assertJobWithRejectedRestoreAdmission(
+            boolean cancelDuringAdmission,
+            JobMaster.PreApplyResult rejection,
+            JobStatus expectedJobStatus)
+            throws Exception {
+        assertJobWithRejectedRestoreAdmission(
+                cancelDuringAdmission, rejection, expectedJobStatus, 0, null);
+    }
+
+    private void assertJobWithRejectedRestoreAdmission(
+            boolean cancelDuringAdmission,
+            JobMaster.PreApplyResult rejection,
+            JobStatus expectedJobStatus,
+            int retryIntervalSeconds,
+            List<Long> admissionAttemptNanos)
+            throws Exception {
+        CheckpointManager checkpointManager = mock(CheckpointManager.class);
+        CompletableFuture<Void> pipelineEndListen = new CompletableFuture<>();
+        pipelineEndListen.complete(null);
+        when(checkpointManager.listenPipeline(anyInt(), any())).thenReturn(pipelineEndListen);
+        PassiveCompletableFuture<CheckpointCoordinatorState> canceledCheckpoint =
+                new PassiveCompletableFuture<>(
+                        CompletableFuture.<CheckpointCoordinatorState>completedFuture(null));
+        when(checkpointManager.cancelCheckpoint(anyInt())).thenReturn(canceledCheckpoint);
+
+        JobMaster jobMaster = mock(JobMaster.class);
+        when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);
+        // A restore only happens while the job still wants to restore.
+        when(jobMaster.isNeedRestore()).thenReturn(true);
+        AtomicInteger admissionAttempts = new AtomicInteger();
+        when(jobMaster.preApplyResourcesWithCause(any(SubPlan.class)))
+                .thenAnswer(
+                        invocation -> {
+                            admissionAttempts.incrementAndGet();
+                            if (admissionAttemptNanos != null) {
+                                admissionAttemptNanos.add(System.nanoTime());
+                            }
+                            if (cancelDuringAdmission) {
+                                // PhysicalPlan marks every pipeline cancel-requested before it
+                                // starts the cancel, which can happen while this admission runs.
+                                ((SubPlan) invocation.getArgument(0)).markCancelRequested();
+                            }
+                            return rejection;
+                        });
+
+        ExecutorService subPlanExecutor = Executors.newSingleThreadExecutor();
+        ExecutorService planExecutor = Executors.newSingleThreadExecutor();
+        try {
+            when(jobMaster.getExecutorService()).thenReturn(planExecutor);
+
+            JobImmutableInformation jobImmutableInformation =
+                    newJobImmutableInformation(retryIntervalSeconds);
+            PhysicalVertex vertex = mockPhysicalVertex(ExecutionState.FAILED);
+            when(vertex.initStateFuture())
+                    .thenReturn(new PassiveCompletableFuture<>(new CompletableFuture<>()));
+            SubPlan subPlan =
+                    newSubPlan(
+                            subPlanExecutor,
+                            Collections.singletonList(vertex),
+                            Collections.emptyList(),
+                            jobImmutableInformation);
+
+            PhysicalPlan physicalPlan =
+                    new PhysicalPlan(
+                            Collections.singletonList(subPlan),
+                            planExecutor,
+                            jobImmutableInformation,
+                            System.currentTimeMillis(),
+                            nodeEngine
+                                    .getHazelcastInstance()
+                                    .getMap("sub-plan-test-job-state-" + UUID.randomUUID()),
+                            nodeEngine
+                                    .getHazelcastInstance()
+                                    .getMap("sub-plan-test-job-timestamps-" + UUID.randomUUID()));
+            physicalPlan.setJobMaster(jobMaster);
+            when(jobMaster.getPhysicalPlan()).thenReturn(physicalPlan);
+            // The run starts failed, which is the state the restore path under test is entered
+            // from; a CREATED pipeline would be started as a fresh deployment instead.
+            subPlan.setCurrPipelineStatus(PipelineStatus.FAILED);
+
+            PassiveCompletableFuture<JobResult> jobFuture = physicalPlan.initStateFuture();
+            physicalPlan.startJob();
+            subPlan.startSubPlanStateProcess();
+
+            JobResult result = jobFuture.get(60, TimeUnit.SECONDS);
+            Assertions.assertEquals(
+                    expectedJobStatus,
+                    result.getStatus(),
+                    "a rejected replacement admission must not be reported as a finished job");
+            Assertions.assertEquals(physicalPlan.getJobStatus(), result.getStatus());
+            Assertions.assertTrue(
+                    subPlan.getPipelineState().isEndState(),
+                    "the pipeline must publish a terminal state, was "
+                            + subPlan.getPipelineState());
+            Assertions.assertTrue(
+                    subPlan.getErrorByPhysicalVertex().get().contains("not restored"),
+                    "the rejected admission must retain its error: "
+                            + subPlan.getErrorByPhysicalVertex().get());
+            if (rejection == JobMaster.PreApplyResult.CAPACITY_REJECTED) {
+                // The default job.retry.times is 3, and every capacity rejection has to consume one
+                // restore round instead of ending the pipeline after the in-place admission loop.
+                Assertions.assertEquals(
+                        MAX_RESTORE_ATTEMPTS_WITH_CAPACITY_REJECTION,
+                        admissionAttempts.get(),
+                        "a capacity rejection must be retried once per configured restore round");
+                Assertions.assertEquals(
+                        MAX_RESTORE_ATTEMPTS_WITH_CAPACITY_REJECTION,
+                        subPlan.getPipelineRestoreNum(),
+                        "a capacity rejection must consume the configured restore budget");
+            }
+        } finally {
+            subPlanExecutor.shutdownNow();
+            planExecutor.shutdownNow();
+        }
+    }
+
+    private JobImmutableInformation newJobImmutableInformation() {
+        return newJobImmutableInformation(0);
+    }
+
+    private JobImmutableInformation newJobImmutableInformation(int retryIntervalSeconds) {
         JobConfig jobConfig = new JobConfig();
         jobConfig.setName("test");
-        // prepareRestorePipeline really sleeps for job.retry.interval.seconds, which defaults to
-        // 3. Only the restore test reaches that sleep, but the whole class shares this factory and
-        // no unit test should spend seconds waiting.
-        jobConfig.getEnvOptions().put(EnvCommonOptions.JOB_RETRY_INTERVAL_SECONDS.key(), 0);
+        jobConfig
+                .getEnvOptions()
+                .put(EnvCommonOptions.JOB_RETRY_INTERVAL_SECONDS.key(), retryIntervalSeconds);
 
         JobImmutableInformation jobImmutableInformation = mock(JobImmutableInformation.class);
         when(jobImmutableInformation.getJobId()).thenReturn(1L);
         when(jobImmutableInformation.getJobConfig()).thenReturn(jobConfig);
+        return jobImmutableInformation;
+    }
 
+    private SubPlan newSubPlan(
+            ExecutorService executorService,
+            List<PhysicalVertex> physicalVertexList,
+            List<PhysicalVertex> coordinatorVertexList) {
+        return newSubPlan(
+                executorService,
+                physicalVertexList,
+                coordinatorVertexList,
+                newJobImmutableInformation());
+    }
+
+    private SubPlan newSubPlan(
+            ExecutorService executorService,
+            List<PhysicalVertex> physicalVertexList,
+            List<PhysicalVertex> coordinatorVertexList,
+            JobImmutableInformation jobImmutableInformation) {
+        // prepareRestorePipeline really sleeps for job.retry.interval.seconds, which defaults to
+        // 3. Only the restore test reaches that sleep, but the whole class shares this factory and
+        // no unit test should spend seconds waiting.
         IMap<Object, Object> runningJobStateIMap =
                 nodeEngine
                         .getHazelcastInstance()
