@@ -11,7 +11,7 @@ Notion 源连接器用于读取 Notion API 数据。它基于 HTTP 源连接器�
 ## 主要特性
 
 - [x] [批处理](../../introduction/concepts/connector-v2-features.md)
-- [ ] [流处理](../../introduction/concepts/connector-v2-features.md)
+- [x] [流处理](../../introduction/concepts/connector-v2-features.md)
 - [ ] [精确一次](../../introduction/concepts/connector-v2-features.md)
 - [ ] [列投影](../../introduction/concepts/connector-v2-features.md)
 - [ ] [并行度](../../introduction/concepts/connector-v2-features.md)
@@ -34,7 +34,7 @@ Notion 源连接器用于读取 Notion API 数据。它基于 HTTP 源连接器�
 | content_field               | String  | 否  | -      | 在 `schema` 解析之前先通过 JSONPath 抽取一段 JSON。                                                            |
 | json_field                  | Config  | 否  | -      | 字段级 JSONPath 映射，与 `schema` 配合使用。                                                                |
 | pageing                     | Config  | 否  | -      | HTTP 分页配置，继承自 HTTP 源连接器。当前 Notion 读取路径不会应用该配置：不会自动进行游标或页码分页，只读取响应的第一页数据；如需读取更多页（例如配合 `start_cursor` 参数），请在连接器外部自行处理。 |
-| poll_interval_millis        | Int     | 否  | -      | 流模式下的请求间隔（毫秒）。Notion 源连接器当前只支持批处理模式。                                                            |
+| poll_interval_millis        | Int     | 否  | -      | 流模式下的请求间隔（毫秒）。批处理模式下连接器只读取一次即结束。                                                            |
 | retry                       | Int     | 否  | -      | HTTP 请求返回 `IOException` 时的最大重试次数。                                                              |
 | retry_backoff_multiplier_ms | Int     | 否  | 100    | HTTP 请求失败时的重试退避倍数（毫秒）。                                                                          |
 | retry_backoff_max_ms        | Int     | 否  | 10000  | HTTP 请求失败时的最大重试退避时间（毫秒）。                                                                        |
@@ -63,7 +63,7 @@ Notion 源连接器用于读取 Notion API 数据。它基于 HTTP 源连接器�
 - 只有当不同字段位于不同 JSON 路径时，才需要使用 `json_field`。
 - `password` 和 `version` 会覆盖 `Authorization` 和 `Notion-Version` 请求头，请把其他自定义请求头放在 `headers` 中。
 - 当前 Notion 读取路径不会自动分页（包括游标分页）：即使响应中包含 `next_cursor`，也只读取第一页数据。如需读取更多页，请自行处理分页（例如按游标拆分多个任务），或改用会应用 `pageing` 配置的 HTTP 源连接器。
-- Notion 源连接器当前只支持批处理模式，`poll_interval_millis` 仅为兼容 HTTP 基类而保留，不会启用流式行为。
+- 支持流处理模式：与基础 HTTP 源一致，连接器会按 `poll_interval_millis` 指定的间隔持续轮询配置的 URL。当前 Notion 读取路径仍不会分页，因此每次轮询只读取响应的第一页数据。
 
 ## 任务示例
 

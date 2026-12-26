@@ -25,7 +25,9 @@ import lombok.Builder;
 import lombok.Data;
 
 import java.io.Serializable;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 @Data
 @Builder
@@ -42,4 +44,6 @@ public class ClickhouseSourceTable implements Serializable {
     private boolean isSqlStrategyRead;
     private boolean isComplexSql;
     private CatalogTable catalogTable;
+
+    @Builder.Default private Map<String, Integer> timestampTzScales = Collections.emptyMap();
 }
