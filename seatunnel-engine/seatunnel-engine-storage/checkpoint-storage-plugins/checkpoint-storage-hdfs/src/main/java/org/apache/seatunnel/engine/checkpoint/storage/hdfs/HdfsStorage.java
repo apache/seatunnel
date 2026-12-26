@@ -332,6 +332,27 @@ public class HdfsStorage extends AbstractCheckpointStorage {
                 });
     }
 
+    @Override
+    public boolean isJobCheckpointDeletionConfirmed(String jobId)
+            throws CheckpointStorageException {
+        return getFileNames(getStorageParentDirectory() + jobId).isEmpty();
+    }
+
+    @Override
+    public boolean hasSharedCheckpointMetadata() {
+        return true;
+    }
+
+    @Override
+    public boolean mayContainCheckpoint(String jobId, String pipelineId, String checkpointId)
+            throws CheckpointStorageException {
+        return getFileNames(getStorageParentDirectory() + jobId).stream()
+                .anyMatch(
+                        name ->
+                                pipelineId.equals(getPipelineIdByFileName(name))
+                                        && checkpointId.equals(getCheckpointIdByFileName(name)));
+    }
+
     public List<String> getFileNames(String path) throws CheckpointStorageException {
         try {
             Path parentPath = new Path(path);

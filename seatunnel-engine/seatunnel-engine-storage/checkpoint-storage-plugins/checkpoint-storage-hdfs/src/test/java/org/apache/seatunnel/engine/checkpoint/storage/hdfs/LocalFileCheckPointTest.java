@@ -20,9 +20,12 @@
 
 package org.apache.seatunnel.engine.checkpoint.storage.hdfs;
 
+import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
 
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 
@@ -30,6 +33,33 @@ import java.util.HashMap;
 
 @EnabledOnOs({OS.LINUX, OS.MAC})
 public class LocalFileCheckPointTest extends AbstractFileCheckPointTest {
+
+    @Test
+    void confirmsCheckpointDeletionOnlyAfterTheLastPipelineIsGone()
+            throws CheckpointStorageException {
+        String job = java.util.UUID.randomUUID().toString();
+        try {
+            for (int pipeline = 1; pipeline <= 2; pipeline++) {
+                STORAGE.storeCheckPoint(
+                        PipelineState.builder()
+                                .jobId(job)
+                                .pipelineId(pipeline)
+                                .checkpointId(7L)
+                                .states(new byte[0])
+                                .build());
+            }
+            Assertions.assertTrue(STORAGE.mayContainCheckpoint(job, "1", "7"));
+            Assertions.assertFalse(STORAGE.mayContainCheckpoint(job, "1", "8"));
+            STORAGE.deleteCheckpoint(job, "1", "7");
+            Assertions.assertFalse(STORAGE.mayContainCheckpoint(job, "1", "7"));
+            Assertions.assertTrue(STORAGE.mayContainCheckpoint(job, "2", "7"));
+            Assertions.assertFalse(STORAGE.isJobCheckpointDeletionConfirmed(job));
+            STORAGE.deleteCheckpoint(job);
+            Assertions.assertTrue(STORAGE.isJobCheckpointDeletionConfirmed(job));
+        } finally {
+            STORAGE.deleteCheckpoint(job);
+        }
+    }
 
     @BeforeAll
     public static void setup() throws CheckpointStorageException {

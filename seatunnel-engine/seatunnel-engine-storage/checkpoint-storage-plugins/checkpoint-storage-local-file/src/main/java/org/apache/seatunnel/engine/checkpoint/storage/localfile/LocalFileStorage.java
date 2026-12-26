@@ -34,7 +34,10 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -43,6 +46,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.apache.seatunnel.engine.checkpoint.storage.constants.StorageConstants.STORAGE_NAME_SPACE;
 
@@ -319,6 +323,37 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
                 String.format(
                         "No checkpoint found, job(%s), pipeline(%s), checkpoint(%s)",
                         jobId, pipelineId, checkpointId));
+    }
+
+    @Override
+    public boolean isJobCheckpointDeletionConfirmed(String jobId)
+            throws CheckpointStorageException {
+        try (Stream<Path> files = Files.list(Paths.get(getStorageParentDirectory() + jobId))) {
+            return files.noneMatch(
+                    path -> path.getFileName().toString().endsWith("." + FILE_FORMAT));
+        } catch (NoSuchFileException absent) {
+            return true;
+        } catch (IOException e) {
+            throw new CheckpointStorageException("Failed to confirm checkpoint deletion", e);
+        }
+    }
+
+    @Override
+    public boolean mayContainCheckpoint(String jobId, String pipelineId, String checkpointId)
+            throws CheckpointStorageException {
+        try (Stream<Path> files = Files.list(Paths.get(getStorageParentDirectory() + jobId))) {
+            return files.map(path -> path.getFileName().toString())
+                    .filter(name -> name.endsWith("." + FILE_FORMAT))
+                    .anyMatch(
+                            name ->
+                                    pipelineId.equals(getPipelineIdByFileName(name))
+                                            && checkpointId.equals(
+                                                    getCheckpointIdByFileName(name)));
+        } catch (NoSuchFileException absent) {
+            return false;
+        } catch (IOException e) {
+            throw new CheckpointStorageException("Failed to check checkpoint metadata", e);
+        }
     }
 
     @Override

@@ -40,6 +40,9 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TestTask;
+import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.metrics.archive.TerminalStatusReporter;
+import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import org.junit.jupiter.api.Assertions;
@@ -245,6 +248,24 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         }
     }
 
+    /** A late delivery must not consume the current attempt's single backup opportunity. */
+    @Test
+    public void testOnlyFrozenCurrentAttemptCanClaimFinalSnapshotOnce() {
+        TaskGroupLocation location = new TaskGroupLocation(1L, 1, 1);
+        TaskGroupContext context = new TaskGroupContext(7L, null, null, null, "run", 2, "worker");
+        TaskExecutionState current =
+                new TaskExecutionState(
+                        location, FINISHED, (String) null, "run", 2, 7L, "worker", null);
+        Assertions.assertFalse(TaskExecutionService.claimFinalSnapshot(context, current));
+        context.getMetricsFrozen().set(true);
+        TaskExecutionState stale =
+                new TaskExecutionState(
+                        location, FINISHED, (String) null, "run", 1, 6L, "worker", null);
+        Assertions.assertFalse(TaskExecutionService.claimFinalSnapshot(context, stale));
+        Assertions.assertTrue(TaskExecutionService.claimFinalSnapshot(context, current));
+        Assertions.assertFalse(TaskExecutionService.claimFinalSnapshot(context, current));
+    }
+
     @Test
     public void testCancel() {
         TaskExecutionService taskExecutionService = server.getTaskExecutionService();
@@ -442,9 +463,6 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     @Test
     public void testDeployTaskHandlesFailureBeforeContextPublication() throws IOException {
         TaskExecutionService taskExecutionService = Mockito.spy(server.getTaskExecutionService());
-        Mockito.doNothing()
-                .when(taskExecutionService)
-                .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
         DefaultClassLoaderService classLoaderService =
                 (DefaultClassLoaderService) server.getClassLoaderService();
 
@@ -467,6 +485,34 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                         Collections.singletonList(testJars),
                         Collections.singletonList(emptySet()));
 
+        // With no claim, a saturated worker must reject before task initialization and release
+        // the classloader. The same request can then be retried against the available reporter.
+        TerminalStatusReporter full =
+                new TerminalStatusReporter(
+                        "full", (loc, state, stateDone, sampleDone) -> null, 1, 1024, 1, 1);
+        try {
+            full.reserveUnclaimedExecution(new TaskGroupLocation(testJobId, 1, 2));
+            ReflectionUtils.setField(
+                    taskExecutionService,
+                    TaskExecutionService.class,
+                    "terminalStatusReporter",
+                    full);
+            TaskDeployState rejected =
+                    taskExecutionService.deployTask(taskGroupImmutableInformation);
+            Assertions.assertFalse(rejected.isSuccess());
+            Assertions.assertTrue(
+                    rejected.getThrowableMsg().contains("No terminal delivery capacity"));
+            Assertions.assertEquals(
+                    0, classLoaderService.queryClassLoaderReferenceCount(testJobId, testJars));
+        } finally {
+            ReflectionUtils.setField(
+                    taskExecutionService,
+                    TaskExecutionService.class,
+                    "terminalStatusReporter",
+                    server.getTaskExecutionService().getTerminalStatusReporter());
+            full.shutdown();
+        }
+
         TaskDeployState taskDeployState =
                 taskExecutionService.deployTask(taskGroupImmutableInformation);
 
@@ -480,8 +526,11 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                 0, classLoaderService.queryClassLoaderReferenceCount(testJobId, testJars));
         Mockito.verify(taskExecutionService, Mockito.timeout(5000))
                 .notifyTaskStatusToMaster(
-                        Mockito.eq(location),
-                        Mockito.argThat(state -> state.getExecutionState() == FAILED));
+                        Mockito.any(),
+                        Mockito.argThat(
+                                state ->
+                                        location.equals(state.getTaskGroupLocation())
+                                                && state.getExecutionState() == FAILED));
         testJar.delete();
     }
 
@@ -707,6 +756,141 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
 
         stop.set(true);
         taskExecutionService.cancelTaskGroup(location);
+    }
+
+    @Test
+    void rechecksSlotAfterPreparationAndDoesNotGateDeploymentOnTerminalCapacity() {
+        TaskExecutionService worker = server.getTaskExecutionService();
+        TerminalStatusReporter reporter = worker.getTerminalStatusReporter();
+        TaskGroupLocation location = newTaskGroupLocation();
+        AtomicBoolean stop = new AtomicBoolean(false);
+        TaskGroupImmutableInformation info =
+                new TaskGroupImmutableInformation(
+                        location.getJobId(),
+                        FLAKE_ID_GENERATOR.newId(),
+                        TaskGroupType.INTERMEDIATE_BLOCKING_QUEUE,
+                        location,
+                        "slot-recheck",
+                        Collections.singletonList(
+                                nodeEngine
+                                        .getSerializationService()
+                                        .toData(new TestTask(stop, 500, true))),
+                        Collections.singletonList(emptySet()),
+                        Collections.singletonList(emptySet()));
+        Data data = nodeEngine.getSerializationService().toData(info);
+        AtomicBoolean checked = new AtomicBoolean();
+        TaskDeployState rejected =
+                worker.deployTask(
+                        data,
+                        () -> {
+                            checked.set(true);
+                            throw new IllegalStateException("slot reassigned");
+                        });
+        Assertions.assertTrue(checked.get());
+        Assertions.assertFalse(rejected.isSuccess());
+        Assertions.assertThrows(
+                TaskGroupContextNotFoundException.class,
+                () -> worker.getActiveExecutionContext(location));
+        int reserved = 0;
+        try {
+            while (reporter.tryReserveExecution()) {
+                reserved++;
+            }
+            Assertions.assertTrue(reserved > 0);
+            Assertions.assertTrue(worker.deployTask(data).isSuccess());
+            Assertions.assertNotNull(worker.getActiveExecutionContext(location));
+        } finally {
+            for (int i = 0; i < reserved; i++) {
+                reporter.releaseExecution();
+            }
+            stop.set(true);
+            worker.cancelTaskGroup(location);
+        }
+    }
+
+    @Test
+    void finishedRunCannotPublishOverReplacementAndRequiresExactCleanup() {
+        TaskExecutionService worker = server.getTaskExecutionService();
+        TaskGroupLocation group = newTaskGroupLocation();
+        TaskLocation task = new TaskLocation(group, 1L, 0);
+        SeaTunnelTask finishedTask = Mockito.mock(SeaTunnelTask.class);
+        Mockito.when(finishedTask.getTaskLocation()).thenReturn(task);
+        Mockito.when(finishedTask.getMetricsContext()).thenReturn(new SeaTunnelMetricsContext());
+        TaskGroupContext old =
+                new TaskGroupContext(
+                        11L,
+                        new TaskGroupDefaultImpl(
+                                group, "finished", Collections.singletonList(finishedTask)),
+                        new ConcurrentHashMap<>(),
+                        new ConcurrentHashMap<>(),
+                        "old",
+                        1,
+                        "worker");
+        ConcurrentMap<TaskGroupLocation, TaskGroupContext> finished =
+                getField(worker, "finishedExecutionContexts");
+        finished.put(group, old);
+        try {
+            Assertions.assertFalse(worker.collectLocalMetricsMap().containsKey(task));
+            worker.notifyCleanTaskGroupContext(group);
+            Assertions.assertSame(old, finished.get(group));
+            worker.notifyCleanTaskGroupExecution(group, "new", 1, 11L, false);
+            Assertions.assertSame(old, finished.get(group));
+            worker.notifyCleanTaskGroupExecution(group, "old", 1, 11L, true);
+            Assertions.assertFalse(finished.containsKey(group));
+        } finally {
+            finished.remove(group, old);
+        }
+    }
+
+    @Test
+    public void testCancelledGroupCompletesWithoutSamplingAStalledClose() throws Exception {
+        TaskExecutionService service = server.getTaskExecutionService();
+        CountDownLatch closing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger closes = new AtomicInteger();
+        Task task =
+                new TestTask(new AtomicBoolean(true), 0, false) {
+                    @Override
+                    public void close() {
+                        closes.incrementAndGet();
+                        closing.countDown();
+                        try {
+                            release.await();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                };
+        TaskGroup group =
+                new TaskGroupDefaultImpl(
+                        newTaskGroupLocation(), "cancelled-close", Lists.newArrayList(task));
+        CompletableFuture<Void> cancel = new CompletableFuture<>();
+        CompletableFuture<TaskExecutionState> result = new CompletableFuture<>();
+        TaskExecutionService.TaskGroupExecutionTracker tracker =
+                service
+                .new TaskGroupExecutionTracker(
+                        cancel, newTaskGroupContext(FLAKE_ID_GENERATOR.newId(), group), result);
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> exit = worker.submit(() -> tracker.completeTask(task, false));
+            try {
+                assertTrue(closing.await(5, TimeUnit.SECONDS));
+                Assertions.assertFalse(result.isDone());
+                cancel.cancel(false);
+                TaskExecutionState terminal = result.get(15, TimeUnit.SECONDS);
+                assertEquals(CANCELED, terminal.getExecutionState());
+                Assertions.assertNull(terminal.getTerminalMetricsSummary());
+                Assertions.assertFalse(exit.isDone());
+            } finally {
+                release.countDown();
+            }
+            exit.get(5, TimeUnit.SECONDS);
+            assertEquals(1, closes.get());
+            assertEquals(CANCELED, result.get().getExecutionState());
+            Assertions.assertNull(result.get().getTerminalMetricsSummary());
+        } finally {
+            worker.shutdownNow();
+        }
     }
 
     @Test

@@ -348,6 +348,11 @@ public class FailedJobStuckCloseIT {
                     runningJobStatus(survivingMaster, jobId),
                     "The terminal job state record changed across the master switch");
 
+            Assertions.assertEquals(
+                    1,
+                    FinalCheckpointCloseHoldGate.holdingWriters(holdKey),
+                    "The cancelled writer must remain parked through master recovery");
+
             // Releasing the gate now must finish the parked close exactly once and leave the job
             // terminal and the output untouched.
             FinalCheckpointCloseHoldGate.release(holdKey);
