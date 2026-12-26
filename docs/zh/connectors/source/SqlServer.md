@@ -61,7 +61,7 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | BIGINT | BIGINT |
 | NUMERIC(p,s) / DECIMAL(p,s) / MONEY / SMALLMONEY | DECIMAL(p,s) |
 | FLOAT(1~24) / REAL | FLOAT |
-| DOUBLE / FLOAT(>24) | DOUBLE |
+| FLOAT(>24) | DOUBLE |
 | CHAR / NCHAR / VARCHAR / NTEXT / NVARCHAR / TEXT / XML | STRING |
 | DATE | DATE |
 | TIME(s) | TIME(s) |
@@ -94,8 +94,8 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | split.even-distribution.factor.upper-bound | Double | 否 | 100 | 分块键分布因子的上界。上界取值的逻辑与下界对称。 |
 | split.sample-sharding.threshold | Int | 否 | 1000 | 触发采样分片策略的估算分片数阈值。 |
 | split.allow-sampling | Boolean | 否 | true | 是否允许对分布不均匀的分片键使用采样分片策略。`false` 时退回到迭代式不均匀分片。 |
-| use_select_count | Boolean | 否 | false | 是否在分片前用 `select count(*)` 估算表行数。 |
-| skip_analyze | Boolean | 否 | false | 是否跳过分片前的表行数分析。 |
+| use_select_count | Boolean | 否 | false | 是否在分片前用 `select count(*)` 估算表行数。该参数仅在 Oracle 和 YashanDB 方言下生效，对 SQL Server 无效。 |
+| skip_analyze | Boolean | 否 | false | 是否跳过分片前的表行数分析。该参数仅在 Oracle 和 YashanDB 方言下生效，对 SQL Server 无效。 |
 | split.inverse-sampling.rate | Int | 否 | 1000 | 采样分片策略中采样率的倒数。`1000` 表示 1/1000 的采样率。 |
 | common-options | | 否 | - | 源插件通用参数，请参考 [源通用选项](../common-options/source-common-options.md)。 |
 
