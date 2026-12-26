@@ -89,6 +89,43 @@ public class FakeDataGeneratorTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"", "tinyint.fake.mode = range\nsmallint.fake.mode = range\n"})
+    void rangeMode_emptyTemplates_generateConfiguredValues(String modes) {
+        Config config =
+                ConfigFactory.parseString(
+                        modes
+                                + "schema { fields { t = tinyint, s = smallint } }\n"
+                                + "tinyint.template = []\ntinyint.min = 7\ntinyint.max = 7\n"
+                                + "smallint.template = []\nsmallint.min = 1234\nsmallint.max = 1234");
+        FakeConfig fakeConfig = FakeConfig.buildWithConfig(ReadonlyConfig.fromConfig(config));
+        List<SeaTunnelRow> rows = new FakeDataGenerator(fakeConfig, null).generateFakedRows(1);
+        Assertions.assertEquals(1, rows.size());
+        Assertions.assertArrayEquals(
+                new Object[] {(byte) 7, (short) 1234}, rows.get(0).getFields());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"tinyint, smallint, -1, 7", "smallint, tinyint, 7, -1"})
+    void mixedModes_onlyTemplateRequiresValues(String type, String range, byte t, short s) {
+        String schema = "schema { fields { t=tinyint, s=smallint } }\n";
+        String bounds = "%1$s.fake.mode=range\n%1$s.template=[]\n%1$s.min=7\n%1$s.max=7\n";
+        String template = "%1$s.fake.mode=template\n%1$s.template=";
+        String prefix = schema + String.format(bounds, range) + String.format(template, type);
+        Config valid = ConfigFactory.parseString(prefix + "[-1]");
+        FakeConfig cfg = FakeConfig.buildWithConfig(ReadonlyConfig.fromConfig(valid));
+        List<SeaTunnelRow> rows = new FakeDataGenerator(cfg, null).generateFakedRows(1);
+        Assertions.assertEquals(1, rows.size());
+        Assertions.assertArrayEquals(new Object[] {t, s}, rows.get(0).getFields());
+        ReadonlyConfig empty = ReadonlyConfig.fromConfig(ConfigFactory.parseString(prefix + "[]"));
+        FakeConnectorException error =
+                Assertions.assertThrows(
+                        FakeConnectorException.class, () -> FakeConfig.buildWithConfig(empty));
+        Assertions.assertSame(
+                CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT, error.getSeaTunnelErrorCode());
+        Assertions.assertTrue(error.getMessage().contains(type + ".template must not be empty"));
+    }
+
+    @ParameterizedTest
     @CsvSource({
         "tinyint, -129, -128, 127",
         "tinyint, 128, -128, 127",
@@ -114,6 +151,22 @@ public class FakeDataGeneratorTest {
             Assertions.assertTrue(error.getMessage().contains("value " + value + " "));
             Assertions.assertTrue(error.getMessage().contains("[" + min + ", " + max + "]"));
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"tinyint, 128", "smallint, 32768"})
+    void rangeMode_invalidCandidate_rejectedBeforeSampling(String type, int value) {
+        String options =
+                "schema { fields { v = %1$s } }\n%1$s.fake.mode = range\n%1$s.template = [1, %2$d]";
+        ReadonlyConfig config =
+                ReadonlyConfig.fromConfig(
+                        ConfigFactory.parseString(String.format(options, type, value)));
+        FakeConnectorException error =
+                Assertions.assertThrows(
+                        FakeConnectorException.class, () -> FakeConfig.buildWithConfig(config));
+        Assertions.assertSame(
+                CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT, error.getSeaTunnelErrorCode());
+        Assertions.assertTrue(error.getMessage().contains(type + ".template value " + value));
     }
 
     @ParameterizedTest

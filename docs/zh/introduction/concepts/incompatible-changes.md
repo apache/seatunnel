@@ -650,8 +650,11 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
   `vector.dimension` 和 `binary.vector.dimension` 必须 > 0；`row.num`、`split.read-interval`、`map.size`、
   `array.size`、`bytes.length` 和 `string.length` 必须 >= 0；`tinyint.min/max`、`smallint.min/max`、
   `int.min/max`、`bigint.min/max`、`float.min/max`、`double.min/max` 和 `vector.float.min/max`
-  必须满足 min <= max。注意 `row.num = 0`（空 Source）仍然有效。此前设置了无效值且成功运行的现有作业，
+  必须满足 `min <= max`。注意 `row.num = 0`（空 Source）仍然有效。此前设置了无效值且成功运行的现有作业，
   将在启动时快速抛出校验错误并失败。
+- FakeSource 现在会在生成数据前拒绝 `tinyint.template`（`[-128, 127]`）和 `smallint.template`（`[-32768, 32767]`）中的 `null` 或越界值。
+  在 `template` 模式下，空列表 `[]` 也会触发校验异常。显式指定或默认使用 `range` 模式时，空列表仍按配置的范围生成数据。
+  升级时，请移除模板并使用 `range` 模式，或提供非空整数列表，确保每个值都在对应的闭区间内。
 
 ### SQL 数值条件的精度
 
