@@ -80,7 +80,7 @@ This source supports connection/authentication and existing-queue metadata check
 | durable                    | boolean | no       | true          | Whether the queue survives a server restart.                                                                                |
 | exclusive                  | boolean | no       | false         | Whether the queue is used only by the current connection and is deleted when the connection closes.                        |
 | auto_delete                | boolean | no       | false         | Whether the queue is deleted automatically when the last consumer unsubscribes.                                             |
-| format | string | no | json | The message payload format: `json` or `protobuf`. |
+| format | enum | no | json | The message payload format: `json` or `protobuf`. |
 | protobuf_schema | string | no | - | Protobuf schema used when `format` is `protobuf`. |
 | protobuf_message_name | string | no | - | Protobuf message name used when `format` is `protobuf`. |
 | uri | string | no | - | Legacy alias for `url`; configure only one. |
@@ -145,7 +145,7 @@ The schema fields of upstream data. For more details, please refer to [Schema Fe
 
 Used to read from multiple queues simultaneously. Each object in the array must contain `queue_name` and `schema`.
 
-### format [string]
+### format [enum]
 
 The message payload format. Supported values are `json` and `protobuf`. The default value is `json`.
 

@@ -70,7 +70,7 @@ Start here:
 
 - [Contribute Transform-V2 Plugins](./contribute-transform-v2-guide.md)
 - [Transform Plugin System](../architecture/transform-plugin-system.md)
-- [Transforms Catalog](../transforms)
+- [Transforms Catalog](../transforms/overview.md)
 
 ### Performance Contribution
 
@@ -131,6 +131,16 @@ A contribution is much easier to review when it includes:
 - matching documentation updates in English and Chinese
 
 For code contributions, avoid mixing unrelated cleanup with the real fix.
+
+### Review policy on `dev`
+
+The existing one-approval baseline, `Build`, and merge queue rules continue to apply. For a protected change, GitHub's **Protected paths review** ruleset additionally requires two approvals from the ASF-managed SeaTunnel Committer team (`apache/seatunnel-committers`). GitHub dismisses stale approvals on reviewable pushes. The project team's merge queue fallback does not bypass this separate ruleset.
+
+Protected paths include production code and startup configuration for Zeta, Flink and Spark adapters and launchers, shared runtime APIs, selected read, write, recovery and commit paths in JDBC, Kafka, MySQL CDC, and the shared CDC and file modules. The PostgreSQL family includes PostgreSQL and openGauss CDC, the shared PostgreSQL CDC base, and the JDBC dialects and any catalogs for PostgreSQL (including legacy mode), openGauss, Kingbase, HighGo, Greenplum, CockroachDB, Aurora DSQL, and Redshift. ASF rulesets, CI workflows and actions, and the review policy files also count as protected. Ordinary connector changes, documentation, most tests, and the Zeta Web UI use the existing approval rule.
+
+The advisory `Review Policy` status checks whether the matching native team review rule is active. It does not represent the number of approvals. The GitHub merge box reports whether the required reviewers have approved the PR. No membership-token secret is needed. If the native rule is not active or cannot be read, the status reports an error. Repository maintainers should verify that ASF's ruleset reconciliation applied the configuration in `.asf.yaml` before refreshing the status.
+
+After rollout, check that a protected fork PR requires two team approvals and that dismissed or stale approvals do not satisfy the rule. Verify the merge queue and its fallback, and confirm that ordinary PRs still use the baseline. To refresh the advisory status on an existing open `dev` PR, manually run **SeaTunnel review policy** with its PR number.
 
 ## Understand Backend CI Coverage
 

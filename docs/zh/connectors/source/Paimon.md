@@ -64,11 +64,11 @@ import ChangeLog from '../changelog/connector-paimon.md';
 | dlf.access-key-secret   | String   | `token.provider` 为 `dlf` 时是 | -             | DLF 的 Access Key Secret。 |
 | dlf.security-token      | String   | 否 | -             | 可选的 DLF 临时安全令牌。 |
 | dlf.region              | String   | 否 | -             | DLF 区域；未配置时从 `catalog_uri` 推断。 |
-| database                | String   | 是      | -             | 需要访问的数据库。 |
+| database                | String   | 未配置 `table_list` 时是 | -             | 需要访问的数据库；通过 `table_list` 读取时不使用该参数，每一项自带 `database`。 |
 | table                   | String   | 未配置 `table_list` 时是 | -             | 需要访问的表；必须在 `table` 和 `table_list` 中选择一个配置。 |
 | table_list              | array    | 未配置 `table` 时是 | -             | 需要读取的表列表；每项必须包含 `database` 和 `table`，可单独配置 `query`。 |
 | user                    | String   | 否      | -             | 访问 Paimon 表的用户名。 |
-| password                | String   | 否      | -             | 访问 Paimon 表的密码，需要与 `user` 一起配置。 |
+| password                | String   | 否      | -             | 访问 Paimon 表的密码。当底层 catalog 开启认证时配置；连接器不会强制要求与 `user` 成对配置。 |
 | hdfs_site_path          | String   | 否      | -             | 已弃用的 `hdfs-site.xml` 路径；建议使用 `paimon.hadoop.conf` 或 `paimon.hadoop.conf-path`。 |
 | query                   | String   | 否      | -             | 读取表时使用的过滤查询；未配置时读取所有行。 |
 | paimon.hadoop.conf      | Map      | 否      | -             | 应用到 Hadoop 配置的属性。 |
@@ -104,11 +104,11 @@ Hive metastore URI 或 REST catalog 端点。当 `catalog_type` 为 `hive` 或 `
 
 ### user [string]
 
-用于访问 Paimon 表的用户名。需与 `password` 一起配置。当底层 catalog 开启认证时通常必须配置。
+用于访问 Paimon 表的用户名。可与 `password` 一起配置。当底层 catalog 开启认证时通常必须配置。
 
 ### password [string]
 
-Paimon 用户密码。配置了 `user` 时必须配置。
+Paimon 用户密码。当底层 catalog 开启认证时配置；连接器不会强制要求与 `user` 成对配置。
 
 ### hdfs_site_path [string]
 

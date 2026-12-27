@@ -49,7 +49,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
-import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
@@ -105,7 +104,8 @@ public class PulsarSourceReader<T> implements SourceReader<T, PulsarPartitionSpl
         this.splitReaders = new HashMap<>();
         this.pendingCursorsToCommit = Collections.synchronizedSortedMap(new TreeMap<>());
         this.pendingCursorsToFinish = Collections.synchronizedSortedMap(new TreeMap<>());
-        this.finishedSplits = new TreeSet<>();
+        // Split reader threads add to this set concurrently
+        this.finishedSplits = ConcurrentHashMap.newKeySet();
         this.splitIdToTablePath = new ConcurrentHashMap<>();
         this.handover = new Handover<>();
     }

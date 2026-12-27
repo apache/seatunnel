@@ -546,16 +546,20 @@ class AmazonDataFirehoseSinkIT extends TestSuiteBase implements TestResource {
                     .until(() -> state().path("requests").size() == 1);
             succeeds(container.cancelJob(id));
             awaitStatus(container, id, "CANCELED");
-            stream.get(60, TimeUnit.SECONDS);
-            Awaitility.await()
-                    .atMost(15, TimeUnit.SECONDS)
-                    .until(() -> state().path("disconnect_ms").isNumber());
-            JsonNode state = state();
-            Assertions.assertTrue(
-                    state.path("disconnect_ms").asLong() < 90000,
-                    "The socket must be closed before its natural deadline");
-            Assertions.assertEquals(1, state.path("requests").size());
-            Assertions.assertEquals(0, state.path("accepted").size());
+            // A client timeout must still report whether the peer saw the socket close.
+            Assertions.assertAll(
+                    "Firehose cancellation",
+                    () -> stream.get(60, TimeUnit.SECONDS),
+                    () -> {
+                        Awaitility.await()
+                                .atMost(15, TimeUnit.SECONDS)
+                                .until(() -> state().path("disconnect_ms").isNumber());
+                        Assertions.assertTrue(
+                                state().path("disconnect_ms").asLong() < 90000,
+                                "The socket must be closed before its natural deadline");
+                    },
+                    () -> Assertions.assertEquals(1, state().path("requests").size()),
+                    () -> Assertions.assertEquals(0, state().path("accepted").size()));
         } finally {
             try {
                 cancelIfRunning(container, id);
