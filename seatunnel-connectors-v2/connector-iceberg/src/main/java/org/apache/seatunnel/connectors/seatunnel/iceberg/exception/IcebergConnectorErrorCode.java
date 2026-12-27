@@ -27,7 +27,9 @@ public enum IcebergConnectorErrorCode implements SeaTunnelErrorCode {
             "ICEBERG-04", "Unsupported write mode for the Iceberg table format version"),
     INVALID_COMMIT_GROUP("ICEBERG-05", "Invalid Iceberg commit group"),
     COMMIT_PUBLICATION_STATE_UNCERTAIN(
-            "ICEBERG-06", "Iceberg commit publication state is uncertain");
+            "ICEBERG-06", "Iceberg commit publication state is uncertain"),
+    CONCURRENT_COMMIT_CONFLICT(
+            "ICEBERG-07", "Concurrent commits conflict with the Iceberg overwrite");
 
     private final String code;
     private final String description;
