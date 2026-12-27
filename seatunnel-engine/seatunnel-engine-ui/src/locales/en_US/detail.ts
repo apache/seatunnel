@@ -98,6 +98,51 @@ export default {
     chartEmpty: 'No series in the current window',
     unitRatio: 'Ratio',
     unitDuration: 'Duration (ms/record)',
-    unitCount: 'Records'
+    unitCount: 'Records',
+    unitDelay: 'Source Delay (s · session)',
+    unitOffsets: 'Source Offset Lag (offsets · session)'
+  },
+  sourceLag: {
+    sectionTitle: 'Source Lag (Latest Snapshot)',
+    sectionHint: 'Select a source to focus its downstream path · Units stay separate',
+    showAllPaths: 'Show all paths',
+    liveSnapshot: 'Live · 2s',
+    metricEventToEmit: 'Event-to-emit delay',
+    metricEventToFetch: 'Event-to-fetch delay',
+    metricOffsetLag: 'Partition offset lag',
+    fresh: 'Fresh',
+    stale: 'Stale',
+    unavailable: 'Unavailable',
+    measuredZero: 'Measured 0',
+    unsupported: 'Unsupported',
+    sampledAt: 'Sampled {time}',
+    sessionTrend: 'Session Δ',
+    waitingTrend: 'Collecting session trend…',
+    pinPathMetrics: 'Pin path metrics',
+    inspectDetails: 'Inspect details',
+    sharedPressure: 'Shared vertex',
+    drawerSectionTitle: 'Source Lag Snapshot',
+    diagnosis: {
+      downstreamBottleneck: 'Likely downstream bottleneck',
+      sharedBottleneck: 'Shared downstream bottleneck',
+      sourceFetchLag: 'Likely source fetch lag',
+      undetermined: 'Cause undetermined',
+      healthy: 'Lag within target',
+      staleOrMissing: 'Telemetry stale or unavailable',
+      downstreamSummary:
+        '{vertex} shows high downstream pressure (wait {wait}, queue fill {fill}, busy {busy}).',
+      sharedSummary:
+        'Shared vertex {vertex} shows aggregate pressure (wait {wait}, queue fill {fill}, busy {busy}); pressure is shared across multiple inputs.',
+      sourceFetchSummary:
+        'Event was already {fetchLag} old at fetch time while downstream pressure is low (wait {wait}, queue fill {fill}). Downstream sink is unmarked.',
+      undeterminedPressureMissing:
+        'Lag is {lag}, but downstream pressure telemetry is missing or stale. Cause remains undetermined.',
+      undeterminedNoFetch:
+        'Lag is {lag} with low downstream pressure (wait {wait}, queue fill {fill}), and no fresh event-to-fetch measurement is available. Cause remains undetermined.',
+      healthySummary:
+        'Source lag is measured at {lag}; focused downstream path has no backpressure.',
+      staleSummary:
+        'Latest lag sample is stale or unavailable (shown as — rather than 0). Bottleneck attribution is paused until fresh telemetry arrives.'
+    }
   }
 }

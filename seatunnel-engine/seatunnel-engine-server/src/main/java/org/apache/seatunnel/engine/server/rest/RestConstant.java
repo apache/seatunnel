@@ -78,6 +78,8 @@ public class RestConstant {
     public static final String TABLE_SINK_COMMITTED_BYTES = "TableSinkCommittedBytes";
     public static final String TABLE_SINK_COMMITTED_BYTES_PER_SECONDS =
             "TableSinkCommittedBytesPerSeconds";
+    public static final String CDC_RECORD_EMIT_DELAY = "CDCRecordEmitDelay";
+    public static final String CDC_RECORD_FETCH_DELAY = "CDCRecordFetchDelay";
     public static final String CONTEXT_PATH = "/hazelcast/rest/maps";
     public static final String INSTANCE_CONTEXT_PATH = "/hazelcast/rest/instance";
 

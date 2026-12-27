@@ -801,6 +801,8 @@ public abstract class BaseService {
                 sinkVertexRateMetrics,
                 allSinkIdentifiers);
 
+        aggregateSourceLagMetricsByVertex(jobMetricsJson, metricsMap, allSourceIdentifiers);
+
         return metricsMap;
     }
 
@@ -1176,6 +1178,91 @@ public abstract class BaseService {
             result.putAll(countAccumulator);
         }
         return result;
+    }
+
+    /**
+     * Aggregates per-source lag readings (max across subtasks) and latest sample timestamps without
+     * fabricating zeros for missing telemetry or guessing attribution across multiple sources.
+     */
+    private void aggregateSourceLagMetricsByVertex(
+            JsonNode jobMetricsJson,
+            Map<String, Object> metricsMap,
+            List<String> sourceIdentifiers) {
+        String[] lagMetricNames = {
+            RestConstant.CDC_RECORD_EMIT_DELAY, RestConstant.CDC_RECORD_FETCH_DELAY
+        };
+        for (String metricName : lagMetricNames) {
+            JsonNode metricNode = jobMetricsJson.get(metricName);
+            if (metricNode == null || !metricNode.isArray() || metricNode.isEmpty()) {
+                continue;
+            }
+            Map<String, Long> maxLagByVertex = new LinkedHashMap<>();
+            Map<String, Long> latestTsByVertex = new LinkedHashMap<>();
+            String singleSourceFallback =
+                    sourceIdentifiers != null && sourceIdentifiers.size() == 1
+                            ? sourceIdentifiers.get(0)
+                            : "";
+
+            for (JsonNode node : metricNode) {
+                if (node == null || !node.has("value") || node.get("value").isNull()) {
+                    continue;
+                }
+                Long value = parseNonNegativeLong(node.get("value"));
+                if (value == null) {
+                    continue;
+                }
+                String vertexId = extractVertexIdentifierFromMetricNode(node);
+                if (StringUtils.isBlank(vertexId)) {
+                    vertexId = singleSourceFallback;
+                }
+                if (StringUtils.isBlank(vertexId)) {
+                    continue;
+                }
+                maxLagByVertex.merge(vertexId, value, Math::max);
+
+                JsonNode tsNode = node.get("timestamp");
+                if (tsNode != null && !tsNode.isNull()) {
+                    Long ts = parseNonNegativeLong(tsNode);
+                    if (ts != null && ts > 0L) {
+                        latestTsByVertex.merge(vertexId, ts, Math::max);
+                    }
+                }
+            }
+
+            if (!maxLagByVertex.isEmpty()) {
+                metricsMap.put(metricName + "PerVertex", maxLagByVertex);
+            }
+            if (!latestTsByVertex.isEmpty()) {
+                metricsMap.put(metricName + "TimestampPerVertex", latestTsByVertex);
+            }
+        }
+    }
+
+    private Long parseNonNegativeLong(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (node.isIntegralNumber()) {
+            long val = node.asLong();
+            return val >= 0L ? val : null;
+        }
+        if (node.isFloatingPointNumber()) {
+            double val = node.asDouble();
+            return Double.isFinite(val) && val >= 0D ? Math.round(val) : null;
+        }
+        if (node.isTextual()) {
+            String text = node.asText().trim();
+            if (text.isEmpty()) {
+                return null;
+            }
+            try {
+                double parsed = Double.parseDouble(text);
+                return Double.isFinite(parsed) && parsed >= 0D ? Math.round(parsed) : null;
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
     }
 
     private void populateMetricsMap(

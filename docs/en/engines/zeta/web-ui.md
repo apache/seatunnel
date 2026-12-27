@@ -93,7 +93,19 @@ On the Job Detail page, the DAG view can display realtime metrics for the recent
 - **Vertex busyness**: busy and idle ratios for Source, Transform, and Sink vertices.
 - **Edge downstream wait ratio**: when the job inserts queues at async boundaries or before Sink IO, edges are colored and thickened by downstream wait ratio and queue fill ratio.
 - **Interaction**: click a vertex or edge to open the detail drawer and view realtime curves and key fields.
-- **Pinned live chart**: pin one or more numeric metrics from the drawer so live charts remain visible on Overview after the drawer closes. Series are split by unit (ratio, duration, records) so mixed scales stay readable; same-unit metrics overlay for comparison. See [Live Metrics Chart](live-metrics-chart.md) for pin lifecycle, the 6-series limit, and shared polling cost.
+- **Pinned live chart**: pin one or more numeric metrics from the drawer so live charts remain visible on Overview after the drawer closes. Series are split by unit (delay, offsets, ratio, duration, records) so mixed scales stay readable; same-unit metrics overlay for comparison. See [Live Metrics Chart](live-metrics-chart.md) for pin lifecycle, the 6-series limit, and shared polling cost.
+
+#### Source Lag and Path Diagnosis
+
+When a running streaming job reports source lag metrics (such as CDC `CDCRecordEmitDelay` / `CDCRecordFetchDelay` or additive `cdcProgress` snapshots), **Job Detail → Overview** displays a latest-snapshot **Source Lag** strip above the DAG without requiring users to pin a chart or open a drawer:
+
+- **Metric semantics and unit separation**: each source shows its identity, metric meaning (`Event-to-emit delay` in seconds, `Event-to-fetch delay` when supported, or `Partition offset lag` in `offsets`), sample time, freshness (`Fresh`, `Stale`, or `Unavailable`), and a client-side session trend (`Session Δ`) accumulated from the shared Overview poll. Sources with different units stay separate, and missing or stale readings are rendered as `—` rather than a measured `0`.
+- **Path focus and shared downstream vertices**: selecting a source highlights its downstream DAG path and dims unrelated branches so a busy sink on another branch does not pollute the diagnosis. When multiple sources converge on a shared downstream vertex, pressure on that vertex is explicitly labeled **Shared**.
+- **Diagnostic boundaries**:
+  - High downstream wait or queue saturation along the focused path flags the affected downstream vertex as a likely bottleneck.
+  - Fetch-side source lag is diagnosed only when downstream pressure is low **and** the connector supplies a fresh `event-to-fetch` measurement with defined timestamp semantics.
+  - If only `event-to-emit` lag is exposed, or if lag/pressure samples are missing or stale, Overview still displays the lag reading and leaves the cause **undetermined**.
+- **One-click drill-down**: use **Pin path metrics** to add the focused path's lag and pressure series to the existing Pinned live metrics board, or **Inspect details** to open the vertex detail drawer.
 
 This capability requires the job to enable `env.engine.observability` or configure an option that auto-enables it, such as `async_boundaries` or `split_sink_io`. See [Realtime Observability](realtime-observability.md) for configuration and metric semantics.
 

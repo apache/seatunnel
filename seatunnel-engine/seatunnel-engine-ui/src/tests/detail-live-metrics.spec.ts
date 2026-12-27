@@ -35,7 +35,19 @@ import {
   REALTIME_WINDOW_MS_DEFAULT,
   REALTIME_WINDOW_MS_MAX
 } from '@/service/realtime-metrics'
-import type { RealtimeVertexPoint, RealtimeVerticesResponse } from '@/service/realtime-metrics'
+import type {
+  RealtimeEdgePoint,
+  RealtimeVertexPoint,
+  RealtimeVerticesResponse
+} from '@/service/realtime-metrics'
+import type { Job } from '@/service/job/types'
+import {
+  appendSessionLagSamples,
+  computeDownstreamPath,
+  computeSessionLagTrend,
+  diagnoseSourceLagPath,
+  extractSourceLagReadings
+} from '@/views/jobs/detail-source-lag'
 
 describe('detail live metrics helpers', () => {
   test('decodes negative queue ids to target vertex ids', () => {
@@ -137,5 +149,331 @@ describe('shared realtime fetch helpers', () => {
     expect(describeRealtimeFetchError(new Error('network'))).toBe(
       'Failed to fetch realtime metrics'
     )
+  })
+})
+
+describe('source lag extraction and path diagnosis (#14317)', () => {
+  const NOW = 1_735_281_120_000
+
+  const singleSourceJob = (overrides: Partial<Job> = {}): Job =>
+    ({
+      jobId: '14317',
+      jobName: 'live_order_sync',
+      jobStatus: 'RUNNING',
+      errorMsg: '',
+      createTime: '2026-12-27 11:00:00',
+      finishTime: '',
+      jobDag: {
+        jobId: '14317',
+        pipelineEdges: {
+          '1': [
+            { inputVertexId: '1', targetVertexId: '2' },
+            { inputVertexId: '2', targetVertexId: '3' }
+          ]
+        },
+        vertexInfoMap: [
+          {
+            vertexId: 1,
+            type: 'source',
+            vertexName: 'pipeline-1 [Source[0]-MySQL-CDC]',
+            tablePaths: ['shop.orders']
+          },
+          {
+            vertexId: 2,
+            type: 'transform',
+            vertexName: 'pipeline-1 [Transform[0]-SQL]',
+            tablePaths: ['shop.orders']
+          },
+          {
+            vertexId: 3,
+            type: 'sink',
+            vertexName: 'pipeline-1 [Sink[0]-Jdbc]',
+            tablePaths: ['warehouse.orders']
+          }
+        ]
+      },
+      metrics: {
+        CDCRecordEmitDelayPerVertex: { 'Source[0]': '128000' },
+        CDCRecordEmitDelayTimestampPerVertex: { 'Source[0]': String(NOW - 2000) }
+      },
+      pluginJarsUrls: [],
+      ...overrides
+    }) as unknown as Job
+
+  test('regression: identical 128s emit lag distinguishes slow sink, fresh fetch lag, unsupported fetch, and missing/stale pressure', () => {
+    // 1) Slow JDBC writes: high wait (87%), full queue (96%), busy sink (98%)
+    const sinkJob = singleSourceJob({
+      metrics: {
+        CDCRecordEmitDelayPerVertex: { 'Source[0]': '128000' },
+        CDCRecordEmitDelayTimestampPerVertex: { 'Source[0]': String(NOW - 2000) },
+        CDCRecordFetchDelayPerVertex: { 'Source[0]': '4000' },
+        CDCRecordFetchDelayTimestampPerVertex: { 'Source[0]': String(NOW - 2000) }
+      } as unknown as Job['metrics']
+    })
+    const [sinkLag] = extractSourceLagReadings(sinkJob, NOW)
+    const path = computeDownstreamPath(sinkJob.jobDag, 1)
+    const sinkDiag = diagnoseSourceLagPath(
+      sinkLag,
+      path,
+      sinkJob.jobDag.vertexInfoMap,
+      {
+        1: { ts: NOW - 2000, sourceReadRatio: 0.17 } as RealtimeVertexPoint,
+        2: { ts: NOW - 2000, transformBusyRatio: 0.24 } as RealtimeVertexPoint,
+        3: { ts: NOW - 2000, sinkBusyRatio: 0.98 } as RealtimeVertexPoint
+      },
+      {
+        2: {
+          ts: NOW - 2000,
+          bpRatio: 0.02,
+          queueFillRatio: 0.12,
+          queueSize: 120,
+          queueCapacity: 1000
+        } as RealtimeEdgePoint,
+        3: {
+          ts: NOW - 2000,
+          bpRatio: 0.87,
+          queueFillRatio: 0.96,
+          queueSize: 1920,
+          queueCapacity: 2000
+        } as RealtimeEdgePoint
+      },
+      NOW
+    )
+    expect(sinkDiag.kind).toBe('downstream_bottleneck')
+    expect(sinkDiag.bottleneckVertexId).toBe(3)
+    expect(sinkDiag.isSharedBottleneck).toBe(false)
+
+    // 2) Same 128s emit lag + fresh 125s event-to-fetch + low downstream pressure -> source_fetch_lag
+    const fetchJob = singleSourceJob({
+      metrics: {
+        CDCRecordEmitDelayPerVertex: { 'Source[0]': '128000' },
+        CDCRecordEmitDelayTimestampPerVertex: { 'Source[0]': String(NOW - 2000) },
+        CDCRecordFetchDelayPerVertex: { 'Source[0]': '125000' },
+        CDCRecordFetchDelayTimestampPerVertex: { 'Source[0]': String(NOW - 2000) }
+      } as unknown as Job['metrics']
+    })
+    const [fetchLag] = extractSourceLagReadings(fetchJob, NOW)
+    const lowPressureEdges: Record<number, RealtimeEdgePoint> = {
+      2: {
+        ts: NOW - 2000,
+        bpRatio: 0.01,
+        queueFillRatio: 0.06,
+        queueSize: 60,
+        queueCapacity: 1000
+      } as RealtimeEdgePoint,
+      3: {
+        ts: NOW - 2000,
+        bpRatio: 0.02,
+        queueFillRatio: 0.08,
+        queueSize: 160,
+        queueCapacity: 2000
+      } as RealtimeEdgePoint
+    }
+    const lowPressureVertices: Record<number, RealtimeVertexPoint> = {
+      1: { ts: NOW - 2000, sourceReadRatio: 0.93 } as RealtimeVertexPoint,
+      2: { ts: NOW - 2000, transformBusyRatio: 0.11 } as RealtimeVertexPoint,
+      3: { ts: NOW - 2000, sinkBusyRatio: 0.19 } as RealtimeVertexPoint
+    }
+    const fetchDiag = diagnoseSourceLagPath(
+      fetchLag,
+      path,
+      fetchJob.jobDag.vertexInfoMap,
+      lowPressureVertices,
+      lowPressureEdges,
+      NOW
+    )
+    expect(fetchDiag.kind).toBe('source_fetch_lag')
+    expect(fetchDiag.bottleneckVertexId).toBe(1)
+
+    // 3) Same 128s emit lag ONLY (event-to-fetch unsupported) + low downstream pressure -> undetermined
+    const emitOnlyJob = singleSourceJob()
+    const [emitOnlyLag] = extractSourceLagReadings(emitOnlyJob, NOW)
+    expect(emitOnlyLag.fetchDelaySupported).toBe(false)
+    const emitOnlyDiag = diagnoseSourceLagPath(
+      emitOnlyLag,
+      path,
+      emitOnlyJob.jobDag.vertexInfoMap,
+      lowPressureVertices,
+      lowPressureEdges,
+      NOW
+    )
+    expect(emitOnlyDiag.kind).toBe('undetermined')
+    expect(emitOnlyDiag.bottleneckVertexId).toBeNull()
+    expect(emitOnlyDiag.pressureMissingOrStale).toBe(false)
+
+    // 4) Same 128s emit lag + missing pressure samples -> undetermined with pressureMissingOrStale
+    const missingPressureDiag = diagnoseSourceLagPath(
+      fetchLag,
+      path,
+      fetchJob.jobDag.vertexInfoMap,
+      {},
+      {},
+      NOW
+    )
+    expect(missingPressureDiag.kind).toBe('undetermined')
+    expect(missingPressureDiag.bottleneckVertexId).toBeNull()
+    expect(missingPressureDiag.pressureMissingOrStale).toBe(true)
+
+    // 5) Same 128s emit lag + stale pressure samples (45s old) -> undetermined
+    const stalePressureDiag = diagnoseSourceLagPath(
+      fetchLag,
+      path,
+      fetchJob.jobDag.vertexInfoMap,
+      lowPressureVertices,
+      {
+        3: {
+          ts: NOW - 45_000,
+          bpRatio: 0.9,
+          queueFillRatio: 0.98,
+          queueSize: 1960,
+          queueCapacity: 2000
+        } as RealtimeEdgePoint
+      },
+      NOW
+    )
+    expect(stalePressureDiag.kind).toBe('undetermined')
+    expect(stalePressureDiag.bottleneckVertexId).toBeNull()
+    expect(stalePressureDiag.pressureMissingOrStale).toBe(true)
+  })
+
+  test('handles multi-source jobs with mixed units, shared downstream sink, unrelated busy branch, and measured zero vs stale', () => {
+    const multiJob = {
+      jobId: '14399',
+      jobName: 'multi_source_job',
+      jobStatus: 'RUNNING',
+      errorMsg: '',
+      createTime: '2026-12-27 11:00:00',
+      finishTime: '',
+      jobDag: {
+        jobId: '14399',
+        pipelineEdges: {
+          '1': [
+            { inputVertexId: '1', targetVertexId: '4' },
+            { inputVertexId: '4', targetVertexId: '6' },
+            { inputVertexId: '2', targetVertexId: '5' },
+            { inputVertexId: '5', targetVertexId: '6' },
+            { inputVertexId: '3', targetVertexId: '7' }
+          ]
+        },
+        vertexInfoMap: [
+          {
+            vertexId: 1,
+            type: 'source',
+            vertexName: 'pipeline-1 [Source[0]-MySQL-CDC]',
+            tablePaths: ['shop.orders']
+          },
+          {
+            vertexId: 2,
+            type: 'source',
+            vertexName: 'pipeline-1 [Source[1]-Kafka]',
+            tablePaths: ['topic.payments']
+          },
+          {
+            vertexId: 3,
+            type: 'source',
+            vertexName: 'pipeline-1 [Source[2]-MySQL-CDC]',
+            tablePaths: ['shop.audit']
+          },
+          {
+            vertexId: 4,
+            type: 'transform',
+            vertexName: 'pipeline-1 [Transform[0]-SQL]',
+            tablePaths: ['shop.orders']
+          },
+          {
+            vertexId: 5,
+            type: 'transform',
+            vertexName: 'pipeline-1 [Transform[1]-SQL]',
+            tablePaths: ['topic.payments']
+          },
+          {
+            vertexId: 6,
+            type: 'sink',
+            vertexName: 'pipeline-1 [Sink[0]-Jdbc]',
+            tablePaths: ['dwd.orders_pay']
+          },
+          {
+            vertexId: 7,
+            type: 'sink',
+            vertexName: 'pipeline-1 [Sink[1]-Elasticsearch]',
+            tablePaths: ['idx_audit']
+          }
+        ]
+      },
+      metrics: {
+        CDCRecordEmitDelayPerVertex: { 'Source[0]': '128000', 'Source[2]': '0' },
+        CDCRecordEmitDelayTimestampPerVertex: {
+          'Source[0]': String(NOW - 2000),
+          'Source[2]': String(NOW - 2000)
+        },
+        SourceOffsetLagPerVertex: { 'Source[1]': '42800' },
+        SourceOffsetLagTimestampPerVertex: { 'Source[1]': String(NOW - 2000) }
+      },
+      pluginJarsUrls: []
+    } as unknown as Job
+
+    const readings = extractSourceLagReadings(multiJob, NOW)
+    expect(readings).toHaveLength(3)
+    expect(readings[0].unit).toBe('s')
+    expect(readings[0].value).toBe(128)
+    expect(readings[1].unit).toBe('offsets')
+    expect(readings[1].value).toBe(42800)
+    // Measured 0 is fresh and numerically 0 (distinct from unavailable/stale)
+    expect(readings[2].freshness).toBe('fresh')
+    expect(readings[2].value).toBe(0)
+
+    const ordersPath = computeDownstreamPath(multiJob.jobDag, 1)
+    expect(ordersPath.vertexIds.has(6)).toBe(true)
+    expect(ordersPath.vertexIds.has(7)).toBe(false)
+    expect(ordersPath.sharedVertexIds.has(6)).toBe(true)
+
+    const sharedDiag = diagnoseSourceLagPath(
+      readings[0],
+      ordersPath,
+      multiJob.jobDag.vertexInfoMap,
+      {
+        6: { ts: NOW - 2000, sinkBusyRatio: 0.96 } as RealtimeVertexPoint,
+        7: { ts: NOW - 2000, sinkBusyRatio: 0.99 } as RealtimeVertexPoint
+      },
+      {
+        6: {
+          ts: NOW - 2000,
+          bpRatio: 0.84,
+          queueFillRatio: 0.95,
+          queueSize: 1900,
+          queueCapacity: 2000
+        } as RealtimeEdgePoint,
+        7: {
+          ts: NOW - 2000,
+          bpRatio: 0.95,
+          queueFillRatio: 0.99,
+          queueSize: 1980,
+          queueCapacity: 2000
+        } as RealtimeEdgePoint
+      },
+      NOW
+    )
+    expect(sharedDiag.kind).toBe('downstream_bottleneck')
+    expect(sharedDiag.bottleneckVertexId).toBe(6)
+    expect(sharedDiag.isSharedBottleneck).toBe(true)
+
+    // Session trend and unit grouping stay separate for delay (s) vs offsets vs ratio
+    let history = appendSessionLagSamples({}, readings, NOW - 60_000)
+    history = appendSessionLagSamples(
+      history,
+      readings.map((r) => (r.vertexId === 1 ? { ...r, value: 140, sampleTimeMs: NOW } : r)),
+      NOW
+    )
+    expect(computeSessionLagTrend(history[1]).delta).toBe(12)
+    expect(computeSessionLagTrend(history[1]).direction).toBe('rising')
+
+    const groups = groupSeriesByUnit([
+      { id: 'a', name: 'emit', unit: 'delay', points: [{ ts: NOW, value: 128 }] },
+      { id: 'b', name: 'offset', unit: 'offsets', points: [{ ts: NOW, value: 42800 }] },
+      { id: 'c', name: 'bp', unit: 'ratio', points: [{ ts: NOW, value: 0.84 }] }
+    ])
+    expect(groups.map((g) => g.unit)).toEqual(['delay', 'offsets', 'ratio'])
+    expect(formatMetricValue('delay', 128)).toBe('128 s')
+    expect(formatMetricValue('offsets', 42800)).toBe('42,800 offsets')
   })
 })

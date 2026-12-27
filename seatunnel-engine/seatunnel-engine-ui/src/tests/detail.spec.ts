@@ -23,6 +23,7 @@ import { NMessageProvider } from 'naive-ui'
 import i18n from '@/locales'
 import detail from '@/views/jobs/detail'
 import { getJobInfo } from '@/service/job'
+import { fetchJobRealtimeMetrics } from '@/service/realtime-metrics'
 import type { Job } from '@/service/job/types'
 
 const { warningSpy } = vi.hoisted(() => ({ warningSpy: vi.fn() }))
@@ -408,5 +409,143 @@ describe('detail', () => {
     vi.advanceTimersByTime(5000)
     await flushPromises()
     expect(warningSpy).toHaveBeenCalledTimes(3)
+  })
+
+  test('renders source lag strip, distinguishes diagnosis, and supports switching sources', async () => {
+    const now = Date.now()
+    const cdcJob = {
+      jobId: '14317',
+      jobName: 'CDC-Lag-Test',
+      jobStatus: 'RUNNING',
+      errorMsg: '',
+      createTime: '2026-12-27 11:00:00',
+      finishTime: '',
+      metrics: {
+        CDCRecordEmitDelayPerVertex: { 'Source[0]': '128000', 'Source[1]': '0' },
+        CDCRecordEmitDelayTimestampPerVertex: {
+          'Source[0]': String(now - 2000),
+          'Source[1]': String(now - 2000)
+        },
+        CDCRecordFetchDelayPerVertex: { 'Source[0]': '4000' },
+        CDCRecordFetchDelayTimestampPerVertex: { 'Source[0]': String(now - 2000) }
+      },
+      jobDag: {
+        jobId: '14317',
+        pipelineEdges: {
+          '1': [
+            { inputVertexId: '1', targetVertexId: '3' },
+            { inputVertexId: '2', targetVertexId: '4' }
+          ]
+        },
+        vertexInfoMap: [
+          {
+            vertexId: 1,
+            type: 'source',
+            vertexName: 'pipeline-1 [Source[0]-MySQL-CDC]',
+            tablePaths: ['shop.orders']
+          },
+          {
+            vertexId: 2,
+            type: 'source',
+            vertexName: 'pipeline-1 [Source[1]-MySQL-CDC]',
+            tablePaths: ['shop.audit']
+          },
+          {
+            vertexId: 3,
+            type: 'sink',
+            vertexName: 'pipeline-1 [Sink[0]-Jdbc]',
+            tablePaths: ['warehouse.orders']
+          },
+          {
+            vertexId: 4,
+            type: 'sink',
+            vertexName: 'pipeline-1 [Sink[1]-Elasticsearch]',
+            tablePaths: ['idx_audit']
+          }
+        ]
+      },
+      pluginJarsUrls: []
+    } as unknown as Job
+
+    vi.mocked(getJobInfo).mockResolvedValue(cdcJob)
+    vi.mocked(fetchJobRealtimeMetrics).mockResolvedValue({
+      edges: {
+        bucketMs: 5000,
+        fromMs: now - 180000,
+        toMs: now,
+        edges: [
+          {
+            queueId: 3,
+            targetVertexId: 3,
+            points: [
+              {
+                ts: now - 2000,
+                emitBlockedNs: 4_350_000_000,
+                bpRatio: 0.87,
+                queueSize: 1920,
+                queueCapacity: 2000,
+                queueFillRatio: 0.96
+              }
+            ]
+          },
+          {
+            queueId: 4,
+            targetVertexId: 4,
+            points: [
+              {
+                ts: now - 2000,
+                emitBlockedNs: 50_000_000,
+                bpRatio: 0.01,
+                queueSize: 20,
+                queueCapacity: 1000,
+                queueFillRatio: 0.02
+              }
+            ]
+          }
+        ]
+      },
+      vertices: {
+        bucketMs: 5000,
+        fromMs: now - 180000,
+        toMs: now,
+        vertices: [
+          {
+            vertexId: 3,
+            points: [{ ts: now - 2000, sinkBusyRatio: 0.98 } as any]
+          }
+        ]
+      },
+      windowMs: 180000
+    })
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = mount(
+      {
+        setup() {
+          return () => h(NMessageProvider, null, { default: () => h(detail) })
+        }
+      },
+      {
+        global: {
+          plugins: [i18n, pinia]
+        }
+      }
+    )
+
+    await flushPromises()
+    expect(wrapper.find('[data-testid="source-lag-strip"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('128 s')
+    expect(
+      wrapper.find('[data-testid="source-lag-diagnosis"]').attributes('data-diagnosis-kind')
+    ).toBe('downstream_bottleneck')
+
+    // Switching to Source[1] (measured 0 s) updates diagnosis to healthy
+    await wrapper.find('[data-source-vertex-id="2"]').trigger('click')
+    await flushPromises()
+    expect(
+      wrapper.find('[data-testid="source-lag-diagnosis"]').attributes('data-diagnosis-kind')
+    ).toBe('healthy')
+    wrapper.unmount()
   })
 })

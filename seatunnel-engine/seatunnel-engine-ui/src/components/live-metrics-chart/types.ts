@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-export type MetricUnit = 'ratio' | 'duration' | 'count'
+export type MetricUnit = 'ratio' | 'duration' | 'count' | 'delay' | 'offsets'
 
 export interface LiveMetricPoint {
   ts: number
