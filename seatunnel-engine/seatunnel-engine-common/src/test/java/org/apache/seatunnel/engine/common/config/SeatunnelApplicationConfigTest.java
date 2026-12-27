@@ -108,7 +108,7 @@ class SeatunnelApplicationConfigTest {
         original.setCheckpointInterval(1500);
         original.setCheckpointTimeout(9000);
         original.setCheckpointMinPause(700);
-        original.setMonitorHistorySize(2);
+        original.setMonitorHistorySize(128);
         original.setSchemaChangeCheckpointTimeout(12000);
         original.setCheckpointEnable(false);
         original.setRetainAfterJobCancelled(false);
@@ -127,7 +127,7 @@ class SeatunnelApplicationConfigTest {
         assertEquals(1500, actual.getCheckpointInterval());
         assertEquals(9000, actual.getCheckpointTimeout());
         assertEquals(700, actual.getCheckpointMinPause());
-        assertEquals(2, actual.getMonitorHistorySize());
+        assertEquals(128, actual.getMonitorHistorySize());
         assertEquals(12000, actual.getSchemaChangeCheckpointTimeout());
         assertFalse(actual.isCheckpointEnable());
         assertTrue(actual.isRetainAfterJobCancelled());
