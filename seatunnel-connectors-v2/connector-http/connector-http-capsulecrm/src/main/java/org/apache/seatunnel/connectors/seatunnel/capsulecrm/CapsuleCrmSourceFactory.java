@@ -44,7 +44,7 @@ public final class CapsuleCrmSourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return CapsuleCrmConfig.rules();
+        return CapsuleCrmSourceOptions.rules();
     }
 
     /**

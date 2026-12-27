@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-capsulecrm.md';
+
 # CapsuleCrm
 
 ## 描述
@@ -104,3 +106,7 @@ sink {
 ```
 
 参见 [Capsule API 分页](https://developer.capsulecrm.com/v2/overview/reading-from-the-api)、[销售机会接口](https://developer.capsulecrm.com/v2/operations/Opportunity)和 [API 限流](https://developer.capsulecrm.com/v2/overview/handling-api-responses)。
+
+## 变更日志
+
+<ChangeLog />

@@ -17,9 +17,7 @@
 package org.apache.seatunnel.connectors.seatunnel.capsulecrm;
 
 import org.apache.seatunnel.api.configuration.Option;
-import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
-import org.apache.seatunnel.api.configuration.util.OptionRule;
 
 import java.io.Serializable;
 import java.net.URI;
@@ -35,6 +33,20 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
 
+import static org.apache.seatunnel.connectors.seatunnel.capsulecrm.CapsuleCrmSourceOptions.ENDPOINT;
+import static org.apache.seatunnel.connectors.seatunnel.capsulecrm.CapsuleCrmSourceOptions.END_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.capsulecrm.CapsuleCrmSourceOptions.ENTITY;
+import static org.apache.seatunnel.connectors.seatunnel.capsulecrm.CapsuleCrmSourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.capsulecrm.CapsuleCrmSourceOptions.MAX_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.capsulecrm.CapsuleCrmSourceOptions.MAX_PARENTS;
+import static org.apache.seatunnel.connectors.seatunnel.capsulecrm.CapsuleCrmSourceOptions.MAX_REQUESTS;
+import static org.apache.seatunnel.connectors.seatunnel.capsulecrm.CapsuleCrmSourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.capsulecrm.CapsuleCrmSourceOptions.RESOURCES;
+import static org.apache.seatunnel.connectors.seatunnel.capsulecrm.CapsuleCrmSourceOptions.START_DATE;
+import static org.apache.seatunnel.connectors.seatunnel.capsulecrm.CapsuleCrmSourceOptions.TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.capsulecrm.CapsuleCrmSourceOptions.TOKEN;
+import static org.apache.seatunnel.connectors.seatunnel.capsulecrm.CapsuleCrmSourceOptions.TRUST_CERTIFICATE;
+
 /**
  * Validates Capsule CRM resource selection and transport bounds.
  *
@@ -42,80 +54,6 @@ import java.util.Objects;
  */
 final class CapsuleCrmConfig implements Serializable {
     private static final long serialVersionUID = 1L;
-
-    static final Option<String> TOKEN =
-            Options.key("token")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Capsule personal access token or pre-issued OAuth bearer token.");
-    static final Option<List<String>> RESOURCES =
-            Options.key("resources")
-                    .listType()
-                    .noDefaultValue()
-                    .withDescription("One or more Capsule CRM API resources.");
-    static final Option<String> ENTITY =
-            Options.key("entity")
-                    .stringType()
-                    .defaultValue("parties")
-                    .withDescription(
-                            "Tag and custom-field entity: parties, opportunities or kases.");
-    static final Option<String> START_DATE =
-            Options.key("start_date")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Inclusive opportunity updatedAt lower bound as an ISO-8601 timestamp.");
-    static final Option<String> END_DATE =
-            Options.key("end_date")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Exclusive opportunity updatedAt upper bound as an ISO-8601 timestamp.");
-    static final Option<Integer> PAGE_SIZE =
-            Options.key("page_size")
-                    .intType()
-                    .defaultValue(100)
-                    .withDescription("Requested size for supported Capsule API pages.");
-    static final Option<Integer> MAX_PARENTS =
-            Options.key("max_parents")
-                    .intType()
-                    .defaultValue(10000)
-                    .withDescription("Maximum organisation IDs retained for employee reads.");
-    static final Option<Integer> MAX_REQUESTS =
-            Options.key("max_requests")
-                    .intType()
-                    .defaultValue(100000)
-                    .withDescription("Maximum successful list responses processed in a scan.");
-    static final Option<Integer> MAX_ATTEMPTS =
-            Options.key("max_attempts")
-                    .intType()
-                    .defaultValue(4)
-                    .withDescription(
-                            "Maximum attempts per page including the initial HTTPS request.");
-    static final Option<Integer> TIMEOUT =
-            Options.key("request_timeout_ms")
-                    .intType()
-                    .defaultValue(30000)
-                    .withDescription(
-                            "Total page acquisition budget in milliseconds, including retries.");
-    static final Option<Integer> MAX_BYTES =
-            Options.key("max_response_bytes")
-                    .intType()
-                    .defaultValue(8388608)
-                    .withDescription("Maximum decoded bytes in one successful page response.");
-    static final Option<String> ENDPOINT =
-            Options.key("endpoint")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Custom HTTPS origin that requires a worker-local trust certificate.");
-    static final Option<String> TRUST_CERTIFICATE =
-            Options.key("trust_certificate")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Worker-local PEM certificate for the configured custom origin.");
 
     final String token;
     final String entity;
@@ -209,24 +147,6 @@ final class CapsuleCrmConfig implements Serializable {
                                 resources.toString(),
                                 origin,
                                 Objects.toString(trustCertificate, "")));
-    }
-
-    static OptionRule rules() {
-        return OptionRule.builder()
-                .required(TOKEN, RESOURCES)
-                .optional(
-                        ENTITY,
-                        START_DATE,
-                        END_DATE,
-                        PAGE_SIZE,
-                        MAX_PARENTS,
-                        MAX_REQUESTS,
-                        MAX_ATTEMPTS,
-                        TIMEOUT,
-                        MAX_BYTES,
-                        ENDPOINT,
-                        TRUST_CERTIFICATE)
-                .build();
     }
 
     Instant cutoff() {

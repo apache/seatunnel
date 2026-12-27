@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-capsulecrm.md';
+
 # CapsuleCrm
 
 ## Description
@@ -104,3 +106,7 @@ sink {
 ```
 
 See [Capsule API reading and pagination](https://developer.capsulecrm.com/v2/overview/reading-from-the-api), [the opportunity endpoint](https://developer.capsulecrm.com/v2/operations/Opportunity), and [Capsule rate limits](https://developer.capsulecrm.com/v2/overview/handling-api-responses).
+
+## Changelog
+
+<ChangeLog />
