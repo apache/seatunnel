@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.task.source;
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.source.managed.ManagedSourceReader;
+import org.apache.seatunnel.api.source.managed.PollStatus;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ManagedSourceRuntimeConfig;
 import org.apache.seatunnel.engine.common.runtime.source.ManagedSourceRuntimeMode;
@@ -30,12 +31,19 @@ import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.task.AbstractTask;
+import org.apache.seatunnel.engine.server.task.Progress;
 import org.apache.seatunnel.engine.server.task.SeaTunnelSourceCollector;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
+import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
+import org.apache.seatunnel.engine.server.task.flow.SourceFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.operation.source.ManagedCoordinatorCommandOperation;
+import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import com.hazelcast.cluster.Address;
@@ -268,13 +276,16 @@ class ManagedSourceCheckpointStateTest {
     }
 
     /** Each state fits the command limit, but the full checkpoint exceeds the reader window. */
-    @Test
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     @SuppressWarnings("unchecked")
-    void restoreWaitsForAdmissionBeforeSendingMoreStateAndAcknowledgingTheEpoch() throws Exception {
+    void restoreWaitsForAdmissionBeforeSendingMoreStateAndAcknowledgingTheEpoch(
+            boolean waitingToStart) throws Exception {
         ManagedSourceRuntimeConfig config = new ManagedSourceRuntimeConfig();
         ManagedSourceMemoryBudget budget =
                 new ManagedSourceMemoryBudget(config.getWorkerMailboxMaxBytes());
-        SeaTunnelTask task = Mockito.mock(SeaTunnelTask.class);
+        SourceSeaTunnelTask<Object, SourceSplit> task =
+                Mockito.mock(SourceSeaTunnelTask.class, Mockito.CALLS_REAL_METHODS);
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
         TaskExecutionService service = Mockito.mock(TaskExecutionService.class);
         Mockito.when(task.getExecutionContext()).thenReturn(context);
@@ -306,6 +317,11 @@ class ManagedSourceCheckpointStateTest {
 
         TaskLocation location = new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 2L, 0);
         ManagedSourceRuntimeMode mode = ManagedSourceRuntimeMode.MANAGED_READER_AND_COORDINATOR;
+        ManagedSourceRuntimeSelection selection =
+                new ManagedSourceRuntimeSelection(mode, 1, 1, "digest");
+        ManagedSourceReader<Object, SourceSplit> reader = Mockito.mock(ManagedSourceReader.class);
+        Mockito.when(reader.pollNextManaged(Mockito.any(), Mockito.any()))
+                .thenReturn(PollStatus.MORE_AVAILABLE);
         ManagedSourceReaderRuntime<Object, SourceSplit> runtime =
                 new ManagedSourceReaderRuntime<>(
                         task,
@@ -313,11 +329,20 @@ class ManagedSourceCheckpointStateTest {
                         location,
                         location,
                         new Address("localhost", 5801),
-                        Mockito.mock(ManagedSourceReader.class),
+                        reader,
                         Mockito.mock(Serializer.class),
                         Mockito.mock(SeaTunnelSourceCollector.class),
                         config,
-                        new ManagedSourceRuntimeSelection(mode, 1, 1, "digest"));
+                        selection);
+        if (waitingToStart) {
+            SourceFlowLifeCycle<?, ?> flow =
+                    Mockito.mock(SourceFlowLifeCycle.class, Mockito.CALLS_REAL_METHODS);
+            setField(SourceFlowLifeCycle.class, "runtimeSelection", flow, selection);
+            setField(SourceFlowLifeCycle.class, "managedReaderRuntime", flow, runtime);
+            setField(SeaTunnelTask.class, "startFlowLifeCycle", task, flow);
+            setField(SeaTunnelTask.class, "currState", task, SeaTunnelTaskState.READY_START);
+            setField(AbstractTask.class, "progress", task, new Progress());
+        }
         List<byte[]> states = new ArrayList<>();
         List<String> ids = new ArrayList<>();
         for (int i = 0; i < 9; i++) {
@@ -359,10 +384,12 @@ class ManagedSourceCheckpointStateTest {
                             new byte[0]);
             Assertions.assertEquals(
                     SourceCommandAdmissionStatus.ACCEPTED, runtime.admitCommand(epoch).getStatus());
-            Assertions.assertTrue(runtime.runOneTurn());
+            runReaderTurn(task, runtime, waitingToStart, true);
+            Assertions.assertFalse(
+                    sent.isEmpty(), "The epoch handshake must progress before the start signal");
             for (int i = 0; i <= states.size(); i++) {
                 Assertions.assertFalse(runtime.isReady());
-                Assertions.assertFalse(runtime.runOneTurn());
+                runReaderTurn(task, runtime, waitingToStart, false);
                 Assertions.assertEquals(i + 1, sent.size());
                 SourceCommandEnvelope chunk = sent.get(i);
                 Assertions.assertEquals(SourceCommandKind.RESTORED_SPLITS, chunk.getKind());
@@ -390,7 +417,7 @@ class ManagedSourceCheckpointStateTest {
                                         0L,
                                         ""),
                                 null);
-                Assertions.assertTrue(runtime.runOneTurn());
+                runReaderTurn(task, runtime, waitingToStart, true);
             }
             Assertions.assertTrue(runtime.isReady());
             Assertions.assertEquals(11, sent.size());
@@ -399,10 +426,49 @@ class ManagedSourceCheckpointStateTest {
                     epoch.getCommandId(),
                     SourceCommandCodec.decodeCommandApplied(sent.get(10).getPayload())
                             .getCommandId());
+            if (waitingToStart) {
+                SourceCommandEnvelope proof = sent.get(10);
+                replies.get(10)
+                        .accept(
+                                SourceCommandAdmissionAck.of(
+                                        SourceCommandAdmissionStatus.ACCEPTED,
+                                        proof,
+                                        proof.getSenderSequence() + 1L,
+                                        0L,
+                                        ""),
+                                null);
+                task.call();
+                Assertions.assertEquals(0L, budget.getUsedBytes());
+                task.call();
+                Mockito.verify(reader, Mockito.never())
+                        .pollNextManaged(Mockito.any(), Mockito.any());
+                Assertions.assertTrue(runtime.runOneTurn());
+                Mockito.verify(reader).pollNextManaged(Mockito.any(), Mockito.any());
+            }
         } finally {
             runtime.close();
         }
         Assertions.assertEquals(0L, budget.getUsedBytes());
+    }
+
+    private static void runReaderTurn(
+            SourceSeaTunnelTask<?, ?> task,
+            ManagedSourceReaderRuntime<?, ?> runtime,
+            boolean waitingToStart,
+            boolean expectedProgress)
+            throws Exception {
+        if (waitingToStart) {
+            task.call();
+        } else {
+            Assertions.assertEquals(expectedProgress, runtime.runOneTurn());
+        }
+    }
+
+    private static void setField(Class<?> owner, String name, Object target, Object value)
+            throws ReflectiveOperationException {
+        Field field = owner.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(target, value);
     }
 
     private static ManagedSourceLifecycle runningLifecycle() {

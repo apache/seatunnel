@@ -160,6 +160,12 @@ public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunne
     }
 
     @Override
+    protected boolean processControlBeforeStart() throws Exception {
+        // The coordinator must receive the epoch proof before it can report READY_START.
+        return ((SourceFlowLifeCycle<T, SplitT>) startFlowLifeCycle).processControlBeforeStart();
+    }
+
+    @Override
     protected void collect() throws Exception {
         ((SourceFlowLifeCycle<T, SplitT>) startFlowLifeCycle).collect();
     }

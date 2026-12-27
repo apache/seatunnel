@@ -130,6 +130,9 @@ seatunnel:
 
 ## Checkpoint 与恢复
 
+启动和恢复时，Reader 在等待流水线启动信号期间，由自身线程处理运行代次和恢复确认。
+收到启动信号后才开始读取记录。
+
 `ACCEPTED` 只表示接收方运行时在当前 attempt 中接管了 command 投递，不表示 command 已经进入
 完成的 checkpoint。
 

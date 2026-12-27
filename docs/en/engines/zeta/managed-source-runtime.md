@@ -142,6 +142,9 @@ concurrency so every in-flight worker can always publish one terminal completion
 
 ## Checkpoint And Recovery
 
+During startup and restore, the Reader processes epoch and restore acknowledgements on its owner
+thread while waiting for the pipeline start signal. Record polling begins after the signal.
+
 `ACCEPTED` means the receiving runtime owns delivery of the command in its current attempt. It does
 not mean the command is durable in a completed checkpoint.
 

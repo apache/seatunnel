@@ -278,7 +278,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
             case READY_START:
                 if (startCalled) {
                     currState = STARTING;
-                } else {
+                } else if (!processControlBeforeStart()) {
                     Thread.sleep(100);
                 }
                 break;
@@ -314,6 +314,11 @@ public abstract class SeaTunnelTask extends AbstractTask {
             default:
                 throw new IllegalArgumentException("Unknown Enumerator State: " + currState);
         }
+    }
+
+    /** Allows a task to handle control messages on its owner thread while waiting to start. */
+    protected boolean processControlBeforeStart() throws Exception {
+        return false;
     }
 
     public void setTaskGroup(TaskGroup group) {

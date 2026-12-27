@@ -31,6 +31,7 @@ import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.testcontainers.containers.Container;
 
 import lombok.extern.slf4j.Slf4j;
@@ -78,12 +79,15 @@ public class ManagedSourceRuntimeIT extends SeaTunnelEngineContainer {
      * no-more-splits, reader completion and the barrier path that carries checkpoint state.
      */
     @Test
+    @Timeout(value = 2, unit = TimeUnit.MINUTES)
     public void testBatchJobCompletesOnManagedLane() throws Exception {
-        Container.ExecResult execResult = executeJob(BATCH_CONF);
+        long jobId = JobIdGenerator.newJobId();
+        Container.ExecResult execResult = executeJob(BATCH_CONF, String.valueOf(jobId));
         Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
         Assertions.assertTrue(
                 server.getLogs().contains(MANAGED_LANE_LOG),
                 "FakeSource declares the managed capability, so it must run on the managed lane");
+        Assertions.assertEquals(200L, receivedRows(jobId), "Both managed readers must emit rows");
     }
 
     /**

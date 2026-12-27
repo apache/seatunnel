@@ -350,6 +350,11 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         }
     }
 
+    /** Drains managed reader control without polling connector records before the start signal. */
+    public boolean processControlBeforeStart() throws Exception {
+        return isManagedReaderRuntime() && managedReaderRuntime.runOneControlTurn();
+    }
+
     @Override
     public void hook() throws IOException {
         startFlushTimer();

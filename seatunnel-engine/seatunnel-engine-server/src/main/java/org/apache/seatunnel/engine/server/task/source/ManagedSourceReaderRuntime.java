@@ -406,15 +406,28 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
 
     /** Executes one ordered callback or one cooperative poll turn. */
     public boolean runOneTurn() throws Exception {
+        return runOneTurn(true);
+    }
+
+    /**
+     * Processes one control callback on the reader owner during startup. This also drives outbound
+     * acknowledgements and retries after the epoch is applied, without consuming availability or
+     * polling records before the task starts.
+     */
+    public boolean runOneControlTurn() throws Exception {
+        return runOneTurn(false);
+    }
+
+    private boolean runOneTurn(boolean allowPoll) throws Exception {
         checkOwner();
         try {
-            return runOneTurnInternal();
+            return runOneTurnInternal(allowPoll);
         } finally {
             updateMetrics();
         }
     }
 
-    private boolean runOneTurnInternal() throws Exception {
+    private boolean runOneTurnInternal(boolean allowPoll) throws Exception {
         Throwable failure = asynchronousFailure.getAndSet(null);
         if (failure != null) {
             lifecycle.fail(failure);
@@ -445,7 +458,7 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
             event.action.run();
             return true;
         }
-        if (!lifecycle.canPoll() || !availabilitySignalled.getAndSet(false)) {
+        if (!allowPoll || !lifecycle.canPoll() || !availabilitySignalled.getAndSet(false)) {
             return false;
         }
         PollStatus status = pollManagedReader();
