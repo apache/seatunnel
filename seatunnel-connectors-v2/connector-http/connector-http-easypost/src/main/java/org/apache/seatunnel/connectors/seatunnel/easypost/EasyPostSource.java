@@ -62,7 +62,8 @@ public final class EasyPostSource
     }
 
     private static PhysicalColumn text(String name, boolean nullable, String description) {
-        return PhysicalColumn.of(name, BasicType.STRING_TYPE, null, nullable, null, description);
+        return PhysicalColumn.of(
+                name, BasicType.STRING_TYPE, (Long) null, nullable, null, description);
     }
 
     @Override
