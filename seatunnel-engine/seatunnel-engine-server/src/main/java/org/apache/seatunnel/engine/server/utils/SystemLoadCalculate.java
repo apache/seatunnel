@@ -25,6 +25,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 
 import com.hazelcast.cluster.Address;
 
+import java.util.Collection;
 import java.util.LinkedList;
 import java.util.Map;
 import java.util.Objects;
@@ -121,6 +122,22 @@ public class SystemLoadCalculate {
 
     public double calculate(
             EvictingQueue<SystemLoadInfo> systemLoads,
+            WorkerProfile workerProfile,
+            Map<Address, SlotAssignedProfile> workerAssignedSlots) {
+        return calculate(
+                (Collection<SystemLoadInfo>) systemLoads, workerProfile, workerAssignedSlots);
+    }
+
+    /**
+     * Calculates a worker's scheduling weight from a snapshot of its recent system load samples.
+     *
+     * @param systemLoads ordered load samples from oldest to newest
+     * @param workerProfile candidate worker profile
+     * @param workerAssignedSlots in-flight slot assignments for the current allocation round
+     * @return scheduling weight (higher is preferred), or {@code 0.0} if no load samples exist
+     */
+    public double calculate(
+            Collection<SystemLoadInfo> systemLoads,
             WorkerProfile workerProfile,
             Map<Address, SlotAssignedProfile> workerAssignedSlots) {
         if (Objects.isNull(systemLoads) || systemLoads.isEmpty()) {

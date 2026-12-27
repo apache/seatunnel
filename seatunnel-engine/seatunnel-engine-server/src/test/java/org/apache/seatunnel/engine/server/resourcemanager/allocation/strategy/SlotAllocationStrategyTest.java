@@ -23,6 +23,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAssignedP
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.utils.SystemLoadCalculate;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -36,14 +37,19 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -244,6 +250,126 @@ class SlotAllocationStrategyTest {
 
         // A wiped job-two counter would make worker one the preferred worker again.
         assertSame(workerTwo, strategy.selectWorker(workers, JOB_TWO).orElseThrow());
+    }
+
+    @Test
+    void systemLoadPreservesFiveSampleSlidingWindowAndWeight() {
+        SystemLoadStrategy strategy = new SystemLoadStrategy();
+        assertFalse(strategy.hasLoadInfo(workerOneAddress));
+        assertEquals(0.0, strategy.calculateWeight(workerOne, new ConcurrentHashMap<>()));
+
+        // Push 6 samples so the oldest (0.9, 0.9) is evicted from the 5-sample sliding window.
+        strategy.updateWorkerLoad(workerOneAddress, new SystemLoadInfo(0.9, 0.9));
+        SystemLoadInfo[] keptSamples = {
+            new SystemLoadInfo(0.3, 0.2),
+            new SystemLoadInfo(0.4, 0.3),
+            new SystemLoadInfo(0.5, 0.4),
+            new SystemLoadInfo(0.7, 0.6),
+            new SystemLoadInfo(0.6, 0.5)
+        };
+        EvictingQueue<SystemLoadInfo> expectedQueue = EvictingQueue.create(5);
+        for (SystemLoadInfo sample : keptSamples) {
+            strategy.updateWorkerLoad(workerOneAddress, sample);
+            expectedQueue.add(sample);
+        }
+
+        assertTrue(strategy.hasLoadInfo(workerOneAddress));
+        double expectedWeight =
+                new SystemLoadCalculate()
+                        .calculate(expectedQueue, workerOne, new ConcurrentHashMap<>());
+        double actualWeight = strategy.calculateWeight(workerOne, new ConcurrentHashMap<>());
+        assertEquals(expectedWeight, actualWeight, 1e-12);
+    }
+
+    @Test
+    void systemLoadHandlesConcurrentUpdatesAndSchedulingReads() throws Exception {
+        SystemLoadStrategy strategy = new SystemLoadStrategy();
+        // Fill both workers' 5-sample windows upfront so every concurrent update triggers eviction.
+        for (int i = 0; i < 5; i++) {
+            strategy.updateWorkerLoad(workerOneAddress, new SystemLoadInfo(0.2, 0.2));
+            strategy.updateWorkerLoad(workerTwoAddress, new SystemLoadInfo(0.4, 0.4));
+        }
+
+        int writerCount = 2;
+        int readerCount = 4;
+        int readerIterations = 10_000;
+        CountDownLatch readyLatch = new CountDownLatch(writerCount + readerCount);
+        CountDownLatch startLatch = new CountDownLatch(1);
+        AtomicInteger activeReaders = new AtomicInteger(readerCount);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+
+        ExecutorService executor = Executors.newFixedThreadPool(writerCount + readerCount);
+        try {
+            List<Future<?>> futures = new ArrayList<>();
+            for (int w = 0; w < writerCount; w++) {
+                final int writerId = w;
+                futures.add(
+                        executor.submit(
+                                () -> {
+                                    readyLatch.countDown();
+                                    try {
+                                        startLatch.await(10, TimeUnit.SECONDS);
+                                        int tick = 0;
+                                        while (activeReaders.get() > 0 && failure.get() == null) {
+                                            double load = 0.1 + ((tick + writerId) % 8) * 0.1;
+                                            strategy.updateWorkerLoad(
+                                                    workerOneAddress,
+                                                    new SystemLoadInfo(load, load));
+                                            strategy.updateWorkerLoad(
+                                                    workerTwoAddress,
+                                                    new SystemLoadInfo(1.0 - load, 1.0 - load));
+                                            tick++;
+                                        }
+                                    } catch (Throwable t) {
+                                        failure.compareAndSet(null, t);
+                                    }
+                                }));
+            }
+
+            for (int r = 0; r < readerCount; r++) {
+                final long jobId = 100L + r;
+                futures.add(
+                        executor.submit(
+                                () -> {
+                                    readyLatch.countDown();
+                                    try {
+                                        startLatch.await(10, TimeUnit.SECONDS);
+                                        Map<Address, SlotAssignedProfile> assignedSlots =
+                                                new ConcurrentHashMap<>();
+                                        for (int i = 0;
+                                                i < readerIterations && failure.get() == null;
+                                                i++) {
+                                            assertTrue(strategy.hasLoadInfo(workerOneAddress));
+                                            assertTrue(strategy.hasLoadInfo(workerTwoAddress));
+                                            double weight =
+                                                    strategy.calculateWeight(
+                                                            workerOne, assignedSlots);
+                                            assertTrue(Double.isFinite(weight) && weight > 0.0);
+                                            assertTrue(
+                                                    strategy.selectWorker(workers, jobId)
+                                                            .isPresent());
+                                            if ((i & 7) == 7) {
+                                                strategy.resetJobState(jobId);
+                                            }
+                                        }
+                                    } catch (Throwable t) {
+                                        failure.compareAndSet(null, t);
+                                    } finally {
+                                        activeReaders.decrementAndGet();
+                                    }
+                                }));
+            }
+
+            assertTrue(readyLatch.await(10, TimeUnit.SECONDS));
+            startLatch.countDown();
+            for (Future<?> future : futures) {
+                future.get(30, TimeUnit.SECONDS);
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+
+        assertNull(failure.get(), () -> "Unexpected concurrent failure: " + failure.get());
     }
 
     @SuppressWarnings("deprecation")

@@ -26,6 +26,8 @@ import org.apache.seatunnel.engine.server.utils.SystemLoadCalculate;
 
 import com.hazelcast.cluster.Address;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -41,6 +43,9 @@ public class SystemLoadStrategy implements SlotAllocationStrategy {
      * deprecated accessors. No engine job uses this key: real jobs are keyed by their job ID.
      */
     private static final long UNSCOPED_JOB_ID = -1L;
+
+    /** Maximum number of recent load samples retained per worker. */
+    private static final int MAX_LOAD_SAMPLE_WINDOW = 5;
 
     private final Map<Address, EvictingQueue<SystemLoadInfo>> workerLoadMap;
 
@@ -68,8 +73,25 @@ public class SystemLoadStrategy implements SlotAllocationStrategy {
         this.workerLoadMap = new ConcurrentHashMap<>();
     }
 
+    /**
+     * Records the latest load sample for a worker in its bounded sliding window.
+     *
+     * <p>Per-worker access is synchronized on the worker's {@link EvictingQueue} instance because
+     * Guava's {@code EvictingQueue} delegates to a non-thread-safe {@code ArrayDeque}.
+     */
     public void updateWorkerLoad(Address address, SystemLoadInfo systemLoadInfo) {
-        workerLoadMap.computeIfAbsent(address, k -> EvictingQueue.create(5)).add(systemLoadInfo);
+        workerLoadMap.compute(
+                address,
+                (key, existing) -> {
+                    EvictingQueue<SystemLoadInfo> loadQueue =
+                            existing != null
+                                    ? existing
+                                    : EvictingQueue.create(MAX_LOAD_SAMPLE_WINDOW);
+                    synchronized (loadQueue) {
+                        loadQueue.add(systemLoadInfo);
+                    }
+                    return loadQueue;
+                });
     }
 
     /**
@@ -79,7 +101,12 @@ public class SystemLoadStrategy implements SlotAllocationStrategy {
      */
     public boolean hasLoadInfo(Address address) {
         EvictingQueue<SystemLoadInfo> loadInfo = workerLoadMap.get(address);
-        return loadInfo != null && !loadInfo.isEmpty();
+        if (loadInfo == null) {
+            return false;
+        }
+        synchronized (loadInfo) {
+            return !loadInfo.isEmpty();
+        }
     }
 
     @Override
@@ -170,10 +197,23 @@ public class SystemLoadStrategy implements SlotAllocationStrategy {
         return workerAssignedSlotsByJob.computeIfAbsent(jobId, key -> new ConcurrentHashMap<>());
     }
 
+    private List<SystemLoadInfo> snapshotWorkerLoad(Address address) {
+        EvictingQueue<SystemLoadInfo> loadInfo = workerLoadMap.get(address);
+        if (loadInfo == null) {
+            return Collections.emptyList();
+        }
+        synchronized (loadInfo) {
+            if (loadInfo.isEmpty()) {
+                return Collections.emptyList();
+            }
+            return new ArrayList<>(loadInfo);
+        }
+    }
+
     public Double calculateWeight(
             WorkerProfile workerProfile, Map<Address, SlotAssignedProfile> workerAssignedSlots) {
         SystemLoadCalculate systemLoadCalculate = new SystemLoadCalculate();
         return systemLoadCalculate.calculate(
-                workerLoadMap.get(workerProfile.getAddress()), workerProfile, workerAssignedSlots);
+                snapshotWorkerLoad(workerProfile.getAddress()), workerProfile, workerAssignedSlots);
     }
 }
