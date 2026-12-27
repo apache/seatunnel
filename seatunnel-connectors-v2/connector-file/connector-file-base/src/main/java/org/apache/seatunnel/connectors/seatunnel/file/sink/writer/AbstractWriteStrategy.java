@@ -72,6 +72,15 @@ import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.stream.Collectors;
 
+/**
+ * Concurrency contract: {@code write}/{@code finishAndCloseFile} (declared per-format in
+ * subclasses) and {@code prepareCommit}/{@code snapshotState}/{@code applySchemaChange}/{@code
+ * abortPrepare} (here in the base class) all synchronize on the strategy instance monitor so that a
+ * checkpoint can never close, snapshot, or delete a transaction's files while a row write is still
+ * in flight (see #10523). Java does not require an override to keep a superclass method's {@code
+ * synchronized} modifier, so every subclass that overrides one of these methods MUST also declare
+ * it {@code synchronized}, or it silently drops out of this lock and reopens the race.
+ */
 public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
     protected final Logger log = LoggerFactory.getLogger(this.getClass());
     protected final FileSinkConfig fileSinkConfig;
@@ -84,6 +93,12 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
     // a partition column does not leave the partition key reading stale row positions. Defensive
     // copy in constructor — fileSinkConfig is shared across writer instances.
     protected List<Integer> partitionFieldsIndexInRow;
+
+    /**
+     * Lazily resolved: whether a subclass replaces {@link #generatorPartitionDir(SeaTunnelRow)}.
+     */
+    private Boolean partitionDirGeneratorOverridden;
+
     protected String jobId;
     protected int subTaskIndex;
     protected HadoopConf hadoopConf;
@@ -227,7 +242,7 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
     // ── Schema Evolution ──────────────────────────────────────────────────────────
 
     @Override
-    public void applySchemaChange(SchemaChangeEvent event) throws IOException {
+    public synchronized void applySchemaChange(SchemaChangeEvent event) throws IOException {
         if (!fileSinkConfig.isSchemaEvolutionEnabled()
                 && !(event instanceof RestoreTableSchemaEvent)) {
             throw new UnsupportedOperationException(
@@ -507,27 +522,29 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
         }
         List<String> vals = new ArrayList<>(partitionFieldsIndexInRow.size());
         String partitionDir;
+        // A nullable partition column is a legal schema, so a null value must not fail the job:
+        // the directory name already renders null as the text "null", so the committed partition
+        // values use the same text instead of dereferencing the null field.
         if (StringUtils.isBlank(partitionDirExpression)) {
             StringBuilder stringBuilder = new StringBuilder();
             for (int i = 0; i < partitionFieldsIndexInRow.size(); i++) {
-                stringBuilder
-                        .append(partitionFieldList.get(i))
-                        .append("=")
-                        .append(seaTunnelRow.getFields()[partitionFieldsIndexInRow.get(i)]);
+                String partitionValue =
+                        String.valueOf(seaTunnelRow.getFields()[partitionFieldsIndexInRow.get(i)]);
+                stringBuilder.append(partitionFieldList.get(i)).append("=").append(partitionValue);
                 if (i < partitionFieldsIndexInRow.size() - 1) {
                     stringBuilder.append("/");
                 }
-                vals.add(seaTunnelRow.getFields()[partitionFieldsIndexInRow.get(i)].toString());
+                vals.add(partitionValue);
             }
             partitionDir = stringBuilder.toString();
         } else {
             Map<String, String> valueMap = new HashMap<>(partitionFieldList.size() * 2);
             for (int i = 0; i < partitionFieldsIndexInRow.size(); i++) {
+                String partitionValue =
+                        String.valueOf(seaTunnelRow.getFields()[partitionFieldsIndexInRow.get(i)]);
                 valueMap.put(keys[i], partitionFieldList.get(i));
-                valueMap.put(
-                        values[i],
-                        seaTunnelRow.getFields()[partitionFieldsIndexInRow.get(i)].toString());
-                vals.add(seaTunnelRow.getFields()[partitionFieldsIndexInRow.get(i)].toString());
+                valueMap.put(values[i], partitionValue);
+                vals.add(partitionValue);
             }
             partitionDir = VariablesSubstitute.substitute(partitionDirExpression, valueMap);
         }
@@ -580,7 +597,7 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
      */
     @SneakyThrows
     @Override
-    public Optional<FileCommitInfo> prepareCommit() {
+    public synchronized Optional<FileCommitInfo> prepareCommit() {
         if (this.needMoveFiles.isEmpty() && fileSinkConfig.isCreateEmptyFileWhenNoData()) {
             String filePath = createFilePathWithoutPartition();
             this.getOrCreateOutputStream(filePath);
@@ -600,16 +617,19 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
 
     /** abort prepare commit operation */
     @Override
-    public void abortPrepare() {
+    public synchronized void abortPrepare() {
         abortPrepare(transactionId);
     }
 
     /**
-     * abort prepare commit operation using transaction directory
+     * Abort prepare commit operation using transaction directory. Synchronized so a checkpoint
+     * abort cannot delete the transaction directory (and clear in-flight file bookkeeping) while a
+     * row write is still in progress on this strategy instance; see the class-level concurrency
+     * contract note.
      *
      * @param transactionId transaction id
      */
-    public void abortPrepare(String transactionId) {
+    public synchronized void abortPrepare(String transactionId) {
         String transactionDir = getTransactionDir(transactionId);
         try {
             hadoopFileSystemProxy.deleteFile(transactionDir);
@@ -678,7 +698,7 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
      * @return the list of states
      */
     @Override
-    public List<FileSinkState> snapshotState(long checkpointId) {
+    public synchronized List<FileSinkState> snapshotState(long checkpointId) {
         LinkedHashMap<String, List<String>> commitMap =
                 this.partitionDirAndValuesMap.entrySet().stream()
                         .collect(
@@ -723,13 +743,63 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
         return getPathWithPartitionInfo(null, true);
     }
 
+    /**
+     * Returns the file currently being written for this row.
+     *
+     * <p>This is on the per-row path of every row-based file sink strategy. A table without
+     * partition columns always resolves to the same file, so it takes the already supported "no
+     * partition" path directly instead of deriving the partition directory from the row first: that
+     * derivation builds a map, copies its key set into an array and stringifies the key for every
+     * single row, only to discard the result and return the constant {@link
+     * FileBaseSinkOptions#NON_PARTITION} key.
+     *
+     * @param seaTunnelRow the row being written
+     * @return the path of the file that receives this row
+     */
     public String getOrCreateFilePathBeingWritten(@NonNull SeaTunnelRow seaTunnelRow) {
+        if (canSkipPartitionDirGeneration()) {
+            return getPathWithPartitionInfo(null, true);
+        }
         LinkedHashMap<String, List<String>> dataPartitionDirAndValuesMap =
                 generatorPartitionDir(seaTunnelRow);
         boolean noPartition =
-                FileBaseSinkOptions.NON_PARTITION.equals(
-                        dataPartitionDirAndValuesMap.keySet().toArray()[0].toString());
+                FileBaseSinkOptions.NON_PARTITION.equals(firstKey(dataPartitionDirAndValuesMap));
         return getPathWithPartitionInfo(dataPartitionDirAndValuesMap, noPartition);
+    }
+
+    /**
+     * Whether the unpartitioned fast path applies to this writer.
+     *
+     * <p>{@link #generatorPartitionDir(SeaTunnelRow)} is public and overridable, and a subclass may
+     * override it to derive a directory even when the table declares no partition columns. The fast
+     * path must not bypass such an override, so it is only taken by a writer that uses the
+     * implementation of this class.
+     */
+    protected boolean canSkipPartitionDirGeneration() {
+        return CollectionUtils.isEmpty(partitionFieldsIndexInRow)
+                && !overridesPartitionDirGenerator();
+    }
+
+    private boolean overridesPartitionDirGenerator() {
+        Boolean overridden = partitionDirGeneratorOverridden;
+        if (overridden == null) {
+            try {
+                overridden =
+                        getClass()
+                                        .getMethod("generatorPartitionDir", SeaTunnelRow.class)
+                                        .getDeclaringClass()
+                                != AbstractWriteStrategy.class;
+            } catch (NoSuchMethodException e) {
+                overridden = Boolean.FALSE;
+            }
+            partitionDirGeneratorOverridden = overridden;
+        }
+        return overridden;
+    }
+
+    /** Reads the single partition directory key of a one-entry map without copying the key set. */
+    private static String firstKey(Map<String, ?> map) {
+        return map.keySet().iterator().next().toString();
     }
 
     private String getPathWithPartitionInfo(
@@ -737,7 +807,7 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
         String beingWrittenFileKey =
                 noPartition
                         ? FileBaseSinkOptions.NON_PARTITION
-                        : dataPartitionDirAndValuesMap.keySet().toArray()[0].toString();
+                        : firstKey(dataPartitionDirAndValuesMap);
         // get filePath from beingWrittenFile
         String beingWrittenFilePath = beingWrittenFile.get(beingWrittenFileKey);
         if (beingWrittenFilePath != null) {

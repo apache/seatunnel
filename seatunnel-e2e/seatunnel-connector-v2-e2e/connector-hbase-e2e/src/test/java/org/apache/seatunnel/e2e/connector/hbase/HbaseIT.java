@@ -40,6 +40,7 @@ import org.apache.hadoop.hbase.TableName;
 import org.apache.hadoop.hbase.client.Admin;
 import org.apache.hadoop.hbase.client.Connection;
 import org.apache.hadoop.hbase.client.Delete;
+import org.apache.hadoop.hbase.client.Get;
 import org.apache.hadoop.hbase.client.Put;
 import org.apache.hadoop.hbase.client.Result;
 import org.apache.hadoop.hbase.client.ResultScanner;
@@ -59,8 +60,10 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -87,6 +90,8 @@ public class HbaseIT extends TestSuiteBase implements TestResource {
 
     private static final String BINARY_ROWKEY_TABLE_NAME = "seatunnel_test_binary_rowkey";
 
+    private static final String TINYINT_TABLE_NAME = "seatunnel_test_tinyint";
+
     private static final String FAMILY_NAME = "info";
 
     private Connection hbaseConnection;
@@ -97,6 +102,7 @@ public class HbaseIT extends TestSuiteBase implements TestResource {
     private TableName tableAssign;
     private TableName namespaceTable;
     private TableName binaryRowkeyTable;
+    private TableName tinyintTable;
 
     private HbaseCluster hbaseCluster;
 
@@ -118,6 +124,9 @@ public class HbaseIT extends TestSuiteBase implements TestResource {
         // Create table for hbase binary rowkey sink test
         hbaseCluster.createTable(BINARY_ROWKEY_TABLE_NAME, Arrays.asList(FAMILY_NAME));
         binaryRowkeyTable = TableName.valueOf(BINARY_ROWKEY_TABLE_NAME);
+        // Create table for hbase tinyint sink test
+        hbaseCluster.createTable(TINYINT_TABLE_NAME, Arrays.asList(FAMILY_NAME));
+        tinyintTable = TableName.valueOf(TINYINT_TABLE_NAME);
 
         if (Arrays.stream(admin.listNamespaceDescriptors())
                 .noneMatch(descriptor -> TEST_NAMESPACE.equals(descriptor.getName()))) {
@@ -262,6 +271,63 @@ public class HbaseIT extends TestSuiteBase implements TestResource {
     }
 
     @TestTemplate
+    public void testHbaseSinkWithCdcRows(TestContainer container)
+            throws IOException, InterruptedException {
+        String tableName = "seatunnel_cdc_" + UUID.randomUUID().toString().replace("-", "");
+        TableName cdcTable = TableName.valueOf(tableName);
+        hbaseCluster.createTable(tableName, Arrays.asList(FAMILY_NAME, "other"));
+        List<String> variables = Collections.singletonList("cdc_table=" + tableName);
+        byte[] foreignFamily = Bytes.toBytes("other");
+        byte[] qualifier = Bytes.toBytes("name");
+        byte[] deletedKey = Bytes.toBytes("3");
+        byte[] foreignValue = Bytes.toBytes("other pipeline");
+        try (Table sharedTable = hbaseConnection.getTable(cdcTable)) {
+            sharedTable.put(
+                    new Put(deletedKey).addColumn(foreignFamily, qualifier, 1000L, foreignValue));
+            Container.ExecResult execResult =
+                    container.executeJob("/fake-to-hbase-with-cdc-rows.conf", variables);
+            Assertions.assertEquals(0, execResult.getExitCode());
+
+            Map<String, Map<String, byte[]>> rows = new HashMap<>();
+            try (ResultScanner results =
+                    sharedTable.getScanner(new Scan().addFamily(Bytes.toBytes(FAMILY_NAME)))) {
+                for (Result result : results) {
+                    Map<String, byte[]> cells = new HashMap<>();
+                    for (Cell cell : result.listCells()) {
+                        cells.put(
+                                Bytes.toString(CellUtil.cloneQualifier(cell)),
+                                CellUtil.cloneValue(cell));
+                    }
+                    rows.put(Bytes.toString(result.getRow()), cells);
+                }
+            }
+            // id 2 is updated, BEFORE is ignored, id 4 is written, and id 3's mapped family is
+            // gone.
+            Assertions.assertEquals(new HashSet<>(Arrays.asList("1", "2", "4")), rows.keySet());
+            Assertions.assertEquals("A", Bytes.toString(rows.get("1").get("name")));
+            Assertions.assertEquals(10, Bytes.toInt(rows.get("1").get("age")));
+            Assertions.assertEquals("B2", Bytes.toString(rows.get("2").get("name")));
+            Assertions.assertEquals(21, Bytes.toInt(rows.get("2").get("age")));
+            Assertions.assertEquals("A", Bytes.toString(rows.get("4").get("name")));
+            Assertions.assertEquals(10, Bytes.toInt(rows.get("4").get("age")));
+            Get foreignCell = new Get(deletedKey).addColumn(foreignFamily, qualifier);
+            Assertions.assertArrayEquals(
+                    foreignValue, sharedTable.get(foreignCell).getValue(foreignFamily, qualifier));
+
+            Container.ExecResult keyOnly =
+                    container.executeJob("/fake-to-hbase-with-key-only-delete.conf", variables);
+            Assertions.assertNotEquals(0, keyOnly.getExitCode());
+            Assertions.assertTrue(
+                    (keyOnly.getStdout() + keyOnly.getStderr())
+                            .contains("with no mapped column families"));
+            Assertions.assertArrayEquals(
+                    foreignValue, sharedTable.get(foreignCell).getValue(foreignFamily, qualifier));
+        } finally {
+            dropTable(cdcTable);
+        }
+    }
+
+    @TestTemplate
     public void testHbaseSinkWithArray(TestContainer container)
             throws IOException, InterruptedException {
         deleteData(table);
@@ -299,6 +365,39 @@ public class HbaseIT extends TestSuiteBase implements TestResource {
         Container.ExecResult sourceExecResult =
                 container.executeJob("/hbase-to-assert-with-date-time-decimal.conf");
         Assertions.assertEquals(0, sourceExecResult.getExitCode());
+    }
+
+    @TestTemplate
+    public void testHbaseSinkWithTinyint(TestContainer container)
+            throws IOException, InterruptedException {
+        deleteData(tinyintTable);
+        Container.ExecResult sinkExecResult =
+                container.executeJob("/fake-to-hbase-with-tinyint.conf");
+        Assertions.assertEquals(0, sinkExecResult.getExitCode());
+        // The HBase source decodes a TINYINT from a single byte, so the sink must store exactly one
+        // byte. A two byte encoding (the bug) makes 5 read back as 0 and -5 read back as -1.
+        assertTinyintCellBytes("1", "c_tiny_positive", (byte) 5);
+        assertTinyintCellBytes("1", "c_tiny_negative", (byte) -5);
+        Container.ExecResult sourceExecResult =
+                container.executeJob("/hbase-to-assert-with-tinyint.conf");
+        Assertions.assertEquals(0, sourceExecResult.getExitCode());
+    }
+
+    private void assertTinyintCellBytes(String rowKey, String qualifier, byte expected)
+            throws IOException {
+        Table hbaseTable = hbaseConnection.getTable(tinyintTable);
+        Result result = hbaseTable.get(new Get(Bytes.toBytes(rowKey)));
+        Cell cell =
+                result.getColumnLatestCell(Bytes.toBytes(FAMILY_NAME), Bytes.toBytes(qualifier));
+        Assertions.assertNotNull(
+                cell, "Missing cell " + FAMILY_NAME + ":" + qualifier + " for row " + rowKey);
+        Assertions.assertArrayEquals(
+                new byte[] {expected},
+                CellUtil.cloneValue(cell),
+                "TINYINT must be stored as exactly one byte for row "
+                        + rowKey
+                        + " column "
+                        + qualifier);
     }
 
     @TestTemplate
@@ -361,6 +460,16 @@ public class HbaseIT extends TestSuiteBase implements TestResource {
         // check cf1 and cf2
         Assertions.assertEquals(cf1Count, 5);
         Assertions.assertEquals(cf2Count, 5);
+        // The writer resolves family and qualifier bytes once per writer, so check the exact
+        // family:qualifier mapping and value that the real server stores for every row.
+        for (Result result : results) {
+            byte[] doubleValue = result.getValue(Bytes.toBytes("cf1"), Bytes.toBytes("c_double"));
+            byte[] bigintValue = result.getValue(Bytes.toBytes("cf2"), Bytes.toBytes("c_bigint"));
+            Assertions.assertNotNull(doubleValue, "missing cf1:c_double cell");
+            Assertions.assertNotNull(bigintValue, "missing cf2:c_bigint cell");
+            Assertions.assertEquals(1, result.getFamilyMap(Bytes.toBytes("cf1")).size());
+            Assertions.assertEquals(1, result.getFamilyMap(Bytes.toBytes("cf2")).size());
+        }
     }
 
     @TestTemplate

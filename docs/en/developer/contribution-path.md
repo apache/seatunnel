@@ -70,7 +70,7 @@ Start here:
 
 - [Contribute Transform-V2 Plugins](./contribute-transform-v2-guide.md)
 - [Transform Plugin System](../architecture/transform-plugin-system.md)
-- [Transforms Catalog](../transforms)
+- [Transforms Catalog](../transforms/overview.md)
 
 ### Performance Contribution
 
@@ -132,6 +132,16 @@ A contribution is much easier to review when it includes:
 
 For code contributions, avoid mixing unrelated cleanup with the real fix.
 
+### Review policy on `dev`
+
+The existing one-approval baseline, `Build`, and merge queue rules continue to apply. For a protected change, GitHub's **Protected paths review** ruleset additionally requires two approvals from the ASF-managed SeaTunnel Committer team (`apache/seatunnel-committers`). GitHub dismisses stale approvals on reviewable pushes. The project team's merge queue fallback does not bypass this separate ruleset.
+
+Protected paths include production code and startup configuration for Zeta, Flink and Spark adapters and launchers, shared runtime APIs, selected read, write, recovery and commit paths in JDBC, Kafka, MySQL CDC, and the shared CDC and file modules. The PostgreSQL family includes PostgreSQL and openGauss CDC, the shared PostgreSQL CDC base, and the JDBC dialects and any catalogs for PostgreSQL (including legacy mode), openGauss, Kingbase, HighGo, Greenplum, CockroachDB, Aurora DSQL, and Redshift. ASF rulesets, CI workflows and actions, and the review policy files also count as protected. Ordinary connector changes, documentation, most tests, and the Zeta Web UI use the existing approval rule.
+
+The advisory `Review Policy` status checks whether the matching native team review rule is active. It does not represent the number of approvals. The GitHub merge box reports whether the required reviewers have approved the PR. No membership-token secret is needed. If the native rule is not active or cannot be read, the status reports an error. Repository maintainers should verify that ASF's ruleset reconciliation applied the configuration in `.asf.yaml` before refreshing the status.
+
+After rollout, check that a protected fork PR requires two team approvals and that dismissed or stale approvals do not satisfy the rule. Verify the merge queue and its fallback, and confirm that ordinary PRs still use the baseline. To refresh the advisory status on an existing open `dev` PR, manually run **SeaTunnel review policy** with its PR number.
+
 ## Understand Backend CI Coverage
 
 The required Backend `Build` on a pull request mirrors the `push` workflow run in the PR head repository, which is usually the contributor's fork. It is not a separate full-matrix run in the base repository.
@@ -146,6 +156,16 @@ The workflow selects jobs as follows:
 - if the CI scope helper fails or returns an invalid result, the workflow falls back to full API coverage
 
 Check the jobs listed under the Backend `Build` before assuming that a green result includes every connector integration-test shard.
+
+### If the Build check reports "Workflow run detection failed"
+
+This means no `Build` workflow run was found in your fork for the PR head commit — it is not a test failure. Recover as follows:
+
+1. **Actions disabled in the fork.** Open the **Actions** tab of your fork: if it shows an enable button or a billing banner (Actions can be disabled account-wide by a billing or spending-limit hold), resolve that first — while Actions is disabled, no build runs in the fork at all.
+2. **GitHub did not create a run for your push.** Select the **Build** workflow in your fork's **Actions** tab, click **Run workflow**, and pick the PR branch. The scheduled `Update build status workflow` links the run back to the PR `Build` check within 15 minutes. Alternatively, push an empty commit: `git commit --allow-empty -m "Trigger CI" && git push`.
+3. **Branch based on an old `dev`.** Rebase onto the latest `dev` and push again.
+
+If a run exists in your fork but the check stays failed or queued for more than 15 minutes, ask a committer to run the `Update build status workflow` manually from the repository's **Actions** tab.
 
 ## Good First Contribution Shapes
 

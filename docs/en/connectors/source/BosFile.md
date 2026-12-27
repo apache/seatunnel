@@ -63,7 +63,7 @@ To use this connector you need to put `bos-hdfs-sdk` (>= 1.0.4-community) into `
 | endpoint                   | string  | yes      | -                           |
 | read_columns               | list    | no       | -                           |
 | read_partitions | list | no | - |
-| delimiter/field_delimiter  | string  | no       | \001 for text and , for csv |
+| delimiter/field_delimiter  | string  | no       | \001                        |
 | row_delimiter              | string  | no       | \n                          |
 | parse_partition_from_path  | boolean | no       | true                        |
 | skip_header_row_number     | long    | no       | 0                           |
@@ -72,10 +72,12 @@ To use this connector you need to put `bos-hdfs-sdk` (>= 1.0.4-community) into `
 | time_format                | string  | no       | HH:mm:ss                    |
 | schema                     | config  | no       | -                           |
 | sheet_name                 | string  | no       | -                           |
+| null_format                | string  | no       | -                           |
+| excel_use_header_line      | boolean | no       | false                       |
 | excel_engine               | string  | no       | POI                         |
 | poi_excel_max_file_size    | long    | no       | 52428800                    |
-| xml_row_tag                | string  | no       | -                           |
-| xml_use_attr_format        | boolean | no       | -                           |
+| xml_row_tag | string | conditional | - |
+| xml_use_attr_format | boolean | conditional | - |
 | csv_use_header_line        | boolean | no       | false                       |
 | file_filter_pattern        | string  | no       | -                           |
 | filename_extension         | string  | no       | -                           |
@@ -91,6 +93,21 @@ To use this connector you need to put `bos-hdfs-sdk` (>= 1.0.4-community) into `
 | escape_char                | string  | no       | -                           |
 | recursive_file_scan        | boolean | no       | true                        |
 | sort_files_by_modification_time | boolean | no       | false                       |
+| markdown_rag_metadata_enabled | boolean | no     | false                       |
+| pdf_rag_metadata_enabled   | boolean | no       | false                       |
+| sync_mode                  | string  | no       | full                        |
+| target_path                | string  | no       | -                           |
+| target_hadoop_conf         | map     | no       | -                           |
+| update_strategy            | string  | no       | distcp                      |
+| compare_mode               | string  | no       | len_mtime                   |
+| update_compare_parallelism | int     | no       | 8                           |
+| update_compare_bulk_threshold | int  | no       | 0                           |
+
+> Note: the BosFile source does not support file splitting (`enable_file_split` / `file_split_size`
+> are not available) and does not support continuous file discovery: `discovery_mode`,
+> `scan_interval`, `start_mode`, `post_sync_action`, `backup_path` and the `retention_*` options
+> documented for other file connectors are not read by this connector. A BosFile source job always
+> enumerates files once and finishes after reading them.
 
 ### path [string]
 

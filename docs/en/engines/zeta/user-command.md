@@ -4,7 +4,7 @@ sidebar_position: 13
 
 # Client Command Line Tool
 
-The SeaTunnel Engine provides a command line tool for managing the jobs of the SeaTunnel Engine. You can use the command line tool to submit, stop, pause, resume, delete jobs, view job status and monitoring metrics, etc.
+The SeaTunnel Engine provides a command line tool for managing the jobs of the SeaTunnel Engine. You can use the command line tool to submit, stop, savepoint, restore jobs, view job status and monitoring metrics, etc. (There is no dedicated command for deleting jobs; finished job records are removed automatically after `history-job-expire-minutes` elapses.)
 
 You can obtain the help information of the command line tool through the following command:
 
@@ -22,6 +22,11 @@ Usage: seatunnel.sh [options]
     -can, --cancel, --cancel-job                Cancel the job(s) by JobId.
     -f, --force-cancel, --force-cancel-job      Force Cancel job(s) by JobId.
     --check                                     Whether to check the config (default: false).
+    --checkpoint-history                        Get checkpoint history by JobId.
+    --checkpoint-history-limit                  Limit checkpoint history size (default: 20).
+    --checkpoint-history-pipeline               Filter checkpoint history by pipeline id.
+    --checkpoint-history-status                 Filter checkpoint history by status: COMPLETED,FAILED,CANCELED.
+    --checkpoint-overview                       Get checkpoint overview by JobId.
     -cj, --close, --close-job                   Close the client and the task will also be closed (default: true).
     -cn, --cluster                              The name of the cluster.
     -c, --config                                Config file.
@@ -29,6 +34,7 @@ Usage: seatunnel.sh [options]
     -d, --dry-run                               Validate or preview without running sinks. Supported modes: [static, connect, sample].
     -m, --master, -e, --deploy-mode             SeaTunnel job submit master, support [local, cluster] (default: cluster).
     --encrypt                                   Encrypt the config file. When both --decrypt and --encrypt are specified, only --encrypt will take effect (default: false).
+    --format                                    Validation output format. Supported values: [text, json] (default: text).
     --get_running_job_metrics                   Get metrics for running jobs (default: false).
     -h, --help                                  Show the usage message.
     -j, --job-id                                Get the job status by JobId.
@@ -40,6 +46,7 @@ Usage: seatunnel.sh [options]
     -s, --savepoint, --savepoint-job            Savepoint the job by jobId.
     --sample-limit                              Maximum rows forwarded from each source by sample dry-run mode (default: 10, max: 10000).
     --sample-print-data                         Print sampled row values to persistent logs (default: false).
+    --set-job-id                                Set custom job id for job.
     -i, --variable                              Variable substitution, such as -i city=beijing, or -i date=20190318. We use ',' as a separator. When inside "", ',' are treated as normal characters instead of delimiters. (default: []).
 
 ```
@@ -49,6 +56,15 @@ Usage: seatunnel.sh [options]
 ```shell
 sh bin/seatunnel.sh --config $SEATUNNEL_HOME/config/v2.batch.config.template
 ```
+
+The `--config` file can be HOCON (`.conf`), JSON (`.json`) or SQL (`.sql`); the file extension
+selects the parser. See
+[Supported Formats And Custom Adapters](../../introduction/concepts/config.md#supported-formats-and-custom-adapters).
+
+Without `--async`, the client waits for the final job result. If a job keeps failing during
+task startup or automatic recovery, for example because a Paimon source lacks `SELECT` permission, the job
+returns `FAILED` after exhausting the configured retries and the client exits with a nonzero
+status.
 
 The **--async** parameter allows the job to run in the background. When the job is submitted, the client will exit.
 
@@ -68,7 +84,17 @@ sh bin/seatunnel.sh --config $SEATUNNEL_HOME/config/v2.batch.config.template --a
 sh bin/seatunnel.sh --config $SEATUNNEL_HOME/config/v2.batch.config.template --dry-run static
 ```
 
-The `--dry-run static` (or `--check`) option validates the configuration file **without submitting a job** (for example HOCON/YAML syntax, plugin loadability, DAG topology, missing required options, and unknown connector keys). It does not run the full data pipeline. Plugin loading may read local JARs, so this is offline validation of the configuration file, not a strict zero-I/O sandbox.
+The `--dry-run static` (or `--check`) option validates the configuration file **without submitting a job** (for example HOCON/JSON/SQL syntax, plugin loadability, DAG topology, missing required options, and unknown connector keys). It does not run the full data pipeline. Plugin loading may read local JARs, so this is offline validation of the configuration file, not a strict zero-I/O sandbox.
+
+For machine-readable validation, add `--format json` to `--check`, `--dry-run static`, or `--dry-run connect`. The validation result is written as one JSON document to standard output on both success and validation failure; a failed validation exits with status 1. The supplied Bash launcher and client logging configuration send diagnostics to standard error in this mode. Other launchers must set `-Dseatunnel.console.target=SYSTEM_ERR` before starting the JVM; custom logging configurations must also keep diagnostics off standard output.
+
+The JSON stdout contract is covered by the Bash launcher integration test; native Windows launchers are not covered by that test. In both text and JSON modes, validation failures use sanitized messages and omit the original exception cause to avoid exposing credentials through stack traces. A missing exception message is reported as `Validation failed`.
+
+The JSON contract contains `schemaVersion`, `valid`, `phase` (`static` or `connectivity`), and `errors`. Each entry in `errors` has `location`, `plugin`, `optionPath`, `ruleCategory`, and a sanitized `message`; unavailable fields are `null`.
+
+```shell
+sh bin/seatunnel.sh --config $SEATUNNEL_HOME/config/v2.batch.config.template --check --format json
+```
 
 ```shell
 sh bin/seatunnel.sh --config $SEATUNNEL_HOME/config/v2.batch.config.template --dry-run connect
@@ -81,8 +107,13 @@ The `--dry-run connect` option runs the static checks first, then uses connector
 | Connector | Source | Sink |
 |-----------|--------|------|
 | Jdbc      | Yes (connectivity + schema inference) | Yes (connectivity + table existence + field compatibility) |
-| Kafka     | Yes ([topic metadata + runtime output schema](../../connectors/source/Kafka.md#connectivity-dry-run), not consumer/group permissions) | No |
+| Kafka     | Yes ([topic metadata + runtime output schema](../../connectors/source/Kafka.md#connectivity-dry-run), not consumer/group permissions) | Yes ([metadata + local serializer checks](../../connectors/sink/Kafka.md#connectivity-dry-run); dynamic topics have limited checks, Produce/transaction permissions are not checked) |
 | FakeSource | Yes (schema inference only, no external system) | - |
+| Cassandra | Yes ([prepared SELECT metadata](../../connectors/source/Cassandra.md#connectivity-dry-run); no application-row reads) | No |
+| Clickhouse | No | Yes ([initial-host connectivity + target metadata](../../connectors/sink/Clickhouse.md#connectivity-dry-run); no write permission or field compatibility check) |
+| MongoDB | Yes ([collection visibility + configured schema](../../connectors/source/MongoDB.md#connectivity-dry-run), MongoDB 4.0+, not document-read permissions) | Yes ([connectivity + configured authentication](../../connectors/sink/MongoDB.md#connectivity-dry-run); no collection, schema, write permission or transaction checks) |
+| Neo4j | Yes ([driver connectivity + configured schema; not database/query validation](../../connectors/source/Neo4j.md#connectivity-dry-run)) | No |
+| RabbitMQ | Yes ([existing-queue metadata + configured schema; not consumer permissions](../../connectors/source/Rabbitmq.md#connectivity-dry-run)) | No |
 | S3File | Yes (metadata connectivity + inline schema, single-table text/csv/json/xml; see [supported scope](../../connectors/source/S3File.md#connectivity-dry-run)) | - |
 | Redis | Yes ([connectivity + authentication](../../connectors/source/Redis.md#connectivity-dry-run) + configured schema; no key access) | Yes ([connectivity + authentication](../../connectors/sink/Redis.md#connectivity-dry-run); no field compatibility or write permission check) |
 
@@ -249,9 +280,9 @@ This command will output detailed information about all members in the cluster, 
 **Example output:**
 ```
 Member ID                            Address              Role                 Version
-a1b2c3d4-e5f6-7890-abcd-ef1234567890 192.168.1.100:5701  ACTIVE MASTER        5.3.0
-b2c3d4e5-f6g7-8901-bcde-f23456789012 192.168.1.101:5701  MASTER               5.3.0
-c3d4e5f6-g7h8-9012-cdef-345678901234 192.168.1.102:5701  WORKER               5.3.0
+a1b2c3d4-e5f6-7890-abcd-ef1234567890 192.168.1.100:5801  ACTIVE MASTER        5.1.7
+b2c3d4e5-f6a7-8901-bcde-f23456789012 192.168.1.101:5801  MASTER               5.1.7
+c3d4e5f6-a7b8-9012-cdef-345678901234 192.168.1.102:5801  WORKER               5.1.7
 ```
 
 **Note**: You must specify the cluster name with the `-cn` parameter. The cluster must be running for this command to work.

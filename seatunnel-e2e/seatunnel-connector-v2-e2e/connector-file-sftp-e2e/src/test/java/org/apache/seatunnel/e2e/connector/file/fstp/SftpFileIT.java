@@ -19,6 +19,7 @@ package org.apache.seatunnel.e2e.connector.file.fstp;
 
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
+import org.apache.seatunnel.connectors.seatunnel.file.sftp.system.SFTPFileSystem;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.EngineType;
@@ -29,10 +30,16 @@ import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 import org.apache.seatunnel.e2e.common.util.ContainerUtil;
 import org.apache.seatunnel.e2e.common.util.JobIdGenerator;
 
+import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.FSDataInputStream;
+import org.apache.hadoop.fs.FSDataOutputStream;
+import org.apache.hadoop.fs.Path;
+
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
@@ -43,9 +50,15 @@ import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -55,7 +68,7 @@ import java.util.stream.Stream;
 @Slf4j
 public class SftpFileIT extends TestSuiteBase implements TestResource {
 
-    private static final String SFTP_IMAGE = "atmoz/sftp:alpine-3.7";
+    private static final String SFTP_IMAGE = "seatunnelhub/sftp:alpine";
 
     private static final String SFTP_CONTAINER_HOST = "sftp";
 
@@ -68,6 +81,127 @@ public class SftpFileIT extends TestSuiteBase implements TestResource {
     private static final String PASSWORD = "pass";
 
     private GenericContainer<?> sftpContainer;
+
+    @Test
+    public void testConcurrentDirectoryCreationAndWrites() throws Exception {
+        int writers = 8;
+        String root = "/tmp/seatunnel/concurrent-" + System.nanoTime();
+        List<SFTPFileSystem> fileSystems = new ArrayList<>();
+        ExecutorService executor = Executors.newFixedThreadPool(writers);
+        try {
+            // Open sessions sequentially so SSH MaxStartups does not mask the mkdir race.
+            for (int i = 0; i < writers; i++) {
+                Configuration config = new Configuration(false);
+                String host = sftpContainer.getHost();
+                config.set(SFTPFileSystem.FS_SFTP_USER_PREFIX + host, USERNAME);
+                config.set(
+                        SFTPFileSystem.FS_SFTP_PASSWORD_PREFIX + host + "." + USERNAME, PASSWORD);
+                SFTPFileSystem fs = new SFTPFileSystem();
+                fileSystems.add(fs);
+                fs.initialize(
+                        new URI(
+                                "sftp",
+                                null,
+                                host,
+                                sftpContainer.getMappedPort(SFTP_PORT),
+                                null,
+                                null,
+                                null),
+                        config);
+                Assertions.assertTrue(fs.mkdirs(new Path(root)));
+            }
+            for (int round = 0; round < 3; round++) {
+                Path directory = new Path(root + "/round-" + round);
+                CyclicBarrier barrier = new CyclicBarrier(writers);
+                List<Future<Void>> futures = new ArrayList<>();
+                for (int i = 0; i < writers; i++) {
+                    final int writer = i;
+                    futures.add(
+                            executor.submit(
+                                    () -> {
+                                        barrier.await(30, TimeUnit.SECONDS);
+                                        SFTPFileSystem fs = fileSystems.get(writer);
+                                        Assertions.assertTrue(fs.mkdirs(directory));
+                                        try (FSDataOutputStream output =
+                                                fs.create(
+                                                        new Path(directory, "writer-" + writer))) {
+                                            output.writeUTF("writer-" + writer);
+                                        }
+                                        return null;
+                                    }));
+                }
+                for (Future<Void> future : futures) {
+                    future.get(60, TimeUnit.SECONDS);
+                }
+                Assertions.assertEquals(writers, fileSystems.get(0).listStatus(directory).length);
+                for (int i = 0; i < writers; i++) {
+                    try (FSDataInputStream input =
+                            fileSystems.get(0).open(new Path(directory, "writer-" + i))) {
+                        Assertions.assertEquals("writer-" + i, input.readUTF());
+                    }
+                }
+            }
+        } finally {
+            executor.shutdownNow();
+            executor.awaitTermination(30, TimeUnit.SECONDS);
+            for (SFTPFileSystem fs : fileSystems) {
+                fs.close();
+            }
+        }
+    }
+
+    /**
+     * A directory with the execute bit but not the read bit cannot be listed, but a file in it can
+     * still be opened by its exact path. {@code open()} stats only the requested path, so it must
+     * not depend on the permission to list the parent directory, while discovering files by listing
+     * the directory still needs that permission.
+     */
+    @Test
+    public void testOpenKnownPathInNonListableDirectory() throws Exception {
+        String clientDirectory = "/tmp/seatunnel/non-listable-" + System.nanoTime();
+        String serverDirectory = SFTP_CONTAINER_HOME + clientDirectory;
+        String content = "known-path";
+        Container.ExecResult prepared =
+                sftpContainer.execInContainer(
+                        "sh",
+                        "-c",
+                        String.format(
+                                "mkdir -p %1$s && printf '%%s' '%2$s' > %1$s/known.txt"
+                                        + " && chown -R %3$s %1$s"
+                                        // execute only: traversable, but the listing is denied
+                                        + " && chmod 311 %1$s",
+                                serverDirectory, content, USERNAME));
+        Assertions.assertEquals(0, prepared.getExitCode(), prepared.getStderr());
+
+        Configuration config = new Configuration(false);
+        String host = sftpContainer.getHost();
+        config.set(SFTPFileSystem.FS_SFTP_USER_PREFIX + host, USERNAME);
+        config.set(SFTPFileSystem.FS_SFTP_PASSWORD_PREFIX + host + "." + USERNAME, PASSWORD);
+        try (SFTPFileSystem fs = new SFTPFileSystem()) {
+            fs.initialize(
+                    new URI(
+                            "sftp",
+                            null,
+                            host,
+                            sftpContainer.getMappedPort(SFTP_PORT),
+                            null,
+                            null,
+                            null),
+                    config);
+            // Discovering the files by listing the directory still needs the read permission.
+            Assertions.assertThrows(
+                    IOException.class, () -> fs.listStatus(new Path(clientDirectory)));
+            // Opening the file by its exact path only needs the execute permission.
+            try (FSDataInputStream input = fs.open(new Path(clientDirectory + "/known.txt"))) {
+                byte[] buffer = new byte[content.length()];
+                input.readFully(buffer);
+                Assertions.assertEquals(content, new String(buffer, StandardCharsets.UTF_8));
+            }
+        } finally {
+            // restore the mode so that the directory can be removed with the container
+            sftpContainer.execInContainer("sh", "-c", "chmod 755 " + serverDirectory);
+        }
+    }
 
     @BeforeAll
     @Override

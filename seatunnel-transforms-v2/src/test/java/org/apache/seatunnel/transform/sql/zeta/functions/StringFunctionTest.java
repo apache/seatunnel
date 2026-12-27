@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.transform.sql.zeta.functions;
 
+import org.apache.seatunnel.common.exception.CommonErrorCode;
 import org.apache.seatunnel.transform.exception.TransformException;
 
 import org.junit.jupiter.api.Assertions;
@@ -280,6 +281,25 @@ public class StringFunctionTest {
     }
 
     @Test
+    public void testHexToRawWithInvalidHexCharacterThrowsTransformException() {
+        // Both inputs have a valid length (multiple of 4) but contain non-hex characters.
+        // '0041ZZZZ' also verifies that the error keeps the full input when a later group fails.
+        for (String invalidHex : Arrays.asList("ZZZZ", "0041ZZZZ")) {
+            List<Object> args = new ArrayList<>();
+            args.add(invalidHex);
+
+            TransformException exception =
+                    Assertions.assertThrows(
+                            TransformException.class, () -> StringFunction.hextoraw(args));
+
+            Assertions.assertEquals(
+                    CommonErrorCode.ILLEGAL_ARGUMENT, exception.getSeaTunnelErrorCode());
+            Assertions.assertEquals(invalidHex, exception.getParams().get("argument"));
+            Assertions.assertEquals("HEXTORAW", exception.getParams().get("operation"));
+        }
+    }
+
+    @Test
     public void testToBase64() {
         List<Object> args = new ArrayList<>();
         args.add("SeaTunnel");
@@ -318,6 +338,32 @@ public class StringFunctionTest {
         List<Object> args = new ArrayList<>();
         args.add("SeaTunnel".getBytes(StandardCharsets.UTF_8));
         Assertions.assertEquals("U2VhVHVubmVs", StringFunction.toBase64(args));
+    }
+
+    @Test
+    public void testMd5WithBytesInput() {
+        List<Object> args = new ArrayList<>();
+        args.add("abc".getBytes(StandardCharsets.UTF_8));
+        Assertions.assertEquals("900150983cd24fb0d6963f7d28e17f72", StringFunction.md5(args));
+    }
+
+    @Test
+    public void testMd5RejectsArrayInput() {
+        // SeaTunnel ARRAY<BYTE> columns are boxed Byte[] at runtime, which must not silently be
+        // hashed as their JVM identity string
+        List<Object> args = new ArrayList<>();
+        args.add(new Byte[] {97, 98, 99});
+        IllegalArgumentException boxedArray =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class, () -> StringFunction.md5(args));
+        Assertions.assertEquals(
+                "MD5 expects a scalar string or binary argument, unsupported array type: "
+                        + "[Ljava.lang.Byte;",
+                boxedArray.getMessage());
+
+        args.clear();
+        args.add(new String[] {"a", "b"});
+        Assertions.assertThrows(IllegalArgumentException.class, () -> StringFunction.md5(args));
     }
 
     @Test
