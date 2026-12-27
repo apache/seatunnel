@@ -131,6 +131,7 @@ const sidebars = {
                 "introduction/configuration/sink-options-placeholders",
                 "introduction/configuration/schema-evolution",
                 "introduction/configuration/error-handling",
+                "introduction/configuration/dirty-data",
                 "introduction/configuration/speed-limit"
             ]
         },
