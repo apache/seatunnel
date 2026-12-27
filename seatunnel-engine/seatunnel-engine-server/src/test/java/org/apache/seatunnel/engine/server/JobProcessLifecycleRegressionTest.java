@@ -1671,6 +1671,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         EngineStateStores stores =
                 Mockito.mock(EngineStateStores.class, Mockito.RETURNS_DEEP_STUBS);
         CompletableFuture<Long> childPidFuture = new CompletableFuture<>();
+        CountDownLatch lookupStarted = new CountDownLatch(1);
+        CountDownLatch releaseLookup = new CountDownLatch(1);
         CountDownLatch heldInDeploy = new CountDownLatch(1);
         CountDownLatch releaseDeploy = new CountDownLatch(1);
         Mockito.when(
@@ -1724,6 +1726,27 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                                                     new PidReportingTask(
                                                             2L, probeKey(jobId, "hold-deploy")))));
             assertTrue(heldInDeploy.await(15, TimeUnit.SECONDS));
+
+            // Keep one more deployment reserved until after exit. Its synchronous failure
+            // must not also appear as an asynchronous lost-group notification.
+            TaskGroupImmutableInformation resolving =
+                    Mockito.spy(
+                            singleTaskInfo(
+                                    jobId,
+                                    303L,
+                                    new TaskGroupLocation(jobId, 1, 3L),
+                                    new IdleFinishingTask(jobId, 3L)));
+            Mockito.doAnswer(
+                            call -> {
+                                lookupStarted.countDown();
+                                assertTrue(releaseLookup.await(20, TimeUnit.SECONDS));
+                                return call.callRealMethod();
+                            })
+                    .when(resolving)
+                    .getJars();
+            Future<TaskDeployState> thirdDeploy =
+                    CompletableFuture.supplyAsync(() -> manager.deploy(resolving));
+            assertTrue(lookupStarted.await(10, TimeUnit.SECONDS));
             assertTrue(child.destroyForcibly());
             assertFalse(secondDeploy.get(15, TimeUnit.SECONDS).isSuccess());
 
@@ -1731,6 +1754,9 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             Runnable exitCb = callbacks.poll(10, TimeUnit.SECONDS);
             assertNotNull(exitCb);
             exitCb.run();
+            assertFalse(thirdDeploy.isDone());
+            releaseLookup.countDown();
+            assertFalse(thirdDeploy.get(10, TimeUnit.SECONDS).isSuccess());
             Runnable siblingCb = callbacks.poll(10, TimeUnit.SECONDS);
             assertNotNull(siblingCb);
             siblingCb.run();
@@ -1742,6 +1768,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             assertEquals(ExecutionState.FAILED, workerReports.get(0).getExecutionState());
             assertEquals(Long.valueOf(301L), workerReports.get(0).getExecutionId());
         } finally {
+            releaseLookup.countDown();
             releaseDeploy.countDown();
         }
 

@@ -739,9 +739,8 @@ public final class JobProcessManager implements AutoCloseable {
      *   <li>{@code synchronized (this)} orders {@link Deployment#cancelRequested} against {@link
      *       Deployment#dispatched}: a cancel before dispatch skips IPC and reports {@code CANCELED}
      *       via {@link #release}; a cancel after dispatch waits on {@link Deployment#result}.
-     *   <li>On synchronous IPC/dispatch failure, {@link Deployment#syncDeployFailed} is set under
-     *       {@code synchronized (this)} so {@link #exited} suppresses a duplicate async {@code
-     *       FAILED} callback for this deployment while still reporting accepted sibling groups.
+     *   <li>Only a successful {@link Deployment#result} permits {@link #exited} to report a lost
+     *       group. Synchronous failures already reach the master through the deploy reply.
      * </ul>
      */
     private TaskDeployState deployReserved(
@@ -769,7 +768,6 @@ public final class JobProcessManager implements AutoCloseable {
                     || jobProcesses.get(child.jobId) != child.generation
                     || child.draining
                     || !child.process.isAlive()) {
-                deployment.syncDeployFailed = true;
                 TaskDeployState failed =
                         TaskDeployState.failed(
                                 new IOException(
@@ -816,12 +814,6 @@ public final class JobProcessManager implements AutoCloseable {
                 }
             }
         } catch (CompletionException e) {
-            // Single terminal reporting path: mark this deployment as synchronously failed so
-            // exited() does not also queue a duplicate async FAILED report that could hit a later
-            // replacement attempt at the same TaskGroupLocation.
-            synchronized (this) {
-                deployment.syncDeployFailed = true;
-            }
             // A lost reply does not prove that the child rejected the deployment. Keep the
             // reservation until the exit callback has fenced every writer in this generation.
             child.channel.close();
@@ -1110,12 +1102,7 @@ public final class JobProcessManager implements AutoCloseable {
             if (!jobProcesses.remove(child.jobId, child.generation) || stopped) {
                 return;
             }
-            lost = new ArrayList<>();
-            for (Map.Entry<TaskGroupLocation, Deployment> entry : child.groups.entrySet()) {
-                if (!entry.getValue().syncDeployFailed) {
-                    lost.add(entry);
-                }
-            }
+            lost = new ArrayList<>(child.groups.entrySet());
             finalState = child.finalState;
         }
         child.channel.close();
@@ -1165,7 +1152,14 @@ public final class JobProcessManager implements AutoCloseable {
                                             ? reason
                                             : deployment.failureReason,
                                     deployment.executionId);
-            executor.execute(() -> owner.notifyTaskStatusToMaster(group, state));
+            // Exit may race with JAR resolution or close the channel during deploy. Never
+            // wait here: the synchronous deploy path can itself be waiting for cleanup.
+            deployment.result.thenAccept(
+                    result -> {
+                        if (result.isSuccess()) {
+                            executor.execute(() -> owner.notifyTaskStatusToMaster(group, state));
+                        }
+                    });
         }
     }
 
@@ -1355,7 +1349,6 @@ public final class JobProcessManager implements AutoCloseable {
         private String failureReason;
         private boolean cancelRequested;
         private boolean dispatched;
-        private boolean syncDeployFailed;
 
         void beginCleanup() {
             if (cleanupStartedAt == 0) {
