@@ -17,7 +17,11 @@
 
 package org.apache.seatunnel.translation.spark.sink.write;
 
+import org.apache.seatunnel.api.event.DefaultEventProcessor;
 import org.apache.seatunnel.api.sink.DefaultSinkWriterContext;
+import org.apache.seatunnel.api.sink.DirtyDataAwareSinkWriter;
+import org.apache.seatunnel.api.sink.DirtyRecordCollector;
+import org.apache.seatunnel.api.sink.NoOpDirtyRecordCollector;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
@@ -30,7 +34,6 @@ import org.apache.spark.sql.connector.write.DataWriter;
 import org.apache.spark.sql.connector.write.DataWriterFactory;
 import org.apache.spark.sql.connector.write.streaming.StreamingDataWriterFactory;
 
-import java.io.IOException;
 import java.sql.DriverManager;
 
 public class SeaTunnelSparkDataWriterFactory<CommitInfoT, StateT>
@@ -52,35 +55,72 @@ public class SeaTunnelSparkDataWriterFactory<CommitInfoT, StateT>
     private final CatalogTable[] catalogTables;
     private final String jobId;
     private final int parallelism;
+    private final DirtyRecordCollector dirtyRecordCollector;
 
     public SeaTunnelSparkDataWriterFactory(
             SeaTunnelSink<SeaTunnelRow, StateT, CommitInfoT, ?> sink,
             CatalogTable[] catalogTables,
             String jobId,
             int parallelism) {
+        this(sink, catalogTables, jobId, parallelism, NoOpDirtyRecordCollector.INSTANCE);
+    }
+
+    public SeaTunnelSparkDataWriterFactory(
+            SeaTunnelSink<SeaTunnelRow, StateT, CommitInfoT, ?> sink,
+            CatalogTable[] catalogTables,
+            String jobId,
+            int parallelism,
+            DirtyRecordCollector dirtyRecordCollector) {
         this.sink = sink;
         this.catalogTables = catalogTables;
         this.jobId = jobId;
         this.parallelism = parallelism;
+        this.dirtyRecordCollector =
+                dirtyRecordCollector != null
+                        ? dirtyRecordCollector
+                        : NoOpDirtyRecordCollector.INSTANCE;
     }
 
     @Override
     public DataWriter<InternalRow> createWriter(int partitionId, long taskId) {
-        SinkWriter.Context context = new DefaultSinkWriterContext(jobId, (int) taskId, parallelism);
+        SinkWriter.Context context =
+                new DefaultSinkWriterContext(
+                        (int) taskId,
+                        parallelism,
+                        new DefaultEventProcessor(jobId),
+                        dirtyRecordCollector);
         SinkWriter<SeaTunnelRow, CommitInfoT, StateT> writer;
-        SinkCommitter<CommitInfoT> committer;
         try {
             writer = sink.createWriter(context);
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to create SinkWriter.", e);
+        } catch (Exception failure) {
+            try {
+                dirtyRecordCollector.close();
+            } catch (Exception closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
+            throw new RuntimeException("Failed to create SinkWriter.", failure);
         }
+        writer =
+                DirtyDataAwareSinkWriter.wrap(
+                        writer,
+                        dirtyRecordCollector,
+                        context.getIndexOfSubtask(),
+                        catalogTables != null && catalogTables.length == 1
+                                ? catalogTables[0]
+                                : null,
+                        context);
         try {
-            committer = sink.createCommitter().orElse(null);
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to create SinkCommitter.", e);
+            SinkCommitter<CommitInfoT> committer = sink.createCommitter().orElse(null);
+            return new SeaTunnelSparkDataWriter<>(
+                    writer, committer, new MultiTableManager(catalogTables), 0, context);
+        } catch (Exception failure) {
+            try {
+                writer.close();
+            } catch (Exception closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
+            throw new RuntimeException("Failed to create SinkCommitter.", failure);
         }
-        return new SeaTunnelSparkDataWriter<>(
-                writer, committer, new MultiTableManager(catalogTables), 0, context);
     }
 
     @Override
