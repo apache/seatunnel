@@ -32,6 +32,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.utility.MountableFile;
@@ -72,6 +74,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * HTTPS peer verifies each provider request, including signed-download auth.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Execution(ExecutionMode.SAME_THREAD)
 class AppsFlyerIT extends TestSuiteBase {
     private static final String API_URL =
             "https://" + AppsFlyerPeer.HOST + ":" + AppsFlyerPeer.TRUSTED_PORT;
@@ -669,15 +672,22 @@ class AppsFlyerIT extends TestSuiteBase {
                 tasks.submit(() -> engine.executeJob(CONF, job, canceled.variables()));
         try {
             awaitRequests(canceled.name, 1);
+            Awaitility.await()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .until(() -> engine.exists(canceled.name + ".started"));
             success(engine.cancelJob(job));
             running.get(30, TimeUnit.SECONDS);
             awaitDisconnect(canceled.name);
             assertEquals(1, requests(canceled.name).size());
             assertTrue(rows(canceled.name).isEmpty());
         } finally {
-            if (!running.isDone()) {
-                engine.cancelJob(job);
-                running.cancel(true);
+            try {
+                engine.touch(canceled.name + ".release");
+            } finally {
+                if (!running.isDone()) {
+                    engine.cancelJob(job);
+                    running.cancel(true);
+                }
             }
         }
     }

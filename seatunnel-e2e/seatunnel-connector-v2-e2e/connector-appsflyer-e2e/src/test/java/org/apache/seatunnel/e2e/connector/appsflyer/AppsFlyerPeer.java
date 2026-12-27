@@ -41,6 +41,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPOutputStream;
 
 /**
@@ -128,7 +129,13 @@ public final class AppsFlyerPeer {
             if ("trickle".equals(mode)) {
                 exchange.sendResponseHeaders(status, 0);
                 try (OutputStream output = exchange.getResponseBody()) {
-                    for (int i = 0; i < 400; i++) {
+                    output.write('x');
+                    output.flush();
+                    Files.writeString(dir.resolve(name + ".started"), "started");
+                    long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(3);
+                    while (System.nanoTime() - deadline < 0
+                            && !Files.exists(dir.resolve(name + ".release"))
+                            && !Files.exists(dir.resolve("stop"))) {
                         output.write('x');
                         output.flush();
                         Thread.sleep(60);
