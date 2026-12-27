@@ -230,6 +230,10 @@ final class CartComReader implements SourceReader<SeaTunnelRow, Split> {
         }
     }
 
+    /** Read progress is captured in the split. There is no external offset to commit. */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     /**
      * Checks scope and reuses the same query bounds on a restored traversal.
      *
