@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-castoredc.md';
+
 # CastorEdc
 
 ## 描述
@@ -108,3 +110,7 @@ sink {
 ```
 
 参见 [Castor EDC API](https://data.castoredc.com/api)、[区域、OAuth 和权限](https://helpdesk.castoredc.com/hc/en-us/articles/27149233860509-Castor-EDC-CDMS-Application-Programming-Interface-API)、[审计接口](https://helpdesk.castoredc.com/hc/en-us/articles/27127424188317-Audit-trail-in-EDC-CDMS)及 [API 使用规则](https://helpdesk.castoredc.com/hc/en-us/articles/28549477683741-API-Developer-Policy)。
+
+## 变更日志
+
+<ChangeLog />

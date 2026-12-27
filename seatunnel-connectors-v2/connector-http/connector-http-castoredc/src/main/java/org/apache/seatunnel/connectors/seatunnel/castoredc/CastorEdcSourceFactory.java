@@ -44,7 +44,7 @@ public final class CastorEdcSourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return CastorEdcConfig.rules();
+        return CastorEdcSourceOptions.rules();
     }
 
     /**
