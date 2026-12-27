@@ -106,6 +106,10 @@ final class BoxEnumerator implements SourceSplitEnumerator<BoxSplit, BoxEnumerat
         return new Snapshot(scope, pending);
     }
 
+    /** Split ownership is fully recorded in the enumerator snapshot. */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     private void offer() {
         if (running && pending != null && context.registeredReaders().contains(0)) {
             context.assignSplit(0, pending);
