@@ -74,6 +74,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -82,6 +83,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 @Slf4j
 public class CheckpointCoordinatorFailoverIT {
@@ -1230,6 +1232,21 @@ public class CheckpointCoordinatorFailoverIT {
                     String.format(
                             "Expected exactly %d rows after failover, but got %d",
                             BOUNDED_STREAM_TOTAL_ROWS, actualRows));
+
+            // Count alone cannot detect an offset duplicated in place of a lost row.
+            Set<Long> offsets = new HashSet<>();
+            try (Stream<Path> paths = Files.walk(new File(testResources.getLeft()).toPath())) {
+                for (Path file : paths.filter(Files::isRegularFile).toArray(Path[]::new)) {
+                    for (String row : Files.readAllLines(file)) {
+                        long offset = Long.parseLong(row);
+                        Assertions.assertTrue(
+                                offset >= 0 && offset < BOUNDED_STREAM_TOTAL_ROWS,
+                                "Unexpected offset " + offset);
+                        Assertions.assertTrue(offsets.add(offset), "Duplicate offset " + offset);
+                    }
+                }
+            }
+            Assertions.assertEquals(BOUNDED_STREAM_TOTAL_ROWS, offsets.size());
 
             // A pure master switch re-attaches to the running tasks. Had the pipeline been
             // restarted on the new master instead, the restarted enumerator would have re-sent

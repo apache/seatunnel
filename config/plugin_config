@@ -85,6 +85,7 @@ connector-http-aha
 connector-http-feishu
 connector-http-gitlab
 connector-http-github
+connector-http-open-data-dc
 connector-http-jira
 connector-http-solr
 connector-http-klaviyo
@@ -104,6 +105,7 @@ connector-http-wechat
 connector-http-airtable
 connector-http-zendesk
 connector-http-posthog
+connector-http-clevertap
 connector-hudi
 connector-iceberg
 connector-influxdb

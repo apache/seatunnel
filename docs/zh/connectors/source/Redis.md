@@ -66,7 +66,7 @@ Redis 值。校验成功**不代表**匹配的 key 存在、已存储的值与 `
 | single_field_name | string | `read_key_enabled=true` 时必须 | -     | 读取单值类型（`string`、`list`、`set`、`zset`）时，输出行中表示值的字段名 |
 | batch_size     | int    | 否                  | 10    | 读取时每批从 Redis 获取的数据条数 |
 | format         | string | 否                  | json  | 上游数据格式：`json` 或 `text` |
-| schema         | config | 否                  | -     | 输出行对应的 schema。`hash_key_parse_mode = kv` 时必须配置；`format = text` 时可选（不配置时整行文本作为单列读取） |
+| schema         | config | 否                  | -     | 输出行对应的 schema。该选项可选，但配置后 `hash_key_parse_mode = kv` 才会生效（未配置时无论解析模式如何，hash 数据都会作为单个 JSON 字符串列读取）。`format = text` 时可选，不配置时整行文本作为单列读取 |
 | field_delimiter | string | 否                  | ,     | 一行数据中列之间的分隔符。仅在 `text` 格式下需要 |
 | common-options |        | 否                  | -     | 源连接器插件通用参数，详情请参见 [Source Common Options](../common-options/source-common-options.md) |
 
