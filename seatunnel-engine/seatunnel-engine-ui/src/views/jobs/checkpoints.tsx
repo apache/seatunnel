@@ -47,8 +47,13 @@ export default defineComponent({
     const loading = ref(false)
     const error = ref('')
 
-    const checkpointLabel = (checkpoint?: CheckpointInfo | null) => {
-      if (!checkpoint) {
+    const hasCheckpointInfo = (
+      checkpoint?: Partial<CheckpointInfo> | null
+    ): checkpoint is CheckpointInfo =>
+      typeof checkpoint?.checkpointId === 'number' && Number.isFinite(checkpoint.checkpointId)
+
+    const checkpointLabel = (checkpoint?: Partial<CheckpointInfo> | null) => {
+      if (!hasCheckpointInfo(checkpoint)) {
         return '-'
       }
       return `${checkpoint.checkpointType || '-'} #${checkpoint.checkpointId}`
@@ -73,9 +78,14 @@ export default defineComponent({
 
     onMounted(refresh)
 
-    const isCheckpointRestorable = (checkpoint?: CheckpointInfo | null) =>
-      checkpoint?.checkpointType === 'checkpoint' ||
-      checkpoint?.checkpointType === 'completed-point'
+    const isCheckpointRestorable = (checkpoint?: Partial<CheckpointInfo> | null) =>
+      hasCheckpointInfo(checkpoint) &&
+      (checkpoint.checkpointType === 'checkpoint' ||
+        checkpoint.checkpointType === 'completed-point')
+
+    const isSavepointRestorable = (checkpoint?: Partial<CheckpointInfo> | null) =>
+      hasCheckpointInfo(checkpoint) &&
+      (!checkpoint.checkpointType || checkpoint.checkpointType === 'savepoint')
 
     // A job-wide restore requires eligible state for every pipeline, not just one.
     const canRestore = (mode: RestoreMode) => {
@@ -85,7 +95,7 @@ export default defineComponent({
         pipelines.every((pipeline) =>
           mode === 'CHECKPOINT'
             ? isCheckpointRestorable(pipeline.latestCompleted)
-            : Boolean(pipeline.latestSavepoint)
+            : isSavepointRestorable(pipeline.latestSavepoint)
         )
       )
     }
