@@ -249,7 +249,7 @@ public class ConfigBuilder {
             Config config =
                     ConfigFactory.parseMap(ConfigMapPathUtils.quoteInvalidPathKeys(flattenedMap));
             return ConfigShadeUtils.decryptConfig(backfillUserVariables(config, variables));
-        } catch (ParserException | IllegalArgumentException e) {
+        } catch (ParserException | IllegalArgumentException | ConfigCheckException e) {
             throw e;
         } catch (Exception warn) {
             log.warn(
