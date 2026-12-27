@@ -238,6 +238,14 @@ for connector requirements and the restrictions on shared physical destinations.
   - **Impact**: A job whose requests the server rejects now fails instead of finishing with missing rows. This includes a source response with both `data` and a non-empty `errors` array, which was read as rows with `null` in the fields that failed: it now fails the job, and there is no option to keep the old behavior. In the streaming HTTP query mode, one poll answered with errors now fails the task, where before that poll produced no rows and polling went on. Subscription mode is unchanged.
   - **Migration Guide**: No configuration change is needed. If a job starts failing, the error message shows what the server rejected. Fix the query, the mutation, the variable types or the permissions on the server; for example, Hasura expects `float8` for a PostgreSQL `double precision` column, not `Float`.
 
+### GraphQL sink preserves explicit nulls in mutation variables
+
+The sink previously omitted variables and nested input fields whose value was `null`. It now sends them as JSON `null`. With `valueCover = true`, a configured variable still takes precedence over the row field.
+
+For a mutation that declares `$name: String = "guest"`, a row with `name = null` now passes `null` to the resolver. Previously the server used `"guest"`. If the mutation declares a non-null variable such as `$name: String! = "guest"`, the server rejects an explicit `null` and the job fails.
+
+To use the server default, keep the declaration in the mutation and omit `name` from both the sink input and the `variables` configuration. For example, if the input contains `id` and `name`, add `Filter { exclude_fields = ["name"] }` before the sink to use the default for every row.
+
 ### Lance sink: TIMESTAMP values keep their microseconds
 
 - **Behavior change: a `TIMESTAMP` written by the Lance sink keeps the digits below the millisecond**

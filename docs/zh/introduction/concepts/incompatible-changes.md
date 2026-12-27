@@ -197,6 +197,14 @@ checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求�
   - **影响**：请求被服务端拒绝的作业现在会失败，而不是在缺少数据的情况下正常结束。这也包括同时带有 `data` 和非空 `errors` 数组的 Source 响应：此前会被读取为数据行，出错的字段为 `null`；现在作业会失败，且没有选项可以恢复以前的行为。在流式 HTTP 查询模式下，只要有一次轮询的响应带有错误，任务现在就会失败；此前这次轮询不产生数据，轮询继续进行。订阅模式不受影响。
   - **迁移指南**：无需修改配置。如果作业开始失败，请根据错误信息查看服务端拒绝的内容，并修正查询、mutation、变量类型或服务端的权限。例如，对于 PostgreSQL 的 `double precision` 列，Hasura 期望的类型是 `float8` 而不是 `Float`。
 
+### GraphQL Sink 保留 mutation 变量中的显式空值
+
+此前，Sink 会省略值为 `null` 的变量和嵌套输入字段。现在，Sink 会将这些值作为 JSON `null` 发送。设置 `valueCover = true` 时，已配置的变量值仍优先于输入行中的同名字段。
+
+例如，mutation 声明了 `$name: String = "guest"`，输入行中 `name = null` 时，服务端此前会使用默认值 `"guest"`，现在解析器会收到 `null`。如果变量声明为非空类型，如 `$name: String! = "guest"`，服务端会拒绝显式传入的 `null`，导致作业失败。
+
+要使用服务端默认值，请保留 mutation 中的变量声明，同时从 Sink 输入列和 `variables` 配置中移除 `name`。例如，输入包含 `id` 和 `name` 时，在 Sink 前添加 `Filter { exclude_fields = ["name"] }`，即可让每行都使用默认值。
+
 ### Lance Sink：TIMESTAMP 值保留微秒
 
 - **行为变更：Lance Sink 写入的 `TIMESTAMP` 保留毫秒以下的数字**
