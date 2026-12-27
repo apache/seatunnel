@@ -12,6 +12,23 @@
   - **影响**：此前在混用格式的 DATE 列上失败的作业现在可以正常读取。依赖 DATE 列中只有时间的值返回 `null` 的作业现在会收到 `COMMON-32`。`TIME` 解析失败由 `UNSUPPORTED_DATA_TYPE` 改为 `COMMON-39`（`FORMAT_TIME_ERROR`），没有匹配到任何受支持格式的 `TIMESTAMP` 值由 `UNSUPPORTED_DATA_TYPE` 改为 `COMMON-33`（`FORMAT_DATETIME_ERROR`）。三类错误都会带上字段名与出错的值。
   - **迁移指南**：无需修改配置。可在源端之前过滤或规范化 DATE 列中只有时间的值，或把该列声明为 `STRING` 并在下游转换。按错误码做匹配的作业应预期：DATE 失败为 `COMMON-32`、TIME 失败为 `COMMON-39`、TIMESTAMP 失败为 `COMMON-33`。
 
+### 脏数据收集器配置与扩展 SPI
+
+以下变化针对 #10502 引入的开发版脏数据 API。
+
+- `log` 收集器会拒绝未知配置项、null 值、不支持的 `log_level` 或 `log_payload`，以及未配置正数 `threshold` 的 `fail_on_threshold = true`。请删除未知配置项和 null 覆盖值，`log_level` 使用 `ERROR`、`WARN`、`INFO` 或 `DEBUG`，`log_payload` 使用 `false`、`fields` 或 `full`。如需在收集到第一条记录时失败，设置 `threshold = 1`；仅配置收集器不会校验记录。
+- `include_stack_trace` 默认值改为 `false`。需要异常诊断时请显式开启；当 `mask_fields` 非空时，自由文本诊断信息会被脱敏，异常仅输出类名，即使开启堆栈也不会输出异常消息。
+- 致命阈值异常改为直接抛出 `DirtyRecordThresholdExceededException`，不再使用嵌套的 `RuntimeException`。Flink 将其包装为 `SuppressRestartsException`，避免重启循环；Spark 重试仍由 `spark.task.maxFailures` 控制。请同步调整自定义异常处理。
+- 移除 `DirtyRecordCollector.init(Config, CatalogTable)` 和 `checkThreshold()`。请实现 `init(Config)`，在收集方法内执行自定义阈值检查，并使用收集方法接收的 `CatalogTable` 获取记录元数据。
+- 移除接收环境配置、Sink 配置和表元数据的六参数 `DefaultSinkWriterContext` 构造方法。请在规划阶段解析收集器，再传入四参数构造方法 `(subtask, parallelism, eventListener, collector)`。策略对象必须可序列化，Worker 资源应延迟创建；规划端和 Worker 的每个实例分别拥有自己的资源，并通过 `close()` 释放。
+
+### IoTDB 与 IoTDBv2：`zone_id` 应用于时间戳转换
+
+- **行为变更**：显式配置的 Sink `zone_id` 现在既设置 IoTDB 客户端会话时区，也决定如何将 SeaTunnel `TIMESTAMP`（`LocalDateTime`）转换为纪元毫秒值。此前，即使客户端配置了其他时区，转换也始终使用 UTC。影响范围包括两个连接器的时间戳键，以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。两个 Source 现在都支持可选的 `zone_id`，按该时区将纪元毫秒值转换为 `TIMESTAMP`，并设置客户端会话时区。
+- **影响**：已有 Sink 如果配置了非 UTC 的 `zone_id`，同一个 `LocalDateTime` 可能写为不同的纪元毫秒值。例如，配置 `zone_id = "Asia/Shanghai"` 时，`1970-01-01T08:00:00` 现在写为 `0`，此前为 `28800000`。未配置 `zone_id` 时，转换仍使用 UTC，客户端保留原有默认时区。Source 的 `BIGINT` 值、`BIGINT` 和数字 `STRING` 类型的时间戳键，以及 IoTDB 中已有的数据均保持不变。
+- **夏令时安全处理**：Source 转换为 `TIMESTAMP` 时，如果得到的本地时间存在多个有效偏移量，会报错。Sink 转换时，如果本地时间存在多个有效偏移量（重叠）或没有有效偏移量（空缺），也会报错，不会静默选择偏移量或调整时间。此规则影响两个连接器以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。例如，`America/New_York` 会将 `2024-11-03T05:30:00Z` 和 `2024-11-03T06:30:00Z` 都映射为本地时间 `2024-11-03T01:30:00`，经过 `LocalDateTime` 后无法区分原始时间点。已有作业遇到这些值时，现在会明确失败，避免写入错误的时间点。
+- **迁移指南**：对于无歧义本地时间，请在 Source 和 Sink 两端配置相同的 `zone_id`。需要在夏令时切换期间保留每一个时间点时，请在整个作业中将树模型时间键或表模型 TIME 键保持为 `BIGINT` 纪元毫秒值，或在两端都配置 `zone_id = "UTC"`。如需保留表模型 TIMESTAMP FIELD 列的时间点和目标类型，请在两端使用 UTC；数字时间戳键的支持不适用于这类 FIELD 列。如需保留原有 Sink 时间戳转换结果，请将 Sink 的 `zone_id` 设置为 `"UTC"`；这也会改变原先非 UTC 的客户端会话时区，需要检查会话和查询行为。改用预期的本地时区时，请移除此前为补偿 UTC 转换而添加的时间偏移，例如为 `Asia/Shanghai` 减去八小时。本次变更不会重写已有数据；如需修正此前发生偏移的数据，请另行处理。
+
 ### Paimon source：稳定的分片标识
 
 Paimon source 改用已有生成 ID，而非底层 Paimon split 的字符串表示来分配 reader。
@@ -19,7 +36,6 @@ Paimon source 改用已有生成 ID，而非底层 Paimon split 的字符串表�
 配置项和序列化分片字段不变，但 split ID 与哈希计算出的 reader 归属会改变。
 同一作业内不要混用新旧 connector。升级前先完成有界作业；有状态作业应单独验证
 checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求独立枚举的分片计划顺序一致。
-
 
 ### HTTP Source 空响应与多行响应的分页
 
@@ -217,6 +233,23 @@ MySQL JDBC Sink 现在直接绑定 SeaTunnel `TIMESTAMP`（`LocalDateTime`），
   - **影响**：可空的 MAP 列在该行没有 Map 时现在返回 `null`，此前返回空 Map。确实存放空 Map 的行仍然返回空 Map，因此“不存在”和“为空”不再是同一个值。可空的 ROW 列现在可以正常读取，而不会使整个分片失败。
   - **迁移指南**：此前把空 Map 当作“无值”处理的下游无需改动。如果下游假定每行都有非空的 Map，则需要处理该列为 `null` 的情况。
 
+### Zeta SQL：FORMATDATETIME 固定使用英文语言环境
+
+- **行为变更：`FORMATDATETIME` 的输出不再跟随工作节点的默认语言环境**
+  - **描述**：`FORMATDATETIME` 之前使用 `DateTimeFormatter.ofPattern(format)` 创建格式化器，该方法会捕获 JVM 的默认语言环境。因此，任何输出文本而非数字的格式字符（`MMM`、`MMMM`、`LLLL`、`EEE`、`EEEE`、`ccc`、`a`、`G`、`QQQ`、`QQQQ`）都会被翻译成运行该转换的工作节点的语言，同一个作业在一个节点上写出 `23 Oct 2026`，在另一个节点上却写出 `23 Eki 2026`。`DAYNAME` 和 `MONTHNAME` 不受影响，因为它们固定使用英文，于是两者在同一行上产生了不一致。现在它与 `FROM_UNIXTIME` 使用同一个 `Locale.ENGLISH` 格式化器，`FROM_UNIXTIME` 的变化见下方“FROM_UNIXTIME 与 UNIX_TIMESTAMP 文本 pattern 使用英语 locale”条目。
+  - **对文本的影响**：如果工作节点的默认语言环境为英文，文本输出不变。如果为非英文，这些名称将从本地语言改为英文，并且在不同节点和环境之间保持一致。
+  - **对本地化周字段的影响**：格式化器的语言环境还会通过 `WeekFields.of(locale)` 决定周规则，因此基于周的年份 `Y`、一年中的第几周 `w`、一月中的第几周 `W`，以及数字形式的星期 `e` 和 `c`，现在在所有节点上都遵循英文规则：一周从星期日开始，且第一周只需包含 1 天。这些格式输出的是数字，所以“结果是数字”本身并不能证明该格式不受影响。英语的地区变体同样不能等同于 `Locale.ENGLISH`，因为 `en-GB` 的一周从星期一开始且要求 4 天。`FROM_UNIXTIME` 使用同一个格式化器，同样遵循这些周规则。以 `2021-01-01`（星期五）实测：
+
+    | 格式 | 原 `en-US` | 原 `en-GB` | 原 `de-DE` | 原 `tr-TR` | 原 `ja-JP` | 现在（所有节点） |
+    | --- | --- | --- | --- | --- | --- | --- |
+    | `YYYY` | `2021` | `2020` | `2020` | `2021` | `2021` | `2021` |
+    | `ww` | `01` | `53` | `53` | `01` | `01` | `01` |
+    | `W` | `1` | `0` | `0` | `1` | `1` | `1` |
+    | `e` | `6` | `5` | `5` | `5` | `6` | `6` |
+
+  - **不受影响的部分**：仅由非本地化字段构成的格式在所有节点上输出不变，包括 `y`、`M`、`d`、`H`、`m`、`s`、`S` 以及一年中的第几天 `D`，因此 `yyyy-MM-dd HH:mm:ss` 这类常见格式不变。`ZetaDateTimeFormat` 中的每个格式都只由这类字段构成，同样不变。
+  - **迁移指南**：无需修改任何配置。如果下游消费者依赖非英文节点输出的本地化月份或星期文本，请在下游自行翻译，因为该文本原本在不同节点之间就是不可复现的。如果作业使用 `Y`、`w`、`W`、`e` 或 `c` 作为数据的键，并且需要保留此前从“以星期一为一周起始”的节点上得到的 ISO 周编号，请在该 transform 之前计算好周值并作为独立列传入，因为 `FORMATDATETIME` 和 `FROM_UNIXTIME` 不再从节点获取周规则。
+
 ### ORC sink：无法放入目标列的 decimal 现在会失败，而不再被写成 NULL
 
 - **行为变更：超出范围的 `DECIMAL` 会导致写入失败，而不再静默变成 `NULL`**
@@ -263,6 +296,13 @@ MySQL JDBC Sink 现在直接绑定 SeaTunnel `TIMESTAMP`（`LocalDateTime`），
   - **影响**：对批作业，这消除了已完成作业指标多计的问题。对流作业，故障转移恢复后上报的总量会从新一次执行的数值重新开始，而不是延续故障前的累计值；外部聚合这些计数器的看板或告警不应将这种清零解读为数据丢失。该清零是尽力而为的：恢复期间恰好在途的 worker 上报，最多可能在毫秒级窗口内携带一次旧数值。
   - **迁移指南**：正确性上无需任何操作。如果需要跨故障转移的生命周期总量，请在运行中的作业之外自行累计，例如从作业历史中已完成作业存储的指标获取。
 
+### Zeta：槽位分配策略状态按作业隔离
+
+- **行为变更：`SlotRatioStrategy` 与 `SystemLoadStrategy` 中已废弃的 `getWorkerAssignedSlots()` / `setWorkerAssignedSlots()` 不再暴露引擎实时的分配计数**
+  - **描述**：此前每个策略只有一份共享的槽位计数 Map，并且每个作业开始申请资源时都会替换它，因此一个作业的分配轮次会丢弃其他所有作业正在使用的计数。现在每个策略按作业 ID 保存一份计数 Map，重置时只丢弃指定作业的计数。为保持二进制兼容，已废弃的访问器仍然保留，但它们只描述旧的非作业级记账：getter 返回 setter 安装的同一个 Map 实例（首次直接调用 `selectWorker(List)` 会安装一个空 Map，在此之前 getter 返回 `null`），非作业级的 `selectWorker(List)` 入口仍然读写该 Map。引擎自身的分配记在按作业划分的 Map 中，而不是该 Map 中。setter 仍然安装调用方传入的 Map 引用而不是副本，因此调用方通过该引用所做的更新仍然会影响非作业级选择路径。
+  - **影响**：通过 `getWorkerAssignedSlots()` 观察 master 实时槽位分配的扩展或诊断代码将不再看到这些数据：该值只包含调用方安装的内容，或直接调用 `selectWorker(List)` 记录的内容，既不能替换也不能查看正在运行的作业状态。管道恢复仍然会重置整个作业的计数，包括该作业其他管道临时记录的计数；这一“整个作业”的契约是有意保留且未改变的。
+  - **迁移指南**：现有作业无需修改源码或配置；`SlotAllocationStrategy` 的实现类也不需要修改，因为面向作业的方法都是默认方法。需要按作业进行分配决策的代码应使用 `selectWorker(List, long jobId)` 传入作业 ID，并通过 `resetJobState(long)`（或 `ResourceManager.resetSlotAllocationState(long)`）丢弃该作业的计数。本版本不提供按作业查看内部计数的 API，请勿使用已废弃的访问器观察引擎分配状态。无需迁移任何网络传输格式或 checkpoint 格式。
+
 ### JSON 格式：`ARRAY` 与 `MAP` 字段拒绝容器类型不匹配的值
 
 当字段声明为 `ARRAY` 时，此前若 JSON 值不是数组（字符串、数字、布尔值或对象），会静默得到空数组 `[]`，若是对象则得到每个成员都为 `null` 的数组；当字段声明为 `MAP` 时，非对象的 JSON 值会静默得到空 Map `{}`。无论 `ignore-parse-errors` 关闭还是开启，行为都是如此。
@@ -290,6 +330,12 @@ MySQL JDBC Sink 现在直接绑定 SeaTunnel `TIMESTAMP`（`LocalDateTime`），
   - **描述**：使用 `file_format_type = "xml"` 时，此前 DATE、TIME 和 TIMESTAMP 直接用 Java `toString()` 写出，忽略 `date_format`、`datetime_format` 和 `time_format`。时间戳会写成 `2026-01-02T10:13:45.123`，秒为 0 时写成 `2026-01-02T10:13`，同一个文件里可能混有多种格式，无法用同一个 `datetime_format` 读回。现在会按配置的格式输出，与 CSV、Text、Excel 写入器一致。
   - **影响**：使用默认配置时，时间戳写成 `yyyy-MM-dd HH:mm:ss`（`T` 改为空格，丢弃小数秒），时间写成 `HH:mm:ss`。依赖原 ISO 格式的下游需要调整。
   - **迁移指南**：如需保留 ISO 格式，请在 Sink 上配置 `datetime_format`，例如 `YYYY_MM_DD_HH_MM_SS_ISO8601`（`yyyy-MM-dd'T'HH:mm:ss`），或使用 `YYYY_MM_DD_HH_MM_SS_SSS_ISO8601`（`yyyy-MM-dd'T'HH:mm:ss.SSS`）保留毫秒，并在读取时为 Source 配置对应的 `datetime_format`。
+
+### CSV 文件 Sink 为 ARRAY、MAP 和 ROW 列加引号
+
+- **影响范围**：`file_format_type = "csv"` 的文件 Sink。
+- **变更说明**：ARRAY、MAP 或 ROW 的值包含字段分隔符、引号或换行符时，现在会加引号，值中的引号会写成两个。此前这些值按原样写出，读取文件时其后的列会错位。其他值以及 `csv_string_quote_mode = "NONE"` 不变。
+- **迁移建议**：无需修改配置。直接按分隔符拆分行而不解析引号的工具，需要改用 CSV 解析器读取这些列。升级前写出的文件读取行为不变；如需修正受影响的行，请重新写出。
 
 ### 条件选项规则按 AND 优先于 OR 的顺序求值
 
@@ -644,6 +690,13 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
     `FLOAT`/`DOUBLE` 输入使用 `HALF_UP`，且无法恢复浮点求值时已丢失的精度。
     示例与限制见[数值比较](../../transforms/sql.md#数值比较)。无需更改配置、输出结构或状态格式。
 
+### SQL Transform：涉及 NULL 的条件遵循标准 SQL
+
+- **影响范围**：`seatunnel-transforms-v2`，`Sql` 转换（`ZETA` 和 `INTERNAL`）。
+- **变更说明**：只有一侧为 NULL 时，`<>` 和 `!=` 不再保留该行。列表中包含 NULL 时，`NOT IN` 不再保留该行，`IN` 也不再将 NULL 与列表中的 NULL 视为匹配。这些比较在标准 SQL 中的结果是未知。
+- **影响**：`WHERE` 保留的行可能减少，`CASE WHEN`、`IF` 和 `MULTI_IF` 可能选择另一个分支。例如，`WHERE status <> 'deleted'` 不再返回 `status` 为 NULL 的行。
+- **迁移指南**：如需保留这些行，请添加 `OR status IS NULL`。请从 `NOT IN` 列表中移除 NULL。参见[条件中的 NULL](../../transforms/sql.md#条件中的-null)。无需修改配置。
+
 ### DataValidator 数组长度
 
 `LENGTH` 规则现在计算数组元素个数，而非数组的 Java 标识字符串长度。
@@ -711,6 +764,19 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
   - **迁移指南**：如果下游环节会比较这类数值的文本，请按精确数位重新评估这些比较逻辑，或让来源为承载裸数字的 `STRING` 列提供带引号的 JSON 字符串。存放在 `STRING` 列中的 JSON 对象或数组也属于同一类：请先核对它们序列化后的文本（数位与指数写法）再依赖该文本，或让来源以带引号的 JSON 字符串提供这些值。`DECIMAL` 列无需修改配置即可保留声明的数值精度。
 
 ### 引擎行为变更
+
+- **行为变更：来源作业尚未结束时，REST 恢复请求会被拒绝**
+  - **受影响组件**：`seatunnel-engine-server`，REST v2 `POST /submit-job`、`POST /submit-job/upload` 和
+    `POST /submit-jobs`，包括显式 `restoreMode=CHECKPOINT|SAVEPOINT` 和旧版
+    `isStartWithSavePoint=true` 的 savepoint 恢复请求。
+  - **说明**：提交时会在 Master 上查询来源作业状态。已知来源仍处于 `RUNNING`、`DOING_SAVEPOINT`、
+    `CANCELING` 等未结束状态时，返回 HTTP `400`。未知来源 ID 仍按原流程查找 checkpoint，非数字来源 ID
+    则返回 HTTP `400`。原有请求格式继续支持：savepoint 恢复省略 `restoreSourceJobId` 时仍可使用
+    `jobId` 作为来源，包括使用旧版参数的请求。
+  - **影响**：针对仍在运行的作业提交恢复请求的脚本或客户端，现在会收到 `400` 而不是一个新作业。从已完成、
+    失败、已取消或 savepoint 停止的作业恢复的行为与之前一致。
+  - **迁移指南**：先停止来源作业，例如通过 `POST /stop-job`（savepoint 恢复使用 `isStopWithSavePoint: true`，
+    checkpoint 恢复使用普通停止），等待作业进入结束状态后再重试恢复请求。(#13008)
 
 - **文件型 IMap 存储：启动时自动重映射 WAL 文件中的旧版作业模型类名**
   - **受影响组件**：`seatunnel-engine/seatunnel-engine-storage/imap-storage-plugins/imap-storage-file`
