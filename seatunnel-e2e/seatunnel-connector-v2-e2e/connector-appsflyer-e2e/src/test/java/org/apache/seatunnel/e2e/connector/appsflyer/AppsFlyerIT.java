@@ -22,8 +22,10 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.JsonNodeFactory;
 
+import org.apache.seatunnel.connectors.seatunnel.appsflyer.AppsFlyerReplayProbe;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.seatunnel.SeaTunnelContainer;
+import org.apache.seatunnel.e2e.common.util.ContainerUtil;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
@@ -693,6 +695,22 @@ class AppsFlyerIT extends TestSuiteBase {
     }
 
     @Test
+    void restoresSerializedPartialReportAndRejectsReorderedRows() throws Exception {
+        Settings options = seconds("restore-partial", 0, 1);
+        String route = raw("in_app_events_report", options, EVENT_FIELDS);
+        List<String> rows = new ArrayList<>();
+        for (int i = 0; i < 65; i++) {
+            rows.add(event(options.start, "event-" + i));
+        }
+        String report = csv(route, events(String.join("", rows)));
+        Collections.swap(rows, 0, 1);
+        String reordered = csv(route, events(String.join("", rows)));
+        program(options.name, List.of(report, report, reordered));
+        success(engine.probe(options.start, options.end));
+        assertEquals(List.of(route, route, route), requests(options.name));
+    }
+
+    @Test
     void restoresRemainingAdaptiveSubwindowWithoutRequeryingCompletedHalf() throws Exception {
         Settings options = seconds("restore-subwindow", 0, 4);
         options.records = 3;
@@ -752,14 +770,17 @@ class AppsFlyerIT extends TestSuiteBase {
                     .until(() -> engine.getCompletedCheckpointCount(job) > checkpoints);
             success(engine.savepointJob(job));
             result.get(30, TimeUnit.SECONDS);
-            engine.touch(options.name + ".release");
-            success(engine.restoreJob(CONF, job, options.variables()));
         } finally {
-            if (!result.isDone()) {
-                engine.cancelJob(job);
-                result.cancel(true);
+            try {
+                engine.touch(options.name + ".release");
+            } finally {
+                if (!result.isDone()) {
+                    engine.cancelJob(job);
+                    result.cancel(true);
+                }
             }
         }
+        success(engine.restoreJob(CONF, job, options.variables()));
     }
 
     private void awaitRequests(String name, int count) {
@@ -1089,17 +1110,42 @@ class AppsFlyerIT extends TestSuiteBase {
                 container.withCopyFileToContainer(
                         MountableFile.forHostPath(fixtures.resolve(file)), ROOT + "/" + file);
             }
-            String javaPackage = AppsFlyerPeer.class.getPackage().getName().replace('.', '/');
-            for (String file : Collections.singletonList("AppsFlyerPeer.class")) {
+            for (Class<?> type : List.of(AppsFlyerPeer.class, AppsFlyerReplayProbe.class)) {
+                String javaPackage = type.getPackage().getName().replace('.', '/');
+                String file = type.getSimpleName() + ".class";
                 try {
                     container.withCopyFileToContainer(
-                            MountableFile.forHostPath(
-                                    Paths.get(AppsFlyerPeer.class.getResource(file).toURI())),
+                            MountableFile.forHostPath(Paths.get(type.getResource(file).toURI())),
                             ROOT + "/classes/" + javaPackage + "/" + file);
                 } catch (URISyntaxException e) {
                     throw new IOException("Cannot stage the HTTPS provider fixture", e);
                 }
             }
+        }
+
+        private Container.ExecResult probe(String start, String end) throws Exception {
+            ContainerUtil.copyConnectorJarToContainer(
+                    server,
+                    CONF,
+                    getConnectorModulePath(),
+                    getConnectorNamePrefix(),
+                    getConnectorType(),
+                    SEATUNNEL_HOME);
+            return server.execInContainer(
+                    "java",
+                    "-Djavax.net.ssl.trustStore=" + ROOT + "/trust.jks",
+                    "-Djavax.net.ssl.trustStoreType=JKS",
+                    "-Djavax.net.ssl.trustStorePassword=" + AppsFlyerPeer.PASSWORD,
+                    "-cp",
+                    ROOT
+                            + "/classes:/tmp/seatunnel/lib/*:/tmp/seatunnel/starter/seatunnel-starter.jar:/tmp/seatunnel/connectors/*",
+                    AppsFlyerReplayProbe.class.getName(),
+                    API_URL,
+                    AppsFlyerPeer.TOKEN,
+                    APP,
+                    ZONE,
+                    start,
+                    end);
         }
 
         private Container.ExecResult runPeer() throws Exception {
