@@ -24,6 +24,7 @@ import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorag
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.exception.JobException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
@@ -37,6 +38,7 @@ import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.operation.SubmitJobOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
@@ -48,6 +50,7 @@ import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.mockito.Mockito;
 
+import com.hazelcast.core.MemberLeftException;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.exception.RetryableHazelcastException;
@@ -64,6 +67,7 @@ import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.doThrow;
@@ -864,6 +868,132 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
                         .filter(slot -> slot.getOwnerJobID() == jobId)
                         .count());
         Assertions.assertFalse(runningJobInfoIMap.containsKey(jobId));
+    }
+
+    @Test
+    void testTerminalJobWithPendingCleanupRecordAndRemainingSlotsReleasesWorkerSlotsOnMasterSwitch()
+            throws Exception {
+        CoordinatorService coordinatorService = server.getCoordinatorService();
+        long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        PipelineLocation pipelineLocation = new PipelineLocation(jobId, 1);
+        TaskGroupLocation taskGroupLocation = new TaskGroupLocation(jobId, 1, 1L);
+
+        IMap<Long, JobInfo> runningJobInfoIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+        IMap<Object, Object> runningJobStateIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+        IMap<Long, JobCleanupRecord> pendingJobCleanupIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP);
+
+        List<SlotProfile> allocatedSlots =
+                coordinatorService
+                        .getResourceManager()
+                        .applyResources(
+                                jobId,
+                                Collections.singletonList(new ResourceProfile()),
+                                Collections.emptyMap())
+                        .get(30, TimeUnit.SECONDS);
+        ownedSlotProfilesIMap.put(
+                pipelineLocation, slotProfileMap(taskGroupLocation, allocatedSlots.get(0)));
+
+        Data jobData = createJobData(jobId, false, "batch_fake_to_console.conf");
+        JobInfo jobInfo = new JobInfo(100L, jobData);
+        runningJobInfoIMap.put(jobId, jobInfo);
+        runningJobStateIMap.put(jobId, JobStatus.FINISHED);
+        pendingJobCleanupIMap.put(
+                jobId,
+                new JobCleanupRecord(
+                        100L,
+                        JobStatus.FINISHED,
+                        stateKeys(jobId, pipelineLocation),
+                        stateKeys(jobId, pipelineLocation),
+                        System.currentTimeMillis()));
+
+        try {
+            invokeRestoreJobFromMasterActiveSwitch(coordinatorService, jobId, jobInfo);
+
+            Assertions.assertFalse(ownedSlotProfilesIMap.containsKey(pipelineLocation));
+            Assertions.assertEquals(
+                    0,
+                    Arrays.stream(server.getSlotService().getWorkerProfile().getAssignedSlots())
+                            .filter(slot -> slot.getOwnerJobID() == jobId)
+                            .count(),
+                    "terminal job with pending cleanup record must still release remaining worker"
+                            + " slots on master switch");
+        } finally {
+            pendingJobCleanupIMap.remove(jobId);
+            runningJobInfoIMap.remove(jobId);
+            runningJobStateIMap.remove(jobId);
+        }
+    }
+
+    @Test
+    void testReconcileRetriesSlotReleaseAfterMemberLeftException() throws Exception {
+        CoordinatorService coordinatorService = server.getCoordinatorService();
+        long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        PipelineLocation pipelineLocation = new PipelineLocation(jobId, 1);
+        TaskGroupLocation taskGroupLocation = new TaskGroupLocation(jobId, 1, 1L);
+
+        IMap<Long, JobInfo> runningJobInfoIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+        IMap<Object, Object> runningJobStateIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
+        IMap<Object, Long[]> runningJobStateTimestampsIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_STATE_TIMESTAMPS);
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+
+        ResourceManager originalResourceManager = coordinatorService.getResourceManager();
+        List<SlotProfile> allocatedSlots =
+                originalResourceManager
+                        .applyResources(
+                                jobId,
+                                Collections.singletonList(new ResourceProfile()),
+                                Collections.emptyMap())
+                        .get(30, TimeUnit.SECONDS);
+        ownedSlotProfilesIMap.put(
+                pipelineLocation, slotProfileMap(taskGroupLocation, allocatedSlots.get(0)));
+
+        Data jobData = createJobData(jobId, false, "batch_fake_to_console.conf");
+        JobInfo jobInfo = new JobInfo(100L, jobData);
+        runningJobInfoIMap.put(jobId, jobInfo);
+        runningJobStateIMap.put(jobId, JobStatus.RUNNING);
+        runningJobStateIMap.put(pipelineLocation, PipelineStatus.FINISHED);
+        runningJobStateTimestampsIMap.put(jobId, new Long[JobStatus.values().length]);
+
+        AtomicInteger releaseAttempts = new AtomicInteger();
+        ResourceManager spiedResourceManager = Mockito.spy(originalResourceManager);
+        Mockito.doAnswer(
+                        invocation -> {
+                            if (releaseAttempts.getAndIncrement() == 0) {
+                                CompletableFuture<Void> failed = new CompletableFuture<>();
+                                failed.completeExceptionally(
+                                        new MemberLeftException("worker departed mid-release"));
+                                return failed;
+                            }
+                            return invocation.callRealMethod();
+                        })
+                .when(spiedResourceManager)
+                .releaseResources(Mockito.eq(jobId), Mockito.anyList());
+
+        ReflectionUtils.setField(coordinatorService, "resourceManager", spiedResourceManager);
+        try {
+            invokeRestoreJobFromMasterActiveSwitch(coordinatorService, jobId, jobInfo);
+        } finally {
+            ReflectionUtils.setField(
+                    coordinatorService, "resourceManager", originalResourceManager);
+        }
+
+        Assertions.assertEquals(2, releaseAttempts.get());
+        Assertions.assertEquals(JobStatus.FINISHED, coordinatorService.getJobStatus(jobId));
+        Assertions.assertFalse(ownedSlotProfilesIMap.containsKey(pipelineLocation));
+        Assertions.assertEquals(
+                0,
+                Arrays.stream(server.getSlotService().getWorkerProfile().getAssignedSlots())
+                        .filter(slot -> slot.getOwnerJobID() == jobId)
+                        .count());
     }
 
     @SuppressWarnings("unchecked")

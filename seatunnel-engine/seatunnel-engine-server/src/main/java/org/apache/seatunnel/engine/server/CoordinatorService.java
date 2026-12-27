@@ -93,11 +93,13 @@ import org.apache.seatunnel.engine.server.utils.PeekBlockingQueue;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.config.Config;
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
+import com.hazelcast.core.MemberLeftException;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.services.MembershipServiceEvent;
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.map.IMap;
 import com.hazelcast.ringbuffer.Ringbuffer;
+import com.hazelcast.spi.exception.TargetNotMemberException;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.Getter;
 import lombok.NonNull;
@@ -1151,6 +1153,10 @@ public class CoordinatorService {
             JobCleanupRecord cleanupRecord =
                     pendingJobCleanupIMap != null ? pendingJobCleanupIMap.get(jobId) : null;
             if (cleanupRecord != null) {
+                releaseOwnedSlotProfiles(jobId, pipelineLocation -> true);
+                if (getResourceManager() != null) {
+                    getResourceManager().resetSlotAllocationState(jobId);
+                }
                 schedulePendingJobCleanup(jobId, cleanupRecord);
             } else {
                 cleanupTerminalZombieJob(jobId, jobInfo, (JobStatus) jobState);
@@ -1324,7 +1330,7 @@ public class CoordinatorService {
                         new RetryUtils.RetryMaterial(
                                 Constant.OPERATION_RETRY_TIME,
                                 true,
-                                ExceptionUtil::isOperationNeedRetryException,
+                                CoordinatorService::isSlotReleaseRetryableException,
                                 Constant.OPERATION_RETRY_SLEEP));
             } catch (Exception e) {
                 logger.warning(
@@ -1334,6 +1340,14 @@ public class CoordinatorService {
                                 pipelineLocation, ExceptionUtils.getMessage(e)));
             }
         }
+    }
+
+    private static boolean isSlotReleaseRetryableException(Throwable exception) {
+        if (ExceptionUtil.isOperationNeedRetryException(exception)) {
+            return true;
+        }
+        Throwable root = ExceptionUtils.getRootException(exception);
+        return root instanceof MemberLeftException || root instanceof TargetNotMemberException;
     }
 
     private void cleanupTerminalZombieJob(long jobId, JobInfo jobInfo, JobStatus finalStatus) {
