@@ -314,11 +314,14 @@ Postgres 9.5及以下版本，请设置为 `postgresLow` 来支持 CDC
 | IRIS      | Presto   | Highgo   |
 | DSQL      |            |          |
 | YashanDB  | CockroachDB |          |
-| DuckDB    |              |          |
+| DuckDB    | Sybase       |          |
+| GoldenDB  | Generic      |          |
 
 ### database [string]
 
 自动生成 SQL 模式下的目标 database 或 catalog。`generate_sink_sql = true` 时必填，不能与 `query` 同时使用。
+
+对于达梦，一个实例只对应一个 database，且无法创建 database，因此 `schema_save_mode` / `data_save_mode` 在此既接受实例的 database 名，也接受已存在的 schema 名。若两者都不匹配，作业仍会失败，因为 SeaTunnel 无法创建达梦的 database。schema 通过 schema 目录（`ALL_OBJECTS` 中 `OBJECT_TYPE = 'SCH'`）识别，因此用 `CREATE SCHEMA ... AUTHORIZATION ...` 创建、属主为其他用户的 schema 即使没有同名用户也能被识别。若账号无法读取动态视图 `v$database`，仍会继续执行 schema 查询。当该配置为 schema 名时，保存模式驱动的 catalog 操作（表存在性检查、建表、清空、删表）会把未带 schema 前缀的 `table` 解析到该 schema 下，与连接用户的当前 schema 无关，和生成的 DML 保持一致；显式 `schema` 配置或点分的 `schema.table` 仍然优先。达梦不支持删除 database，因此对已存在的名称执行 `dropDatabase` 会抛出 `UnsupportedOperationException`。
 
 ### multi_table_sink_replica [int]
 
@@ -646,6 +649,8 @@ sink {
 使用 `COPY ${table} FROM STDIN` 语句导入数据。仅支持具有 `getCopyAPI()` 方法连接的驱动程序。例如：Postgresql
 驱动程序 `org.postgresql.Driver`
 
+PostgreSQL COPY 会完整保留 emoji 等 Unicode 补充字符，包括跨越驱动读取块边界的字符。
+
 注意：不支持 `MAP`、`ARRAY`、`ROW`类型
 
 ### oracle_insert_mode [Enum]
@@ -658,7 +663,7 @@ Oracle 插入模式。默认值为 `CONVENTIONAL`，保持现有 JDBC insert 行
 INSERT /*+ APPEND_VALUES */ INTO ...
 ```
 
-该选项仅支持 Oracle JDBC Sink 的 insert-only 写入。使用时必须配置 `generate_sink_sql = true`、`auto_commit = true`，不能配置自定义 `query`，不能配置 `primary_keys`，并且 `is_exactly_once = false`、`support_upsert_by_insert_only = false`。Oracle Sink 实际写入时仍会在内部使用手动提交。
+该选项仅支持 Oracle JDBC Sink 的 insert-only 写入。使用时必须配置 `generate_sink_sql = true`、`auto_commit = true`，不能配置自定义 `query`，不能配置 `primary_keys`，并且 `is_exactly_once = false`、`support_upsert_by_insert_only = false`、`use_copy_statement = false`（copy statement 与 `APPEND_VALUES` 互斥）。Oracle Sink 实际写入时仍会在内部使用手动提交。
 
 ### create_index [boolean]
 
@@ -1011,48 +1016,6 @@ sink {
 }
 ```
 
-#### SqlServer CDC source
-
-```hocon
-env {
-  parallelism = 1
-  job.mode = "STREAMING"
-  checkpoint.interval = 5000
-}
-
-source {
-  SqlServer-CDC {
-    plugin_output = "customers"
-    username = "sa"
-    password = "Password!"
-    database-names = ["column_type_test"]
-    table-names = [
-      "column_type_test.dbo.full_types",
-      "column_type_test.dbo.full_types_2"
-    ]
-    url = "jdbc:sqlserver://sqlserver-host:1433;databaseName=column_type_test"
-  }
-}
-
-sink {
-  Jdbc {
-    plugin_input = "customers"
-    driver = "com.microsoft.sqlserver.jdbc.SQLServerDriver"
-    url = "jdbc:sqlserver://sqlserver-host:1433;databaseName=column_type_test;encrypt=false"
-    user = "sa"
-    password = "Password!"
-    generate_sink_sql = true
-    database = "column_type_test"
-    schema = "dbo"
-    table = "sink_${table_name}"
-    batch_size = 1
-    primary_keys = ["id"]
-  }
-}
-```
-
-`table` 中的 `${table_name}` 占位符会使用上游记录的表元数据填充，因此每张源表（`full_types`、`full_types_2`）都会写入各自的 sink 表（`sink_full_types`、`sink_full_types_2`）。请配合 `generate_sink_sql = true` 并预先配置 `primary_keys`，这样 SeaTunnel 才能为每张上游表生成正确的 INSERT/UPSERT 语句。
-
 #### Amazon Aurora DSQL
 
 ```hocon
@@ -1104,10 +1067,6 @@ sink {
 `dialect = "Dsql"` 表示选择 Amazon Aurora DSQL。`username` 填写数据库角色名。连接器使用
 `access_key_id`、`secret_access_key` 和 `region` 生成 IAM token，作为 JDBC 密码。
 Aurora DSQL 不支持 XA，因此请将 `is_exactly_once` 保持为默认值 `false`。
-
-### multi_table_sink_replica [int]
-
-多表 Sink 写入器的副本数，必须至少为 1。默认值为 `1`。
 
 ## 故障排查
 
