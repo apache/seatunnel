@@ -32,8 +32,8 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Verifies that the MySQL-CDC DDL parser reads the type of an added column independently of the
- * JVM default locale.
+ * Verifies that the MySQL-CDC DDL parser reads the type of an added column independently of the JVM
+ * default locale.
  *
  * <p>The type name of a parsed column is matched against the SeaTunnel type constants, and the
  * conversion of the name to upper case has to happen with {@link Locale#ROOT}: in a Turkish or
