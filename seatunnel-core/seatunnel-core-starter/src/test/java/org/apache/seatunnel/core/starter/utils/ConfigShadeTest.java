@@ -283,7 +283,7 @@ public class ConfigShadeTest {
         variables.add("jobName=" + jobName);
         variables.add("resName=" + resName);
         variables.add("rowNum=" + rowNum);
-        variables.add("strTemplate=[abc,de~,f h]");
+        variables.add("strTemplate=[\"abc\",\"de~\",\"f h\"]");
         variables.add("nameType=" + nameType);
         variables.add("nameVal=abc");
         variables.add("username=" + username);
@@ -329,7 +329,7 @@ public class ConfigShadeTest {
         String pluginInputIdentifier = "sql";
         String containSpaceString = "f h";
         List<String> variables = new ArrayList<>();
-        variables.add("strTemplate=[abc,de~," + containSpaceString + "]");
+        variables.add("strTemplate=[\"abc\",\"de~\",\"" + containSpaceString + "\"]");
         // Set the environment variable value nameVal to `f h` to verify whether setting the space
         // through the environment variable is effective
         System.setProperty("nameValForEnv", containSpaceString);
@@ -476,28 +476,20 @@ public class ConfigShadeTest {
     @Test
     public void testVariableReplacementWithWrongJsonFormatParams() throws URISyntaxException {
         List<String> variables = new ArrayList<>();
-        // missing closing brace,will be treated as String and throw ConfigException when calling
-        // getObject() as a map type
+        // missing closing brace,will throw ConfigCheckException because of nonstandard json format
         variables.add(
                 "mysql_properties={"
                         + "\"useSSL\":\"false\","
                         + "\"allowPublicKeyRetrieval\":\"true\"");
         variables.add(
-                "mysql_tables=[{\"table_path\":\"test.t_*\",\"use_regex\":\"true\"},{\"table_path\":\"test.tt\"}]");
+                "mysql_tables=[{\"table_path\":\"test.t_*\",\"use_regex\":true},{\"table_path\":\"test.tt\"}]");
 
         URL resource = ConfigShadeTest.class.getResource("/config_json_variables.conf");
         Assertions.assertNotNull(resource);
-        Config config = ConfigBuilder.of(Paths.get(resource.toURI()), variables);
 
-        List<? extends ConfigObject> sourceConfigs = config.getObjectList("source");
-        for (ConfigObject configObject : sourceConfigs) {
-            Config sourceConfig = configObject.toConfig();
-
-            if (sourceConfig.hasPath("properties")) {
-                Assertions.assertThrows(
-                        ConfigException.class, () -> sourceConfig.getObject("properties"));
-            }
-        }
+        Assertions.assertThrows(
+                ConfigCheckException.class,
+                () -> ConfigBuilder.of(Paths.get(resource.toURI()), variables));
     }
 
     @Test
