@@ -21,14 +21,20 @@
 package org.apache.seatunnel.engine.checkpoint.storage.hdfs;
 
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
+import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointEntryConsumer;
 import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
+
+import org.apache.hadoop.fs.FSDataOutputStream;
+import org.apache.hadoop.fs.Path;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
@@ -73,6 +79,55 @@ public abstract class AbstractFileCheckPointTest {
                         .map(state -> state.getPipelineId() + ":" + state.getCheckpointId())
                         .collect(Collectors.toCollection(TreeSet::new)),
                 "the bounded visitor must report every stored checkpoint");
+    }
+
+    @Test
+    public void testForEachCheckpointReportsAnUnreadableEntryAsUnclassified()
+            throws CheckpointStorageException, IOException {
+        String jobId = "unclassified-entry";
+        String storedFileName =
+                STORAGE.storeCheckPoint(
+                        PipelineState.builder()
+                                .jobId(jobId)
+                                .pipelineId(1)
+                                .checkpointId(2)
+                                .states(new byte[] {1, 2, 3})
+                                .build());
+        // storeCheckPoint returns only the file name; resolve it under the job directory and
+        // overwrite the stored entry with a truncated payload, like a crash in the middle of a
+        // write: the file stays listed, but its content no longer decodes.
+        Path storedPath =
+                new Path(STORAGE.getStorageParentDirectory() + jobId + "/" + storedFileName);
+        try (FSDataOutputStream out = STORAGE.fs.create(storedPath, true)) {
+            out.write(new byte[] {1, 2, 3});
+        }
+        List<String> classified = new ArrayList<>();
+        List<String> unclassified = new ArrayList<>();
+        STORAGE.forEachCheckpoint(
+                jobId,
+                new CheckpointEntryConsumer() {
+
+                    @Override
+                    public void accept(PipelineState pipelineState) {
+                        classified.add(
+                                pipelineState.getPipelineId()
+                                        + ":"
+                                        + pipelineState.getCheckpointId());
+                    }
+
+                    @Override
+                    public void acceptUnclassified(String pipelineId, String checkpointId) {
+                        unclassified.add(pipelineId + ":" + checkpointId);
+                    }
+                });
+        Assertions.assertEquals(
+                Collections.singletonList("1:2"),
+                unclassified,
+                "the entry that no longer decodes must be reported with its file-name identity");
+        Assertions.assertTrue(
+                classified.isEmpty(),
+                "the truncated entry must not be reported as a classified checkpoint");
+        STORAGE.deleteCheckpoint(jobId);
     }
 
     @AfterAll

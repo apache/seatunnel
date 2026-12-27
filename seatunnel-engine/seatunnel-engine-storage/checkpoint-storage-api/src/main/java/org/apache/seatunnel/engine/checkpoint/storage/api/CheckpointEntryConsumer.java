@@ -43,4 +43,23 @@ public interface CheckpointEntryConsumer {
      *     classified and nothing may be deleted
      */
     void accept(PipelineState pipelineState) throws CheckpointStorageException;
+
+    /**
+     * Reports one stored entry that exists in the job directory but could not be read or decoded,
+     * so its checkpoint type — and with it the decision whether the entry is an operator-managed
+     * savepoint — is unknown. The identity is derived from the file name; both arguments are the
+     * raw file-name segments and not values from a deserialized checkpoint.
+     *
+     * <p>A cleanup that deletes by checkpoint id has to treat an unclassified entry as a potential
+     * savepoint: a periodic checkpoint can reuse the id, and deleting that id would remove the
+     * unreadable entry together with its readable twin. Throwing from this method aborts the visit,
+     * for example when even the file name does not carry a usable identity and nothing may be
+     * deleted.
+     *
+     * @param pipelineId the pipeline id segment of the file name
+     * @param checkpointId the checkpoint id segment of the file name
+     * @throws CheckpointStorageException to abort the visit when nothing may be deleted
+     */
+    default void acceptUnclassified(String pipelineId, String checkpointId)
+            throws CheckpointStorageException {}
 }

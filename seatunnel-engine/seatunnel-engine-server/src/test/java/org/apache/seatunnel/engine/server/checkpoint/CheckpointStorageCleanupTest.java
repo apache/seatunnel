@@ -277,6 +277,47 @@ class CheckpointStorageCleanupTest {
     }
 
     /**
+     * The combined reuse case: a savepoint cannot be read while a readable periodic checkpoint with
+     * the same pipeline and checkpoint id sits next to it. The unreadable savepoint is reported as
+     * unclassified with its file-name identity, so the delete-by-id call must keep the reused id or
+     * deleting the readable twin removes the unreadable savepoint with it.
+     */
+    @Test
+    @DisabledOnOs(WINDOWS)
+    void testUnreadableSavepointSharingARepeatedCheckpointIdSurvivesCleanup() throws Exception {
+        LocalFileStorage storage = createStorage();
+        Path periodicTwin = storeCheckpoint(storage, 1, 2, CheckpointType.CHECKPOINT_TYPE);
+        Path savepointFile = storeCheckpoint(storage, 1, 2, CheckpointType.SAVEPOINT_TYPE);
+        Path deletableFile = storeCheckpoint(storage, 1, 3, CheckpointType.CHECKPOINT_TYPE);
+        Files.setPosixFilePermissions(savepointFile, PosixFilePermissions.fromString("---------"));
+        Assumptions.assumeFalse(
+                Files.isReadable(savepointFile),
+                "the savepoint file stays readable (running as root?), skipping the unreadable case");
+        try {
+            CheckpointService.deleteCheckpointDataKeepingSavepoints(
+                    storage, String.valueOf(JOB_ID));
+
+            Assertions.assertTrue(
+                    Files.exists(savepointFile),
+                    "the unreadable savepoint must survive even though its type could not be read");
+            Assertions.assertTrue(
+                    Files.exists(periodicTwin),
+                    "the readable periodic twin of the unclassified entry must be kept together"
+                            + " with it: deleting the reused id would remove the unreadable"
+                            + " savepoint too");
+            Assertions.assertFalse(
+                    Files.exists(deletableFile),
+                    "a periodic checkpoint with an id no savepoint or unclassified entry shares"
+                            + " must still be deleted");
+        } finally {
+            if (Files.exists(savepointFile)) {
+                Files.setPosixFilePermissions(
+                        savepointFile, PosixFilePermissions.fromString("rw-------"));
+            }
+        }
+    }
+
+    /**
      * A restored job can accumulate a long savepoint history under one job id. The cleanup must
      * visit it through the bounded visitor instead of loading the whole history, or the master can
      * run out of heap during an ordinary terminal cleanup. This test pins that the cleanup never

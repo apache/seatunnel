@@ -171,14 +171,38 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
                 byte[] data = FileUtils.readFileToByteArray(file);
                 state = deserializeCheckPointData(data);
             } catch (Exception e) {
-                // An entry that cannot be read or decoded cannot be classified, so it is skipped
-                // and the consumer has no way to delete it. Decoding fails with a RuntimeException
-                // (not an IOException) when a file is truncated.
+                // An entry that cannot be read or decoded cannot be classified, but its file name
+                // still identifies it: report that identity so a delete-by-id caller can protect
+                // the entry. Decoding fails with a RuntimeException (not an IOException) when a
+                // file is truncated.
                 log.error("Failed to read checkpoint data from file " + file.getAbsolutePath(), e);
+                reportUnclassified(consumer, file.getName());
                 continue;
             }
             consumer.accept(state);
         }
+    }
+
+    /**
+     * Reports an entry that could not be read or decoded together with the identity taken from its
+     * file name. A file name without the expected segments identifies nothing, so the visit aborts
+     * instead of letting a caller delete by id while such an entry is on disk.
+     */
+    private void reportUnclassified(CheckpointEntryConsumer consumer, String fileName)
+            throws CheckpointStorageException {
+        String pipelineId;
+        String checkpointId;
+        try {
+            pipelineId = getPipelineIdByFileName(fileName);
+            checkpointId = getCheckpointIdByFileName(fileName);
+        } catch (Exception e) {
+            throw new CheckpointStorageException(
+                    "Cannot classify the checkpoint file "
+                            + fileName
+                            + " from its name, so no entry may be deleted",
+                    e);
+        }
+        consumer.acceptUnclassified(pipelineId, checkpointId);
     }
 
     @Override

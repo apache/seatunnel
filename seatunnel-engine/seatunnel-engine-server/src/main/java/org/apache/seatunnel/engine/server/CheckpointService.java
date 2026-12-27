@@ -41,11 +41,14 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -160,10 +163,14 @@ public class CheckpointService {
      * <p>The cleanup only ever deletes the entries it positively classified as automatic
      * checkpoints, one pipeline at a time. It never deletes the job directory as a whole, because a
      * storage listing is not an inventory of that directory: an entry that cannot be read or
-     * decoded is skipped by {@link CheckpointStorage#forEachCheckpoint(String,
-     * CheckpointEntryConsumer)} while it stays on disk, so a "missing" entry may still be an
-     * operator-managed savepoint and has to survive. Unreadable or otherwise unknown entries are
-     * therefore kept, which can leave a job directory behind that still holds them.
+     * decoded is reported by {@link CheckpointStorage#forEachCheckpoint(String,
+     * CheckpointEntryConsumer)} through {@link CheckpointEntryConsumer#acceptUnclassified(String,
+     * String)} with the identity taken from its file name, so the cleanup learns about it even
+     * though it could not read the entry's checkpoint type. The id of an unclassified entry is
+     * protected like a savepoint id: the entry may be an operator-managed savepoint, and a periodic
+     * checkpoint that reuses the id is kept together with it, because the id-based deletion would
+     * otherwise remove the unreadable entry together with its readable twin. Unclassified entries
+     * are therefore kept, which can leave a job directory behind that still holds them.
      *
      * <p>Checkpoint ids are not unique across a job's lifetime: a job that is restored from the
      * same savepoint again can write a periodic checkpoint that reuses an id an older savepoint of
@@ -187,20 +194,41 @@ public class CheckpointService {
     public static void deleteCheckpointDataKeepingSavepoints(
             CheckpointStorage checkpointStorage, String jobId) {
         Map<Integer, List<String>> automaticCheckpointIds = new HashMap<>();
+        Map<Integer, Set<String>> unclassifiedCheckpointIds = new HashMap<>();
         List<Long> keptSavepointIds = new ArrayList<>();
         try {
             checkpointStorage.forEachCheckpoint(
                     jobId,
-                    pipelineState -> {
-                        CheckpointType checkpointType = readCheckpointType(pipelineState);
-                        if (!checkpointType.isAuto()) {
-                            keptSavepointIds.add(pipelineState.getCheckpointId());
-                            return;
+                    new CheckpointEntryConsumer() {
+
+                        @Override
+                        public void accept(PipelineState pipelineState)
+                                throws CheckpointStorageException {
+                            CheckpointType checkpointType = readCheckpointType(pipelineState);
+                            if (!checkpointType.isAuto()) {
+                                keptSavepointIds.add(pipelineState.getCheckpointId());
+                                return;
+                            }
+                            automaticCheckpointIds
+                                    .computeIfAbsent(
+                                            pipelineState.getPipelineId(), id -> new ArrayList<>())
+                                    .add(String.valueOf(pipelineState.getCheckpointId()));
                         }
-                        automaticCheckpointIds
-                                .computeIfAbsent(
-                                        pipelineState.getPipelineId(), id -> new ArrayList<>())
-                                .add(String.valueOf(pipelineState.getCheckpointId()));
+
+                        @Override
+                        public void acceptUnclassified(String pipelineId, String checkpointId) {
+                            log.warn(
+                                    "Job {} has a checkpoint entry that cannot be classified at"
+                                            + " pipeline {}, checkpoint {}; keeping every entry"
+                                            + " with that id because it may be a savepoint",
+                                    jobId,
+                                    pipelineId,
+                                    checkpointId);
+                            unclassifiedCheckpointIds
+                                    .computeIfAbsent(
+                                            Integer.valueOf(pipelineId), id -> new HashSet<>())
+                                    .add(checkpointId);
+                        }
                     });
         } catch (Exception e) {
             log.warn(
@@ -222,10 +250,20 @@ public class CheckpointService {
         for (Map.Entry<Integer, List<String>> entry : automaticCheckpointIds.entrySet()) {
             // The delete-by-id call removes every entry with that id, so a checkpoint id that a
             // surviving savepoint also carries must never be passed to it or the savepoint would
-            // be lost; the periodic twin of that id is kept together with the savepoint.
+            // be lost; the periodic twin of that id is kept together with the savepoint. An id
+            // with an unclassified entry is protected the same way, because that entry may be the
+            // savepoint and only its type could not be read; deleting the id would remove the
+            // unreadable entry together with its readable periodic twin.
             List<String> deletableIds =
                     entry.getValue().stream()
                             .filter(id -> !keptSavepointIds.contains(Long.parseLong(id)))
+                            .filter(
+                                    id ->
+                                            !unclassifiedCheckpointIds
+                                                    .getOrDefault(
+                                                            entry.getKey(),
+                                                            Collections.<String>emptySet())
+                                                    .contains(id))
                             .collect(Collectors.toList());
             if (deletableIds.isEmpty()) {
                 continue;
