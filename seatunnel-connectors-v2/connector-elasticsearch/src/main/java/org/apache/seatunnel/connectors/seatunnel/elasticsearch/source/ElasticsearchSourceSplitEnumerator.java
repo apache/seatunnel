@@ -97,10 +97,10 @@ public class ElasticsearchSourceSplitEnumerator
                 addPendingSplit(newSplits);
                 shouldEnumerate = false;
             }
-
-            assignSplit(readers);
         }
 
+        // A restored enumerator may still have pending splits after enumeration is complete.
+        assignSplit(readers);
         log.debug(
                 "No more splits to assign." + " Sending NoMoreSplitsEvent to reader {}.", readers);
         readers.forEach(context::signalNoMoreSplits);
@@ -145,6 +145,7 @@ public class ElasticsearchSourceSplitEnumerator
                             reader,
                             e);
                     pendingSplit.put(reader, assignmentForReader);
+                    throw e;
                 }
             }
         }
@@ -190,7 +191,17 @@ public class ElasticsearchSourceSplitEnumerator
     public void addSplitsBack(List<ElasticsearchSourceSplit> splits, int subtaskId) {
         if (!splits.isEmpty()) {
             addPendingSplit(splits, subtaskId);
-            assignSplit(Collections.singletonList(subtaskId));
+            // During checkpoint recovery, splits may be returned before their reader registers.
+            if (context.registeredReaders().contains(subtaskId)) {
+                assignSplit(Collections.singletonList(subtaskId));
+            } else {
+                log.warn(
+                        "Reader {} is not registered. Deferring assignment of splits {}.",
+                        subtaskId,
+                        splits.stream()
+                                .map(ElasticsearchSourceSplit::splitId)
+                                .collect(Collectors.toList()));
+            }
         }
     }
 

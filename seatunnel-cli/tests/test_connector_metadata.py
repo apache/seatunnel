@@ -247,6 +247,96 @@ class ConnectorMetadataSyncTest(unittest.TestCase):
         )
         self.assertIn("### Sql (TRANSFORM)", metadata)
 
+    def _fetch_targets_for_transform(self, transform):
+        """Return the (name, type) metadata lookups a plan's transform causes."""
+        plan = StructuredPlan(
+            pipelines=[
+                PipelineSlot(
+                    "pipeline_1",
+                    source_connector="FakeSource",
+                    sink_connector="Console",
+                    transform=transform,
+                )
+            ]
+        )
+        executor = SkillExecutor(plan, skills=[])
+        calls = []
+
+        def fake_fetch(name, connector_type):
+            calls.append((name, connector_type))
+            return {
+                "name": name,
+                "required": [],
+                "optional": [],
+                "conditional": [],
+                "source": "test",
+            }
+
+        with patch(
+            "seatunnel_cli.connectors.fetch_connector_metadata", side_effect=fake_fetch
+        ):
+            executor.fetch_all_metadata(lambda *_args: None)
+        return calls
+
+    def test_every_transform_in_a_list_gets_its_own_metadata_lookup(self):
+        """A list used to be stringified into one unmatchable plugin name.
+
+        `str(["Sql", "FieldMapper"])` became the name `"['Sql', 'FieldMapper']"`,
+        so the whole pipeline got no transform option rules at all.
+        """
+        self.assertEqual(
+            self._fetch_targets_for_transform(["Sql", "FieldMapper"]),
+            [
+                ("FakeSource", "source"),
+                ("Console", "sink"),
+                ("Sql", "transform"),
+                ("FieldMapper", "transform"),
+            ],
+        )
+
+    def test_a_list_of_transform_objects_resolves_each_connector(self):
+        self.assertEqual(
+            self._fetch_targets_for_transform(
+                [{"connector": "Sql"}, {"connector": "FieldMapper", "reason": "rename"}]
+            ),
+            [
+                ("FakeSource", "source"),
+                ("Console", "sink"),
+                ("Sql", "transform"),
+                ("FieldMapper", "transform"),
+            ],
+        )
+
+    def test_a_single_transform_object_still_resolves(self):
+        self.assertEqual(
+            self._fetch_targets_for_transform({"connector": "Sql", "query": "select 1"}),
+            [("FakeSource", "source"), ("Console", "sink"), ("Sql", "transform")],
+        )
+
+    def test_an_empty_transform_list_adds_no_lookup(self):
+        self.assertEqual(
+            self._fetch_targets_for_transform([]),
+            [("FakeSource", "source"), ("Console", "sink")],
+        )
+
+    def test_pipeline_prompt_names_each_transform_instead_of_a_python_repr(self):
+        plan = StructuredPlan(
+            pipelines=[
+                PipelineSlot(
+                    "pipeline_1",
+                    source_connector="FakeSource",
+                    sink_connector="Console",
+                    transform=["Sql", "FieldMapper"],
+                )
+            ]
+        )
+        executor = SkillExecutor(plan, skills=[])
+
+        prompt = executor.build_enriched_prompt("filter and rename", lambda *_args: None)
+
+        self.assertIn("- Transform: Sql, FieldMapper", prompt)
+        self.assertNotIn("['Sql', 'FieldMapper']", prompt)
+
     def test_skill_executor_fill_and_check_includes_transform_required_options(self):
         plan = StructuredPlan(
             pipelines=[
@@ -298,6 +388,57 @@ class ConnectorMetadataSyncTest(unittest.TestCase):
         required_options = check_missing.call_args[0][2]
         self.assertEqual(required_options[0]["key"], "query")
         self.assertEqual(required_options[0]["connector_type"], "transform")
+
+
+class ValidateConnectorOptionsTest(unittest.TestCase):
+    """A required option can still carry a defaultValue -- e.g.
+    JdbcSinkOptions.SCHEMA_SAVE_MODE, which JdbcSinkFactory lists in
+    `.required(...)` while the Option itself defaults to
+    CREATE_SCHEMA_WHEN_NOT_EXIST. Omitting it is valid; the engine supplies
+    the default. `validate_connector_options` used to flag it as missing
+    regardless, and since it runs at the local (phase 1) gate, that false
+    positive stopped the config from ever reaching the engine's own
+    `--check`.
+    """
+
+    def test_a_required_option_with_a_default_is_not_reported_missing(self):
+        metadata = {
+            "required": [
+                {"key": "url", "rule_type": "absolutely_required"},
+                {
+                    "key": "schema_save_mode",
+                    "rule_type": "absolutely_required",
+                    "default": "CREATE_SCHEMA_WHEN_NOT_EXIST",
+                },
+            ],
+            "optional": [],
+        }
+        with patch(
+            "seatunnel_cli.connectors.fetch_connector_metadata",
+            return_value=metadata,
+        ):
+            result = connectors.validate_connector_options(
+                "Jdbc", {"url"}, connector_type="sink"
+            )
+
+        self.assertEqual(result["missing_required"], [])
+        self.assertTrue(result["valid"])
+
+    def test_a_required_option_without_a_default_is_still_reported_missing(self):
+        metadata = {
+            "required": [{"key": "url", "rule_type": "absolutely_required"}],
+            "optional": [],
+        }
+        with patch(
+            "seatunnel_cli.connectors.fetch_connector_metadata",
+            return_value=metadata,
+        ):
+            result = connectors.validate_connector_options(
+                "Jdbc", set(), connector_type="sink"
+            )
+
+        self.assertEqual(result["missing_required"], ["url"])
+        self.assertFalse(result["valid"])
 
 
 if __name__ == "__main__":

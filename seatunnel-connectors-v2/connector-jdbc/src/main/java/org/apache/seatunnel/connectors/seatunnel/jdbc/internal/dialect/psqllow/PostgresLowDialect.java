@@ -28,6 +28,10 @@ public class PostgresLowDialect extends PostgresDialect {
         this.fieldIde = fieldIde;
     }
 
+    public PostgresLowDialect(String fieldIde, boolean numericSpecialValueAsNull) {
+        super(fieldIde, numericSpecialValueAsNull);
+    }
+
     @Override
     public boolean supportCompositeKeySplit(DatabaseMetaData metaData) {
         // Composite splitting has not been validated for this dialect by official E2E.

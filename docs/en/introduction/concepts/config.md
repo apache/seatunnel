@@ -86,7 +86,7 @@ For the full parameter list, engine-specific prefixes, and more examples, see [J
 
 `source` defines where SeaTunnel reads data from. You can declare multiple sources in one job. Each connector has its own parameters, plus common wiring fields such as `plugin_output`, which names the dataset produced by that source.
 
-See the full list in [Source Connectors](../../connectors/source).
+See the full list in [Source Connectors](../../connectors/source-overview.md).
 
 ### transform
 
@@ -124,13 +124,13 @@ sink {
 }
 ```
 
-Like source connectors, each transform has its own parameters. See [Transforms](../../transforms).
+Like source connectors, each transform has its own parameters. See [Transforms](../../transforms/overview.md).
 
 ### sink
 
 `sink` defines where the processed data is written. Sink connectors are similar to source connectors, but they focus on write behavior, destination schema, commit mode, and delivery guarantees.
 
-See [Supported Sinks](../../connectors/sink).
+See [Supported Sinks](../../connectors/sink-overview.md).
 
 ### How `plugin_output` And `plugin_input` Work
 
@@ -140,6 +140,10 @@ When a job contains multiple sources, transforms, or sinks, SeaTunnel needs a wa
 - `plugin_input` tells a transform or sink which upstream dataset to consume
 
 In simple one-source jobs, you can often omit them because SeaTunnel uses a default convention and passes the previous module's output forward automatically.
+
+### Config Keys And Path Expressions
+
+SeaTunnel's config path separator is `->`, so `a->b = 1` defines the nested `a.b`, while the dot in `job.mode` is part of the key name; every config file load runs keys through that path parser, including configs read by a config adapter and the internal re-parse that serves `-i` variable substitution even when no `-i` value is passed. A key that is a valid path expression is still parsed as a path (quotes are dropped and surrounding unquoted whitespace is trimmed), so a quoted `"a->b" = 1` is stored as the nested `a.b`; a key the parser rejects stays a single literal key instead of failing the load, for example the regex field name `^t_nova_.*$` or a key containing `$`, `:` or `${...}`. HOCON also treats some of those characters as syntax, so quote such keys in the file itself: write `"$systemId" = "string"`, not `$systemId = "string"`. REST submissions follow the same rules, see [REST API V2](../../engines/zeta/rest-api-v2.md).
 
 ## Multi-line Support
 
@@ -201,6 +205,70 @@ Before writing the config file, please make sure that the name of the config fil
 }
 
 ```
+
+## Supported Formats And Custom Adapters
+
+SeaTunnel selects the parser from the config file extension:
+
+| Extension | Format | Provided by |
+|---|---|---|
+| `.conf`, or any extension that is not listed below | HOCON | built in, the default format |
+| `.json` | JSON | built in, parsed in JSON mode |
+| `.sql` | SQL | the `seatunnel-config-sql` adapter |
+
+All of them are submitted with the same command:
+
+```shell
+bin/seatunnel.sh --config job.conf -e local
+bin/seatunnel.sh --config job.json -e local
+bin/seatunnel.sh --config job.sql -e local
+```
+
+The lookup is implemented by the `ConfigAdapter` SPI, so a new format does not require a change in
+SeaTunnel itself: you can ship an adapter for it.
+
+### Writing Your Own Adapter
+
+1. Implement `org.apache.seatunnel.api.configuration.ConfigAdapter`:
+
+```java
+public class YamlConfigAdapter implements ConfigAdapter {
+
+    @Override
+    public String[] extensionIdentifiers() {
+        return new String[] {"yaml", "yml"};
+    }
+
+    @Override
+    public Map<String, Object> loadConfig(Path configFilePath) {
+        // Parse the file and return a nested map that mirrors the document.
+    }
+}
+```
+
+2. Register the implementation for `ServiceLoader`. The adapters shipped with SeaTunnel use
+   `@AutoService(ConfigAdapter.class)`; without that annotation, add the fully qualified class name
+   to `META-INF/services/org.apache.seatunnel.api.configuration.ConfigAdapter`.
+3. Put the jar into the `lib` directory of the SeaTunnel distribution, then submit the job with the
+   extension it declares: `bin/seatunnel.sh --config job.yaml -e local`.
+
+Keep these rules in mind:
+
+- The extension is the contract. A `.conf` file always goes to the HOCON parser, so a custom format
+  needs its own extension.
+- `loadConfig` returns a nested map that is converted to the same internal representation as HOCON.
+  Connector sections must therefore be arrays whose entries carry `plugin_name`, for example
+  `"source": [{"plugin_name": "FakeSource"}]`; the `source { FakeSource { ... } }` block style is a
+  HOCON-only shortcut.
+- Dotted keys such as `job.mode` are treated as paths, while keys that are not valid paths, for
+  example a schema field named `^t_nova_.*$`, are kept as literal keys.
+- `seatunnel-config-sql` is a complete reference implementation of the SPI.
+
+:::tip
+`ConfigBuilder` logs the adapter it selected, for example `With config adapter spi
+org.apache.seatunnel.config.sql.SqlConfigAdapter`. That log line is the quickest way to confirm that
+your jar is on the classpath and that the extension was matched.
+:::
 
 ## Config Variable Substitution
 
@@ -305,7 +373,7 @@ transform {
     sql {
       plugin_input = "fake_test_table"
       plugin_output = "sql"
-      query = "select * from dual where name = 'abc' "
+      query = "select * from fake_test_table where name = 'abc' "
     }
 
 }
@@ -320,7 +388,20 @@ sink {
 ```
 
 ### Important Notes:
+- To avoid unexpected data synchronization errors, duplicate keys are not allowed in the `-i` parameters.
+- If a value contains commas, it must be wrapped with `\"`. For example: `-i read_cols=\"id,name\"`. However, array types do not require wrapping with `\"`; for example: `-i include_fields=[id,name]`.
 - If a value contains special characters like `(`, enclose it in single quotes (`'`).
+- If the value is a map type, you can pass it as a JSON string, which supports arrays and JSON objects nested to any depth. You can format the parameter value by enclosing in a pair of single quotes as follows:
+
+  `-i mysql_properties='{"connectTimeout":"5000","connectionTimeZone":"UTC","serverTimezone":"UTC","useSSL":"false","allowPublicKeyRetrieval":"true"}'`
+- JSON parameter values are compatible with HOCON syntax: an equals sign (`=`) can be used instead of a colon (`:`). For example, a='{"k1"="v1","k2"="v2"}' is equivalent to a='{"k1":"v1","k2":"v2"}', but using a colon is still recommended.
+- If the value is an array with map inside, json parameters should be enclosed in single quotes (`\'`):
+
+  `-i table_list=['{"table_path":"movie_lens.tags_test"}','{"table_path":"movie_lens.ml_*","use_regex":"true"}']`
+- If the value is a map with array inside, the array parameter format inside the JSON must adhere to JSON format specifications. Keys must be enclosed in double quotes, while elements within the array can be either quoted or unquoted, as they will be parsed automatically:
+  
+  `-i table_filter='{"plugin_input":"mysql_source","plugin_output":"filter","include_fields":["movie_id","unix_time"]}'`
+- Placeholders within the JSON content of parameter values will not be resolved or replaced; they will be preserved as-is as part of the content.
 - If the substitution variable contains double or single quotes (e.g., `"resName"` or `"nameVal"`), you need to include them with the value.
 - The value cannot contain spaces (`' '`). For example, `-i jobName='this is a job name'` will be replaced with `job.name = "this"`. You can use environment variables to pass values with spaces.
 - For dynamic parameters, you can use the following format: `-i date=$(date +"%Y%m%d")`.
@@ -328,6 +409,6 @@ sink {
 
 ## What's More
 
-- Start writing your own config file now, choose the [connector](../../connectors/source) you want to use, and configure it according to the connector documentation.
+- Start writing your own config file now, choose the [connector](../../connectors/source-overview.md) you want to use, and configure it according to the connector documentation.
 - See [JobEnvConfig](../configuration/JobEnvConfig.md) when you need engine-specific settings.
 - See [HOCON](https://github.com/lightbend/config/blob/main/HOCON.md) if you want the full syntax details.
