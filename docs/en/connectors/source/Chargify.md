@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-chargify.md';
+
 # Chargify
 
 ## Description
@@ -88,3 +90,7 @@ sink {
 ```
 
 See [regional setup and authentication](https://developers.maxio.com/http/getting-started/how-to-get-started), [invoice index](https://developers.maxio.com/http/advanced-billing-api/api-endpoints/invoices/list-invoices), [Legacy Statement Billing transactions](https://developers.maxio.com/legacy/http/api-endpoints/legacy-transactions/list-transactions), and [rate limits](https://developers.maxio.com/http/getting-started/about-the-api/error-handling-rate-limiting).
+
+## Changelog
+
+<ChangeLog />

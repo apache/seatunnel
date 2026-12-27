@@ -17,9 +17,7 @@
 package org.apache.seatunnel.connectors.seatunnel.chargify;
 
 import org.apache.seatunnel.api.configuration.Option;
-import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
-import org.apache.seatunnel.api.configuration.util.OptionRule;
 
 import java.io.Serializable;
 import java.net.URI;
@@ -32,6 +30,18 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 
+import static org.apache.seatunnel.connectors.seatunnel.chargify.ChargifySourceOptions.ACCESS_KEY;
+import static org.apache.seatunnel.connectors.seatunnel.chargify.ChargifySourceOptions.ENDPOINT;
+import static org.apache.seatunnel.connectors.seatunnel.chargify.ChargifySourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.chargify.ChargifySourceOptions.MAX_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.chargify.ChargifySourceOptions.MAX_REQUESTS;
+import static org.apache.seatunnel.connectors.seatunnel.chargify.ChargifySourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.chargify.ChargifySourceOptions.REGION;
+import static org.apache.seatunnel.connectors.seatunnel.chargify.ChargifySourceOptions.RESOURCES;
+import static org.apache.seatunnel.connectors.seatunnel.chargify.ChargifySourceOptions.SITE;
+import static org.apache.seatunnel.connectors.seatunnel.chargify.ChargifySourceOptions.TIMEOUT;
+import static org.apache.seatunnel.connectors.seatunnel.chargify.ChargifySourceOptions.TRUST_CERTIFICATE;
+
 /**
  * Validates Chargify resource selection and transport bounds.
  *
@@ -39,67 +49,6 @@ import java.util.Objects;
  */
 final class ChargifyConfig implements Serializable {
     private static final long serialVersionUID = 1L;
-
-    static final Option<String> ACCESS_KEY =
-            Options.key("access_key")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Maxio Advanced Billing API key.");
-    static final Option<String> SITE =
-            Options.key("site")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription("Single site DNS label, without a protocol or domain suffix.");
-    static final Option<List<String>> RESOURCES =
-            Options.key("resources")
-                    .listType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "One or more resources: customers, subscriptions, invoices, coupons, transactions.");
-    static final Option<String> REGION =
-            Options.key("region")
-                    .stringType()
-                    .defaultValue("us")
-                    .withDescription("Advanced Billing environment, us or eu.");
-    static final Option<Integer> PAGE_SIZE =
-            Options.key("page_size")
-                    .intType()
-                    .defaultValue(200)
-                    .withDescription("Maximum requested rows per collection page.");
-    static final Option<Integer> MAX_REQUESTS =
-            Options.key("max_requests")
-                    .intType()
-                    .defaultValue(100000)
-                    .withDescription("Maximum successfully processed pages processed in a scan.");
-    static final Option<Integer> MAX_ATTEMPTS =
-            Options.key("max_attempts")
-                    .intType()
-                    .defaultValue(4)
-                    .withDescription(
-                            "Maximum attempts per page including the initial HTTPS request.");
-    static final Option<Integer> TIMEOUT =
-            Options.key("request_timeout_ms")
-                    .intType()
-                    .defaultValue(240000)
-                    .withDescription(
-                            "Total page acquisition budget in milliseconds, including retries.");
-    static final Option<Integer> MAX_BYTES =
-            Options.key("max_response_bytes")
-                    .intType()
-                    .defaultValue(8388608)
-                    .withDescription("Maximum decoded bytes in one successful page response.");
-    static final Option<String> ENDPOINT =
-            Options.key("endpoint")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Custom HTTPS origin that requires a worker-local trust certificate.");
-    static final Option<String> TRUST_CERTIFICATE =
-            Options.key("trust_certificate")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Worker-local PEM certificate for the configured custom origin.");
 
     final String accessKey;
     final String site;
@@ -178,21 +127,6 @@ final class ChargifyConfig implements Serializable {
                                 Integer.toString(maxBytes),
                                 origin,
                                 Objects.toString(trustCertificate, "")));
-    }
-
-    static OptionRule rules() {
-        return OptionRule.builder()
-                .required(ACCESS_KEY, SITE, RESOURCES)
-                .optional(
-                        REGION,
-                        PAGE_SIZE,
-                        MAX_REQUESTS,
-                        MAX_ATTEMPTS,
-                        TIMEOUT,
-                        MAX_BYTES,
-                        ENDPOINT,
-                        TRUST_CERTIFICATE)
-                .build();
     }
 
     private static String httpsOrigin(String value) {

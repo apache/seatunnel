@@ -44,7 +44,7 @@ public final class ChargifySourceFactory implements TableSourceFactory {
 
     @Override
     public OptionRule optionRule() {
-        return ChargifyConfig.rules();
+        return ChargifySourceOptions.rules();
     }
 
     /**

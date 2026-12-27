@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-chargify.md';
+
 # Chargify
 
 ## 描述
@@ -88,3 +90,7 @@ sink {
 ```
 
 参见 [区域与认证](https://developers.maxio.com/http/getting-started/how-to-get-started)、[发票列表](https://developers.maxio.com/http/advanced-billing-api/api-endpoints/invoices/list-invoices)、[Legacy Statement Billing 交易](https://developers.maxio.com/legacy/http/api-endpoints/legacy-transactions/list-transactions)和 [API 限流](https://developers.maxio.com/http/getting-started/about-the-api/error-handling-rate-limiting)。
+
+## 变更日志
+
+<ChangeLog />
