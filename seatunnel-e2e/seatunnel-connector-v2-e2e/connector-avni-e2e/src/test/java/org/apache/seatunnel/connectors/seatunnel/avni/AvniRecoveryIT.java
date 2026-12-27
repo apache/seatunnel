@@ -32,6 +32,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -67,6 +69,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>These component cases supplement the real-engine integration tests where a page-internal
  * checkpoint cannot be timed deterministically by the engine scheduler.
  */
+@Execution(ExecutionMode.SAME_THREAD)
 class AvniRecoveryIT {
     private static final String TOKEN = "synthetic-avni-management-token";
     private static String trust;

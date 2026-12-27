@@ -140,7 +140,10 @@ public final class AvniPeer {
                     ("login".equals(script[6]) ? "POST " : "")
                             + script[0]
                             + (script[1].isEmpty() ? "" : "?" + script[1]));
-            journal(scenario, ".times", Long.toString(System.currentTimeMillis()));
+            journal(
+                    scenario,
+                    ".times",
+                    Long.toString(TimeUnit.NANOSECONDS.toMillis(System.nanoTime())));
             int status = Integer.parseInt(script[2]);
             String mode = script[3];
             if (!script[4].isEmpty()) {
@@ -199,14 +202,19 @@ public final class AvniPeer {
         try (OutputStream output = request.getResponseBody()) {
             output.write('{');
             output.flush();
-            journal(scenario, ".started", Long.toString(System.currentTimeMillis()));
+            journal(
+                    scenario,
+                    ".started",
+                    Long.toString(TimeUnit.NANOSECONDS.toMillis(System.nanoTime())));
             if (partial) {
                 if (release(scenario)) {
                     output.write(body, 1, body.length - 1);
                 }
             } else {
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(90);
-                while (System.nanoTime() - deadline < 0) {
+                long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
+                while (System.nanoTime() - deadline < 0
+                        && !Files.exists(root.resolve(scenario + ".release"))
+                        && !Files.exists(root.resolve("stop"))) {
                     output.write(' ');
                     output.flush();
                     try {
@@ -218,7 +226,10 @@ public final class AvniPeer {
                 }
             }
         } catch (IOException disconnected) {
-            journal(scenario, ".disconnect", Long.toString(System.currentTimeMillis()));
+            journal(
+                    scenario,
+                    ".disconnect",
+                    Long.toString(TimeUnit.NANOSECONDS.toMillis(System.nanoTime())));
         }
     }
 

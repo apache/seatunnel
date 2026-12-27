@@ -32,6 +32,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.utility.MountableFile;
@@ -73,6 +75,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * inspect committed rows rather than diagnostic console output or connector internals.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Execution(ExecutionMode.SAME_THREAD)
 class AvniIT extends TestSuiteBase {
     private static final String ONE = "/avni-one.conf";
     private static final String ALL = "/avni-all.conf";
@@ -540,7 +543,11 @@ class AvniIT extends TestSuiteBase {
             assertRows(name, Map.of());
             assertEquals(3, requests(name).size());
         } finally {
-            stopIfRunning(job, running);
+            try {
+                engine.touch(name + ".release");
+            } finally {
+                stopIfRunning(job, running);
+            }
         }
     }
 
