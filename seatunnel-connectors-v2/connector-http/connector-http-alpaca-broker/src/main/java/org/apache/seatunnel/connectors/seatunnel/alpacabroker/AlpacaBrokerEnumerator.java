@@ -121,6 +121,10 @@ final class AlpacaBrokerEnumerator
         return new State(stateKey, unassigned);
     }
 
+    /** Split ownership is fully recorded in the enumerator snapshot. */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     private void assignWhenPossible() {
         if (running && unassigned != null && context.registeredReaders().contains(0)) {
             context.assignSplit(0, unassigned);

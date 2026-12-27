@@ -192,6 +192,10 @@ final class AlpacaBrokerReader implements SourceReader<SeaTunnelRow, AlpacaBroke
         }
     }
 
+    /** Read progress is captured in the split. There is no external offset to commit. */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     /**
      * Install a split once, retaining terminal state across a restart.
      *
