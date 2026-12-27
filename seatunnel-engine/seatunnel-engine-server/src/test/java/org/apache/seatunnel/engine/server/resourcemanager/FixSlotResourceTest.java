@@ -22,6 +22,9 @@ import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.service.slot.SlotContext;
+import org.apache.seatunnel.engine.server.service.slot.SlotService;
+import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -105,6 +108,48 @@ public class FixSlotResourceTest extends AbstractSeaTunnelServerTest<FixSlotReso
         resourceManager.releaseResources(jobId, slotProfiles);
         Assertions.assertEquals(
                 0, ((AbstractResourceManager) resourceManager).fixedSlotReservationCount());
+    }
+
+    @Test
+    public void testDeploymentRequiresCurrentAllocationEvenForSameJob() {
+        SlotService slots = server.getSlotService();
+        await().atMost(20, TimeUnit.SECONDS)
+                .until(() -> slots.getWorkerProfile().getUnassignedSlots().length == totalSlots);
+        long jobId = System.nanoTime();
+        ResourceProfile resources = new ResourceProfile();
+        List<SlotProfile> held = new ArrayList<>();
+        try {
+            // Leave a single slot available so the same job must reuse its previous slot ID.
+            for (int i = 1; i < totalSlots; i++) {
+                held.add(slots.requestSlot(jobId, resources).getSlotProfile());
+            }
+            SlotProfile previous = slots.requestSlot(jobId, resources).getSlotProfile();
+            String previousSequence = previous.getSequence();
+            slots.releaseSlot(jobId, previous);
+            Assertions.assertThrows(
+                    WrongTargetSlotException.class, () -> slots.getSlotContext(previous));
+
+            SlotProfile current = slots.requestSlot(jobId, resources).getSlotProfile();
+            held.add(current);
+            Assertions.assertEquals(previous.getSlotID(), current.getSlotID());
+            Assertions.assertNotEquals(previousSequence, current.getSequence());
+            SlotContext context = slots.getSlotContext(current);
+            Assertions.assertThrows(
+                    WrongTargetSlotException.class, () -> slots.getSlotContext(previous));
+
+            SlotProfile wrongOwner =
+                    new SlotProfile(
+                            current.getWorker(),
+                            current.getSlotID(),
+                            current.getResourceProfile(),
+                            current.getSequence());
+            wrongOwner.assign(jobId + 1);
+            Assertions.assertThrows(
+                    WrongTargetSlotException.class, () -> slots.getSlotContext(wrongOwner));
+            Assertions.assertSame(context, slots.getSlotContext(current));
+        } finally {
+            held.forEach(slot -> slots.releaseSlot(jobId, slot));
+        }
     }
 
     @Test

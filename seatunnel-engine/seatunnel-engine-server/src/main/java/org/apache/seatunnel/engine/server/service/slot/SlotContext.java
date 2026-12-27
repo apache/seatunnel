@@ -22,10 +22,17 @@ import org.apache.seatunnel.engine.server.TaskExecutionService;
 public class SlotContext {
     private final TaskExecutionService taskExecutionService;
     private final int slotID;
+    private final Long ownerJobId;
+    private boolean released;
 
     public SlotContext(int slotID, TaskExecutionService taskExecutionService) {
+        this(slotID, taskExecutionService, null);
+    }
+
+    SlotContext(int slotID, TaskExecutionService taskExecutionService, Long ownerJobId) {
         this.slotID = slotID;
         this.taskExecutionService = taskExecutionService;
+        this.ownerJobId = ownerJobId;
     }
 
     public int getSlotID() {
@@ -34,5 +41,22 @@ public class SlotContext {
 
     public TaskExecutionService getTaskExecutionService() {
         return taskExecutionService;
+    }
+
+    synchronized void release() {
+        released = true;
+    }
+
+    public synchronized void checkActive(long jobId) {
+        if (released || (ownerJobId != null && ownerJobId != jobId)) {
+            throw new WrongTargetSlotException(
+                    "Slot " + slotID + " has no active allocation for job " + jobId);
+        }
+    }
+
+    /** Serialize only the publication of a prepared task group with release of this allocation. */
+    public synchronized void publishTaskGroup(long jobId, Runnable publish) {
+        checkActive(jobId);
+        publish.run();
     }
 }

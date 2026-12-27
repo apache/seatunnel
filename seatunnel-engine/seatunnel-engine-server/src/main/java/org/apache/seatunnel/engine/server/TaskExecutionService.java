@@ -52,6 +52,8 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TaskTracker;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
+import org.apache.seatunnel.engine.server.service.slot.SlotContext;
+import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.NotifyTaskStatusOperation;
@@ -446,9 +448,14 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * @return the deployment state indicating success or failure
      */
     public TaskDeployState deployTask(@NonNull Data taskImmutableInformation) {
+        return deployTask(taskImmutableInformation, null);
+    }
+
+    /** Retain the allocation selected by the worker while deserializing a remote deployment. */
+    public TaskDeployState deployTask(@NonNull Data taskImmutableInformation, SlotContext slot) {
         TaskGroupImmutableInformation taskImmutableInfo =
                 nodeEngine.getSerializationService().toObject(taskImmutableInformation);
-        return deployTask(taskImmutableInfo);
+        return deployTask(taskImmutableInfo, slot);
     }
 
     /**
@@ -472,6 +479,12 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * @return the deployment state indicating success or failure
      */
     public TaskDeployState deployTask(@NonNull TaskGroupImmutableInformation taskImmutableInfo) {
+        return deployTask(taskImmutableInfo, null);
+    }
+
+    /** Deploy on the given allocation, which may be released while connector jars are loaded. */
+    public TaskDeployState deployTask(
+            @NonNull TaskGroupImmutableInformation taskImmutableInfo, SlotContext slot) {
         logger.info(
                 String.format(
                         "received deploying task executionId [%s]",
@@ -534,6 +547,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
 
             synchronized (this) {
                 if (executionContexts.containsKey(taskGroup.getTaskGroupLocation())) {
+                    if (slot != null) {
+                        slot.checkActive(taskGroup.getTaskGroupLocation().getJobId());
+                    }
                     // Task is actively running (present in executionContexts, not
                     // finishedExecutionContexts). This happens during master failover: the new
                     // master restores state and tries to re-deploy tasks that never stopped on
@@ -559,6 +575,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         taskGroup,
                         classLoaders,
                         taskJars,
+                        slot,
                         () -> classLoaderOwnershipTransferred.set(true),
                         failure -> {
                             releaseClassLoadersAfterFailedDeployment(
@@ -630,6 +647,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * @param taskGroup task group to initialize and execute
      * @param classLoaders classloaders acquired for the tasks in this deployment
      * @param jars connector jars associated with each task
+     * @param slot allocation to validate at publication, or null for direct deployments
      * @param onContextPublished callback invoked after the context becomes active
      * @param onFailureBeforeContextPublished callback invoked when deployment fails before context
      *     publication
@@ -640,6 +658,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             @NonNull TaskGroup taskGroup,
             @NonNull ConcurrentHashMap<Long, ClassLoader> classLoaders,
             ConcurrentHashMap<Long, Collection<URL>> jars,
+            SlotContext slot,
             Runnable onContextPublished,
             Consumer<Throwable> onFailureBeforeContextPublished) {
         CompletableFuture<TaskExecutionState> resultFuture = new CompletableFuture<>();
@@ -728,10 +747,18 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             // an active context before its cancellation future exists and lose the cancel request.
             // No service-wide lock is required: publication is one-way, and cleanup uses the
             // context's execution ID rather than TaskGroupLocation to address the exact deployment.
-            cancellationFutures.put(context, cancellationFuture);
-            taskAsyncFunctionFuture.put(context, new ConcurrentHashMap<>());
-            timerFlushFutures.put(context, new ConcurrentHashMap<>());
-            executionContexts.put(taskGroupLocation, context);
+            Runnable publish =
+                    () -> {
+                        cancellationFutures.put(context, cancellationFuture);
+                        taskAsyncFunctionFuture.put(context, new ConcurrentHashMap<>());
+                        timerFlushFutures.put(context, new ConcurrentHashMap<>());
+                        executionContexts.put(taskGroupLocation, context);
+                    };
+            if (slot == null) {
+                publish.run();
+            } else {
+                slot.publishTaskGroup(taskGroupLocation.getJobId(), publish);
+            }
             contextPublished = true;
             onContextPublished.run();
             submitThreadShareTask(executionTracker, byCooperation.get(true));
@@ -741,6 +768,11 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     String.format(
                             "deploying TaskGroup %s success", taskGroup.getTaskGroupLocation()));
         } catch (Throwable t) {
+            if (!contextPublished && t instanceof WrongTargetSlotException) {
+                // The caller still owns the classloaders. Report a rejected deployment directly
+                // instead of sending a task failure for a job that no longer owns this slot.
+                throw (WrongTargetSlotException) t;
+            }
             logger.severe(ExceptionUtils.getMessage(t));
             if (!contextPublished) {
                 onFailureBeforeContextPublished.accept(t);

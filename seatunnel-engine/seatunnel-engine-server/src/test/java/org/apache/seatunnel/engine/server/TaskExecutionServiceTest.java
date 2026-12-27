@@ -40,6 +40,11 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TestTask;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.service.slot.SlotContext;
+import org.apache.seatunnel.engine.server.service.slot.SlotService;
+import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import org.junit.jupiter.api.Assertions;
@@ -111,6 +116,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                 taskGroup,
                 classLoaders,
                 new ConcurrentHashMap<>(),
+                null,
                 () -> {},
                 failure -> {});
     }
@@ -202,6 +208,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                                         group,
                                         classLoaders,
                                         new ConcurrentHashMap<>(),
+                                        null,
                                         () -> {},
                                         failure -> {});
                             });
@@ -433,6 +440,41 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         Assertions.assertEquals(
                 0, classLoaderService.queryClassLoaderReferenceCount(testJobId, testJars));
         testJar.delete();
+    }
+
+    @Test
+    public void testReleaseAfterSlotLookupRejectsPreparedDeployment() {
+        TaskGroupLocation location = newTaskGroupLocation();
+        long jobId = location.getJobId();
+        SlotService slots = server.getSlotService();
+        SlotProfile profile = slots.requestSlot(jobId, new ResourceProfile()).getSlotProfile();
+        SlotContext slot = slots.getSlotContext(profile);
+        TaskExecutionService tasks = slot.getTaskExecutionService();
+        DefaultClassLoaderService loaders =
+                (DefaultClassLoaderService) server.getClassLoaderService();
+        int references = loaders.queryClassLoaderReferenceCount(jobId, emptySet());
+        Task task = new TestTask(new AtomicBoolean(false), 100, true);
+        TaskGroupImmutableInformation info =
+                new TaskGroupImmutableInformation(
+                        jobId,
+                        FLAKE_ID_GENERATOR.newId(),
+                        TaskGroupType.DEFAULT,
+                        location,
+                        "released-during-deployment",
+                        Collections.singletonList(
+                                nodeEngine.getSerializationService().toData(task)),
+                        Collections.singletonList(emptySet()),
+                        Collections.singletonList(emptySet()));
+
+        // Reproduce a release between the operation's initial lookup and task group publication.
+        slots.releaseSlot(jobId, profile);
+        TaskDeployState state = tasks.deployTask(info, slot);
+        Assertions.assertFalse(state.isSuccess());
+        assertTrue(state.getThrowableMsg().contains(WrongTargetSlotException.class.getName()));
+        Assertions.assertThrows(
+                TaskGroupContextNotFoundException.class,
+                () -> tasks.getActiveExecutionContext(location));
+        assertEquals(references, loaders.queryClassLoaderReferenceCount(jobId, emptySet()));
     }
 
     /**
