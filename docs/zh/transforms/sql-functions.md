@@ -164,7 +164,7 @@ UPPER(NAME)
 
 ```LEFT(string, int) -> STRING```
 
-返回最左边的一定数量的字符。
+从左侧按 Unicode 码点计数。例如，`LEFT('A😀B', 2)` 返回 `A😀`。
 
 示例:
 
@@ -174,7 +174,7 @@ LEFT(NAME, 3)
 
 ```RIGHT(string, int) -> STRING```
 
-返回最右边的一定数量的字符。
+从右侧按 Unicode 码点计数。例如，`RIGHT('A😀B', 2)` 返回 `😀B`。
 
 示例:
 

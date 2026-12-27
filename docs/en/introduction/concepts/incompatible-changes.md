@@ -13,6 +13,13 @@ You need to check this document before you upgrade to related version.
 - **Migration Guide**: For unambiguous local timestamps, configure the same `zone_id` on the source and sink. To preserve every instant across daylight-saving transitions, keep tree-model time or table-model TIME keys as `BIGINT` epoch milliseconds throughout the job, or use `zone_id = "UTC"` on both sides. Use UTC on both sides to preserve table-model TIMESTAMP FIELD values and their target type; numeric timestamp-key support does not apply to these FIELD columns. To retain previous sink timestamp conversion results, set the sink `zone_id = "UTC"`; this also changes a previously non-UTC client session, so review session/query behavior. When switching to the intended local time zone, remove any timestamp adjustments previously used to compensate for UTC conversion, such as subtracting eight hours for `Asia/Shanghai`. This change does not rewrite existing rows; correct previously shifted data separately if needed.
 
 
+### SQL transform with Zeta — `LEFT` and `RIGHT` count Unicode code points
+
+Previously these functions counted UTF-16 code units and could split a surrogate pair.
+For example, `LEFT('A😀B', 2)` now returns `A😀`, and `RIGHT('A😀B', 2)` returns `😀B`.
+If a query uses UTF-16 lengths to choose the cut position, adjust the count before upgrading.
+For instance, use a count of 2 instead of 3 to keep the prefix `A😀`.
+
 ### Paimon source: stable split identifiers
 
 Paimon source now uses its generated split ID instead of the underlying Paimon split string
