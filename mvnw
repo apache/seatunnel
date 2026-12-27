@@ -349,8 +349,9 @@ if [ "$skipDist" = false ] && [ -r "$BASE_DIR/.mvn/wrapper/maven-wrapper.propert
         line=${line%"$cr"}
         line=${line#"${line%%[! $tab]*}"}
         case "$line" in ""|\#*|\!*) continue ;; esac
-        case "$line" in *\\) skipDist=true ;; esac
+        case "$line" in *\\) skipDist=true; break ;; esac
         rawKey=${line%%[=:$tab ]*}
+        case "$rawKey" in *\\*) skipDist=true; break ;; esac
         rest=${line#"$rawKey"}
         rest=${rest#"${rest%%[! $tab]*}"}
         case "$rawKey" in
@@ -363,18 +364,18 @@ if [ "$skipDist" = false ] && [ -r "$BASE_DIR/.mvn/wrapper/maven-wrapper.propert
                     *)
                         # Colon/whitespace separator (or bare key) is valid Java properties syntax; skip pre-fetch.
                         skipDist=true
-                        continue
+                        break
                         ;;
                 esac
                 case "$rawKey" in
                     distributionUrl)
                         distCount=$((distCount + 1))
                         distUrl="$value"
-                        [ "$distCount" -le 1 ] || skipDist=true
+                        [ "$distCount" -le 1 ] || { skipDist=true; break; }
                         ;;
-                    distributionBase|zipStoreBase) [ "$value" = "MAVEN_USER_HOME" ] || skipDist=true ;;
-                    distributionPath|zipStorePath) [ "$value" = "wrapper/dists" ] || skipDist=true ;;
-                    alwaysDownload) case "$value" in [tT][rR][uU][eE]) skipDist=true ;; esac ;;
+                    distributionBase|zipStoreBase) [ "$value" = "MAVEN_USER_HOME" ] || { skipDist=true; break; } ;;
+                    distributionPath|zipStorePath) [ "$value" = "wrapper/dists" ] || { skipDist=true; break; } ;;
+                    alwaysDownload) case "$value" in [tT][rR][uU][eE]|*\\*) skipDist=true; break ;; esac ;;
                     distributionSha256Sum) distSha256="$value" ;;
                 esac
                 ;;
@@ -389,23 +390,30 @@ if [ "$skipDist" = false ] && [ "$distUrl" = "$centralDistUrl" ] \
     if [ ! -f "$distZipPath" ] && [ ! -f "$distZipDir/apache-maven-3.8.4/bin/mvn" ] \
         && { command -v wget > /dev/null || command -v curl > /dev/null; }; then
         if ! command -v sha256sum > /dev/null && ! command -v shasum > /dev/null; then
-            echo "Cannot check the Maven distribution zip: no sha256sum or shasum" >&2
-            exit 1
-        fi
-        mkdir -p "$distZipDir" || exit 1
-        distZipOut="$distZipPart"
-        $cygwin && distZipOut=`cygpath --path --windows "$distZipPart"`
-        fetch_dist() { if command -v wget > /dev/null; then wget -O "$distZipOut" "$1"; else curl -fL -o "$distZipOut" "$1"; fi; }
-        if { download_with_retries "$distZipPart" "Maven distribution" fetch_dist "$centralDistUrl" \
-            && check_sha256 "$distZipPart" "$distZipSha256" "the Maven distribution zip"; } \
-          || { echo "Maven distribution download from Maven Central failed, trying $mirrorDistUrl ..." >&2
-               download_with_retries "$distZipPart" "Maven distribution" fetch_dist "$mirrorDistUrl" \
-               && check_sha256 "$distZipPart" "$distZipSha256" "the Maven distribution zip from the mirror"; }; then
-            mv -f "$distZipPart" "$distZipPath" || exit 1
+            echo "Cannot check the Maven distribution zip: no sha256sum or shasum; falling back to MavenWrapperMain" >&2
+        elif ! mkdir -p "$distZipDir"; then
+            echo "Cannot create Maven distribution cache directory $distZipDir; falling back to MavenWrapperMain" >&2
         else
-            rm -f "$distZipPart"
-            echo "Failed to download Maven distribution from $centralDistUrl or mirror $mirrorDistUrl" >&2
-            exit 1
+            distZipOut="$distZipPart"
+            $cygwin && distZipOut=`cygpath --path --windows "$distZipPart"`
+            fetch_dist() { if command -v wget > /dev/null; then wget -O "$distZipOut" "$1"; else curl -fL -o "$distZipOut" "$1"; fi; }
+            if download_with_retries "$distZipPart" "Maven distribution" fetch_dist "$centralDistUrl" \
+                && check_sha256 "$distZipPart" "$distZipSha256" "the Maven distribution zip"; then
+                mv -f "$distZipPart" "$distZipPath" || { rm -f "$distZipPart"; echo "Failed to move Maven distribution to $distZipPath; falling back to MavenWrapperMain" >&2; }
+            else
+                echo "Maven distribution download from Maven Central failed, trying $mirrorDistUrl ..." >&2
+                if download_with_retries "$distZipPart" "Maven distribution" fetch_dist "$mirrorDistUrl"; then
+                    if check_sha256 "$distZipPart" "$distZipSha256" "the Maven distribution zip from the mirror"; then
+                        mv -f "$distZipPart" "$distZipPath" || { rm -f "$distZipPart"; echo "Failed to move Maven distribution to $distZipPath; falling back to MavenWrapperMain" >&2; }
+                    else
+                        rm -f "$distZipPart"
+                        exit 1
+                    fi
+                else
+                    rm -f "$distZipPart"
+                    echo "Failed to download Maven distribution from $centralDistUrl or mirror $mirrorDistUrl; falling back to MavenWrapperMain" >&2
+                fi
+            fi
         fi
     fi
 fi
