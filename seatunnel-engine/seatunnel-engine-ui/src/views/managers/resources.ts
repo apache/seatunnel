@@ -23,6 +23,17 @@ export interface NodeResources {
   resource?: WorkerResource
 }
 
+export type NodeRole = 'all' | 'worker' | 'master'
+
+export const isMaster = (row: NodeResources) =>
+  row.monitor?.isMaster === 'true' && !row.monitor.error
+
+export const matchesRole = (row: NodeResources, role: NodeRole) =>
+  role === 'all' || (role === 'worker' ? row.resource !== undefined : isMaster(row))
+
+export const hasHealthSample = (row: NodeResources) =>
+  !row.monitor?.error && (row.monitor?.isMaster === 'true' || row.monitor?.isMaster === 'false')
+
 // Hazelcast brackets IPv6 addresses; monitoring returns host and port separately.
 export function addressKey(address: string): string {
   const separator = address.lastIndexOf(':')
@@ -39,11 +50,7 @@ export function addressKey(address: string): string {
   return `${host.toLowerCase()}:${port}`
 }
 
-export function joinResources(
-  monitors: Monitor[],
-  workers: WorkerResource[],
-  master: boolean
-): NodeResources[] {
+export function joinResources(monitors: Monitor[], workers: WorkerResource[]): NodeResources[] {
   monitors = monitors.filter(
     (monitor) =>
       monitor &&
@@ -53,20 +60,33 @@ export function joinResources(
   const rows = new Map<string, NodeResources>()
   for (const monitor of monitors) {
     const address = addressKey(`${monitor.host}:${monitor.port}`)
-    if (monitor.isMaster === String(master)) rows.set(address, { address, monitor })
+    rows.set(address, { address, monitor })
   }
-  if (!master) {
-    const byAddress = new Map(
-      monitors.map((monitor) => [addressKey(`${monitor.host}:${monitor.port}`), monitor])
-    )
-    for (const resource of workers) {
-      if (!resource || typeof resource.address !== 'string') continue
-      const address = addressKey(resource.address)
-      // A mixed-role member can be both the master and a registered worker.
-      rows.set(address, { address, monitor: byAddress.get(address), resource })
-    }
+  for (const resource of workers) {
+    if (!resource || typeof resource.address !== 'string' || !resource.address.trim()) continue
+    const address = addressKey(resource.address)
+    // Worker membership comes from the resource response, not from isMaster=false.
+    rows.set(address, { address, monitor: rows.get(address)?.monitor, resource })
   }
   return Array.from(rows.values())
+}
+
+export const nodeMetrics = {
+  cpu: 'load.process',
+  heap: 'heap.memory.used/max',
+  pending: 'operations.pending.invocations.count',
+  queue: 'executor.q.operations.size'
+} as const
+
+export type NodeMetric = keyof typeof nodeMetrics
+
+export function numericMetric(row: NodeResources, metric: NodeMetric): number | undefined {
+  const raw = hasHealthSample(row) ? row.monitor?.[nodeMetrics[metric]] : undefined
+  const percentage = metric === 'cpu' || metric === 'heap'
+  const pattern = percentage ? /^\d+(\.\d+)?%$/ : /^\d+$/
+  if (typeof raw !== 'string' || !pattern.test(raw)) return undefined
+  const value = Number(percentage ? raw.slice(0, -1) : raw)
+  return (percentage ? value <= 100 : Number.isSafeInteger(value)) ? value : undefined
 }
 
 export function numberValue(value: number | null | undefined): string {

@@ -170,7 +170,7 @@ Run your SeaTunnel job, trace data will be saved to the configured local path.
 ls -lh /tmp/seatunnel/traces/traces/{job_id}/{yyyy-MM-dd}/
 
 # View file contents (JSON Lines format)
-cat /tmp/seatunnel/traces/traces/{job_id}/{yyyy-MM-dd}/trace-*.jsonl
+cat /tmp/seatunnel/traces/traces/{job_id}/{yyyy-MM-dd}/traces-*.jsonl
 ```
 
 ### Step 5: Generate HTML Report Using Analysis Tool
@@ -348,7 +348,7 @@ After running your job, check the following:
 ls -lh /tmp/seatunnel/traces/traces/{job_id}/{yyyy-MM-dd}/
 
 # View file contents
-head -n 5 /tmp/seatunnel/traces/traces/{job_id}/{yyyy-MM-dd}/trace-*.jsonl
+head -n 5 /tmp/seatunnel/traces/traces/{job_id}/{yyyy-MM-dd}/traces-*.jsonl
 ```
 
 ### 2. Verify Data Integrity

@@ -56,7 +56,7 @@ Feishu webhook URLs and custom authentication headers are sensitive. Do not prin
 
 | Name                        | Type    | Required | Default | Description                                                                                                             |
 |-----------------------------|---------|----------|---------|-------------------------------------------------------------------------------------------------------------------------|
-| url                         | String  | Yes      | -       | Feishu webhook URL. Must not be empty or whitespace-only. The current sink writer sends requests to this fixed URL and does not replace table-name placeholders. |
+| url                         | String  | Yes      | -       | Feishu webhook URL. Must not be empty or whitespace-only. The current sink writer sends all rows of one table to this URL; in multi-table jobs, table placeholders such as `${database_name}`, `${schema_name}` and `${table_name}` in the URL are replaced with each table's identifiers when the sink is created. |
 | headers                     | Map     | No       | -       | HTTP request headers. Use it when the webhook gateway requires extra headers.                                           |
 | params                      | Map     | No       | -       | Accepted by the option rule, but the current sink writer does not pass it to requests. Put non-sensitive query parameters directly in `url` when needed. |
 | retry                       | Int     | No       | -       | Accepted by the option rule, but the current sink writer never reads this option, so no retries are performed.          |
@@ -72,7 +72,7 @@ Feishu webhook URLs and custom authentication headers are sensitive. Do not prin
 
 - The sink always sends `POST` JSON requests; it does not expose a `method` option.
 - If the webhook URL needs query parameters, include non-sensitive parameters directly in `url`. Prefer `headers` for authentication material when the gateway supports it, because the full URL, including its query string, may appear in logs or job metadata.
-- Multi-table jobs can use `multi_table_sink_replica`, but the Feishu sink sends every row to the configured fixed `url`. It does not replace `${database_name}`, `${schema_name}`, or `${table_name}` in the URL.
+- Multi-table jobs can use `multi_table_sink_replica`. Table placeholders such as `${database_name}`, `${schema_name}` and `${table_name}` configured in `url` are replaced with each table's identifiers when the sink is created, so each table can send to its own webhook URL.
 - `array_mode` is useful when the receiver accepts a JSON array and you want fewer HTTP requests.
 - Feishu webhook delivery is not exactly-once. If a request is retried by an external gateway after the remote service has already handled it, the receiver may see duplicate messages. Note that the `retry` options of this sink are accepted but not applied by the current sink writer.
 

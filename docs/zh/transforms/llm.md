@@ -16,11 +16,11 @@ LLM 转换插件利用大型语言模型（LLM）的能力处理数据，将输�
 
 | 名称 | 类型 | 是否必须 | 默认值 | 描述 |
 |------|------|----------|--------|------|
-| model_provider | enum | 是 | - | 模型提供者，支持 `OPENAI`、`DOUBAO`、`DEEPSEEK`、`KIMIAI`、`MICROSOFT`、`ZHIPU`、`CUSTOM`；QIANFAN 的限制见下文。 |
-| model | string | 是 | - | 所选模型提供者接受的模型名称。 |
-| prompt | string | 是 | - | 用于处理每条输入记录的提示词。 |
+| model_provider | enum | 每条生效的规则必填 | - | 模型提供者，支持 `OPENAI`、`DOUBAO`、`DEEPSEEK`、`KIMIAI`、`MICROSOFT`、`ZHIPU`、`CUSTOM`；QIANFAN 的限制见下文。 |
+| model | string | 每条生效的规则必填 | - | 所选模型提供者接受的模型名称。 |
+| prompt | string | 每条生效的规则必填 | - | 用于处理每条输入记录的提示词。 |
 | api_key | string | 条件必填 | - | 选项规则要求 `OPENAI`、`DOUBAO`、`MICROSOFT` 提供；`CUSTOM` 不使用该选项。 |
-| api_path | string | 否 | 提供者默认值 | 模型 API 端点；兼容旧名称 `openai.api_path`。 |
+| api_path | string | `MICROSOFT` 和 `CUSTOM` 时必填 | 提供者默认值 | 模型 API 端点；兼容旧名称 `openai.api_path`。 |
 | output_data_type | enum | 否 | `STRING` | 输出类型：`STRING`、`INT`、`BIGINT`、`DOUBLE`、`BOOLEAN`。 |
 | strict_boolean_output | boolean | 否 | `false` | 当 `output_data_type = BOOLEAN` 时，是否要求模型恰好返回一个有效的非 null 布尔结果。 |
 | output_column_name | string | 否 | `llm_output` | 输出字段名，不能与已有输入字段重名。 |
@@ -31,7 +31,7 @@ LLM 转换插件利用大型语言模型（LLM）的能力处理数据，将输�
 | custom_request_headers | map | 否 | - | 自定义请求头，只在 `custom_config` 内读取。 |
 | custom_request_body | map | 否 | - | 自定义请求体，支持 `${model}`、`${input}`、`${prompt}`，只在 `custom_config` 内读取。 |
 | table_match_regex | string | 否 | `.*` | 选择使用转换级规则的上游表路径正则。 |
-| table_transform | array&lt;Map&gt; | 否 | - | 按表配置的完整 LLM 规则，参见[多表转换](transform-multi-table.md)。 |
+| table_transform | array&lt;Map&gt; | 否 | `[]` | 按表配置的完整 LLM 规则，参见[多表转换](transform-multi-table.md)。 |
 | rule_match_mode | enum | 否 | `FIRST_MATCH` | 同一 `table_path` 存在多条规则时使用 `FIRST_MATCH` 或 `ALL_MATCH`。 |
 | common options | - | 否 | - | 转换插件公共参数，参见 [Transform Plugin](common-options/common-options.md)。 |
 
@@ -133,6 +133,13 @@ transform {
 
 用于模型提供者的 API 路径。在大多数情况下，您不需要更改此配置。如果使用 API 代理的服务，您可能需要将其配置为代理的 API 地址。
 
+未配置时会使用各提供商内置的默认路径，例如 OPENAI
+`https://api.openai.com/v1/chat/completions`、DOUBAO
+`https://ark.cn-beijing.volces.com/api/v3/chat/completions`、KIMIAI
+`https://api.moonshot.cn/v1/chat/completions`、DEEPSEEK `https://api.deepseek.com/chat/completions`、
+ZHIPU `https://open.bigmodel.cn/api/paas/v4/chat/completions`。在 LLM 转换支持的提供商中，
+MICROSOFT 和 CUSTOM 没有内置默认值，需要配置该选项（MICROSOFT 必须配置，见上方提示）。
+
 ### custom_config
 
 `custom_config` 选项允许您为模型提供额外的自定义配置。这是一个 Map，您可以在其中定义特定模型可能需要的各种设置。
@@ -202,6 +209,8 @@ transform {
 ### rule_match_mode [String]
 
 控制同一精确 `table_path` 出现多条规则时的行为。`FIRST_MATCH` 只使用第一条；`ALL_MATCH` 按声明顺序依次应用全部规则。如果存在重复路径而未显式配置该选项，配置校验会拒绝该任务。
+
+使用 `ALL_MATCH` 时，每条规则都以上一条规则的输出表结构作为输入。请为同一张表的各条规则指定不同的 `output_column_name`，并避开已有输入列名。例如，第一条规则使用 `summary`，第二条使用 `sentiment`。如果两条规则都使用默认值 `llm_output`，第二条规则会在规划表结构时因列名重复而失败。
 
 ## 多表配置
 

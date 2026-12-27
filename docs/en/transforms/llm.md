@@ -18,11 +18,11 @@ more. The transform supports multi-table configuration; see [Multi-Table Configu
 
 | Name | Type | Required | Default | Description |
 |------|------|----------|---------|-------------|
-| model_provider | enum | yes | - | Model provider. Supported values are `OPENAI`, `DOUBAO`, `DEEPSEEK`, `KIMIAI`, `MICROSOFT`, `ZHIPU`, and `CUSTOM`; see the QIANFAN note below. |
-| model | string | yes | - | Model name accepted by the selected provider. |
-| prompt | string | yes | - | Prompt used to process each input row. |
+| model_provider | enum | required per active rule | - | Model provider. Supported values are `OPENAI`, `DOUBAO`, `DEEPSEEK`, `KIMIAI`, `MICROSOFT`, `ZHIPU`, and `CUSTOM`; see the QIANFAN note below. |
+| model | string | required per active rule | - | Model name accepted by the selected provider. |
+| prompt | string | required per active rule | - | Prompt used to process each input row. |
 | api_key | string | conditional | - | Required by the option rule for `OPENAI`, `DOUBAO`, and `MICROSOFT`; not used by `CUSTOM`. |
-| api_path | string | no | Provider default | Provider API endpoint. `openai.api_path` is accepted as a legacy fallback. |
+| api_path | string | required for `MICROSOFT` and `CUSTOM` | Provider default | Provider API endpoint. `openai.api_path` is accepted as a legacy fallback. |
 | output_data_type | enum | no | `STRING` | Output type: `STRING`, `INT`, `BIGINT`, `DOUBLE`, or `BOOLEAN`. |
 | strict_boolean_output | boolean | no | `false` | Require exactly one valid non-null boolean result when `output_data_type = BOOLEAN`. |
 | output_column_name | string | no | `llm_output` | Name of the generated output column; it must not duplicate an input column. |
@@ -33,7 +33,7 @@ more. The transform supports multi-table configuration; see [Multi-Table Configu
 | custom_request_headers | map | no | - | Additional request headers. Only read inside `custom_config`. |
 | custom_request_body | map | no | - | Custom request body supporting `${model}`, `${input}`, and `${prompt}`. Only read inside `custom_config`. |
 | table_match_regex | string | no | `.*` | Regex selecting upstream table paths for the transform-level rule. |
-| table_transform | array&lt;Map&gt; | no | - | Complete per-table LLM rules; see [Multi-Table Transform](transform-multi-table.md). |
+| table_transform | array&lt;Map&gt; | no | `[]` | Complete per-table LLM rules; see [Multi-Table Transform](transform-multi-table.md). |
 | rule_match_mode | enum | no | `FIRST_MATCH` | Whether duplicate `table_transform` paths use `FIRST_MATCH` or `ALL_MATCH`. |
 | common options | - | no | - | Transform plugin common parameters; see [Transform Plugin](common-options/common-options.md). |
 
@@ -139,6 +139,14 @@ This option is not used when `model_provider` is `CUSTOM`; in that case the requ
 The API path to use for the model provider. In most cases, you do not need to change this configuration. If you
 are using an API agent's service, you may need to configure it to the agent's API address.
 
+When unset, a provider-specific built-in default path is used, for example OPENAI
+`https://api.openai.com/v1/chat/completions`, DOUBAO
+`https://ark.cn-beijing.volces.com/api/v3/chat/completions`, KIMIAI
+`https://api.moonshot.cn/v1/chat/completions`, DEEPSEEK `https://api.deepseek.com/chat/completions`
+and ZHIPU `https://open.bigmodel.cn/api/paas/v4/chat/completions`. Among the supported LLM
+providers, MICROSOFT and CUSTOM have no built-in default and require this option to be set
+(for MICROSOFT it is mandatory, see the tip above).
+
 ### custom_config
 
 The `custom_config` option allows you to provide additional custom configurations for the model. This is a map where you
@@ -212,6 +220,8 @@ A list of per-table rules. Every entry requires a non-blank `table_path` in the 
 ### rule_match_mode [String]
 
 Controls duplicate exact `table_path` entries. `FIRST_MATCH` uses only the first entry; `ALL_MATCH` applies all entries in declaration order. If duplicates are present and this option is not explicitly configured, configuration validation rejects them.
+
+With `ALL_MATCH`, each rule receives the previous rule’s output schema. Give each rule for the same table a distinct `output_column_name` that does not already exist in the input. For example, use `summary` for the first rule and `sentiment` for the second. If both use the default `llm_output`, the second rule fails during schema planning.
 
 ## Multi-Table Configuration
 

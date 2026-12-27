@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.elasticsearch.serialize.source
 
 import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonProcessingException;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.core.type.TypeReference;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.NullNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
@@ -62,7 +63,21 @@ import static org.apache.seatunnel.api.table.type.BasicType.VOID_TYPE;
 
 public class DefaultSeaTunnelRowDeserializer implements SeaTunnelRowDeserializer {
 
+    /**
+     * Returned by {@link #convertNodeValue} when the node is not exactly the kind the string based
+     * conversion expects, so the caller keeps the original conversion and its failure behaviour.
+     */
+    private static final Object NOT_CONVERTED = new Object();
+
     private final SeaTunnelRowType rowTypeInfo;
+
+    /**
+     * Dotted field names split once per deserializer instead of once per field per document.
+     *
+     * <p>Entry {@code i} is the path of field {@code i}; a field name without a dot yields a single
+     * element path.
+     */
+    private final String[][] fieldPaths;
 
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -104,6 +119,10 @@ public class DefaultSeaTunnelRowDeserializer implements SeaTunnelRowDeserializer
 
     public DefaultSeaTunnelRowDeserializer(SeaTunnelRowType rowTypeInfo) {
         this.rowTypeInfo = rowTypeInfo;
+        this.fieldPaths = new String[rowTypeInfo.getTotalFields()][];
+        for (int i = 0; i < fieldPaths.length; i++) {
+            fieldPaths[i] = rowTypeInfo.getFieldName(i).split("\\.");
+        }
     }
 
     @Override
@@ -119,7 +138,7 @@ public class DefaultSeaTunnelRowDeserializer implements SeaTunnelRowDeserializer
         try {
             for (int i = 0; i < rowTypeInfo.getTotalFields(); i++) {
                 fieldName = rowTypeInfo.getFieldName(i);
-                value = recursiveGet(rowRecord.getDoc(), fieldName);
+                value = recursiveGet(rowRecord.getDoc(), fieldPaths[i]);
                 if (value != null) {
                     seaTunnelDataType = rowTypeInfo.getFieldType(i);
                     if (value instanceof NullNode) {
@@ -127,6 +146,12 @@ public class DefaultSeaTunnelRowDeserializer implements SeaTunnelRowDeserializer
                     } else if (value instanceof TextNode) {
                         seaTunnelFields[i] =
                                 convertValue(seaTunnelDataType, ((TextNode) value).textValue());
+                    } else if (value instanceof JsonNode) {
+                        Object converted = convertNodeValue(seaTunnelDataType, (JsonNode) value);
+                        seaTunnelFields[i] =
+                                converted == NOT_CONVERTED
+                                        ? convertValue(seaTunnelDataType, value.toString())
+                                        : converted;
                     } else {
                         seaTunnelFields[i] = convertValue(seaTunnelDataType, value.toString());
                     }
@@ -243,13 +268,68 @@ public class DefaultSeaTunnelRowDeserializer implements SeaTunnelRowDeserializer
         }
     }
 
+    /**
+     * Converts a document node directly for the scalar target types a document mostly contains, so
+     * that a numeric or boolean column does not have to be rendered to a string and parsed back.
+     *
+     * <p>The direct conversion is only taken when the node is exactly the kind the string based
+     * {@link #convertValue} would have parsed; any other node returns {@link #NOT_CONVERTED} so the
+     * caller keeps the previous behaviour, including the exception an unparsable value raises.
+     *
+     * @param fieldType target SeaTunnel type of the column
+     * @param node non null node of that column
+     * @return the converted value, or {@link #NOT_CONVERTED} to fall back to the string conversion
+     */
+    private Object convertNodeValue(SeaTunnelDataType<?> fieldType, JsonNode node) {
+        if (BOOLEAN_TYPE.equals(fieldType)) {
+            return node.isBoolean() ? node.booleanValue() : NOT_CONVERTED;
+        }
+        if (INT_TYPE.equals(fieldType)) {
+            return node.isIntegralNumber() && node.canConvertToInt()
+                    ? node.intValue()
+                    : NOT_CONVERTED;
+        }
+        if (LONG_TYPE.equals(fieldType)) {
+            return node.isIntegralNumber() && node.canConvertToLong()
+                    ? node.longValue()
+                    : NOT_CONVERTED;
+        }
+        if (DOUBLE_TYPE.equals(fieldType)) {
+            return node.isDouble() || node.isIntegralNumber() ? node.doubleValue() : NOT_CONVERTED;
+        }
+        if (FLOAT_TYPE.equals(fieldType)) {
+            return node.isFloat() || node.isIntegralNumber() ? node.floatValue() : NOT_CONVERTED;
+        }
+        if (SHORT_TYPE.equals(fieldType)) {
+            if (node.isIntegralNumber()
+                    && node.canConvertToInt()
+                    && node.intValue() >= Short.MIN_VALUE
+                    && node.intValue() <= Short.MAX_VALUE) {
+                return (short) node.intValue();
+            }
+            return NOT_CONVERTED;
+        }
+        if (BYTE_TYPE.equals(fieldType)) {
+            if (node.isIntegralNumber()
+                    && node.canConvertToInt()
+                    && node.intValue() >= Byte.MIN_VALUE
+                    && node.intValue() <= Byte.MAX_VALUE) {
+                return (byte) node.intValue();
+            }
+            return NOT_CONVERTED;
+        }
+        return NOT_CONVERTED;
+    }
+
     private LocalDateTime parseDate(String fieldValue) {
         // handle strings of timestamp type
-        try {
-            long ts = Long.parseLong(fieldValue);
-            return LocalDateTime.ofInstant(Instant.ofEpochMilli(ts), ZoneId.systemDefault());
-        } catch (NumberFormatException e) {
-            // no op
+        if (isLongLiteral(fieldValue)) {
+            try {
+                long ts = Long.parseLong(fieldValue);
+                return LocalDateTime.ofInstant(Instant.ofEpochMilli(ts), ZoneId.systemDefault());
+            } catch (NumberFormatException e) {
+                // a numeric value too large for a long, fall through to the date formats
+            }
         }
         String formatDate = fieldValue.replace("T", " ").replace("Z", "");
         if (fieldValue.length() == "yyyyMMdd".length()
@@ -264,16 +344,54 @@ public class DefaultSeaTunnelRowDeserializer implements SeaTunnelRowDeserializer
         return LocalDateTime.parse(formatDate, dateTimeFormatter);
     }
 
-    Object recursiveGet(Map<String, Object> collect, String keyWithRecursive) {
-        Object value = null;
-        boolean isFirst = true;
-        for (String key : keyWithRecursive.split("\\.")) {
-            if (isFirst) {
-                value = collect.get(key);
-                isFirst = false;
-            } else if (value instanceof ObjectNode) {
-                value = ((ObjectNode) value).get(key);
+    /**
+     * Tells whether a value is the decimal form {@link Long#parseLong} accepts, so that a date
+     * literal does not have to raise and swallow a {@link NumberFormatException} to be rejected.
+     *
+     * <p>The grammar has to stay exactly the one of {@code Long.parseLong}: an optional sign
+     * followed by decimal digits of any length, where a digit is anything {@link
+     * Character#digit(char, int)} maps to base ten. Leading zeros are therefore valid even when the
+     * value is longer than a long can hold, and a numeric value that does not fit falls through to
+     * the date formats as before. A date literal stops at its first separator, so it is still
+     * rejected without raising an exception.
+     *
+     * @param value value of the date column
+     * @return true when the value can be handed to {@link Long#parseLong}
+     */
+    private static boolean isLongLiteral(String value) {
+        int length = value.length();
+        if (length == 0) {
+            return false;
+        }
+        int firstDigit = value.charAt(0) == '-' || value.charAt(0) == '+' ? 1 : 0;
+        if (firstDigit == length) {
+            return false;
+        }
+        for (int i = firstDigit; i < length; i++) {
+            if (Character.digit(value.charAt(i), 10) < 0) {
+                return false;
             }
+        }
+        return true;
+    }
+
+    /**
+     * Resolves a document field through the path segments pre-split by the constructor.
+     *
+     * @param collect document of one search hit
+     * @param path path segments of the field
+     * @return the value at the path, or {@code null} when a segment is missing. A value that is not
+     *     an object cannot be traversed further, so it is returned as the intermediate value and
+     *     the remaining segments are ignored, as the earlier per-lookup split also did.
+     */
+    Object recursiveGet(Map<String, Object> collect, String[] path) {
+        if (path.length == 0) {
+            // A name made only of dots keeps the pre-split array empty: the field is not present.
+            return null;
+        }
+        Object value = collect.get(path[0]);
+        for (int i = 1; i < path.length && value instanceof ObjectNode; i++) {
+            value = ((ObjectNode) value).get(path[i]);
         }
         return value;
     }
