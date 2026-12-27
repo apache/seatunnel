@@ -284,6 +284,8 @@ Only used when file_format_type is text,csv.false:don't write header,true:write 
 
 When File Format is CSV,The string quote mode of CSV.
 
+ARRAY, MAP and ROW columns are quoted in the `ALL` and `MINIMAL` modes when their value contains the field delimiter, a quote or a line break.
+
 - ALL: All String fields will be quoted.
 - MINIMAL: Quotes fields which contain special characters such as a the field delimiter, quote character or any of the characters in the line separator string.
 - NONE: Never quotes fields. When the delimiter occurs in data, the printer prefixes it with the escape character. If the escape character is not set, format validation throws an exception.
