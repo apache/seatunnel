@@ -944,7 +944,7 @@ class JdbcSinkWriterTest {
         JdbcRowConverter rowConverter = mock(JdbcRowConverter.class);
         when(dialect.getJdbcConnectionProvider(any())).thenReturn(connectionProvider);
         when(dialect.getRowConverter()).thenReturn(rowConverter);
-        when(dialect.getInsertIntoStatement(anyString(), anyString(), any()))
+        when(dialect.getInsertIntoStatement(anyString(), anyString(), Mockito.<TableSchema>any()))
                 .thenReturn("INSERT INTO test_table (id, name) VALUES (:id, :name)");
         when(connectionProvider.getConnection()).thenReturn(table.connection);
         when(connectionProvider.getOrEstablishConnection()).thenReturn(table.connection);
