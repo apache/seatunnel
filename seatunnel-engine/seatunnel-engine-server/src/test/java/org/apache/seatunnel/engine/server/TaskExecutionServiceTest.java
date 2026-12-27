@@ -2259,6 +2259,176 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     }
 
     @Test
+    public void testCloseRethrowingExecutionFailureStillReleasesSlot() throws Exception {
+        TaskExecutionService service = Mockito.spy(server.getTaskExecutionService());
+        Mockito.doNothing().when(service).notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
+        DefaultSlotService slots = newFixedSlotService(1, service);
+        long job = FLAKE_ID_GENERATOR.newId();
+        try {
+            SlotProfile slot = slots.requestSlot(job, new ResourceProfile()).getSlotProfile();
+            OutOfMemoryError rootWriteError = new OutOfMemoryError("simulated sink oom");
+            Task task =
+                    new TestTask(new AtomicBoolean(false), 0, false) {
+                        @Override
+                        public ProgressState call() {
+                            throw new RuntimeException(
+                                    new IOException("table fake sink throw error", rootWriteError));
+                        }
+
+                        @Override
+                        public void close() {
+                            throw new RuntimeException(
+                                    new IOException("table fake sink throw error", rootWriteError));
+                        }
+                    };
+            TaskGroup group =
+                    new TaskGroupDefaultImpl(
+                            new TaskGroupLocation(job, 1, 1),
+                            "rethrown-write-failure",
+                            Collections.singletonList(task));
+            TaskExecutionState result =
+                    service.deployLocalTask(
+                                    FLAKE_ID_GENERATOR.newId(),
+                                    group,
+                                    new ConcurrentHashMap<>(),
+                                    new ConcurrentHashMap<>(),
+                                    () -> {},
+                                    failure -> {
+                                        throw new AssertionError(failure);
+                                    },
+                                    slot,
+                                    slots.getSlotContext(slot))
+                            .get(10, TimeUnit.SECONDS);
+            assertEquals(FAILED, result.getExecutionState());
+            assertTrue(result.getThrowableMsg().contains("table fake sink throw error"));
+            slots.releaseSlot(job, slot);
+            await().atMost(5, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    assertEquals(
+                                            1,
+                                            slots.getWorkerProfile().getUnassignedSlots().length));
+            Assertions.assertFalse(slots.isDraining());
+        } finally {
+            slots.close();
+        }
+    }
+
+    @Test
+    public void testCloseRethrowingExecutionFailureWithSuppressedCloseErrorDrainsWorker()
+            throws Exception {
+        TaskExecutionService service = Mockito.spy(server.getTaskExecutionService());
+        Mockito.doNothing().when(service).notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
+        DefaultSlotService slots = newFixedSlotService(1, service);
+        long job = FLAKE_ID_GENERATOR.newId();
+        try {
+            SlotProfile slot = slots.requestSlot(job, new ResourceProfile()).getSlotProfile();
+            RuntimeException writeError = new RuntimeException("injected flush failure");
+            IOException childCloseError = new IOException("child close failed");
+            Task task =
+                    new TestTask(new AtomicBoolean(false), 0, false) {
+                        @Override
+                        public ProgressState call() {
+                            throw writeError;
+                        }
+
+                        @Override
+                        public void close() {
+                            // Mutate the same throwable instance during close(), as a writer may
+                            // do when attaching a subsequent child close failure via
+                            // addSuppressed().
+                            writeError.addSuppressed(childCloseError);
+                            throw writeError;
+                        }
+                    };
+            TaskGroup group =
+                    new TaskGroupDefaultImpl(
+                            new TaskGroupLocation(job, 1, 1),
+                            "suppressed-close-failure",
+                            Collections.singletonList(task));
+            TaskExecutionState result =
+                    service.deployLocalTask(
+                                    FLAKE_ID_GENERATOR.newId(),
+                                    group,
+                                    new ConcurrentHashMap<>(),
+                                    new ConcurrentHashMap<>(),
+                                    () -> {},
+                                    failure -> {
+                                        throw new AssertionError(failure);
+                                    },
+                                    slot,
+                                    slots.getSlotContext(slot))
+                            .get(10, TimeUnit.SECONDS);
+            assertEquals(FAILED, result.getExecutionState());
+            slots.releaseSlot(job, slot);
+            await().atMost(5, TimeUnit.SECONDS).until(slots::isDraining);
+            assertEquals(0, slots.getWorkerProfile().getUnassignedSlots().length);
+            DefaultSlotService.FailedSlotRelease failed = slots.getFailedSlotReleases().get(0);
+            assertTrue(
+                    failed.getRootFailure()
+                            instanceof TaskExecutionService.NonRetryableCleanupException);
+            assertEquals(
+                    "child close failed",
+                    failed.getRootFailure().getCause().getSuppressed()[0].getMessage());
+        } finally {
+            slots.close();
+        }
+    }
+
+    @Test
+    public void testCloseWithDistinctFailureAfterExecutionErrorStillDrainsWorker()
+            throws Exception {
+        TaskExecutionService service = Mockito.spy(server.getTaskExecutionService());
+        Mockito.doNothing().when(service).notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
+        DefaultSlotService slots = newFixedSlotService(1, service);
+        long job = FLAKE_ID_GENERATOR.newId();
+        try {
+            SlotProfile slot = slots.requestSlot(job, new ResourceProfile()).getSlotProfile();
+            Task task =
+                    new TestTask(new AtomicBoolean(false), 0, false) {
+                        @Override
+                        public ProgressState call() {
+                            throw new IllegalStateException("injected write failure");
+                        }
+
+                        @Override
+                        public void close() throws IOException {
+                            throw new IOException("distinct close failure");
+                        }
+                    };
+            TaskGroup group =
+                    new TaskGroupDefaultImpl(
+                            new TaskGroupLocation(job, 1, 1),
+                            "distinct-close-failure",
+                            Collections.singletonList(task));
+            TaskExecutionState result =
+                    service.deployLocalTask(
+                                    FLAKE_ID_GENERATOR.newId(),
+                                    group,
+                                    new ConcurrentHashMap<>(),
+                                    new ConcurrentHashMap<>(),
+                                    () -> {},
+                                    failure -> {
+                                        throw new AssertionError(failure);
+                                    },
+                                    slot,
+                                    slots.getSlotContext(slot))
+                            .get(10, TimeUnit.SECONDS);
+            assertEquals(FAILED, result.getExecutionState());
+            slots.releaseSlot(job, slot);
+            await().atMost(5, TimeUnit.SECONDS).until(slots::isDraining);
+            assertEquals(0, slots.getWorkerProfile().getUnassignedSlots().length);
+            DefaultSlotService.FailedSlotRelease failed = slots.getFailedSlotReleases().get(0);
+            assertTrue(
+                    failed.getRootFailure()
+                            instanceof TaskExecutionService.NonRetryableCleanupException);
+            assertEquals("distinct close failure", failed.getRootFailure().getCause().getMessage());
+        } finally {
+            slots.close();
+        }
+    }
+
+    @Test
     public void testReleaseAfterFailedTaskCleanupStillDrainsWorker() throws Exception {
         assertFailedTaskQuarantinesSlot(true);
     }

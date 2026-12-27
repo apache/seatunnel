@@ -1743,6 +1743,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             Thread.currentThread().setContextClassLoader(classLoader);
             final Task t = tracker.task;
             ProgressState result = null;
+            Throwable taskExecutionFailure = null;
             try {
                 startedLatch.countDown();
                 t.init();
@@ -1763,10 +1764,21 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 } else {
                     logger.warning("Exception in " + t, e);
                 }
+                taskExecutionFailure = e;
                 taskGroupExecutionTracker.exception(e);
             } finally {
                 Throwable closeFailure = null;
                 if (result == null || !result.isDone()) {
+                    // Snapshot the execution failure graph before close() runs so a close failure
+                    // attached via addSuppressed() onto the same throwable cannot be mistaken for
+                    // part of the original execution failure.
+                    Set<Throwable> executionFailureGraph = null;
+                    if (taskExecutionFailure != null) {
+                        executionFailureGraph =
+                                java.util.Collections.newSetFromMap(
+                                        new java.util.IdentityHashMap<>());
+                        collectThrowableGraph(taskExecutionFailure, executionFailureGraph);
+                    }
                     try {
                         tracker.task.close();
                     } catch (Throwable e) {
@@ -1778,6 +1790,18 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                             logger.warning(
                                     String.format(
                                             "Task %d close interrupted during cancellation",
+                                            t.getTaskID()),
+                                    e);
+                        } else if (isRethrownExecutionFailure(
+                                e,
+                                executionFailureGraph,
+                                taskGroupExecutionTracker.cancellingTasks)) {
+                            // Sinks such as MultiTableSinkWriter and JdbcOutputFormat rethrow the
+                            // recorded write/flush failure from close(); do not drain a healthy
+                            // worker unless a distinct cleanup failure also occurred.
+                            logger.warning(
+                                    String.format(
+                                            "Task %d close rethrew execution failure",
                                             t.getTaskID()),
                                     e);
                         } else {
@@ -2294,6 +2318,57 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         }
         Throwable cause = failure.getCause();
         return cause != null && isCancellationInterruptNode(cause, visited);
+    }
+
+    private static boolean isRethrownExecutionFailure(
+            Throwable closeError,
+            Set<Throwable> executionFailureGraph,
+            boolean allowCancellationInterrupt) {
+        if (closeError == null
+                || executionFailureGraph == null
+                || executionFailureGraph.isEmpty()) {
+            return false;
+        }
+        Set<Throwable> visited =
+                java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        return isRethrownExecutionFailureNode(
+                closeError, executionFailureGraph, allowCancellationInterrupt, visited);
+    }
+
+    private static void collectThrowableGraph(Throwable failure, Set<Throwable> collected) {
+        if (failure == null || !collected.add(failure)) {
+            return;
+        }
+        collectThrowableGraph(failure.getCause(), collected);
+        for (Throwable suppressed : failure.getSuppressed()) {
+            collectThrowableGraph(suppressed, collected);
+        }
+    }
+
+    private static boolean isRethrownExecutionFailureNode(
+            Throwable failure,
+            Set<Throwable> executionFailureGraph,
+            boolean allowCancellationInterrupt,
+            Set<Throwable> visited) {
+        if (failure == null || !visited.add(failure)) {
+            return true;
+        }
+        for (Throwable suppressed : failure.getSuppressed()) {
+            if (!isRethrownExecutionFailureNode(
+                    suppressed, executionFailureGraph, allowCancellationInterrupt, visited)) {
+                return false;
+            }
+        }
+        if (executionFailureGraph.contains(failure)) {
+            return true;
+        }
+        if (allowCancellationInterrupt && failure instanceof InterruptedException) {
+            return true;
+        }
+        Throwable cause = failure.getCause();
+        return cause != null
+                && isRethrownExecutionFailureNode(
+                        cause, executionFailureGraph, allowCancellationInterrupt, visited);
     }
 
     /**
