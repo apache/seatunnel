@@ -330,18 +330,14 @@ public class MySqlConnection extends JdbcConnection {
      * @return A GTID set; may be empty if not using GTIDs or none have been purged yet
      */
     public GtidSet purgedGtidSet() {
+        return new GtidSet(purgedGtidSetString());
+    }
+
+    /** Read the original value before the UUID-only Debezium adapter discards tags. */
+    public String purgedGtidSetString() {
         try {
             return queryAndMap(
-                    "SELECT @@global.gtid_purged",
-                    rs -> {
-                        if (rs.next() && rs.getMetaData().getColumnCount() > 0) {
-                            return new GtidSet(
-                                    rs.getString(
-                                            1)); // GTID set, may be null, blank, or contain a GTID
-                            // set
-                        }
-                        return new GtidSet("");
-                    });
+                    "SELECT @@global.gtid_purged", rs -> rs.next() ? rs.getString(1) : "");
         } catch (SQLException e) {
             throw new DebeziumException(
                     "Unexpected error while connecting to MySQL and looking at gtid_purged variable: ",

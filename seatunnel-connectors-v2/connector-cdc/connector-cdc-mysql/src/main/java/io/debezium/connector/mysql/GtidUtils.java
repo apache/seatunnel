@@ -21,11 +21,62 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
 
 /*
  * Utils for handling GTIDs.
  */
 public class GtidUtils {
+
+    private static final Pattern TAG = Pattern.compile(":[a-zA-Z_][a-zA-Z_0-9]{0,31}:");
+
+    public static boolean hasTag(String set) {
+        return set != null && TAG.matcher(set).find();
+    }
+
+    /**
+     * Debezium 1.9 indexes intervals by UUID only. Keep the binlog client's (UUID, tag) identity
+     * until the dump request. Never fill gaps or mark a new tag on an existing server as consumed
+     * just because its sequence numbers overlap another tag.
+     */
+    public static String taggedResumeSet(
+            String available,
+            String checkpoint,
+            String purged,
+            Predicate<String> sourceFilter,
+            boolean earliest) {
+        com.github.shyiko.mysql.binlog.GtidSet executed =
+                new com.github.shyiko.mysql.binlog.GtidSet(available);
+        com.github.shyiko.mysql.binlog.GtidSet restored =
+                new com.github.shyiko.mysql.binlog.GtidSet(checkpoint);
+        com.github.shyiko.mysql.binlog.GtidSet removed =
+                new com.github.shyiko.mysql.binlog.GtidSet(purged);
+        com.github.shyiko.mysql.binlog.GtidSet resume =
+                new com.github.shyiko.mysql.binlog.GtidSet("");
+        for (com.github.shyiko.mysql.binlog.GtidSet.UUIDSet stream : restored.getUUIDSets()) {
+            if (sourceFilter == null || sourceFilter.test(stream.getUUID())) {
+                resume.putUUIDSet(stream);
+            }
+        }
+        if (!resume.isContainedWithin(executed)) {
+            throw new IllegalStateException("The server is missing checkpoint GTIDs");
+        }
+        for (com.github.shyiko.mysql.binlog.GtidSet.UUIDSet stream : executed.getUUIDSets()) {
+            String uuid = stream.getUUID();
+            boolean excluded = sourceFilter != null && !sourceFilter.test(uuid);
+            if (excluded
+                    || (!earliest
+                            && restored.getUUIDSets().stream()
+                                    .noneMatch(saved -> saved.getUUID().equals(uuid)))) {
+                resume.putUUIDSet(stream);
+            }
+        }
+        if (!removed.isContainedWithin(resume)) {
+            throw new IllegalStateException("Required tagged or untagged GTIDs have been purged");
+        }
+        return resume.toString();
+    }
 
     /**
      * This method corrects the GTID set that has been restored from a state or checkpoint using the

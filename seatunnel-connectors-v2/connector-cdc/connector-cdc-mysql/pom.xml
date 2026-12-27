@@ -85,8 +85,17 @@
 
         <dependency>
             <groupId>io.debezium</groupId>
+            <artifactId>mysql-binlog-connector-java</artifactId>
+            <version>0.41.5</version>
+        </dependency>
+        <dependency>
+            <groupId>io.debezium</groupId>
             <artifactId>debezium-connector-mysql</artifactId>
             <exclusions>
+                <exclusion>
+                    <groupId>com.zendesk</groupId>
+                    <artifactId>mysql-binlog-connector-java</artifactId>
+                </exclusion>
                 <exclusion>
                     <groupId>mysql</groupId>
                     <artifactId>mysql-connector-java</artifactId>

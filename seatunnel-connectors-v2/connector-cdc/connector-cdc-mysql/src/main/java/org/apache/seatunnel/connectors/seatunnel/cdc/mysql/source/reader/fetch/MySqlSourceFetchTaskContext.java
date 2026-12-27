@@ -373,6 +373,24 @@ public class MySqlSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
             return false;
         }
 
+        if (GtidUtils.hasTag(availableGtidStr) || GtidUtils.hasTag(gtidStr)) {
+            MySqlConnectorConfig config = getDbzConnectorConfig();
+            try {
+                GtidUtils.taggedResumeSet(
+                        availableGtidStr,
+                        gtidStr,
+                        connection.purgedGtidSetString(),
+                        config.gtidSourceFilter(),
+                        config.gtidNewChannelPosition()
+                                == MySqlConnectorConfig.GtidNewChannelPosition.EARLIEST);
+                return true;
+            } catch (IllegalStateException e) {
+                LOG.warn("Cannot restore MySQL checkpoint", e);
+                logGtidNotAvailableDiagnostics(offset);
+                return false;
+            }
+        }
+
         // Get the GTID set that is available in the server ...
         GtidSet availableGtidSet = new GtidSet(availableGtidStr);
 

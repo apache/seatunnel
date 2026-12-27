@@ -21,7 +21,7 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
 
-import io.debezium.connector.mysql.GtidSet;
+import com.github.shyiko.mysql.binlog.GtidSet;
 
 import java.util.HashMap;
 import java.util.Map;

@@ -38,6 +38,30 @@ public class BinlogOffsetTest {
     }
 
     @Test
+    public void testTaggedIntervalsRemainDistinctAcrossServersAndGaps() {
+        String uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        String first = GTID_SET_A + ":blue:1-2:5-7," + uuid + ":blue:1-9";
+        String next = GTID_SET_A + ":blue:1-3:5-7," + uuid + ":blue:1-9";
+        BinlogOffset before = new BinlogOffset("bin", 4L, 0L, 0L, 0L, first, 1);
+        BinlogOffset after = new BinlogOffset("bin", 4L, 0L, 0L, 0L, next, 1);
+
+        Assertions.assertTrue(before.compareTo(after) < 0);
+        Assertions.assertTrue(after.compareTo(before) > 0);
+        Assertions.assertEquals(first, before.getGtidSet());
+    }
+
+    @Test
+    public void testEqualTaggedSetsUseRestartCounters() {
+        String first = GTID_SET_A + ":blue:1-4:green:1-3";
+        String reordered = GTID_SET_A + ":green:1-3:blue:1-4";
+        BinlogOffset before = new BinlogOffset("bin", 4L, 1L, 2L, 0L, first, 1);
+        BinlogOffset after = new BinlogOffset("bin", 4L, 1L, 3L, 0L, reordered, 1);
+
+        Assertions.assertTrue(before.compareTo(after) < 0);
+        Assertions.assertTrue(after.compareTo(before) > 0);
+    }
+
+    @Test
     public void testCompareToWithEqualGtidSetConsidersRestartSkipRows() {
         BinlogOffset lower = new BinlogOffset("mysql-bin.000001", 4L, 1L, 5L, 0L, GTID_SET_A, 1);
         BinlogOffset higher = new BinlogOffset("mysql-bin.000001", 4L, 1L, 9L, 0L, GTID_SET_A, 1);
