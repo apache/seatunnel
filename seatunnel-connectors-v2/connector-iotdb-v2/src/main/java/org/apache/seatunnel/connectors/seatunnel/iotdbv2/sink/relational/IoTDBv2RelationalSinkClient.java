@@ -181,7 +181,10 @@ public class IoTDBv2RelationalSinkClient {
                     tablet.addValue(rowIndex, columnIndex++, (String) fieldValue);
                     break;
                 case DATE:
-                    tablet.addValue(rowIndex, columnIndex++, LocalDate.parse((String) fieldValue));
+                    tablet.addValue(
+                            rowIndex,
+                            columnIndex++,
+                            fieldValue == null ? null : LocalDate.parse((String) fieldValue));
                     break;
                 default:
                     throw new IotdbConnectorException(
