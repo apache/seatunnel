@@ -196,8 +196,7 @@ public class DrainedWorkerReplacementIT {
         awaitJobStatus(healthyJobB, JobStatus.RUNNING);
         awaitSnapshot(
                 "worker B to hold both slots for jobB",
-                snapshot ->
-                        snapshot.hasWorkerOwning(WORKER_B_PORT, WORKER_SLOT_NUM, 0, 2, jobBId));
+                snapshot -> snapshot.hasWorkerOwning(WORKER_B_PORT, WORKER_SLOT_NUM, 0, 2, jobBId));
 
         // 2. Worker A joins with two free fixed slots.
         workerA = startWorker(WORKER_A_PORT, WORKER_SLOT_NUM);
@@ -228,8 +227,7 @@ public class DrainedWorkerReplacementIT {
         String oldSequence = drainedSlotA.getSequence();
         int oldSlotId = drainedSlotA.getSlotID();
 
-        Data deployData =
-                buildFailingCloseDeployData(failingJobId, failingExecutionId, hookKey);
+        Data deployData = buildFailingCloseDeployData(failingJobId, failingExecutionId, hookKey);
         TaskDeployState deployState =
                 (TaskDeployState)
                         NodeEngineUtil.sendOperationToMemberNode(
@@ -285,8 +283,7 @@ public class DrainedWorkerReplacementIT {
                 slotServiceA.requestSlot(failingJobId + 1, new ResourceProfile()).getSlotProfile(),
                 "drained worker A must reject new slot requests");
         slotServiceA.reset();
-        Assertions.assertTrue(
-                slotServiceA.isDraining(), "reset() must not clear WORKER_DRAINING");
+        Assertions.assertTrue(slotServiceA.isDraining(), "reset() must not clear WORKER_DRAINING");
         awaitSnapshot(
                 "master to observe worker A advertising zero free slots",
                 snapshot ->
