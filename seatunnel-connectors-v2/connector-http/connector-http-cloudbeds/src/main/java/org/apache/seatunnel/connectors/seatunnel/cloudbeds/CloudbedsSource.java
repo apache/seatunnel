@@ -54,7 +54,7 @@ public final class CloudbedsSource
                                 PhysicalColumn.of(
                                         "page",
                                         BasicType.INT_TYPE,
-                                        null,
+                                        (Long) null,
                                         false,
                                         null,
                                         "One-based page within the resource and property"))
@@ -74,7 +74,8 @@ public final class CloudbedsSource
     }
 
     private static PhysicalColumn text(String name, boolean nullable, String description) {
-        return PhysicalColumn.of(name, BasicType.STRING_TYPE, null, nullable, null, description);
+        return PhysicalColumn.of(
+                name, BasicType.STRING_TYPE, (Long) null, nullable, null, description);
     }
 
     @Override
