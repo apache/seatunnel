@@ -98,7 +98,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.platform.commons.support.ReflectionSupport;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
@@ -264,9 +264,10 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
+    @CsvSource({"false, false", "true, false", "false, true", "true, true"})
     @Timeout(40)
-    void startupFailureReapsChildAndUnblocksBothGroups(boolean registered) throws Exception {
+    void startupFailureReapsChildAndUnblocksBothGroups(boolean registered, boolean cancelSibling)
+            throws Exception {
         long job = 74004L;
         EngineConfig config = new EngineConfig();
         config.setJobProcessLimit(1);
@@ -322,6 +323,9 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             Future<TaskDeployState> right = pool.submit(() -> manager.deploy(second, null));
             await().atMost(10, TimeUnit.SECONDS).until(() -> manager.active(b));
             assertFalse(manager.reserve(job + 1, "too-early"));
+            if (cancelSibling) {
+                manager.cancel(b);
+            }
             proceed.countDown();
             for (Future<TaskDeployState> future : List.of(left, right)) {
                 TaskDeployState result = future.get(10, TimeUnit.SECONDS);
@@ -336,7 +340,17 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                     .until(() -> manager.reserve(job + 1, "replacement"));
             assertFalse(manager.active(a));
             assertFalse(manager.active(b));
-            Mockito.verify(owner, Mockito.never())
+            if (cancelSibling) {
+                Mockito.verify(owner, Mockito.timeout(5000))
+                        .notifyTaskStatusToMaster(
+                                Mockito.eq(b),
+                                Mockito.argThat(
+                                        state ->
+                                                state.getExecutionState() == ExecutionState.CANCELED
+                                                        && Long.valueOf(2L)
+                                                                .equals(state.getExecutionId())));
+            }
+            Mockito.verify(owner, Mockito.times(cancelSibling ? 1 : 0))
                     .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
         } finally {
             proceed.countDown();
@@ -1218,9 +1232,13 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             worker.start(
                     (command, data) -> {
                         if ("member".equals(command)) {
-                            byte[] ignored = data.readObject();
+                            Object request = data.readObject();
+                            if (request instanceof RestoredSplitOperation
+                                    || request instanceof AssignSplitOperation) {
+                                return request.getClass().getSimpleName();
+                            }
                             releaseOrdinary.await(15, TimeUnit.SECONDS);
-                            return ignored.length;
+                            return ((byte[]) request).length;
                         }
                         if (JobProcessChannel.CHECKPOINT_MASTER.equals(command)) {
                             byte[] state = data.readObject();
@@ -1237,6 +1255,17 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             assertEquals(checkpointState.length, checkpointAck.get(15, TimeUnit.SECONDS));
             assertEquals(Boolean.TRUE, leaseRenew.get(15, TimeUnit.SECONDS));
             assertEquals("pong", peerReply.get(15, TimeUnit.SECONDS));
+            // The ordinary pool still has less than 1 MiB. Both 2 MiB split transfers must
+            // use the state pool without changing the member command.
+            TaskLocation reader = new TaskLocation(new TaskGroupLocation(1L, 1, 2L), 1L, 0);
+            for (Object op :
+                    List.of(
+                            new RestoredSplitOperation(reader, List.of(checkpointState), 0),
+                            new AssignSplitOperation<>(reader, List.of(checkpointState)))) {
+                assertEquals(
+                        op.getClass().getSimpleName(),
+                        child.request("member", op).get(5, TimeUnit.SECONDS));
+            }
             // The lease passed all eight frames in the pipe, but their handlers still own the
             // bytes. Cancelling a caller's future must not free remote capacity either.
             assertTrue(ordinary.remove(0).cancel(false));

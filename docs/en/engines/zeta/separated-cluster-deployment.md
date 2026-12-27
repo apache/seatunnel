@@ -725,8 +725,10 @@ use a separate bounded queue with up to 16 concurrent handlers per child.
 An unconfirmed cleanup keeps the local reservation. Blocking tasks complete fallback `close()`
 before reporting terminal status, so a non-last group cannot leave an old sink `close()` racing
 with a replacement while a sibling keeps the JVM alive.
-After a child acknowledges cancellation, the worker allows 30 seconds for the group to finish.
-If the group is still active at the next lease check, the worker revokes the child lease.
+The worker allows a group 30 seconds to finish cleanup, starting at the first task failure
+notification or cancellation acknowledgement for that execution. A later message cannot extend
+the deadline. If the group is still active at the next lease check after the deadline, the
+worker revokes the child lease. A failure notification alone does not release the slot.
 This stops all groups of that job on the worker. Other jobs keep running.
 Normally finished task groups (such as an
 idle-closed unbounded reader) stay retained for late checkpoint callbacks until explicit
@@ -782,7 +784,9 @@ byte budgets (`32 MiB` for ordinary requests, `64 MiB` for checkpoint payloads u
 `64 MiB` maximum single-frame size, and `64 MiB` for lease, control, and reply frames) and
 a `60`-second request timeout. Each request counts against its byte budget until the peer
 replies. Nested requests in the same direction share that budget.
-Checkpoint requests can wait up to five seconds for available bytes.
+Returning restored source splits to the enumerator and assigning splits to readers use
+the same 64 MiB budget as checkpoint messages. These requests can wait up to five seconds for
+available bytes. Allow room for serialization overhead and concurrent messages.
 For a capacity of N job JVMs, allow for up to N × 320 MiB
 of worst-case queued IPC payloads across both directions and N × 256 pending parent requests,
 excluding serialization overhead, handler memory and thread stacks. Exceeding an individual

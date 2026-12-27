@@ -20,6 +20,8 @@ package org.apache.seatunnel.engine.server;
 import org.apache.seatunnel.common.utils.function.SupplierWithException;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.exception.JobProcessBusyException;
+import org.apache.seatunnel.engine.server.task.operation.source.AssignSplitOperation;
+import org.apache.seatunnel.engine.server.task.operation.source.RestoredSplitOperation;
 
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.internal.serialization.impl.ObjectDataOutputStream;
@@ -202,11 +204,17 @@ final class JobProcessChannel implements AutoCloseable {
         return "lease".equals(command);
     }
 
-    private static TrafficClass trafficClassFor(String command) {
+    // A restored split can be as large as its checkpoint. Charge both hops to the
+    // same bounded state budget without moving nested member calls to the callback pool.
+    private static TrafficClass trafficClassFor(String command, Object[] args) {
         if (isControl(command) || isLease(command)) {
             return TrafficClass.CONTROL;
         }
-        if (isCheckpoint(command)) {
+        if (isCheckpoint(command)
+                || (("member".equals(command) || "invoke".equals(command))
+                        && args.length > 0
+                        && (args[0] instanceof RestoredSplitOperation
+                                || args[0] instanceof AssignSplitOperation))) {
             return TrafficClass.CHECKPOINT;
         }
         return TrafficClass.ORDINARY;
@@ -250,7 +258,7 @@ final class JobProcessChannel implements AutoCloseable {
     <T> CompletableFuture<T> request(String command, Object... args) {
         long id = sequence.incrementAndGet();
         CompletableFuture<Object> future = new CompletableFuture<>();
-        TrafficClass trafficClass = trafficClassFor(command);
+        TrafficClass trafficClass = trafficClassFor(command, args);
         // The process cap bounds the worker-wide number of channels. Enforce per-class
         // admission before installing the timeout so saturated ordinary traffic cannot consume
         // reserved checkpoint or control/lease capacity or create unbounded timeout tasks.

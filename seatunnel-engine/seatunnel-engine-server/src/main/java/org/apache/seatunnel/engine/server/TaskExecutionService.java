@@ -1820,7 +1820,29 @@ public class TaskExecutionService implements DynamicMetricsProvider {
          * @param t the exception that occurred
          */
         void exception(Throwable t) {
-            executionException.compareAndSet(null, t);
+            if (executionException.compareAndSet(null, t) && runner != null && !isCancel.get()) {
+                // The terminal status waits for close(). Start the worker's cleanup grace period
+                // now, without blocking this task or publishing a premature failure to the master.
+                TaskExecutionState failing =
+                        new TaskExecutionState(
+                                taskGroup.getTaskGroupLocation(),
+                                ExecutionState.FAILING,
+                                t,
+                                context.getExecutionId());
+                runner.channel
+                        .request("status", failing)
+                        .whenComplete(
+                                (ignored, error) -> {
+                                    if (error != null) {
+                                        // Without the notification a stuck task could renew its
+                                        // lease indefinitely.
+                                        logger.warning(
+                                                "Could not report failed task cleanup to the worker",
+                                                error);
+                                        runner.channel.close();
+                                    }
+                                });
+            }
         }
 
         /**

@@ -17,8 +17,23 @@
 
 package org.apache.seatunnel.engine.e2e;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.serialization.DefaultSerializer;
+import org.apache.seatunnel.api.serialization.Serializer;
+import org.apache.seatunnel.api.source.SeaTunnelSource;
+import org.apache.seatunnel.api.source.SourceReader;
+import org.apache.seatunnel.api.source.SourceSplit;
+import org.apache.seatunnel.api.table.connector.TableSource;
+import org.apache.seatunnel.api.table.factory.Factory;
+import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
+import org.apache.seatunnel.connectors.seatunnel.fake.config.MultipleTableFakeSourceConfig;
+import org.apache.seatunnel.connectors.seatunnel.fake.source.FakeSource;
+import org.apache.seatunnel.connectors.seatunnel.fake.source.FakeSourceFactory;
+import org.apache.seatunnel.connectors.seatunnel.fake.source.FakeSourceReader;
+import org.apache.seatunnel.connectors.seatunnel.fake.source.FakeSourceSplit;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
@@ -42,17 +57,21 @@ import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import com.google.auto.service.AutoService;
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.Serializable;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -258,23 +277,45 @@ public class JobCheckpointIsolationIT {
     /** No resubmission. Only the second worker can own the restored writer. */
     @Test
     public void testWorkerLossRestoresJobProcess() throws Exception {
-        verifyWorkerLoss(1, false);
+        verifyWorkerLoss(1, LargeState.NONE);
     }
 
     @Test
     public void largeCheckpointRestoresInJobProcess() throws Exception {
-        verifyWorkerLoss(1, true);
+        verifyWorkerLoss(1, LargeState.WRITER);
     }
 
     @Test
     public void largeCheckpointRestoresInThreadMode() throws Exception {
-        verifyWorkerLoss(0, true);
+        verifyWorkerLoss(0, LargeState.WRITER);
     }
 
-    private void verifyWorkerLoss(int processLimit, boolean largeState) throws Exception {
+    @Test
+    public void largeReaderSplitRestoresInJobProcess() throws Exception {
+        verifyWorkerLoss(1, LargeState.READER);
+    }
+
+    @Test
+    public void largeReaderSplitRestoresInThreadMode() throws Exception {
+        verifyWorkerLoss(0, LargeState.READER);
+    }
+
+    private enum LargeState {
+        NONE,
+        WRITER,
+        READER
+    }
+
+    private void verifyWorkerLoss(int processLimit, LargeState largeState) throws Exception {
         prepareProbeDirectory();
-        if (largeState) {
+        Path sourceConfig =
+                Paths.get(TestUtils.getResource("checkpoint-isolation/worker_loss.conf"));
+        if (largeState == LargeState.WRITER) {
             Files.createFile(CheckpointIsolationProbeLog.largeStateMarker(NEIGHBOUR_PROBE));
+        } else if (largeState == LargeState.READER) {
+            String config =
+                    Files.readString(sourceConfig).replace("FakeSource {", "LargeSplitProbe {");
+            sourceConfig = Files.writeString(PROBE_DIR.resolve("large-split.conf"), config);
         }
         String cluster = "WorkerLoss-" + UUID.randomUUID();
         SeaTunnelConfig config = getSeaTunnelConfig(cluster);
@@ -290,7 +331,7 @@ public class JobCheckpointIsolationIT {
             ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
             clientConfig.setClusterName(TestUtils.getClusterName(cluster));
             client = new SeaTunnelClient(clientConfig);
-            job = submit(client, "checkpoint-isolation/worker_loss.conf", "worker-loss", config);
+            job = submit(client, sourceConfig, "worker-loss", config);
             awaitJobStatus(job, JobStatus.RUNNING);
             awaitEventCount(NEIGHBOUR_PROBE, CheckpointIsolationProbeLog.SNAPSHOT, 3);
 
@@ -316,6 +357,15 @@ public class JobCheckpointIsolationIT {
 
             List<Event> observed = events(NEIGHBOUR_PROBE);
             Assertions.assertEquals(1, count(observed, CheckpointIsolationProbeLog.RESTORE));
+            if (largeState == LargeState.READER) {
+                Assertions.assertEquals(
+                        List.of(checkpointId),
+                        observed.stream()
+                                .filter(event -> event.is("SPLIT_REASSIGNED"))
+                                .map(Event::getCheckpointId)
+                                .collect(Collectors.toList()),
+                        observed.toString());
+            }
             Event checkpoint =
                     observed.stream()
                             .filter(
@@ -381,6 +431,118 @@ public class JobCheckpointIsolationIT {
                 replacement.shutdown();
             }
             master.shutdown();
+        }
+    }
+
+    /** Keep the initial assignment small. Only a reader snapshot creates a large split. */
+    @AutoService(Factory.class)
+    public static final class LargeSplitSourceFactory extends FakeSourceFactory {
+        @Override
+        public String factoryIdentifier() {
+            return "LargeSplitProbe";
+        }
+
+        @Override
+        public Class<? extends SeaTunnelSource> getSourceClass() {
+            return LargeSplitSource.class;
+        }
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public <T, S extends SourceSplit, C extends Serializable> TableSource<T, S, C> createSource(
+                TableSourceFactoryContext context) {
+            return () -> (SeaTunnelSource<T, S, C>) new LargeSplitSource(context.getOptions());
+        }
+    }
+
+    private static final class CheckpointSplit extends FakeSourceSplit {
+        private final long checkpointId;
+
+        CheckpointSplit(FakeSourceSplit split, long checkpointId) {
+            super(split.getTableId(), split.getSplitId(), split.getRowNum());
+            this.checkpointId = checkpointId;
+        }
+    }
+
+    private static final class LargeSplitSource extends FakeSource {
+        private static final int STATE_BYTES = 40 * 1024 * 1024;
+        private final MultipleTableFakeSourceConfig config;
+
+        LargeSplitSource(ReadonlyConfig options) {
+            super(options);
+            this.config = new MultipleTableFakeSourceConfig(options);
+        }
+
+        @Override
+        public SourceReader<SeaTunnelRow, FakeSourceSplit> createReader(
+                SourceReader.Context context) {
+            return new FakeSourceReader(context, config, "large-split") {
+                @Override
+                public List<FakeSourceSplit> snapshotState(long checkpointId) throws Exception {
+                    List<FakeSourceSplit> splits = super.snapshotState(checkpointId);
+                    if (!splits.isEmpty()) {
+                        splits.set(0, new CheckpointSplit(splits.get(0), checkpointId));
+                    }
+                    return splits;
+                }
+
+                @Override
+                public void addSplits(List<FakeSourceSplit> splits) {
+                    List<FakeSourceSplit> pending = new ArrayList<>(splits);
+                    for (int i = 0; i < pending.size(); i++) {
+                        FakeSourceSplit split = pending.get(i);
+                        if (split instanceof CheckpointSplit) {
+                            CheckpointIsolationProbeLog.append(
+                                    NEIGHBOUR_PROBE,
+                                    "SPLIT_REASSIGNED",
+                                    ((CheckpointSplit) split).checkpointId,
+                                    split.splitId());
+                            // The enumerator can reorder splits. Avoid padding a second split
+                            // if the restored one is still queued at the next checkpoint.
+                            pending.set(
+                                    i,
+                                    new FakeSourceSplit(
+                                            split.getTableId(),
+                                            split.getSplitId(),
+                                            split.getRowNum()));
+                        }
+                    }
+                    super.addSplits(pending);
+                }
+            };
+        }
+
+        /**
+         * Both the enumerator and the reader must receive the complete split, including its tail.
+         */
+        @Override
+        public Serializer<FakeSourceSplit> getSplitSerializer() {
+            return new DefaultSerializer<FakeSourceSplit>() {
+                @Override
+                public byte[] serialize(FakeSourceSplit split) throws IOException {
+                    byte[] bytes = super.serialize(split);
+                    if (split instanceof CheckpointSplit) {
+                        bytes = Arrays.copyOf(bytes, STATE_BYTES);
+                        ByteBuffer.wrap(bytes)
+                                .putLong(
+                                        STATE_BYTES - Long.BYTES,
+                                        ((CheckpointSplit) split).checkpointId);
+                    }
+                    return bytes;
+                }
+
+                @Override
+                public FakeSourceSplit deserialize(byte[] bytes) throws IOException {
+                    FakeSourceSplit split = super.deserialize(bytes);
+                    if (split instanceof CheckpointSplit
+                            && (bytes.length != STATE_BYTES
+                                    || ByteBuffer.wrap(bytes).getLong(STATE_BYTES - Long.BYTES)
+                                            != ((CheckpointSplit) split).checkpointId)) {
+                        throw new IOException("Incomplete reader split " + split.splitId());
+                    }
+                    return split;
+                }
+            };
         }
     }
 
@@ -694,10 +856,20 @@ public class JobCheckpointIsolationIT {
             String jobName,
             SeaTunnelConfig seaTunnelConfig)
             throws Exception {
+        return submit(
+                engineClient, Paths.get(TestUtils.getResource(confFile)), jobName, seaTunnelConfig);
+    }
+
+    private static ClientJobProxy submit(
+            SeaTunnelClient engineClient,
+            Path confFile,
+            String jobName,
+            SeaTunnelConfig seaTunnelConfig)
+            throws Exception {
         JobConfig jobConfig = new JobConfig();
         jobConfig.setName(jobName);
         return engineClient
-                .createExecutionContext(TestUtils.getResource(confFile), jobConfig, seaTunnelConfig)
+                .createExecutionContext(confFile.toString(), jobConfig, seaTunnelConfig)
                 .execute();
     }
 
