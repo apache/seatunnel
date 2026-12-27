@@ -39,7 +39,7 @@ for parallel reads.
 | partition_spec  | string | no                                | -             | Partition spec for a MaxCompute partitioned table, for example `ds='20220101'`.                                     |
 | split_row       | int    | no                                | 10000         | Number of rows per split.                                                                                            |
 | read_columns    | Array  | no                                | -             | Columns to read, for example `["col1", "col2"]`. Applies only when no inline `schema` is declared: when omitted for a catalog-discovery read, all columns are read, while an entry with an inline `schema` outputs the schema's fields. |
-| table_list      | Array  | no                                | -             | List of tables to read. Use this instead of `table_name` to read multiple MaxCompute tables in one job.              |
+| table_list      | Array  | yes when `table_name` is not set  | -             | List of tables to read. Use this instead of `table_name` to read multiple MaxCompute tables in one job.              |
 | tunnel_endpoint | string | no                                | -             | Custom endpoint URL for the MaxCompute Tunnel service. When not set, the endpoint is auto-inferred from the region. |
 | tunnel_name     | string | no                                | -             | Tunnel Quota name used for exclusive resource groups. Requires both `endpoint` and `tunnel_endpoint` to be VPC endpoints. |
 | connect_timeout_ms        | long | no | 10000  | HTTP connect timeout for the ODPS REST client (metadata/catalog calls) in ms. Default 10000 (10s).     |

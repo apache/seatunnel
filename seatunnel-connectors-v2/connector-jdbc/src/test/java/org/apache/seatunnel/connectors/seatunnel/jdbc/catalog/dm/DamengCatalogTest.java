@@ -17,9 +17,16 @@
 
 package org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.dm;
 
+import org.apache.seatunnel.api.table.catalog.Catalog;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.Column;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.SQLPreviewResult;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.catalog.exception.CatalogException;
+import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.common.utils.JdbcUrlUtil;
 
 import org.junit.jupiter.api.Assertions;
@@ -35,7 +42,9 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Optional;
 
 class DamengCatalogTest {
 
@@ -132,15 +141,134 @@ class DamengCatalogTest {
     }
 
     @Test
-    void existenceCheckCoversTablesAndViews() {
-        String sql =
-                catalog().getTableWithConditionSql(TablePath.of("DAMENG", "SYSDBA", "V_ORDER"));
+    void tableExistsBindsTheSchemaAndTableAndCoversTablesAndViews() throws SQLException {
+        TestableDamengCatalog catalog = new TestableDamengCatalog(false, false, false, false, true);
+
+        Assertions.assertTrue(catalog.tableExists(TablePath.of("DAMENG", "SYSDBA", "V_ORDER")));
+
         Assertions.assertEquals(
-                "SELECT OWNER, TABLE_NAME FROM ALL_TABLES"
-                        + " where OWNER = 'SYSDBA' and TABLE_NAME = 'V_ORDER'"
-                        + " UNION ALL SELECT OWNER, VIEW_NAME FROM ALL_VIEWS"
-                        + " where OWNER = 'SYSDBA' and VIEW_NAME = 'V_ORDER'",
-                sql);
+                Collections.singletonList(
+                        "SELECT OWNER, TABLE_NAME FROM ALL_TABLES WHERE OWNER = ? AND TABLE_NAME = ?"
+                                + " UNION ALL SELECT OWNER, VIEW_NAME FROM ALL_VIEWS"
+                                + " WHERE OWNER = ? AND VIEW_NAME = ?"),
+                catalog.executedSql);
+        Assertions.assertEquals(
+                Arrays.asList("SYSDBA", "V_ORDER", "SYSDBA", "V_ORDER"), catalog.boundNames);
+        catalog.executedSql.forEach(
+                sql -> {
+                    Assertions.assertFalse(sql.contains("SYSDBA"));
+                    Assertions.assertFalse(sql.contains("V_ORDER"));
+                });
+    }
+
+    /**
+     * The generated-SQL sink leaves the schema null when {@code table} is not dotted, while the
+     * write path quotes {@code database} as the schema. The catalog must resolve the table in the
+     * configured schema, not probe {@code OWNER = 'null'} or create it in the current schema.
+     */
+    @Test
+    void tableExistsFillsABlankSchemaFromTheDatabaseName() throws SQLException {
+        TestableDamengCatalog catalog = new TestableDamengCatalog(false, false, false, false, true);
+
+        Assertions.assertTrue(catalog.tableExists(TablePath.of("MYDB", null, "T")));
+
+        Assertions.assertEquals(Arrays.asList("MYDB", "T", "MYDB", "T"), catalog.boundNames);
+    }
+
+    @Test
+    void tableExistsKeepsAnExplicitSchema() throws SQLException {
+        TestableDamengCatalog catalog = new TestableDamengCatalog(false, false, false, false, true);
+
+        Assertions.assertTrue(catalog.tableExists(TablePath.of("DAMENG", "OTHER", "T")));
+
+        Assertions.assertEquals(Arrays.asList("OTHER", "T", "OTHER", "T"), catalog.boundNames);
+    }
+
+    @Test
+    void tableExistsBindsANameContainingAQuote() throws SQLException {
+        TestableDamengCatalog catalog = catalog(false, false);
+
+        Assertions.assertFalse(catalog.tableExists(TablePath.of("MYDB", null, "O'HARA")));
+
+        Assertions.assertEquals(
+                Arrays.asList("MYDB", "O'HARA", "MYDB", "O'HARA"), catalog.boundNames);
+        catalog.executedSql.forEach(sql -> Assertions.assertFalse(sql.contains("O'HARA")));
+    }
+
+    @Test
+    void createTableQualifiesTheTableWithTheDatabaseNameWhenTheSchemaIsBlank() throws SQLException {
+        TestableDamengCatalog catalog = catalog(false, true);
+
+        catalog.createTable(TablePath.of("MYDB", null, "T"), catalogTable(), true, false);
+
+        String ddl = catalog.executedSql.get(catalog.executedSql.size() - 1);
+        Assertions.assertTrue(ddl.contains("CREATE TABLE \"MYDB\".\"T\""), ddl);
+    }
+
+    @Test
+    void createTableKeepsAnExplicitSchema() throws SQLException {
+        TestableDamengCatalog catalog = catalog(false, true);
+
+        catalog.createTable(TablePath.of("MYDB", "OTHER", "T"), catalogTable(), true, false);
+
+        String ddl = catalog.executedSql.get(catalog.executedSql.size() - 1);
+        Assertions.assertTrue(ddl.contains("CREATE TABLE \"OTHER\".\"T\""), ddl);
+    }
+
+    @Test
+    void previewActionRendersTheSchemaQualifiedDdl() throws SQLException {
+        TestableDamengCatalog catalog = catalog(false, true);
+
+        SQLPreviewResult preview =
+                (SQLPreviewResult)
+                        catalog.previewAction(
+                                Catalog.ActionType.CREATE_TABLE,
+                                TablePath.of("MYDB", null, "T"),
+                                Optional.of(catalogTable()));
+
+        Assertions.assertTrue(preview.getSql().contains("CREATE TABLE \"MYDB\".\"T\""));
+    }
+
+    @Test
+    void dropTableAndTruncateTableUseTheDatabaseNameAsTheSchema() throws SQLException {
+        TestableDamengCatalog catalog = new TestableDamengCatalog(false, false, false, false, true);
+
+        catalog.dropTable(TablePath.of("MYDB", null, "T"), true);
+        catalog.truncateTable(TablePath.of("MYDB", null, "T"), true);
+
+        Assertions.assertTrue(
+                catalog.executedSql.contains("DROP TABLE \"MYDB\".\"T\""),
+                catalog.executedSql.toString());
+        Assertions.assertTrue(
+                catalog.executedSql.contains("TRUNCATE TABLE \"MYDB\".\"T\""),
+                catalog.executedSql.toString());
+    }
+
+    @Test
+    void isExistsDataUsesTheDatabaseNameAsTheSchema() throws SQLException {
+        TestableDamengCatalog catalog = catalog(false, false);
+
+        Assertions.assertFalse(catalog.isExistsData(TablePath.of("MYDB", null, "T")));
+
+        Assertions.assertTrue(
+                catalog.executedSql.contains("select * from \"MYDB\".\"T\" LIMIT 1"),
+                catalog.executedSql.toString());
+    }
+
+    @Test
+    void columnMetadataProbeBindsTheSchemaAndTableNames() throws SQLException {
+        TestableDamengCatalog catalog = catalog(false, false);
+
+        catalog.buildColumnsReturnTablaSchemaBuilder(
+                TablePath.of("MYDB", "MYDB", "T"), catalog.connection);
+
+        Assertions.assertEquals(1, catalog.executedSql.size());
+        String sql = catalog.executedSql.get(0);
+        Assertions.assertTrue(sql.contains("WHERE COLUMNS.OWNER = ?"), sql);
+        Assertions.assertTrue(sql.contains("AND COLUMNS.TABLE_NAME = ?"), sql);
+        Assertions.assertFalse(sql.contains("MYDB"));
+        Assertions.assertFalse(sql.contains("'T'"));
+        Assertions.assertEquals(Arrays.asList("MYDB", "T"), catalog.boundNames);
     }
 
     /**
@@ -237,52 +365,83 @@ class DamengCatalogTest {
             boolean databaseProbeDenied,
             boolean schemaProbeDenied)
             throws SQLException {
-        Connection connection = Mockito.mock(Connection.class);
-        Mockito.when(connection.prepareStatement(Mockito.anyString()))
-                .thenAnswer(
-                        invocation -> {
-                            String sql = invocation.getArgument(0);
-                            boolean instanceProbe = sql.contains("v$database");
-                            PreparedStatement statement = Mockito.mock(PreparedStatement.class);
-                            if (instanceProbe ? databaseProbeDenied : schemaProbeDenied) {
-                                Mockito.when(statement.executeQuery())
-                                        .thenThrow(new SQLException("No privilege on " + sql));
-                                return statement;
-                            }
-                            boolean rowExists = instanceProbe ? databaseRowExists : schemaRowExists;
-                            ResultSet resultSet = Mockito.mock(ResultSet.class);
-                            Mockito.when(resultSet.next()).thenReturn(rowExists);
-                            Mockito.when(statement.executeQuery()).thenReturn(resultSet);
-                            return statement;
-                        });
-        return new TestableDamengCatalog(connection);
+        return new TestableDamengCatalog(
+                databaseRowExists, schemaRowExists, databaseProbeDenied, schemaProbeDenied, false);
+    }
+
+    private static CatalogTable catalogTable() {
+        return CatalogTable.of(
+                TableIdentifier.of("dameng", TablePath.of("MYDB", null, "T")),
+                TableSchema.builder()
+                        .column(PhysicalColumn.of("ID", BasicType.INT_TYPE, 0L, true, null, null))
+                        .build(),
+                new HashMap<>(),
+                new ArrayList<>(),
+                null);
     }
 
     /**
-     * Records the probes {@code databaseExists} issues, so the database-then-schema order, the
-     * short-circuit and the bound name are asserted without a Dameng instance.
+     * Records every statement the catalog prepares and every name it binds, so probe order,
+     * short-circuits, bound values and the rendered DDL are asserted without a Dameng instance.
+     * {@code defaultSchema} is null, matching the production catalog that {@code
+     * JdbcCatalogUtils.extractCatalogConfig} builds.
      */
     private static class TestableDamengCatalog extends DamengCatalog {
 
         private final List<String> executedSql = new ArrayList<>();
         private final List<String> boundNames = new ArrayList<>();
+        private final Connection connection;
 
-        private TestableDamengCatalog(Connection connection) {
+        private TestableDamengCatalog(
+                boolean databaseRowExists,
+                boolean schemaRowExists,
+                boolean databaseProbeDenied,
+                boolean schemaProbeDenied,
+                boolean tableRowExists)
+                throws SQLException {
             super(
                     "dameng",
                     "SYSDBA",
                     "SYSDBA",
                     JdbcUrlUtil.getUrlInfo("jdbc:dm://localhost:5236"),
-                    "SYSDBA",
+                    null,
                     "dm.jdbc.driver.DmDriver");
+            connection = Mockito.mock(Connection.class);
+            Mockito.when(connection.prepareStatement(Mockito.anyString()))
+                    .thenAnswer(
+                            invocation -> {
+                                String sql = invocation.getArgument(0);
+                                executedSql.add(sql);
+                                PreparedStatement statement = Mockito.mock(PreparedStatement.class);
+                                Mockito.doAnswer(
+                                                set -> {
+                                                    boundNames.add(set.getArgument(1));
+                                                    return null;
+                                                })
+                                        .when(statement)
+                                        .setString(
+                                                Mockito.anyInt(), Mockito.nullable(String.class));
+                                boolean instanceProbe = sql.contains("v$database");
+                                boolean schemaProbe = sql.contains("ALL_OBJECTS");
+                                if ((instanceProbe && databaseProbeDenied)
+                                        || (schemaProbe && schemaProbeDenied)) {
+                                    Mockito.when(statement.executeQuery())
+                                            .thenThrow(new SQLException("No privilege on " + sql));
+                                    return statement;
+                                }
+                                boolean rowExists =
+                                        instanceProbe
+                                                ? databaseRowExists
+                                                : schemaProbe
+                                                        ? schemaRowExists
+                                                        : sql.contains("ALL_TABLES")
+                                                                && tableRowExists;
+                                ResultSet resultSet = Mockito.mock(ResultSet.class);
+                                Mockito.when(resultSet.next()).thenReturn(rowExists);
+                                Mockito.when(statement.executeQuery()).thenReturn(resultSet);
+                                return statement;
+                            });
             connectionMap.put("jdbc:dm://localhost:5236", connection);
-        }
-
-        @Override
-        boolean nameExists(String sql, String name) throws SQLException {
-            executedSql.add(sql);
-            boundNames.add(name);
-            return super.nameExists(sql, name);
         }
     }
 
