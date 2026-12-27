@@ -107,6 +107,10 @@ final class AshbyEnumerator implements SourceSplitEnumerator<AshbySplit, AshbyEn
         return new State(fingerprint, pending);
     }
 
+    /** Split ownership is fully recorded in the enumerator snapshot. */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     private void dispatch() {
         if (started && pending != null && context.registeredReaders().contains(0)) {
             context.assignSplit(0, pending);

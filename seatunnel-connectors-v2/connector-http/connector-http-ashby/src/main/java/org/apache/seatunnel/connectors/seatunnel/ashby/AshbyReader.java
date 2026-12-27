@@ -208,6 +208,10 @@ final class AshbyReader implements SourceReader<SeaTunnelRow, AshbySplit> {
         }
     }
 
+    /** Read progress is captured in the split. There is no external offset to commit. */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     @Override
     public void addSplits(List<AshbySplit> splits) {
         if (splits.isEmpty()) {
