@@ -23,7 +23,6 @@ import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
-import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.databrickslakehouse.LakehouseWrite.Batch;
@@ -46,11 +45,12 @@ public final class DatabricksLakehouseSink
 
     private final LakehouseConfig config;
     private final LakehouseSchema schema;
-    private final SeaTunnelRowType input;
+    private final CatalogTable catalogTable;
 
     DatabricksLakehouseSink(ReadonlyConfig options, CatalogTable upstream) {
+        catalogTable = upstream;
         config = new LakehouseConfig(options);
-        input = upstream == null ? null : upstream.getSeaTunnelRowType();
+        SeaTunnelRowType input = upstream == null ? null : upstream.getSeaTunnelRowType();
         schema = new LakehouseSchema(config, input);
     }
 
@@ -59,9 +59,10 @@ public final class DatabricksLakehouseSink
         return IDENTIFIER;
     }
 
+    /** Returns the factory-provided catalog schema used by the writer and sink metrics. */
     @Override
-    public SeaTunnelDataType<SeaTunnelRow> getConsumedType() {
-        return input;
+    public Optional<CatalogTable> getWriteCatalogTable() {
+        return Optional.ofNullable(catalogTable);
     }
 
     /**
