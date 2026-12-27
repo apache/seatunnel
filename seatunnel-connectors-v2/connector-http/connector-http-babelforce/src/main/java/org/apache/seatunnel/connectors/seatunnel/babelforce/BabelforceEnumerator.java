@@ -106,6 +106,10 @@ final class BabelforceEnumerator
         return new State(fingerprint, outstanding);
     }
 
+    /** Split ownership is fully recorded in the enumerator snapshot. */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     private void dispatch() {
         if (running && outstanding != null && context.registeredReaders().contains(0)) {
             context.assignSplit(0, outstanding);

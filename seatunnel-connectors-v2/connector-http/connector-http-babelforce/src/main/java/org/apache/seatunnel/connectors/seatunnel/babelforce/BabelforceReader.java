@@ -214,6 +214,10 @@ final class BabelforceReader implements SourceReader<SeaTunnelRow, BabelforceChe
         }
     }
 
+    /** Read progress is captured in the split. There is no external offset to commit. */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     /**
      * Restores a single fixed-window scan after checking the endpoint, account and date scope.
      *
