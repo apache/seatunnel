@@ -285,12 +285,22 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
                                 // restarts; clamp the offset so a shorter log is treated as
                                 // "no match yet" instead of throwing
                                 // StringIndexOutOfBoundsException and aborting the wait.
+                                String failureLogs =
+                                        serverLogs.substring(
+                                                Math.min(logOffset, serverLogs.length()));
                                 Assertions.assertTrue(
-                                        serverLogs
-                                                .substring(Math.min(logOffset, serverLogs.length()))
-                                                .contains("injected sink failure"),
+                                        failureLogs.contains("injected sink failure"),
                                         "injected sink failure was not observed in the "
                                                 + "engine logs after the f_bigint=20000 update");
+                                Assertions.assertTrue(
+                                        failureLogs.contains(
+                                                "JDBC batch flush failed for table "
+                                                        + MYSQL_DATABASE
+                                                        + "."
+                                                        + SINK_TABLE
+                                                        + "."),
+                                        "sink failure should identify the target table, but was: "
+                                                + failureLogs);
                             });
         } finally {
             executeSql("DROP TRIGGER IF EXISTS " + MYSQL_DATABASE + "." + triggerName);
@@ -1080,6 +1090,36 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
         log.info("****************** container logs end ******************");
     }
 
+    /**
+     * Verifies that a restore with a table added after the savepoint keeps every change of the
+     * existing tables exactly once, and that the restored split delivers every change of the added
+     * table around its snapshot-to-incremental transition.
+     *
+     * <p>The rows of this case are appended in four steps:
+     *
+     * <ul>
+     *   <li>rows 1-99 are the snapshot of the two tables the job starts with;
+     *   <li>rows 100-109 are committed after that snapshot and before the savepoint;
+     *   <li>rows 200-209 are committed while the job is stopped, so they are after the offset
+     *       stored in the savepoint and before the snapshot of the table added after the restore;
+     *   <li>rows 300-309 are committed right after the restore;
+     *   <li>rows 400-409 are committed only after the snapshot rows of the added table already
+     *       reached the sink, so they are delivered after that snapshot.
+     * </ul>
+     *
+     * <p>The append-only sink copy of each table exposes the multiplicity of every row: a record
+     * emitted twice shows up as a duplicate id and a lost record as a missing id. The assertions
+     * below pin the exact identities and multiplicities before the recovery point and after it.
+     *
+     * <p>What this native case does not observe is the individual event on which the emitter
+     * changes its phase, or which side of the added table's high watermark each concurrent append
+     * falls on: it observes the delivery of the appended rows around that transition. The precise
+     * transition evidence is the emitter unit cases in {@code IncrementalSourceRecordEmitterTest},
+     * which drive explicit offsets through the phase check.
+     *
+     * @param container engine test container used to run, savepoint and restore the job
+     * @throws Exception when savepoint or restore fails
+     */
     @TestTemplate
     @DisabledOnContainer(
             value = {},
@@ -1119,6 +1159,10 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
         awaitSinksMatchSource(SOURCE_TABLE_1, SOURCE_TABLE_2);
         awaitAppendSinkChangeIds(SOURCE_TABLE_1, 1, 100, 100, 110);
         awaitAppendSinkChangeIds(SOURCE_TABLE_2, 1, 100, 100, 110);
+        // Exact identities and multiplicities before the recovery point: the snapshot rows and
+        // the binlog rows committed before the savepoint must each be present exactly once.
+        assertAppendSinkHasExactlyOneRowPerSourceId(SOURCE_TABLE_1);
+        assertAppendSinkHasExactlyOneRowPerSourceId(SOURCE_TABLE_2);
 
         Assertions.assertEquals(0, container.savepointJob(String.valueOf(jobId)).getExitCode());
 
@@ -1153,6 +1197,12 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
         awaitAppendSinkChangeIds(SOURCE_TABLE_1, 1, 100, 100, 110, 200, 210, 300, 310);
         awaitAppendSinkChangeIds(SOURCE_TABLE_2, 1, 100, 100, 110, 200, 210);
         awaitAppendSinkChangeIds(SOURCE_TABLE_1_CUSTOM_PRIMARY_KEY, 1, 100);
+        // Exact identities and multiplicities after the recovery point: the rows committed while
+        // the job was stopped are replayed from the saved offset exactly once, and nothing that
+        // was already replicated before the savepoint is emitted a second time.
+        for (String table : tables) {
+            assertAppendSinkHasExactlyOneRowPerSourceId(table);
+        }
 
         // The same existing table keeps receiving changes once the added table finished its
         // snapshot, which is the steady state of the restored incremental read.
@@ -1163,6 +1213,11 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
         awaitAppendSinkChangeIds(SOURCE_TABLE_1, 1, 100, 100, 110, 200, 210, 300, 310, 400, 410);
         awaitAppendSinkChangeIds(SOURCE_TABLE_2, 1, 100, 100, 110, 200, 210, 400, 410);
         awaitAppendSinkChangeIds(SOURCE_TABLE_1_CUSTOM_PRIMARY_KEY, 1, 100, 400, 410);
+        // Rows committed after the added table's high watermark cross the transition and must
+        // still be replicated exactly once.
+        for (String table : tables) {
+            assertAppendSinkHasExactlyOneRowPerSourceId(table);
+        }
 
         Assertions.assertEquals(0, container.cancelJob(String.valueOf(jobId)).getExitCode());
     }
@@ -1237,6 +1292,33 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
                                         APPEND_SINK_DATABASE + "." + tableName);
                             }
                         });
+    }
+
+    /**
+     * Asserts the exact downstream row identities and multiplicities of the append-only sink copy
+     * of a table: every source id must appear in the sink exactly once and the sink must not hold
+     * any other id. A record that was lost shows up as a missing id, a record emitted twice as a
+     * duplicate id.
+     *
+     * @param tableName source and sink table name
+     */
+    private void assertAppendSinkHasExactlyOneRowPerSourceId(String tableName) {
+        String sinkTable = APPEND_SINK_DATABASE + "." + tableName;
+        List<List<Object>> sourceIds =
+                query("select id from " + MYSQL_DATABASE + "." + tableName + " order by id");
+        List<List<Object>> sinkIdCounts =
+                query("select id, count(*) from " + sinkTable + " group by id order by id");
+        Assertions.assertEquals(
+                sourceIds.size(), sinkIdCounts.size(), sinkTable + " distinct id count");
+        for (int i = 0; i < sourceIds.size(); i++) {
+            Object id = sourceIds.get(i).get(0);
+            Assertions.assertEquals(
+                    id, sinkIdCounts.get(i).get(0), sinkTable + " id at index " + i);
+            Assertions.assertEquals(
+                    1L,
+                    ((Number) sinkIdCounts.get(i).get(1)).longValue(),
+                    sinkTable + " row count of id " + id);
+        }
     }
 
     @TestTemplate
