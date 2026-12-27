@@ -234,6 +234,10 @@ final class BunnyIncReader implements SourceReader<SeaTunnelRow, Split> {
         }
     }
 
+    /** Read progress is captured in the split. There is no external offset to commit. */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     /**
      * Restores the ordered traversal using the engine's assigned split.
      *
