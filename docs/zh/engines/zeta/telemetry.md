@@ -35,7 +35,10 @@ seatunnel:
 
 Prometheus 的指标文本可通过 `http://{instanceHost}:5801/hazelcast/rest/instance/metrics` 获取。
 
-OpenMetrics 的指标文本可通过 `http://{instanceHost}:5801/hazelcast/rest/instance/openmetrics` 获取。
+OpenMetrics 的指标文本可通过 `http://{instanceHost}:8080/openmetrics` 获取。
+
+Hazelcast REST API 也在 `http://{instanceHost}:5801/hazelcast/rest/instance/openmetrics` 提供 OpenMetrics。
+使用 Hazelcast 端点时，请在 `hazelcast.yaml` 中设置 `hazelcast.network.rest-api.enabled: true`。
 
 可用的指标包括以下类别。
 
@@ -60,6 +63,58 @@ OpenMetrics 的指标文本可通过 `http://{instanceHost}:5801/hazelcast/rest/
 | hazelcast_partition_activePartition       | Gauge | -                                                                                                          | seatunnel 集群节点的活跃分区数量               |
 | hazelcast_partition_isClusterSafe         | Gauge | -                                                                                                          | 分区是否安全                              |
 | hazelcast_partition_isLocalMemberSafe     | Gauge | -                                                                                                          | 本地成员是否安全                            |
+
+### SeaTunnel Engine 集群健康指标
+
+这些指标从 SeaTunnel Engine 的视角暴露集群稳定性和最近的拓扑变化，帮助运维人员回答如下问题：当前集群是否安全、最近是否发生过
+master 切换、某个作业失败前是否发生过成员离开等。
+
+这些指标仅由当前 active master 输出。因此，从 worker 节点抓取 metrics 时，可能不会包含
+`seatunnel_engine_cluster_*` 指标。
+
+这些拓扑计数器和时间戳是轻量级观测信号。每个成员都在本地内存中维护自己的计数，统计自身进程启动以来观测到的成员事件，但只有当前
+active master 会输出自己的计数。计数也包含节点加入时看到的已有成员和它自己，所以单节点集群上
+`seatunnel_engine_cluster_member_join_total` 为 `1`。master 切换后，该序列会切换为新 master 自己的计数，可能高于也可能低于之前的值，
+并不是重置为 0；只有进程重启才会让计数从 0 开始。不要把这些值理解为持久化的、覆盖整个集群生命周期的累计总量，也不要跨 master 切换
+使用 `increase()` 或 `rate()`。
+
+| MetricName                                               | Type    | Labels | 描述 |
+|----------------------------------------------------------|---------|--------|------|
+| seatunnel_engine_cluster_safe                            | Gauge   | -      | SeaTunnel Engine 集群的分区状态当前是否安全 |
+| seatunnel_engine_cluster_member_count                    | Gauge   | -      | SeaTunnel Engine 集群当前成员数 |
+| seatunnel_engine_cluster_partition_migration_in_progress | Gauge   | -      | SeaTunnel Engine 集群当前是否正在进行分区迁移 |
+| seatunnel_engine_cluster_master_change_total             | Counter | -      | 输出指标的 master 观测到的 master 切换次数 |
+| seatunnel_engine_cluster_member_join_total               | Counter | -      | 输出指标的 master 观测到的成员加入次数 |
+| seatunnel_engine_cluster_member_leave_total              | Counter | -      | 输出指标的 master 观测到的成员离开次数 |
+| seatunnel_engine_cluster_last_master_change_timestamp_ms | Gauge   | -      | 输出指标的 master 最近一次观测到 master 切换的毫秒时间戳，未观测到时为 `0` |
+| seatunnel_engine_cluster_last_member_join_timestamp_ms   | Gauge   | -      | 输出指标的 master 最近一次观测到成员加入的毫秒时间戳，未观测到时为 `0` |
+| seatunnel_engine_cluster_last_member_leave_timestamp_ms  | Gauge   | -      | 输出指标的 master 最近一次观测到成员离开的毫秒时间戳，未观测到时为 `0` |
+
+在输出指标的 master 观测到对应事件之前，`last_*_timestamp_ms` 指标保持为 `0`。master 切换是在收到成员事件或 master 被抓取时检测到的，
+因此 `seatunnel_engine_cluster_master_change_total` 和 `seatunnel_engine_cluster_last_master_change_timestamp_ms` 记录的是观测到
+切换的时间，相对实际切换最多可能滞后一个抓取周期。
+
+`seatunnel_engine_cluster_member_count` 与 `node_count` 的值相同，`seatunnel_engine_cluster_safe` 与
+`hazelcast_partition_isClusterSafe` 是同一个分区安全检查，区别在于输出位置。`node_count` 和 `hazelcast_partition_isClusterSafe`
+由每个成员输出，可以用来发现成员之间视图不一致的情况；`seatunnel_engine_cluster_*` 指标只由 active master 输出，每个集群只有一条序列。
+需要单条集群级告警时使用 `seatunnel_engine_cluster_*` 指标，需要比较各成员时使用按成员输出的指标。
+
+`seatunnel_engine_cluster_safe` 反映的是 SeaTunnel Engine 所依赖的底层集群分区安全状态，不应被理解为完整的端到端 SeaTunnel 作业
+或引擎健康信号。该指标由一次集群级安全检查得出，每次 master 抓取都会联系所有成员，因此在分区迁移进行中可能增加抓取延迟；
+请据此为 master 节点设置合适的 Prometheus 抓取超时。
+
+PromQL 示例：
+
+```promql
+# 当前集群是否安全
+seatunnel_engine_cluster_safe
+
+# 距离最近一次成员离开过去了多久；尚未观测到成员离开时不返回数据
+time() * 1000 - (seatunnel_engine_cluster_last_member_leave_timestamp_ms > 0)
+
+# 当前是否正在进行分区迁移
+seatunnel_engine_cluster_partition_migration_in_progress
+```
 
 ### 引擎状态存储指标
 
@@ -217,7 +272,7 @@ worker 发送 `RequestSlotOperation` 请求以预留 slot。这些指标用于�
 | jvm_classes_unloaded_total                 | Counter | -                                                                                                             | 自 JVM 开始执行以来卸载的类的总数                    |
 | jvm_memory_pool_allocated_bytes_total      | Counter | **pool**，包括："Code Cache" "PS Eden Space" "PS Old Gen" "PS Survivor Space" "Compressed Class Space" "Metaspace" | 在给定 JVM 内存池中分配的总字节数。仅在垃圾收集后更新，而不是持续更新。 |
 | jvm_gc_collection_seconds_count            | Summary | **gc**，包括："PS Scavenge" "PS MarkSweep"                                                                        | 在给定 JVM 垃圾收集器中花费的时间（以秒为单位）             |
-| jvm_gc_collection_seconds_sum              | Summary | **gc**，包括："PS Scavenge" "PS MarkSweep"                                                                        | 在给定 JVM 垃圾收集器中花费的时间（以秒为单位）             
+| jvm_gc_collection_seconds_sum              | Summary | **gc**，包括："PS Scavenge" "PS MarkSweep"                                                                        | 在给定 JVM 垃圾收集器中花费的时间（以秒为单位）             |
 | jvm_info                                   | Gauge   | **runtime**，例如：“Java(TM) SE Runtime Environment”。**供应商**，例如：“Oracle Corporation”。**版本**，例如：“11.0.22+7”       | VM 版本信息                                |
 | process_cpu_seconds_total                  | Counter | -                                                                                                             | 用户和系统 CPU 时间总计，以秒为单位                   |
 | process_start_time_seconds                 | Gauge   | -                                                                                                             | 进程自 Unix 纪元以来的启动时间，以秒为单位               |
@@ -228,15 +283,15 @@ worker 发送 `RequestSlotOperation` 请求以预留 slot。这些指标用于�
 | jvm_memory_bytes_committed                 | Gauge   | **area**，包括： "heap" "noheap"                                                                                  | 给定 JVM 内存区域的提交字节数                      |
 | jvm_memory_bytes_max                       | Gauge   | **area**，包括： "heap" "noheap"                                                                                  | 给定 JVM 内存区域的最大字节数                      |
 | jvm_memory_bytes_init                      | Gauge   | **area**，包括： "heap" "noheap"                                                                                  | 给定 JVM 内存区域的初始字节数                      |
-| jvm_memory_pool_bytes_used                 | Gauge   | **pool**，包括："Code Cache" "PS Eden Space" "PS Old Ge" "PS Survivor Space" "Compressed Class Space" "Metaspace" | 给定 JVM 内存池使用的字节数                       |
-| jvm_memory_pool_bytes_committed            | Gauge   | **pool**，包括："Code Cache" "PS Eden Space" "PS Old Ge" "PS Survivor Space" "Compressed Class Space" "Metaspace"    | 给定 JVM 内存池的提交字节数                       |
-| jvm_memory_pool_bytes_max                  | Gauge   | **pool**，包括："Code Cache" "PS Eden Space" "PS Old Ge" "PS Survivor Space" "Compressed Class Space" "Metaspace"    | 给定 JVM 内存池的最大字节数                       |
-| jvm_memory_pool_bytes_init                 | Gauge   | **pool**，包括："Code Cache" "PS Eden Space" "PS Old Ge" "PS Survivor Space" "Compressed Class Space" "Metaspace"    | 给定 JVM 内存池的初始字节数                       |
-| jvm_memory_pool_allocated_bytes_created    | Gauge   | **pool**，包括："Code Cache" "PS Eden Space" "PS Old Ge" "PS Survivor Space" "Compressed Class Space" "Metaspace"    | 给定 JVM 内存池中创建的总字节数。仅在 GC 后更新，而不是持续更新   |
-| jvm_memory_pool_collection_used_bytes      | Gauge   | **pool**，包括："PS Eden Space" "PS Old Ge" "PS Survivor Space"                                                      | 给定 JVM 内存池在最后一次回收后的使用字节数               |
-| jvm_memory_pool_collection_committed_bytes | Gauge   | **pool**，包括："PS Eden Space" "PS Old Ge" "PS Survivor Space"                                                      | 给定 JVM 内存池在最后一次回收后的提交字节数               |
-| jvm_memory_pool_collection_max_bytes       | Gauge   | **pool**，包括："PS Eden Space" "PS Old Ge" "PS Survivor Space"                                                      | 给定 JVM 内存池在最后一次回收后的最大字节数               |
-| jvm_memory_pool_collection_init_bytes      | Gauge   | **pool**，包括："PS Eden Space" "PS Old Ge" "PS Survivor Space"                                                      | 给定 JVM 内存池在最后一次回收后的初始字节数               |
+| jvm_memory_pool_bytes_used                 | Gauge   | **pool**，包括："Code Cache" "PS Eden Space" "PS Old Gen" "PS Survivor Space" "Compressed Class Space" "Metaspace" | 给定 JVM 内存池使用的字节数                       |
+| jvm_memory_pool_bytes_committed            | Gauge   | **pool**，包括："Code Cache" "PS Eden Space" "PS Old Gen" "PS Survivor Space" "Compressed Class Space" "Metaspace"    | 给定 JVM 内存池的提交字节数                       |
+| jvm_memory_pool_bytes_max                  | Gauge   | **pool**，包括："Code Cache" "PS Eden Space" "PS Old Gen" "PS Survivor Space" "Compressed Class Space" "Metaspace"    | 给定 JVM 内存池的最大字节数                       |
+| jvm_memory_pool_bytes_init                 | Gauge   | **pool**，包括："Code Cache" "PS Eden Space" "PS Old Gen" "PS Survivor Space" "Compressed Class Space" "Metaspace"    | 给定 JVM 内存池的初始字节数                       |
+| jvm_memory_pool_allocated_bytes_created    | Gauge   | **pool**，包括："Code Cache" "PS Eden Space" "PS Old Gen" "PS Survivor Space" "Compressed Class Space" "Metaspace"    | 给定 JVM 内存池中创建的总字节数。仅在 GC 后更新，而不是持续更新   |
+| jvm_memory_pool_collection_used_bytes      | Gauge   | **pool**，包括："PS Eden Space" "PS Old Gen" "PS Survivor Space"                                                      | 给定 JVM 内存池在最后一次回收后的使用字节数               |
+| jvm_memory_pool_collection_committed_bytes | Gauge   | **pool**，包括："PS Eden Space" "PS Old Gen" "PS Survivor Space"                                                      | 给定 JVM 内存池在最后一次回收后的提交字节数               |
+| jvm_memory_pool_collection_max_bytes       | Gauge   | **pool**，包括："PS Eden Space" "PS Old Gen" "PS Survivor Space"                                                      | 给定 JVM 内存池在最后一次回收后的最大字节数               |
+| jvm_memory_pool_collection_init_bytes      | Gauge   | **pool**，包括："PS Eden Space" "PS Old Gen" "PS Survivor Space"                                                      | 给定 JVM 内存池在最后一次回收后的初始字节数               |
 | jvm_buffer_pool_used_bytes                 | Gauge   | **pool**，包括："direct" "mapped"                                                                                    | 给定 JVM 缓冲池使用的字节数                       |
 | jvm_buffer_pool_capacity_bytes             | Gauge   | **pool**，包括："direct" "mapped"                                                                                    | 给定 JVM 缓冲池的字节容量                        |
 | jvm_buffer_pool_used_buffers               | Gauge   | **pool**，包括："direct" "mapped"                                                                                     | 给定 JVM 缓冲池使用的缓冲区                       |
@@ -260,12 +315,13 @@ scrape_configs:
   # 默认分配给抓取指标的作业名称。
   - job_name: 'seatunnel'
     scrape_interval: 5s
-    # 指标导出路径 
-    metrics_path: /hazelcast/rest/instance/metrics
+    # 指标导出路径（由 Jetty HTTP 服务器提供；仅当开启了 Hazelcast rest-api 时，
+    # 才使用 5801 端口上的 /hazelcast/rest/instance/metrics）
+    metrics_path: /metrics
     # 此作业静态配置的目标列表。
     static_configs:
       # 静态配置中指定的目标。
-      - targets: [ 'localhost:5801' ]
+      - targets: [ 'localhost:8080' ]
       # 为从目标抓取的所有指标分配的标签。
       # labels: [<labelName>:<labelValue>]
 ```
