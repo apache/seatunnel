@@ -230,6 +230,10 @@ final class AviationstackReader implements SourceReader<SeaTunnelRow, Aviationst
         }
     }
 
+    /** Read progress is captured in the split. There is no external offset to commit. */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     /**
      * Restores one ordered scan and detects configuration scope changes before any HTTPS.
      *

@@ -104,6 +104,10 @@ final class AviationstackEnumerator
         return new Snapshot(scope, unassigned);
     }
 
+    /** Split ownership is fully recorded in the enumerator snapshot. */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     private void offerSplit() {
         if (running && unassigned != null && context.registeredReaders().contains(0)) {
             context.assignSplit(0, unassigned);

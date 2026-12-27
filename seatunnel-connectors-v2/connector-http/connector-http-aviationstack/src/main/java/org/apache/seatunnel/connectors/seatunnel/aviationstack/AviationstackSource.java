@@ -62,7 +62,7 @@ public final class AviationstackSource
     }
 
     private static PhysicalColumn stringColumn(String name, String comment) {
-        return PhysicalColumn.of(name, BasicType.STRING_TYPE, null, false, null, comment);
+        return PhysicalColumn.of(name, BasicType.STRING_TYPE, (Long) null, false, null, comment);
     }
 
     @Override
