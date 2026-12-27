@@ -487,10 +487,14 @@ public abstract class AbstractResourceManager implements ResourceManager {
                     return current.isNewerProcessSnapshotThan(snapshot) ? current : snapshot;
                 });
         if (registered.get()) {
-            log.info("received new worker register: {}", snapshot.getAddress());
+            onWorkerRegistered(snapshot.getAddress());
         } else if (updated.get()) {
             log.debug("received worker heartbeat from: {}", snapshot.getAddress());
         }
+    }
+
+    void onWorkerRegistered(Address address) {
+        log.info("received new worker register: {}", address);
     }
 
     /**
