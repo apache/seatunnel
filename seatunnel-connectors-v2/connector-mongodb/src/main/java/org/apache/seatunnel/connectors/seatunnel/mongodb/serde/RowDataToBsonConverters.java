@@ -131,7 +131,7 @@ public class RowDataToBsonConverters implements Serializable {
                     public BsonValue apply(Object value) {
                         int intValue =
                                 value instanceof Byte
-                                        ? ((Byte) value) & 0xFF
+                                        ? ((Byte) value).intValue()
                                         : value instanceof Short
                                                 ? ((Short) value).intValue()
                                                 : (int) value;

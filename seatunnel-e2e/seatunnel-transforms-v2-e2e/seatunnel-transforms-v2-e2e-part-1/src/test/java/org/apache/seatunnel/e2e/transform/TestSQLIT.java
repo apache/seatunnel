@@ -63,6 +63,9 @@ public class TestSQLIT extends TestSuiteBase {
         Assertions.assertEquals(0, sqlAllColumns.getExitCode());
         Container.ExecResult caseWhenSql = container.executeJob("/sql_transform/case_when.conf");
         Assertions.assertEquals(0, caseWhenSql.getExitCode());
+        Container.ExecResult nullPredicateSql =
+                container.executeJob("/sql_transform/null_predicate.conf");
+        Assertions.assertEquals(0, nullPredicateSql.getExitCode());
 
         Container.ExecResult execResultBySql =
                 container.executeJob("/sql_transform/explode_transform.conf");
@@ -88,6 +91,9 @@ public class TestSQLIT extends TestSuiteBase {
 
         Container.ExecResult multiIfSql = container.executeJob("/sql_transform/func_multi_if.conf");
         Assertions.assertEquals(0, multiIfSql.getExitCode());
+
+        Container.ExecResult ifSql = container.executeJob("/sql_transform/func_if.conf");
+        Assertions.assertEquals(0, ifSql.getExitCode());
 
         Container.ExecResult nullReturnSql =
                 container.executeJob("/sql_transform/func_null_return.conf");

@@ -23,6 +23,16 @@ The `Http-Splunk` connector allows batch reading data from Splunk REST API endpo
 | keep_params_as_form | Boolean | No | `true` | Keep parameters as form urlencoded |
 | max_response_size_bytes | Long | No | `20971520` | Maximum allowed HTTP response size in bytes before failing fast, to avoid unbounded memory use on large exports. |
 | params | Map | No | - | Request parameters such as `search` and `output_mode`. The option is not validated as required, but a `search` parameter is needed for a meaningful export; `output_mode` defaults to `json` when not set. |
+| poll_interval_millis | int | No | - | Request interval in milliseconds for streaming jobs. |
+| retry | int | No | - | Maximum retry count when the request throws `IOException`. |
+| retry_backoff_multiplier_ms | int | No | `100` | Retry backoff multiplier in milliseconds. |
+| retry_backoff_max_ms | int | No | `10000` | Maximum retry backoff in milliseconds. |
+| json_filed_missed_return_null | boolean | No | `false` | Return `null` when a field configured in `json_field` is missing. |
+| enable_multi_lines | boolean | No | `false` | Accepted but ignored: `SplunkSourceParameter` always enables multi-line splitting, regardless of this option. |
+| connect_timeout_ms | int | No | `12000` | HTTP connection timeout in milliseconds. |
+| socket_timeout_ms | int | No | `60000` | HTTP socket (read) timeout in milliseconds. |
+
+> Note: do not pass the search query via `body`. The HTTP client wraps a non-empty `body` in `application/json`, which the Splunk export endpoint rejects; `search`/`output_mode` must be supplied as URL-encoded form fields through `params`.
 
 ## Example Configuration
 

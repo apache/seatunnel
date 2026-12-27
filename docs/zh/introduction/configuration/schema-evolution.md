@@ -210,6 +210,23 @@ Sink、关闭 `schema-changes.enabled`，或调整过滤规则后重新提交作
 可能再次投递。因此 `SupportSchemaEvolutionSinkWriter` 实现必须幂等应用事件。JDBC 实现会在重放
 ADD、DROP、RENAME COLUMN 前检查当前 Sink schema；其他 Sink 必须为其声明支持的事件类型提供等价保证。
 
+### Zeta 引擎中 schema-change checkpoint 的超时时间
+
+在 Zeta 引擎上，schema change 会伴随一个专门的 schema-change checkpoint 一起生效。
+该 checkpoint 使用独立的超时时间，而不是通用的 `checkpoint.timeout`：
+
+```yaml
+seatunnel:
+  engine:
+    checkpoint:
+      # schema-change checkpoint 的超时时间（毫秒），默认 30000
+      schema-change-timeout: 30000
+```
+
+如果 pipeline 的任务在该窗口内没有完整确认 schema-change checkpoint，该 checkpoint 将像普通
+checkpoint 超时一样失败。当 Sink 应用较慢的 DDL（例如对繁忙表执行大 `ALTER TABLE` 操作）需要更长时间时，
+可以调大该值。
+
 ## 示例
 
 ### Mysql-CDC -> Jdbc-Mysql

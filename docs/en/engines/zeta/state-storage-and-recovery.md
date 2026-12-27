@@ -33,12 +33,12 @@ For a CDC job this includes:
 ### Storage path layout
 
 ```
-<namespace>/                          # configured namespace, default /seatunnel/checkpoint/
+<namespace>/                          # configured namespace
   <job-id>/
-    <pipeline-id>/
-      <checkpoint-id>/
-        <task-location>/state-data
+    <timestamp>-<random>-<pipeline-id>-<checkpoint-id>.ser   # one flat state file per checkpoint
 ```
+
+Each checkpoint is written as a single state file directly under `<namespace>/<job-id>/`; there are no per-pipeline, per-checkpoint or per-task subdirectories. The default namespace depends on `storage.type`: the default `localfile` backend uses `/tmp/seatunnel/checkpoint/` on Linux and `C:\ProgramData\seatunnel\checkpoint\` on Windows, while the `hdfs` backend (and any backend configured through `plugin-config`) falls back to `/seatunnel/checkpoint/` when no `namespace` key is set.
 
 ### Configuration reference
 
@@ -58,7 +58,7 @@ seatunnel:
         plugin-config:
           namespace: /seatunnel/checkpoint/    # must end with /
           storage.type: hdfs       # backend filesystem of the hdfs plugin:
-                                   # hdfs (default) | local | s3 | oss | cos | gcs
+                                   # hdfs | local (default) | s3 | oss | cos | gcs
           fs.defaultFS: hdfs://localhost:9000  # required when storage.type is hdfs
           # For S3 (storage.type: s3):
           # fs.s3a.endpoint: https://s3.amazonaws.com
@@ -118,6 +118,15 @@ curl -X POST http://<master>:8080/stop-job \
 $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore <job-id>
 ```
 
+If the source job has no savepoint, the client rejects the submission while it is planned, before
+any job is created, with
+`No checkpoint found for jobId=<source-job-id>, restoreMode=SAVEPOINT, restoreSourceJobId=<source-job-id>`;
+the client never falls back to a fresh run from offset zero. The same fail-fast contract is enforced
+by the REST and application submission paths (see
+[REST API job lifecycle](rest-api-job-lifecycle.md)).
+
+For a savepoint-based upgrade of an entire Zeta cluster from one version to another, see [Upgrade SeaTunnel (Zeta)](upgrade.md).
+
 ### Restoring from the latest completed checkpoint
 
 ```bash
@@ -125,6 +134,14 @@ $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore <job-id>
 # The new run gets a new runtime job ID.
 $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore-with-checkpoint <job-id>
 ```
+
+If the source job has no restore-eligible completed checkpoint, the submission is rejected with
+`No checkpoint found for jobId=..., restoreMode=CHECKPOINT, restoreSourceJobId=...` instead of
+starting a fresh execution. A canceled job keeps its checkpoints only when it was canceled with
+`checkpoint.retain-after-job-cancelled: true` (or the matching `seatunnel.yaml` setting); with the
+default `false` its checkpoint data is deleted on cancellation and the job can no longer be
+restored from a checkpoint. See
+[Checkpoint retention and cleanup](#checkpoint-retention-and-cleanup).
 
 ### Savepoint path layout
 
