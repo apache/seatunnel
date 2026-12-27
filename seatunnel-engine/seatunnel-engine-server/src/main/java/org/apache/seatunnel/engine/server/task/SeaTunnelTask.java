@@ -316,9 +316,10 @@ public abstract class SeaTunnelTask extends AbstractTask {
         }
     }
 
-    /** Allows a task to handle control messages on its owner thread while waiting to start. */
-    protected boolean processControlBeforeStart() throws Exception {
-        return false;
+    /** Advances the managed Source handshake on the reader task before the pipeline can start. */
+    private boolean processControlBeforeStart() throws Exception {
+        return startFlowLifeCycle instanceof SourceFlowLifeCycle
+                && ((SourceFlowLifeCycle<?, ?>) startFlowLifeCycle).processControlBeforeStart();
     }
 
     public void setTaskGroup(TaskGroup group) {
