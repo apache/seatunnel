@@ -62,6 +62,7 @@ import java.util.Optional;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.CRC32;
 
 import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkState;
@@ -91,7 +92,10 @@ public class DorisSinkWriter
     private DorisSerializer serializer;
     private final CatalogTable catalogTable;
     private final ScheduledExecutorService scheduledExecutorService;
-    private volatile Exception loadException = null;
+    // Sticky terminal load failure shared between the writer thread and the background checkDone
+    // scheduler. The first recorded failure wins atomically via compareAndSet and is never cleared
+    // for the lifetime of this writer instance.
+    private final AtomicReference<Exception> loadException = new AtomicReference<>();
     private TableSchema tableSchema;
     private final TablePath sinkTablePath;
     protected TableSchemaChangeEventDispatcher tableSchemaChanger =
@@ -314,6 +318,11 @@ public class DorisSinkWriter
         this.schemaChangeManager = schemaChangeManager;
     }
 
+    // visible for testing
+    Exception getLoadException() {
+        return loadException.get();
+    }
+
     /**
      * Cleans pending transactions under this writer's active identity in 2PC mode. Startup recovery
      * separately handles any raw restored identity before this writer begins accepting records.
@@ -473,7 +482,9 @@ public class DorisSinkWriter
         try {
             respContent = dorisStreamLoad.stopLoad();
         } catch (IOException | RuntimeException e) {
-            recordLoadException(e);
+            if (!recordLoadException(e)) {
+                checkLoadException();
+            }
             throw e;
         }
         if (respContent != null && !DORIS_SUCCESS_STATUS.contains(respContent.getStatus())) {
@@ -483,7 +494,9 @@ public class DorisSinkWriter
                             respContent.getMessage(), respContent.getErrorURL());
             DorisConnectorException exception =
                     new DorisConnectorException(DorisConnectorErrorCode.STREAM_LOAD_FAILED, errMsg);
-            recordLoadException(exception);
+            if (!recordLoadException(exception)) {
+                checkLoadException();
+            }
             throw exception;
         }
         return respContent;
@@ -519,21 +532,21 @@ public class DorisSinkWriter
         }
     }
 
-    private void recordLoadException(Exception exception) {
-        if (this.loadException == null) {
-            this.loadException = exception;
-        }
+    private boolean recordLoadException(Exception exception) {
+        boolean recorded = loadException.compareAndSet(null, exception);
         if (scheduledExecutorService != null) {
             scheduledExecutorService.shutdownNow();
         }
+        return recorded;
     }
 
     private void checkLoadException() {
-        if (loadException != null) {
-            if (loadException instanceof RuntimeException) {
-                throw (RuntimeException) loadException;
+        Exception recorded = loadException.get();
+        if (recorded != null) {
+            if (recorded instanceof RuntimeException) {
+                throw (RuntimeException) recorded;
             }
-            throw new RuntimeException("error while loading data.", loadException);
+            throw new RuntimeException("error while loading data.", recorded);
         }
     }
 

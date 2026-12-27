@@ -62,7 +62,13 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+
 import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -74,7 +80,12 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -1072,7 +1083,7 @@ public class DorisSinkWriterTest {
         Map<SinkIdentifier, SinkWriter<SeaTunnelRow, ?, ?>> writers = new HashMap<>();
         Map<SinkIdentifier, SinkWriter.Context> contexts = new HashMap<>();
         SinkIdentifier badId = SinkIdentifier.of("test_db.t_bad", 0);
-        SinkIdentifier okId = SinkIdentifier.of("test_db.t_ok", 1);
+        SinkIdentifier okId = SinkIdentifier.of("test_db.t_ok", 0);
         writers.put(badId, failedWriter);
         writers.put(okId, healthyWriter);
         contexts.put(badId, new DefaultSinkWriterContext(0, 1));
@@ -1081,7 +1092,7 @@ public class DorisSinkWriterTest {
         MultiTableSinkWriter multiWriter =
                 new MultiTableSinkWriter(
                         writers,
-                        2,
+                        1,
                         contexts,
                         MultiTableFailurePolicy.CONTINUE_OTHER_TABLES,
                         JobMode.BATCH,
@@ -1345,6 +1356,211 @@ public class DorisSinkWriterTest {
                     // Best-effort cleanup if an assertion failed before close().
                 }
             }
+        }
+    }
+
+    @Test
+    void testCheckerFailureWinsAtomicallyOverConcurrentFlushFailure() throws Exception {
+        DorisStreamLoad streamLoad = mock(DorisStreamLoad.class);
+        CountDownLatch enteredStopLoad = new CountDownLatch(1);
+        CountDownLatch releaseStopLoad = new CountDownLatch(1);
+        CountDownLatch checkerPolled = new CountDownLatch(1);
+
+        when(streamLoad.getLoadFailedMsg())
+                .thenAnswer(
+                        invocation -> {
+                            if (enteredStopLoad.getCount() > 0) {
+                                return null;
+                            }
+                            checkerPolled.countDown();
+                            return "CHECKER_FIRST_FAILURE";
+                        });
+        when(streamLoad.stopLoad())
+                .thenAnswer(
+                        invocation -> {
+                            enteredStopLoad.countDown();
+                            Assertions.assertTrue(
+                                    releaseStopLoad.await(5, TimeUnit.SECONDS),
+                                    "Timed out waiting for checkDone to record first failure");
+                            return failedRespContent("LATER_FLUSH_FAILURE", "http://be1/late");
+                        });
+
+        RecordingStreamLoadFactory factory = new RecordingStreamLoadFactory();
+        factory.register("fe1:8030", streamLoad);
+
+        Map<String, Object> fastCheck = new HashMap<>();
+        fastCheck.put("sink.check-interval", 20);
+        DorisSinkWriter writer =
+                new DorisSinkWriter(
+                        new DefaultSinkWriterContext(0, 1),
+                        new ArrayList<>(),
+                        mockCatalogTable(),
+                        createSinkConfig(false, false, "json", fastCheck),
+                        "job_race_checker",
+                        factory);
+
+        ExecutorService writerExecutor = Executors.newSingleThreadExecutor();
+        boolean closed = false;
+        try {
+            Future<Throwable> racingCommit =
+                    writerExecutor.submit(
+                            () -> {
+                                try {
+                                    writer.prepareCommit();
+                                    return null;
+                                } catch (Throwable t) {
+                                    return t;
+                                }
+                            });
+
+            Assertions.assertTrue(
+                    enteredStopLoad.await(5, TimeUnit.SECONDS),
+                    "Expected writer thread to enter stopLoad()");
+            Assertions.assertTrue(
+                    checkerPolled.await(5, TimeUnit.SECONDS),
+                    "Expected background checkDone() to poll while stopLoad() is in flight");
+            long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (writer.getLoadException() == null && System.nanoTime() < deadlineNanos) {
+                Thread.sleep(10);
+            }
+            Exception winningCause = writer.getLoadException();
+            Assertions.assertNotNull(
+                    winningCause, "Expected checkDone() to record the first failure");
+            Assertions.assertInstanceOf(DorisConnectorException.class, winningCause);
+            Assertions.assertTrue(winningCause.getMessage().contains("CHECKER_FIRST_FAILURE"));
+
+            releaseStopLoad.countDown();
+            Throwable racingResult = racingCommit.get(5, TimeUnit.SECONDS);
+            Assertions.assertSame(winningCause, racingResult);
+
+            DorisConnectorException retryErr =
+                    Assertions.assertThrows(DorisConnectorException.class, writer::prepareCommit);
+            DorisConnectorException snapshotErr =
+                    Assertions.assertThrows(
+                            DorisConnectorException.class, () -> writer.snapshotState(1L));
+            closed = true;
+            DorisConnectorException closeErr =
+                    Assertions.assertThrows(DorisConnectorException.class, writer::close);
+
+            Assertions.assertSame(winningCause, retryErr);
+            Assertions.assertSame(winningCause, snapshotErr);
+            Assertions.assertSame(winningCause, closeErr);
+            Assertions.assertSame(winningCause, writer.getLoadException());
+        } finally {
+            releaseStopLoad.countDown();
+            writerExecutor.shutdownNow();
+            if (!closed) {
+                closeQuietly(writer);
+            }
+        }
+    }
+
+    @Test
+    void testRealStreamLoadRejectionPreservedAcrossRetries() throws Exception {
+        AtomicInteger dataRequests = new AtomicInteger();
+        AtomicReference<String> requestMethod = new AtomicReference<>();
+        AtomicReference<String> twoPhaseHeader = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        ExecutorService serverExecutor = Executors.newCachedThreadPool();
+        DorisSinkWriter writer = null;
+        try {
+            server.setExecutor(serverExecutor);
+            server.createContext(
+                    "/api/test_db/test_table/_stream_load",
+                    exchange -> {
+                        byte[] body = exchange.getRequestBody().readAllBytes();
+                        if (body.length == 0) {
+                            writeJsonResponse(
+                                    exchange,
+                                    200,
+                                    "{\"TxnId\":1,\"Status\":\"Success\",\"TwoPhaseCommit\":\"true\"}");
+                            return;
+                        }
+                        requestMethod.set(exchange.getRequestMethod());
+                        twoPhaseHeader.set(
+                                exchange.getRequestHeaders().getFirst("two_phase_commit"));
+                        dataRequests.incrementAndGet();
+                        writeJsonResponse(
+                                exchange,
+                                200,
+                                "{\"TxnId\":101,\"Status\":\"Fail\",\"TwoPhaseCommit\":\"true\","
+                                        + "\"Message\":\"[DATA_QUALITY_ERROR]too many filtered rows\","
+                                        + "\"ErrorURL\":\"http://127.0.0.1/error_log\"}");
+                    });
+            server.createContext(
+                    "/api/test_db/_stream_load_2pc",
+                    exchange -> {
+                        exchange.getRequestBody().readAllBytes();
+                        writeJsonResponse(exchange, 200, "{\"status\":\"Success\",\"msg\":\"OK\"}");
+                    });
+            server.start();
+
+            String feNode = "127.0.0.1:" + server.getAddress().getPort();
+            writer =
+                    new DorisSinkWriter(
+                            new DefaultSinkWriterContext(0, 1),
+                            new ArrayList<>(),
+                            mockCatalogTable(),
+                            createRealHttpSinkConfig(feNode),
+                            "job_real_2pc",
+                            "test_db.test_table");
+
+            writer.write(new SeaTunnelRow(new Object[] {1L}));
+            DorisConnectorException first =
+                    Assertions.assertThrows(DorisConnectorException.class, writer::prepareCommit);
+            DorisConnectorException retry =
+                    Assertions.assertThrows(DorisConnectorException.class, writer::prepareCommit);
+            DorisSinkWriter finalWriter = writer;
+            DorisConnectorException snapshotErr =
+                    Assertions.assertThrows(
+                            DorisConnectorException.class, () -> finalWriter.snapshotState(1L));
+
+            Assertions.assertTrue(
+                    first.getMessage().contains("DATA_QUALITY_ERROR"), first.getMessage());
+            Assertions.assertSame(first, retry);
+            Assertions.assertSame(first, snapshotErr);
+            Assertions.assertEquals(1, dataRequests.get());
+            Assertions.assertEquals("PUT", requestMethod.get());
+            Assertions.assertEquals("true", twoPhaseHeader.get());
+        } finally {
+            closeQuietly(writer);
+            server.stop(0);
+            serverExecutor.shutdownNow();
+        }
+    }
+
+    private static void closeQuietly(DorisSinkWriter writer) {
+        if (writer == null) {
+            return;
+        }
+        try {
+            writer.close();
+        } catch (Throwable ignored) {
+            // Best-effort cleanup on early test failure.
+        }
+    }
+
+    private DorisSinkConfig createRealHttpSinkConfig(String feNode) {
+        Map<String, Object> options = new HashMap<>();
+        options.put("fenodes", feNode);
+        options.put("direct_to_be", false);
+        options.put("sink.enable-2pc", true);
+        options.put("username", "root");
+        options.put("password", "");
+        options.put("database", "test_db");
+        options.put("table", "test_table");
+        options.put("sink.label-prefix", "real_http_test");
+        options.put("doris.config", createStreamLoadProperties("json"));
+        return DorisSinkConfig.of(ReadonlyConfig.fromMap(options));
+    }
+
+    private static void writeJsonResponse(HttpExchange exchange, int statusCode, String body)
+            throws IOException {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "application/json");
+        exchange.sendResponseHeaders(statusCode, bytes.length);
+        try (OutputStream os = exchange.getResponseBody()) {
+            os.write(bytes);
         }
     }
 
