@@ -152,7 +152,8 @@ test('retire only identified old mirrors after publishing, including earlier att
     { ...mirror, id: 3, conclusion: 'action_required', output: { title: 'Workflow run detection failed' } },
     { ...mirror, id: 4, app: { slug: 'another-app' } }, { ...mirror, id: 5, output: {} },
     { ...mirror, id: 6, output: { title: 'Test results', text: 'invalid' } },
-    { ...mirror, id: 7, output: { title: 'Test results', text: mirror.output.text.replace('fork', 'other') } },
+    { ...mirror, id: 7, output: { title: 'Test results', text: JSON.stringify({ owner: 'contributor', repo: 'fork', run_id: 42, extra: true }) } },
+    { ...mirror, id: 8, output: { title: 'Test results', text: JSON.stringify({ owner: '', repo: 'fork', run_id: 42 }) } },
   ]);
   await sync();
   await sync();
@@ -162,6 +163,27 @@ test('retire only identified old mirrors after publishing, including earlier att
     { ...repo, check_run_id: 2, name: 'Build (legacy)', status: 'completed', conclusion: 'neutral' },
     { ...repo, check_run_id: 3, name: 'Build (legacy)' },
   ]);
+});
+
+test('migrate a legacy mirror after a fork rename or switch while leaving unrelated checks alone', async () => {
+  const renamed = fixture([{
+    ...mirror, id: 10,
+    output: { title: 'Test results', text: JSON.stringify({ owner: 'old-owner', repo: 'old-fork', run_id: 7 }) },
+  }]);
+  assert.equal(await renamed.sync(), 1);
+  assert.deepEqual(renamed.statuses, [{
+    ...repo, sha: head.sha, context: 'Build', state: 'success',
+    description: 'Fork Build (attempt 1): success', target_url: run.html_url,
+  }]);
+  assert.deepEqual(renamed.updates, [{ ...repo, check_run_id: 10, name: 'Build (legacy)' }]);
+
+  const unrelated = fixture([
+    { ...mirror, id: 11, app: { slug: 'another-app' } },
+    { ...mirror, id: 12, output: {} },
+  ]);
+  assert.equal(await unrelated.sync(), 0);
+  assert.equal(unrelated.statuses.length, 0);
+  assert.equal(unrelated.updates.length, 0);
 });
 
 test('retry partial migration without retiring a check early or duplicating the status', async () => {

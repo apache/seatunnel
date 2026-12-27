@@ -113,8 +113,14 @@ function isLegacyMirror(check, head) {
   if (check.output?.title !== 'Test results' || !check.output.text) return false;
   try {
     const metadata = JSON.parse(check.output.text);
-    return metadata.owner === head.repo.owner.login && metadata.repo === head.repo.name
-      && Number.isSafeInteger(metadata.run_id);
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false;
+    // Match the legacy mirror payload schema instead of the current head repo so
+    // a renamed fork or re-push from another fork still migrates cleanly.
+    const keys = Object.keys(metadata);
+    return keys.length === 3
+      && typeof metadata.owner === 'string' && metadata.owner.length > 0
+      && typeof metadata.repo === 'string' && metadata.repo.length > 0
+      && Number.isSafeInteger(metadata.run_id) && metadata.run_id > 0;
   } catch {
     return false;
   }
