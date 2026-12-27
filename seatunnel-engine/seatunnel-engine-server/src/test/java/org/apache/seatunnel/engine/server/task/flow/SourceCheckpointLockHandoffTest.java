@@ -320,6 +320,34 @@ public class SourceCheckpointLockHandoffTest {
         }
     }
 
+    @Test
+    public void staleSnapshotBarrierIsSkippedAfterNewerBarrier() throws Exception {
+        LifecycleFixture fixture = new LifecycleFixture();
+        try {
+            fixture.releaseInjection.countDown();
+            CheckpointBarrier newerBarrier =
+                    new CheckpointBarrier(12L, 0L, CheckpointType.CHECKPOINT_TYPE);
+            CheckpointBarrier staleBarrier =
+                    new CheckpointBarrier(11L, 0L, CheckpointType.CHECKPOINT_TYPE);
+            CheckpointBarrier nextBarrier =
+                    new CheckpointBarrier(13L, 0L, CheckpointType.CHECKPOINT_TYPE);
+
+            fixture.flow.triggerBarrier(newerBarrier);
+            fixture.flow.triggerBarrier(staleBarrier);
+            fixture.flow.triggerBarrier(nextBarrier);
+
+            Assertions.assertEquals(2, fixture.records.size());
+            Assertions.assertSame(newerBarrier, fixture.records.get(0).getData());
+            Assertions.assertSame(nextBarrier, fixture.records.get(1).getData());
+            Mockito.verify(fixture.reader, Mockito.times(1)).snapshotState(12L);
+            Mockito.verify(fixture.reader, Mockito.never()).snapshotState(11L);
+            Mockito.verify(fixture.reader, Mockito.times(1)).snapshotState(13L);
+        } finally {
+            fixture.releaseInjection.countDown();
+            fixture.flow.close();
+        }
+    }
+
     private static void assertLifecycleHandoff(boolean timer) throws Exception {
         LifecycleFixture fixture = new LifecycleFixture();
         AtomicReference<Throwable> failure = new AtomicReference<>();

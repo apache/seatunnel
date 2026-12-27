@@ -52,17 +52,24 @@ import org.apache.seatunnel.engine.core.dag.logical.LogicalEdge;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalVertex;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
+import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
+import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 
+import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.serialization.Data;
 
 import java.io.IOException;
 import java.io.Serializable;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -73,6 +80,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -106,6 +114,18 @@ public class TolerableCheckpointDeliveryTest
             testAggregatedCommitterCrashAfterCheckpointPersistBeforeCommitRecoversCarriedForwardTransactions()
                     throws Exception {
         runAggregatedDeliveryScenario(true);
+    }
+
+    @Test
+    void testDroppedBarrierOnOneWriterPreservesPartialPreparedCommitAcrossSuccessAndRestore()
+            throws Exception {
+        runDroppedBarrierScenario(false);
+    }
+
+    @Test
+    void testDroppedBarrierCrashAfterCheckpointPersistBeforeCommitRecoversPartialPreparedCommit()
+            throws Exception {
+        runDroppedBarrierScenario(true);
     }
 
     @Test
@@ -371,6 +391,267 @@ public class TolerableCheckpointDeliveryTest
         }
     }
 
+    @SuppressWarnings("unchecked")
+    private void runDroppedBarrierScenario(boolean failAfterC2PersistBeforeCommit)
+            throws Exception {
+        String scenarioId = UUID.randomUUID().toString();
+        long jobId = System.nanoTime();
+        TestScenario scenario =
+                new TestScenario(
+                        jobId,
+                        server.getCheckpointService().getCheckpointStorage(),
+                        failAfterC2PersistBeforeCommit,
+                        true);
+        SCENARIOS.put(scenarioId, scenario);
+        try {
+            LogicalDag dag = buildLogicalDag(jobId, scenarioId, true, JobMode.STREAMING, 500L, 2);
+            JobImmutableInformation info =
+                    new JobImmutableInformation(
+                            jobId,
+                            "tolerable-cp-dropped-barrier-" + failAfterC2PersistBeforeCommit,
+                            false,
+                            nodeEngine.getSerializationService(),
+                            dag,
+                            Collections.emptyList(),
+                            Collections.emptyList());
+            Data data = nodeEngine.getSerializationService().toData(info);
+            server.getCoordinatorService().submitJob(jobId, data, false).join();
+
+            // Wait until both writers have buffered batch 1 and the enumerator pauses at C1's
+            // snapshotState(1) immediately before sendToActiveReader(1).
+            Set<Integer> expectedBatch1 = expectedRows(1, 3, 101, 103);
+            await().atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertTrue(
+                                            scenario.writtenRows.containsAll(expectedBatch1)));
+            Assertions.assertTrue(
+                    scenario.enumeratorAtCp1.await(30, TimeUnit.SECONDS),
+                    "Enumerator must reach checkpoint 1 snapshotState before barrier fan-out");
+
+            JobMaster runningMaster = server.getCoordinatorService().getJobMaster(jobId);
+            Assertions.assertNotNull(runningMaster);
+            CheckpointCoordinator initialCoordinator =
+                    runningMaster.getCheckpointManager().getCheckpointCoordinator(1);
+            SourceSplitEnumeratorTask<?> enumeratorTask =
+                    findCoordinatorTask(jobId, SourceSplitEnumeratorTask.class);
+            SinkAggregatedCommitterTask<?, ?> committerTask =
+                    findCoordinatorTask(jobId, SinkAggregatedCommitterTask.class);
+            Assertions.assertNotNull(enumeratorTask);
+            Assertions.assertNotNull(committerTask);
+
+            Field mappingField =
+                    SourceSplitEnumeratorTask.class.getDeclaredField("taskMemberMapping");
+            mappingField.setAccessible(true);
+            Map<TaskLocation, Address> taskMemberMapping =
+                    (Map<TaskLocation, Address>) mappingField.get(enumeratorTask);
+            TaskLocation subtask1Location = enumeratorTask.getTaskMemberLocationByIndex(1);
+            Address subtask1Address = taskMemberMapping.remove(subtask1Location);
+            Assertions.assertNotNull(subtask1Address);
+            try {
+                // 1. Release enumerator C1 fan-out while subtask 1 is removed from the mapping so
+                //    subtask 1 never receives barrier 1. Subtask 0 prepares C1 and sends its commit
+                //    info to SinkAggregatedCommitterTask, where it remains uncombined in
+                //    commitInfoCache because writer 1 never reaches barrier 1.
+                scenario.releaseEnumeratorCp1.countDown();
+
+                Assertions.assertTrue(
+                        scenario.subtask0SnapshottedCp1.await(30, TimeUnit.SECONDS),
+                        "Subtask 0 sink writer must prepare and snapshot checkpoint 1");
+                Field commitInfoCacheField =
+                        SinkAggregatedCommitterTask.class.getDeclaredField("commitInfoCache");
+                commitInfoCacheField.setAccessible(true);
+                Field checkpointCommitInfoMapField =
+                        SinkAggregatedCommitterTask.class.getDeclaredField(
+                                "checkpointCommitInfoMap");
+                checkpointCommitInfoMapField.setAccessible(true);
+                await().atMost(30, TimeUnit.SECONDS)
+                        .untilAsserted(
+                                () -> {
+                                    ConcurrentMap<Long, List<?>> commitInfoCache =
+                                            (ConcurrentMap<Long, List<?>>)
+                                                    commitInfoCacheField.get(committerTask);
+                                    ConcurrentMap<Long, List<?>> checkpointCommitInfoMap =
+                                            (ConcurrentMap<Long, List<?>>)
+                                                    checkpointCommitInfoMapField.get(committerTask);
+                                    Assertions.assertTrue(
+                                            commitInfoCache.containsKey(1L)
+                                                    && !commitInfoCache.get(1L).isEmpty(),
+                                            "Partial C1 commit info from writer 0 must sit in commitInfoCache");
+                                    Assertions.assertFalse(
+                                            checkpointCommitInfoMap.containsKey(1L),
+                                            "C1 must not be combined while writer 1 dropped barrier 1");
+                                });
+            } finally {
+                taskMemberMapping.put(subtask1Location, subtask1Address);
+                scenario.releaseEnumeratorCp1.countDown();
+            }
+
+            // 2. Tolerate C1 expiration; job continues running without rewinding sources.
+            Assertions.assertTrue(
+                    initialCoordinator.handleTolerableCheckpointError(
+                            CheckpointType.CHECKPOINT_TYPE,
+                            1L,
+                            "Injected checkpoint 1 timeout after dropped barrier on subtask 1",
+                            null,
+                            CheckpointCloseReason.CHECKPOINT_EXPIRED),
+                    "Checkpoint 1 expiration must be tolerated");
+            Assertions.assertEquals(1, initialCoordinator.getConsecutiveFailedCounter());
+            Assertions.assertEquals(
+                    JobStatus.RUNNING, server.getCoordinatorService().getJobStatus(jobId));
+            Assertions.assertTrue(scenario.committedRows.isEmpty());
+
+            // 3. Emit batch 2 on both subtasks; the next periodic checkpoint (C2) runs across both
+            //    writers and must promote, persist, and commit writer 0's partial C1 along with C2.
+            Set<Integer> expectedBeforeBatch3 = expectedRows(1, 6, 101, 106);
+            scenario.allowBatch2.set(true);
+
+            if (failAfterC2PersistBeforeCommit) {
+                await().atMost(45, TimeUnit.SECONDS)
+                        .untilAsserted(
+                                () -> {
+                                    Assertions.assertTrue(
+                                            scenario.c2PersistedBeforeCommitFailure.get(),
+                                            "Commit failure must occur strictly after checkpoint 2 persistence");
+                                    JobMaster master =
+                                            server.getCoordinatorService().getJobMaster(jobId);
+                                    Assertions.assertTrue(
+                                            master.getPhysicalPlan()
+                                                            .getPipelineList()
+                                                            .get(0)
+                                                            .getPipelineRestoreNum()
+                                                    >= 1,
+                                            "Pipeline must restore from persisted checkpoint 2");
+                                    Assertions.assertTrue(
+                                            scenario.committedTxnIds.contains("subtask0-cp1"),
+                                            "Partial uncombined C1 from writer 0 must be recovered from C2 state");
+                                    Assertions.assertFalse(
+                                            scenario.committedTxnIds.contains("subtask1-cp1"),
+                                            "Writer 1 dropped barrier 1 and must not produce subtask1-cp1");
+                                    Assertions.assertEquals(
+                                            expectedBeforeBatch3,
+                                            new HashSet<>(scenario.committedRows));
+                                });
+                Assertions.assertEquals(
+                        expectedBeforeBatch3.size(),
+                        scenario.committedRows.size(),
+                        "Restored commit must deliver exact batch 1+2 rows without loss or duplication");
+                assertCheckpoint1CommittedBeforeCheckpoint2(scenario);
+                scenario.allowBatch3.set(true);
+            } else {
+                await().atMost(30, TimeUnit.SECONDS)
+                        .untilAsserted(
+                                () -> {
+                                    JobMaster master =
+                                            server.getCoordinatorService().getJobMaster(jobId);
+                                    CheckpointCoordinator coordinator =
+                                            master.getCheckpointManager()
+                                                    .getCheckpointCoordinator(1);
+                                    Assertions.assertEquals(
+                                            0, coordinator.getConsecutiveFailedCounter());
+                                    Assertions.assertTrue(
+                                            scenario.committedTxnIds.contains("subtask0-cp1"),
+                                            "Partial uncombined C1 from writer 0 must be committed on C2");
+                                    Assertions.assertFalse(
+                                            scenario.committedTxnIds.contains("subtask1-cp1"),
+                                            "Writer 1 dropped barrier 1 and must not produce subtask1-cp1");
+                                    Assertions.assertEquals(
+                                            expectedBeforeBatch3,
+                                            new HashSet<>(scenario.committedRows));
+                                });
+                Assertions.assertEquals(
+                        expectedBeforeBatch3.size(),
+                        scenario.committedRows.size(),
+                        "No duplicate or missing rows should be committed before restore");
+                assertCheckpoint1CommittedBeforeCheckpoint2(scenario);
+
+                scenario.triggerRestoreFailure.set(true);
+                await().atMost(45, TimeUnit.SECONDS)
+                        .untilAsserted(
+                                () -> {
+                                    JobMaster master =
+                                            server.getCoordinatorService().getJobMaster(jobId);
+                                    Assertions.assertTrue(
+                                            master.getPhysicalPlan()
+                                                            .getPipelineList()
+                                                            .get(0)
+                                                            .getPipelineRestoreNum()
+                                                    >= 1);
+                                });
+                scenario.allowBatch3.set(true);
+            }
+
+            // 4. Wait for pipeline restore from C2 and periodic checkpoint commit of batch 3.
+            Set<Integer> expectedAllRows = expectedRows(1, 9, 101, 109);
+            await().atMost(45, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                JobMaster master =
+                                        server.getCoordinatorService().getJobMaster(jobId);
+                                Assertions.assertTrue(
+                                        master.getPhysicalPlan()
+                                                        .getPipelineList()
+                                                        .get(0)
+                                                        .getPipelineRestoreNum()
+                                                >= 1);
+                                Assertions.assertEquals(
+                                        expectedAllRows, new HashSet<>(scenario.committedRows));
+                            });
+            Assertions.assertEquals(
+                    expectedAllRows.size(),
+                    scenario.committedRows.size(),
+                    "Exact downstream rows without loss or duplication expected after restore: "
+                            + scenario.committedRows);
+            if (failAfterC2PersistBeforeCommit) {
+                for (int row : expectedBeforeBatch3) {
+                    Assertions.assertEquals(
+                            1,
+                            scenario.sourceEmitCounts.getOrDefault(row, new AtomicInteger(0)).get(),
+                            "Row "
+                                    + row
+                                    + " must not be re-emitted by source after restoring from C2");
+                }
+            }
+
+            server.getCoordinatorService().cancelJob(jobId).join();
+            await().atMost(15, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            JobStatus.CANCELED,
+                                            server.getCoordinatorService().getJobStatus(jobId)));
+        } finally {
+            scenario.releaseEnumeratorCp1.countDown();
+            scenario.releaseSubtask1Cp1.countDown();
+            SCENARIOS.remove(scenarioId);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T extends Task> T findCoordinatorTask(long jobId, Class<T> taskClass) {
+        JobMaster master = server.getCoordinatorService().getJobMaster(jobId);
+        if (master == null || master.getPhysicalPlan() == null) {
+            return null;
+        }
+        for (PhysicalVertex vertex :
+                master.getPhysicalPlan().getPipelineList().get(0).getCoordinatorVertexList()) {
+            try {
+                for (Task task :
+                        server.getTaskExecutionService()
+                                .getExecutionContext(vertex.getTaskGroupLocation())
+                                .getTaskGroup()
+                                .getTasks()) {
+                    if (taskClass.isInstance(task)) {
+                        return (T) task;
+                    }
+                }
+            } catch (Exception ignored) {
+                // Task group may not be deployed yet.
+            }
+        }
+        return null;
+    }
+
     private static void assertCheckpoint1CommittedBeforeCheckpoint2(TestScenario scenario) {
         int cp1Idx = scenario.committedTxnIds.indexOf("subtask0-cp1");
         int cp2Idx = scenario.committedTxnIds.indexOf("subtask0-cp2");
@@ -470,6 +751,9 @@ public class TolerableCheckpointDeliveryTest
         final long jobId;
         final CheckpointStorage checkpointStorage;
         final boolean failAfterC2PersistBeforeCommit;
+        final boolean dropSubtask1Cp1;
+        final CountDownLatch enumeratorAtCp1 = new CountDownLatch(1);
+        final CountDownLatch releaseEnumeratorCp1 = new CountDownLatch(1);
         final CountDownLatch subtask0SnapshottedCp1 = new CountDownLatch(1);
         final CountDownLatch subtask1BlockedAtCp1 = new CountDownLatch(1);
         final CountDownLatch releaseSubtask1Cp1 = new CountDownLatch(1);
@@ -478,6 +762,7 @@ public class TolerableCheckpointDeliveryTest
         final AtomicBoolean triggerRestoreFailure = new AtomicBoolean(false);
         final AtomicBoolean restoreFailureInjected = new AtomicBoolean(false);
         final AtomicBoolean c2PersistedBeforeCommitFailure = new AtomicBoolean(false);
+        final Set<Integer> writtenRows = ConcurrentHashMap.newKeySet();
         final Map<Integer, AtomicInteger> sourceEmitCounts = new ConcurrentHashMap<>();
         final List<Integer> committedRows = new CopyOnWriteArrayList<>();
         final List<String> committedTxnIds = new CopyOnWriteArrayList<>();
@@ -487,9 +772,18 @@ public class TolerableCheckpointDeliveryTest
                 long jobId,
                 CheckpointStorage checkpointStorage,
                 boolean failAfterC2PersistBeforeCommit) {
+            this(jobId, checkpointStorage, failAfterC2PersistBeforeCommit, false);
+        }
+
+        TestScenario(
+                long jobId,
+                CheckpointStorage checkpointStorage,
+                boolean failAfterC2PersistBeforeCommit,
+                boolean dropSubtask1Cp1) {
             this.jobId = jobId;
             this.checkpointStorage = checkpointStorage;
             this.failAfterC2PersistBeforeCommit = failAfterC2PersistBeforeCommit;
+            this.dropSubtask1Cp1 = dropSubtask1Cp1;
         }
 
         void commitTransaction(TxnCommitInfo txn) {
@@ -588,7 +882,7 @@ public class TolerableCheckpointDeliveryTest
         @Override
         public SourceSplitEnumerator<SubtaskOffsetSplit, EnumeratorState> createEnumerator(
                 SourceSplitEnumerator.Context<SubtaskOffsetSplit> enumeratorContext) {
-            return new TolerableTestEnumerator(enumeratorContext, new HashSet<>());
+            return new TolerableTestEnumerator(scenarioId, enumeratorContext, new HashSet<>());
         }
 
         @Override
@@ -596,7 +890,7 @@ public class TolerableCheckpointDeliveryTest
                 SourceSplitEnumerator.Context<SubtaskOffsetSplit> enumeratorContext,
                 EnumeratorState checkpointState) {
             return new TolerableTestEnumerator(
-                    enumeratorContext, new HashSet<>(checkpointState.assignedSubtasks));
+                    scenarioId, enumeratorContext, new HashSet<>(checkpointState.assignedSubtasks));
         }
 
         @Override
@@ -612,13 +906,17 @@ public class TolerableCheckpointDeliveryTest
 
     private static final class TolerableTestEnumerator
             implements SourceSplitEnumerator<SubtaskOffsetSplit, EnumeratorState> {
+        private final String scenarioId;
         private final Context<SubtaskOffsetSplit> context;
         private final Set<Integer> assignedSubtasks;
         private final Set<Integer> registeredReaders = new HashSet<>();
         private final Map<Integer, List<SubtaskOffsetSplit>> restoredSplits = new HashMap<>();
 
         TolerableTestEnumerator(
-                Context<SubtaskOffsetSplit> context, Set<Integer> assignedSubtasks) {
+                String scenarioId,
+                Context<SubtaskOffsetSplit> context,
+                Set<Integer> assignedSubtasks) {
+            this.scenarioId = scenarioId;
             this.context = context;
             this.assignedSubtasks = assignedSubtasks;
         }
@@ -665,7 +963,12 @@ public class TolerableCheckpointDeliveryTest
         }
 
         @Override
-        public EnumeratorState snapshotState(long checkpointId) {
+        public EnumeratorState snapshotState(long checkpointId) throws Exception {
+            TestScenario scenario = SCENARIOS.get(scenarioId);
+            if (scenario != null && scenario.dropSubtask1Cp1 && checkpointId == 1L) {
+                scenario.enumeratorAtCp1.countDown();
+                scenario.releaseEnumeratorCp1.await(30, TimeUnit.SECONDS);
+            }
             return new EnumeratorState(new HashSet<>(assignedSubtasks));
         }
 
@@ -735,7 +1038,10 @@ public class TolerableCheckpointDeliveryTest
         @Override
         public List<SubtaskOffsetSplit> snapshotState(long checkpointId) throws Exception {
             TestScenario scenario = SCENARIOS.get(scenarioId);
-            if (scenario != null && context.getIndexOfSubtask() == 1 && checkpointId == 1L) {
+            if (scenario != null
+                    && !scenario.dropSubtask1Cp1
+                    && context.getIndexOfSubtask() == 1
+                    && checkpointId == 1L) {
                 // Park subtask 1 inside snapshotState(1) until the test deterministically injects
                 // the tolerated checkpoint 1 failure and releases subtask 1 for checkpoint 2.
                 scenario.subtask1BlockedAtCp1.countDown();
@@ -801,7 +1107,12 @@ public class TolerableCheckpointDeliveryTest
 
         @Override
         public void write(SeaTunnelRow element) {
-            bufferedRows.add((Integer) element.getField(0));
+            Integer row = (Integer) element.getField(0);
+            bufferedRows.add(row);
+            TestScenario scenario = SCENARIOS.get(scenarioId);
+            if (scenario != null) {
+                scenario.writtenRows.add(row);
+            }
         }
 
         @Override
