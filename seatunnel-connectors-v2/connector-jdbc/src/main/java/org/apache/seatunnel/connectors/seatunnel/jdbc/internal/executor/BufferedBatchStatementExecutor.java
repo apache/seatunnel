@@ -53,6 +53,7 @@ public class BufferedBatchStatementExecutor implements JdbcBatchStatementExecuto
     @Override
     public void executeBatch() throws SQLException {
         if (!buffer.isEmpty()) {
+            flushFailed = false;
             try {
                 for (SeaTunnelRow row : buffer) {
                     statementExecutor.addToBatch(row);
@@ -60,7 +61,9 @@ public class BufferedBatchStatementExecutor implements JdbcBatchStatementExecuto
                 statementExecutor.executeBatch();
                 buffer.clear();
                 flushFailed = false;
-            } catch (SQLException e) {
+            } catch (SQLException | RuntimeException e) {
+                // Keep the buffered rows. closeStatements runs during reconnect and must not
+                // bind them again onto the statement this attempt just failed against.
                 flushFailed = true;
                 throw e;
             }
@@ -74,10 +77,24 @@ public class BufferedBatchStatementExecutor implements JdbcBatchStatementExecuto
     }
 
     @Override
+    public boolean supportsTransactionConflictRetry() {
+        return true;
+    }
+
+    @Override
+    public void resetForTransactionConflictRetry() throws SQLException {
+        statementExecutor.clearBatch();
+    }
+
+    @Override
     public void closeStatements() throws SQLException {
         try {
             if (!buffer.isEmpty() && !flushFailed) {
                 executeBatch();
+            } else if (flushFailed) {
+                // A child executor may still contain a partially submitted JDBC batch. Never let
+                // its close method execute that batch after the transaction has failed.
+                statementExecutor.clearBatch();
             }
         } finally {
             statementExecutor.closeStatements();

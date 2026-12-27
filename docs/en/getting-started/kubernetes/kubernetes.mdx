@@ -74,7 +74,7 @@ Before deployment, prepare:
 
 - A Kubernetes cluster.
 - A client environment that can run `kubectl`.
-- A SeaTunnel image, for example `seatunnel:3.0.0`.
+- A SeaTunnel image, for example `seatunnel:3.1.0`.
 - An image registry reachable by the cluster. Configure `imagePullSecrets` for private images.
 - Shared storage or object storage for checkpoint and IMap MapStore in production.
 
@@ -94,7 +94,7 @@ FROM eclipse-temurin:11-jdk
 ARG SEATUNNEL_VERSION
 ENV SEATUNNEL_HOME="/opt/seatunnel"
 
-RUN wget https://dlcdn.apache.org/seatunnel/${SEATUNNEL_VERSION}/apache-seatunnel-${SEATUNNEL_VERSION}-bin.tar.gz
+RUN wget https://archive.apache.org/dist/seatunnel/${SEATUNNEL_VERSION}/apache-seatunnel-${SEATUNNEL_VERSION}-bin.tar.gz
 RUN tar -xzvf apache-seatunnel-${SEATUNNEL_VERSION}-bin.tar.gz
 RUN mv apache-seatunnel-${SEATUNNEL_VERSION} ${SEATUNNEL_HOME}
 RUN mkdir -p ${SEATUNNEL_HOME}/logs
