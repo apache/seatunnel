@@ -82,7 +82,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import static org.apache.seatunnel.engine.common.config.server.QueueType.BLOCKINGQUEUE;
 
@@ -186,66 +185,113 @@ public class PhysicalPlanGenerator {
                     "All pipelines in the physical plan are already FINISHED");
         }
 
+        Set<Integer> unclosedPipelineIds =
+                unclosedPipelines.stream().map(Pipeline::getId).collect(Collectors.toSet());
         Map<Integer, CheckpointPlan> checkpointPlans = new HashMap<>();
         final int totalPipelineNum = unclosedPipelines.size();
-        Stream<SubPlan> subPlanStream =
-                unclosedPipelines.stream()
-                        .map(
-                                pipeline -> {
-                                    this.pipelineTasks.clear();
-                                    this.startingTasks.clear();
-                                    this.subtaskActions.clear();
-                                    final int pipelineId = pipeline.getId();
-                                    final List<ExecutionEdge> edges = pipeline.getEdges();
+        List<SubPlan> subPlans = new ArrayList<>(totalPipelineNum);
+        for (Pipeline pipeline : this.pipelines) {
+            if (!unclosedPipelineIds.contains(pipeline.getId())) {
+                advanceTaskGroupIdGeneratorForSkippedPipeline(pipeline);
+                continue;
+            }
+            this.pipelineTasks.clear();
+            this.startingTasks.clear();
+            this.subtaskActions.clear();
+            final int pipelineId = pipeline.getId();
+            final List<ExecutionEdge> edges = pipeline.getEdges();
 
-                                    List<SourceAction<?, ?, ?>> sources = findSourceAction(edges);
+            List<SourceAction<?, ?, ?>> sources = findSourceAction(edges);
 
-                                    List<PhysicalVertex> coordinatorVertexList =
-                                            getEnumeratorTask(
-                                                    sources, pipelineId, totalPipelineNum);
-                                    coordinatorVertexList.addAll(
-                                            getCommitterTask(edges, pipelineId, totalPipelineNum));
+            List<PhysicalVertex> coordinatorVertexList =
+                    getEnumeratorTask(sources, pipelineId, totalPipelineNum);
+            coordinatorVertexList.addAll(getCommitterTask(edges, pipelineId, totalPipelineNum));
 
-                                    List<PhysicalVertex> physicalVertexList =
-                                            getSourceTask(
-                                                    edges, sources, pipelineId, totalPipelineNum);
+            List<PhysicalVertex> physicalVertexList =
+                    getSourceTask(edges, sources, pipelineId, totalPipelineNum);
 
-                                    CompletableFuture<PipelineStatus> pipelineFuture =
-                                            new CompletableFuture<>();
-                                    waitForCompleteBySubPlanList.add(
-                                            new PassiveCompletableFuture<>(pipelineFuture));
+            CompletableFuture<PipelineStatus> pipelineFuture = new CompletableFuture<>();
+            waitForCompleteBySubPlanList.add(new PassiveCompletableFuture<>(pipelineFuture));
 
-                                    checkpointPlans.put(
-                                            pipelineId,
-                                            CheckpointPlan.builder()
-                                                    .pipelineId(pipelineId)
-                                                    .pipelineSubtasks(pipelineTasks)
-                                                    .startingSubtasks(startingTasks)
-                                                    .pipelineActions(pipeline.getActions())
-                                                    .subtaskActions(subtaskActions)
-                                                    .build());
-                                    return new SubPlan(
-                                            pipelineId,
-                                            totalPipelineNum,
-                                            initializationTimestamp,
-                                            physicalVertexList,
-                                            coordinatorVertexList,
-                                            jobImmutableInformation,
-                                            executorService,
-                                            runningJobStateIMap,
-                                            runningJobStateTimestampsIMap,
-                                            tagFilter);
-                                });
+            checkpointPlans.put(
+                    pipelineId,
+                    CheckpointPlan.builder()
+                            .pipelineId(pipelineId)
+                            .pipelineSubtasks(pipelineTasks)
+                            .startingSubtasks(startingTasks)
+                            .pipelineActions(pipeline.getActions())
+                            .subtaskActions(subtaskActions)
+                            .build());
+            subPlans.add(
+                    new SubPlan(
+                            pipelineId,
+                            totalPipelineNum,
+                            initializationTimestamp,
+                            physicalVertexList,
+                            coordinatorVertexList,
+                            jobImmutableInformation,
+                            executorService,
+                            runningJobStateIMap,
+                            runningJobStateTimestampsIMap,
+                            tagFilter));
+        }
 
         PhysicalPlan physicalPlan =
                 new PhysicalPlan(
-                        subPlanStream.collect(Collectors.toList()),
+                        subPlans,
                         executorService,
                         jobImmutableInformation,
                         initializationTimestamp,
                         runningJobStateIMap,
                         runningJobStateTimestampsIMap);
         return Tuple2.tuple2(physicalPlan, checkpointPlans);
+    }
+
+    /**
+     * Advances {@link #taskGroupIdGenerator} by the exact number of task groups a skipped {@code
+     * FINISHED} pipeline would have generated, so subsequent still-running pipelines retain the
+     * same {@link TaskGroupLocation} identifiers across a partial master-switch restore.
+     */
+    private void advanceTaskGroupIdGeneratorForSkippedPipeline(Pipeline pipeline) {
+        List<ExecutionEdge> edges = pipeline.getEdges();
+        List<SourceAction<?, ?, ?>> sources = findSourceAction(edges);
+        for (int i = 0; i < sources.size(); i++) {
+            taskGroupIdGenerator.getNextId();
+        }
+        edges.stream()
+                .filter(s -> s.getRightVertex().getAction() instanceof SinkAction)
+                .map(s -> (SinkAction<?, ?, ?, ?>) s.getRightVertex().getAction())
+                .forEach(
+                        sinkAction -> {
+                            Optional<? extends SinkAggregatedCommitter<?, ?>>
+                                    sinkAggregatedCommitter;
+                            ClassLoader appClassLoader =
+                                    Thread.currentThread().getContextClassLoader();
+                            try {
+                                ClassLoader classLoader =
+                                        classLoaderService.getClassLoader(
+                                                jobImmutableInformation.getJobId(),
+                                                sinkAction.getJarUrls());
+                                Thread.currentThread().setContextClassLoader(classLoader);
+                                sinkAggregatedCommitter =
+                                        sinkAction.getSink().createAggregatedCommitter();
+                            } catch (IOException e) {
+                                throw new RuntimeException(e);
+                            } finally {
+                                Thread.currentThread().setContextClassLoader(appClassLoader);
+                                classLoaderService.releaseClassLoader(
+                                        jobImmutableInformation.getJobId(),
+                                        sinkAction.getJarUrls());
+                            }
+                            if (sinkAggregatedCommitter.isPresent()) {
+                                taskGroupIdGenerator.getNextId();
+                            }
+                        });
+        for (SourceAction<?, ?, ?> sourceAction : sources) {
+            for (int i = 0; i < sourceAction.getParallelism(); i++) {
+                taskGroupIdGenerator.getNextId();
+            }
+        }
     }
 
     private List<SourceAction<?, ?, ?>> findSourceAction(List<ExecutionEdge> edges) {

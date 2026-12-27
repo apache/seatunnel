@@ -37,6 +37,8 @@ import org.apache.seatunnel.engine.common.job.JobStatusData;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
+import org.apache.seatunnel.engine.e2e.pipelineslot.PipelineFinishSlotReleaseGate;
+import org.apache.seatunnel.engine.e2e.pipelineslot.PipelineFinishSlotReleaseSink;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
@@ -708,6 +710,348 @@ public class SplitClusterTerminalZombieJobMasterSwitchIT {
                 masterNode2.shutdown();
             }
         }
+    }
+
+    /**
+     * Companion partial-restore test for <a
+     * href="https://github.com/apache/seatunnel/issues/14365">#14365</a>: in a two-pipeline batch
+     * job where pipeline 1 has already finished and published output while pipeline 2 is still
+     * running, active-master switch must release pipeline 1's leftover fixed slots immediately (so
+     * a companion job can reuse them without replaying pipeline 1) while restoring pipeline 2 to
+     * completion and freeing all fixed slots at the end.
+     */
+    @Test
+    public void
+            testPartialFinishedPipelineReleasesFinishedSlotsAndRestoresRunningPipelineAfterMasterSwitch(
+                    @TempDir Path tempDir) throws Exception {
+        String testClusterName =
+                "SplitClusterTerminalZombieJobMasterSwitchIT_"
+                        + "testPartialFinishedPipelineMasterSwitch";
+        int finishedPipelineSlots = 3;
+        int runningPipelineSlots = 2;
+        int totalFixedSlots = finishedPipelineSlots + runningPipelineSlots;
+        String slowGate = "partial-restore-slow-progress";
+        String slowTag = "partial_restore_slow";
+
+        HazelcastInstanceImpl masterNode1 = null;
+        HazelcastInstanceImpl masterNode2 = null;
+        HazelcastInstanceImpl workerNode = null;
+        SeaTunnelClient engineClient = null;
+
+        SeaTunnelConfig masterNode1Config =
+                getFixedSlotSeaTunnelConfig(testClusterName, totalFixedSlots);
+        SeaTunnelConfig masterNode2Config =
+                getFixedSlotSeaTunnelConfig(testClusterName, totalFixedSlots);
+        SeaTunnelConfig workerConfig =
+                getFixedSlotSeaTunnelConfig(testClusterName, totalFixedSlots);
+
+        try {
+            PipelineFinishSlotReleaseSink.resetCounters();
+            PipelineFinishSlotReleaseGate.reset();
+            // Let the slow pipeline write 2 of its 5 rows and then park deterministically so it is
+            // guaranteed RUNNING when pipeline 1 finishes and master switch occurs.
+            PipelineFinishSlotReleaseGate.grantPermits(slowGate, 2);
+
+            masterNode1 = SeaTunnelServerStarter.createMasterHazelcastInstance(masterNode1Config);
+            masterNode2 = SeaTunnelServerStarter.createMasterHazelcastInstance(masterNode2Config);
+            workerNode = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerConfig);
+
+            HazelcastInstanceImpl finalMasterNode1 = masterNode1;
+            Awaitility.await()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            3, finalMasterNode1.getCluster().getMembers().size()));
+
+            HazelcastInstanceImpl activeMaster = waitAndFindActiveMaster(masterNode1, masterNode2);
+            HazelcastInstanceImpl standbyMaster =
+                    activeMaster == masterNode1 ? masterNode2 : masterNode1;
+            CoordinatorService activeCoordinator = coordinatorService(activeMaster);
+            SeaTunnelServer workerServer = seaTunnelServer(workerNode);
+
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            1,
+                                            activeCoordinator
+                                                    .getResourceManager()
+                                                    .workerCount(Collections.emptyMap())));
+
+            Common.setDeployMode(DeployMode.CLUSTER);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(testClusterName));
+            engineClient = new SeaTunnelClient(clientConfig);
+
+            Path p1OutputDir = tempDir.resolve("p1_output");
+            Path p1TmpDir = tempDir.resolve("p1_tmp");
+            Path twoPipelineConfigFile =
+                    writeTwoPipelinePartialRestoreJobConfig(
+                            tempDir,
+                            "two_pipeline_partial_restore.conf",
+                            p1OutputDir,
+                            p1TmpDir,
+                            20,
+                            5,
+                            slowGate,
+                            slowTag);
+
+            ClientJobProxy twoPipelineJob =
+                    submitJob(
+                            engineClient,
+                            masterNode1Config,
+                            "partial_restore_two_pipeline_job",
+                            twoPipelineConfigFile.toString());
+            long jobId = twoPipelineJob.getJobId();
+
+            IMap<Object, Object> runningJobStateIMap =
+                    activeMaster.getMap(Constant.IMAP_RUNNING_JOB_STATE);
+            IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
+                    activeMaster.getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+
+            PipelineLocation finishedPipeline = new PipelineLocation(jobId, 1);
+            PipelineLocation runningPipeline = new PipelineLocation(jobId, 2);
+
+            // Wait until pipeline 1 finishes and publishes its 20 rows while pipeline 2 is parked
+            // RUNNING on the progress gate.
+            Awaitility.await()
+                    .atMost(120, TimeUnit.SECONDS)
+                    .pollInterval(200, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertEquals(
+                                        JobStatus.RUNNING, runningJobStateIMap.get(jobId));
+                                Assertions.assertEquals(
+                                        PipelineStatus.FINISHED,
+                                        runningJobStateIMap.get(finishedPipeline));
+                                Assertions.assertEquals(
+                                        PipelineStatus.RUNNING,
+                                        runningJobStateIMap.get(runningPipeline));
+                                Assertions.assertEquals(
+                                        2L, PipelineFinishSlotReleaseSink.rows(slowTag));
+                                Assertions.assertEquals(
+                                        1L, PipelineFinishSlotReleaseGate.permitWaiting(slowGate));
+                                Assertions.assertEquals(20L, countOutputLines(p1OutputDir));
+                            });
+            List<Path> publishedFilesBeforeSwitch = listRegularFiles(p1OutputDir);
+            Assertions.assertFalse(publishedFilesBeforeSwitch.isEmpty());
+            Assertions.assertTrue(ownedSlotProfilesIMap.containsKey(runningPipeline));
+            Assertions.assertEquals(
+                    runningPipelineSlots,
+                    workerServer.getSlotService().getWorkerProfile().getAssignedSlots().length);
+
+            // Re-pin pipeline 1's 3 fixed slots in ownedSlotProfilesIMap to recreate the crash
+            // window where pipeline 1 persisted FINISHED before releasing its slots on the worker.
+            List<SlotProfile> leakedFinishedSlots =
+                    activeCoordinator
+                            .getResourceManager()
+                            .applyResources(
+                                    jobId,
+                                    Arrays.asList(
+                                            new ResourceProfile(),
+                                            new ResourceProfile(),
+                                            new ResourceProfile()),
+                                    Collections.emptyMap())
+                            .get(30, TimeUnit.SECONDS);
+            Assertions.assertEquals(finishedPipelineSlots, leakedFinishedSlots.size());
+            Map<TaskGroupLocation, SlotProfile> finishedOwnedMap = new HashMap<>();
+            finishedOwnedMap.put(new TaskGroupLocation(jobId, 1, 1L), leakedFinishedSlots.get(0));
+            finishedOwnedMap.put(new TaskGroupLocation(jobId, 1, 2L), leakedFinishedSlots.get(1));
+            finishedOwnedMap.put(new TaskGroupLocation(jobId, 1, 3L), leakedFinishedSlots.get(2));
+            ownedSlotProfilesIMap.put(finishedPipeline, finishedOwnedMap);
+            Assertions.assertEquals(
+                    totalFixedSlots,
+                    workerServer.getSlotService().getWorkerProfile().getAssignedSlots().length);
+            Assertions.assertEquals(
+                    0,
+                    workerServer.getSlotService().getWorkerProfile().getUnassignedSlots().length);
+
+            // Trigger active-master switch while pipeline 1 is FINISHED (with leftover slots) and
+            // pipeline 2 is RUNNING.
+            activeMaster.shutdown();
+
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertTrue(
+                                            isCoordinatorActive(standbyMaster),
+                                            "Standby master must become active after switch"));
+
+            IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotsOnStandby =
+                    standbyMaster.getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+            IMap<Object, Object> runningStateOnStandby =
+                    standbyMaster.getMap(Constant.IMAP_RUNNING_JOB_STATE);
+
+            // Pipeline 1's leftover slots must be released immediately on takeover while pipeline 2
+            // stays RUNNING and keeps its 2 fixed slots.
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertFalse(
+                                        ownedSlotsOnStandby.containsKey(finishedPipeline),
+                                        "Finished pipeline slots must be removed on partial"
+                                                + " restore");
+                                Assertions.assertTrue(
+                                        ownedSlotsOnStandby.containsKey(runningPipeline),
+                                        "Running pipeline must retain its slots during partial"
+                                                + " restore");
+                                Assertions.assertEquals(
+                                        PipelineStatus.RUNNING,
+                                        runningStateOnStandby.get(runningPipeline));
+                                Assertions.assertEquals(
+                                        runningPipelineSlots,
+                                        workerServer
+                                                .getSlotService()
+                                                .getWorkerProfile()
+                                                .getAssignedSlots()
+                                                .length);
+                                Assertions.assertEquals(
+                                        finishedPipelineSlots,
+                                        workerServer
+                                                .getSlotService()
+                                                .getWorkerProfile()
+                                                .getUnassignedSlots()
+                                                .length);
+                            });
+
+            // Prove the 3 released fixed slots are genuinely reusable right now while pipeline 2 is
+            // still RUNNING by running a 3-slot companion batch job to completion.
+            Path companionOutputDir = tempDir.resolve("companion_output");
+            Path companionTmpDir = tempDir.resolve("companion_tmp");
+            Path companionConfigFile =
+                    writeBatchLocalFileJobConfig(
+                            tempDir, "companion.conf", companionOutputDir, companionTmpDir, 15);
+            ClientJobProxy companionJob =
+                    submitJob(
+                            engineClient,
+                            masterNode2Config,
+                            "partial_restore_companion_job",
+                            companionConfigFile.toString());
+            JobResult companionResult = companionJob.waitForJobCompleteV2();
+            Assertions.assertEquals(JobStatus.FINISHED, companionResult.getStatus());
+            Assertions.assertEquals(15L, countOutputLines(companionOutputDir));
+
+            // Unpark pipeline 2 so the restored partial job runs to completion.
+            PipelineFinishSlotReleaseGate.grantPermits(slowGate, 10);
+            JobResult twoPipelineResult = twoPipelineJob.waitForJobCompleteV2();
+            Assertions.assertEquals(JobStatus.FINISHED, twoPipelineResult.getStatus());
+
+            // Pipeline 1 must not have replayed any rows; pipeline 2 must have finished all 5 rows;
+            // all fixed slots must be free on the worker.
+            Assertions.assertEquals(publishedFilesBeforeSwitch, listRegularFiles(p1OutputDir));
+            Assertions.assertEquals(20L, countOutputLines(p1OutputDir));
+            Assertions.assertEquals(5L, PipelineFinishSlotReleaseSink.rows(slowTag));
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertEquals(
+                                        0,
+                                        workerServer
+                                                .getSlotService()
+                                                .getWorkerProfile()
+                                                .getAssignedSlots()
+                                                .length);
+                                Assertions.assertEquals(
+                                        totalFixedSlots,
+                                        workerServer
+                                                .getSlotService()
+                                                .getWorkerProfile()
+                                                .getUnassignedSlots()
+                                                .length);
+                            });
+        } finally {
+            PipelineFinishSlotReleaseGate.releaseAll();
+            PipelineFinishSlotReleaseGate.reset();
+            PipelineFinishSlotReleaseSink.resetCounters();
+            if (engineClient != null) {
+                engineClient.close();
+            }
+            if (workerNode != null && workerNode.getLifecycleService().isRunning()) {
+                workerNode.shutdown();
+            }
+            if (masterNode1 != null && masterNode1.getLifecycleService().isRunning()) {
+                masterNode1.shutdown();
+            }
+            if (masterNode2 != null && masterNode2.getLifecycleService().isRunning()) {
+                masterNode2.shutdown();
+            }
+        }
+    }
+
+    private static Path writeTwoPipelinePartialRestoreJobConfig(
+            Path tempDir,
+            String fileName,
+            Path p1OutputDir,
+            Path p1TmpDir,
+            int p1Rows,
+            int p2Rows,
+            String slowGate,
+            String slowTag)
+            throws Exception {
+        String config =
+                "env {\n"
+                        + "  parallelism = 1\n"
+                        + "  job.mode = \"BATCH\"\n"
+                        + "  job.retry.times = 2\n"
+                        + "}\n"
+                        + "source {\n"
+                        + "  FakeSource {\n"
+                        + "    plugin_output = \"finished_pipeline\"\n"
+                        + "    row.num = "
+                        + p1Rows
+                        + "\n"
+                        + "    split.num = 1\n"
+                        + "    schema = {\n"
+                        + "      fields {\n"
+                        + "        id = \"int\"\n"
+                        + "        name = \"string\"\n"
+                        + "      }\n"
+                        + "    }\n"
+                        + "  }\n"
+                        + "  FakeSource {\n"
+                        + "    plugin_output = \"running_pipeline\"\n"
+                        + "    row.num = "
+                        + p2Rows
+                        + "\n"
+                        + "    split.num = 1\n"
+                        + "    schema = {\n"
+                        + "      fields {\n"
+                        + "        id = \"int\"\n"
+                        + "        name = \"string\"\n"
+                        + "      }\n"
+                        + "    }\n"
+                        + "  }\n"
+                        + "}\n"
+                        + "sink {\n"
+                        + "  LocalFile {\n"
+                        + "    plugin_input = \"finished_pipeline\"\n"
+                        + "    path = \""
+                        + p1OutputDir.toAbsolutePath().toString().replace("\\", "/")
+                        + "\"\n"
+                        + "    tmp_path = \""
+                        + p1TmpDir.toAbsolutePath().toString().replace("\\", "/")
+                        + "\"\n"
+                        + "    file_format_type = \"text\"\n"
+                        + "    is_enable_transaction = true\n"
+                        + "  }\n"
+                        + "  PipelineFinishSlotReleaseTest {\n"
+                        + "    plugin_input = \"running_pipeline\"\n"
+                        + "    tag = \""
+                        + slowTag
+                        + "\"\n"
+                        + "    progress_gate = \""
+                        + slowGate
+                        + "\"\n"
+                        + "  }\n"
+                        + "}\n";
+        Path configPath = tempDir.resolve(fileName);
+        Files.write(configPath, config.getBytes(StandardCharsets.UTF_8));
+        return configPath;
     }
 
     private static SeaTunnelConfig getFixedSlotSeaTunnelConfig(

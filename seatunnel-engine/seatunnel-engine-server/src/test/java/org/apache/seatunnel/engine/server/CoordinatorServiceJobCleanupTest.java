@@ -786,9 +786,18 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
         runningJobStateIMap.put(finishedPipeline, PipelineStatus.FINISHED);
         runningJobStateIMap.put(runningPipeline, PipelineStatus.RUNNING);
 
+        ResourceManager originalResourceManager = coordinatorService.getResourceManager();
+        ResourceManager spiedResourceManager = Mockito.spy(originalResourceManager);
+        ReflectionUtils.setField(coordinatorService, "resourceManager", spiedResourceManager);
         try {
             invokeRestoreJobFromMasterActiveSwitch(coordinatorService, jobId, jobInfo);
 
+            Mockito.verify(spiedResourceManager, Mockito.times(1))
+                    .releaseResources(
+                            Mockito.eq(jobId), Mockito.eq(Collections.singletonList(finishedSlot)));
+            Mockito.verify(spiedResourceManager, Mockito.never())
+                    .releaseResources(
+                            Mockito.eq(jobId), Mockito.eq(Collections.singletonList(runningSlot)));
             Assertions.assertFalse(ownedSlotProfilesIMap.containsKey(finishedPipeline));
             Assertions.assertTrue(ownedSlotProfilesIMap.containsKey(runningPipeline));
             Assertions.assertFalse(
@@ -803,6 +812,8 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
                     coordinatorService.getPendingJobQueue().contains(jobId)
                             || getRunningJobMasterMap(coordinatorService).containsKey(jobId));
         } finally {
+            ReflectionUtils.setField(
+                    coordinatorService, "resourceManager", originalResourceManager);
             coordinatorService.getPendingJobQueue().removeById(jobId);
             JobMaster activeMaster = getRunningJobMasterMap(coordinatorService).remove(jobId);
             if (activeMaster != null) {
@@ -994,6 +1005,372 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
                 Arrays.stream(server.getSlotService().getWorkerProfile().getAssignedSlots())
                         .filter(slot -> slot.getOwnerJobID() == jobId)
                         .count());
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void testReconcileRetainsCleanupRecordAcrossFailedSweepsAndReusesSlotWithoutMutatingHistory()
+            throws Exception {
+        CoordinatorService coordinatorService = server.getCoordinatorService();
+        long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        long followUpJobId =
+                instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        PipelineLocation pipelineLocation = new PipelineLocation(jobId, 1);
+        TaskGroupLocation taskGroupLocation = new TaskGroupLocation(jobId, 1, 1L);
+
+        IMap<Long, JobInfo> runningJobInfoIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+        IMap<Object, Object> runningJobStateIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
+        IMap<Object, Long[]> runningJobStateTimestampsIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_STATE_TIMESTAMPS);
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+        IMap<Long, JobCleanupRecord> pendingJobCleanupIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP);
+
+        ResourceManager originalResourceManager = coordinatorService.getResourceManager();
+        List<SlotProfile> allocatedSlots =
+                originalResourceManager
+                        .applyResources(
+                                jobId,
+                                Collections.singletonList(new ResourceProfile()),
+                                Collections.emptyMap())
+                        .get(30, TimeUnit.SECONDS);
+        SlotProfile leakedSlot = allocatedSlots.get(0);
+        ownedSlotProfilesIMap.put(pipelineLocation, slotProfileMap(taskGroupLocation, leakedSlot));
+
+        Data jobData = createJobData(jobId, false, "batch_fake_to_console.conf");
+        JobInfo jobInfo = new JobInfo(100L, jobData);
+        runningJobInfoIMap.put(jobId, jobInfo);
+        runningJobStateIMap.put(jobId, JobStatus.RUNNING);
+        runningJobStateIMap.put(pipelineLocation, PipelineStatus.FINISHED);
+        Long[] timestamps = new Long[JobStatus.values().length];
+        timestamps[JobStatus.INITIALIZING.ordinal()] = 100L;
+        timestamps[JobStatus.SCHEDULED.ordinal()] = 200L;
+        timestamps[JobStatus.RUNNING.ordinal()] = 300L;
+        runningJobStateTimestampsIMap.put(jobId, timestamps);
+
+        ResourceManager failingResourceManager = Mockito.spy(originalResourceManager);
+        Mockito.doAnswer(
+                        invocation -> {
+                            CompletableFuture<Void> failed = new CompletableFuture<>();
+                            failed.completeExceptionally(
+                                    new IllegalStateException(
+                                            "worker temporarily unable to answer"));
+                            return failed;
+                        })
+                .when(failingResourceManager)
+                .releaseResources(Mockito.eq(jobId), Mockito.anyList());
+
+        List<SlotProfile> followUpSlots = Collections.emptyList();
+        try {
+            ReflectionUtils.setField(coordinatorService, "resourceManager", failingResourceManager);
+
+            // Sweep 1 (master switch reconcile): release fails -> job is terminalized in history,
+            // but runningJobInfoIMap, pendingJobCleanupIMap and ownedSlotProfilesIMap are retained.
+            invokeRestoreJobFromMasterActiveSwitch(coordinatorService, jobId, jobInfo);
+
+            JobHistoryService.JobState historyAfterSweep1 =
+                    coordinatorService.getJobHistoryService().getJobDetailState(jobId);
+            Assertions.assertNotNull(historyAfterSweep1);
+            Assertions.assertEquals(JobStatus.FINISHED, historyAfterSweep1.getJobStatus());
+            Assertions.assertNotNull(historyAfterSweep1.getFinishTime());
+            Assertions.assertTrue(
+                    runningJobInfoIMap.containsKey(jobId),
+                    "runningJobInfoIMap must remain discoverable while slots are unreleased");
+            Assertions.assertTrue(
+                    pendingJobCleanupIMap.containsKey(jobId),
+                    "pendingJobCleanupIMap must retain a durable cleanup record");
+            Assertions.assertTrue(ownedSlotProfilesIMap.containsKey(pipelineLocation));
+            Assertions.assertEquals(
+                    1,
+                    Arrays.stream(server.getSlotService().getWorkerProfile().getAssignedSlots())
+                            .filter(slot -> slot.getOwnerJobID() == jobId)
+                            .count());
+
+            // Sweep 2 (subsequent pending cleanup sweep while worker is still unavailable):
+            // record and slot ownership stay retained and terminal history does not change.
+            coordinatorService.runPendingJobCleanupOnce();
+
+            Assertions.assertTrue(runningJobInfoIMap.containsKey(jobId));
+            Assertions.assertTrue(pendingJobCleanupIMap.containsKey(jobId));
+            Assertions.assertTrue(ownedSlotProfilesIMap.containsKey(pipelineLocation));
+            JobHistoryService.JobState historyAfterSweep2 =
+                    coordinatorService.getJobHistoryService().getJobDetailState(jobId);
+            Assertions.assertEquals(
+                    historyAfterSweep1.getJobStatus(), historyAfterSweep2.getJobStatus());
+            Assertions.assertEquals(
+                    historyAfterSweep1.getSubmitTime(), historyAfterSweep2.getSubmitTime());
+            Assertions.assertEquals(
+                    historyAfterSweep1.getStartTime(), historyAfterSweep2.getStartTime());
+            Assertions.assertEquals(
+                    historyAfterSweep1.getFinishTime(), historyAfterSweep2.getFinishTime());
+
+            // Worker becomes reachable again -> Sweep 3 releases the slot and cleans all maps.
+            ReflectionUtils.setField(
+                    coordinatorService, "resourceManager", originalResourceManager);
+            coordinatorService.runPendingJobCleanupOnce();
+
+            Assertions.assertFalse(ownedSlotProfilesIMap.containsKey(pipelineLocation));
+            Assertions.assertFalse(runningJobInfoIMap.containsKey(jobId));
+            Assertions.assertFalse(runningJobStateIMap.containsKey(jobId));
+            Assertions.assertFalse(runningJobStateTimestampsIMap.containsKey(jobId));
+            Assertions.assertFalse(pendingJobCleanupIMap.containsKey(jobId));
+            Assertions.assertEquals(
+                    0,
+                    Arrays.stream(server.getSlotService().getWorkerProfile().getAssignedSlots())
+                            .filter(slot -> slot.getOwnerJobID() == jobId)
+                            .count());
+
+            JobHistoryService.JobState historyAfterSweep3 =
+                    coordinatorService.getJobHistoryService().getJobDetailState(jobId);
+            Assertions.assertNotNull(historyAfterSweep3);
+            Assertions.assertEquals(
+                    historyAfterSweep1.getJobStatus(), historyAfterSweep3.getJobStatus());
+            Assertions.assertEquals(
+                    historyAfterSweep1.getJobName(), historyAfterSweep3.getJobName());
+            Assertions.assertEquals(
+                    historyAfterSweep1.getSubmitTime(), historyAfterSweep3.getSubmitTime());
+            Assertions.assertEquals(
+                    historyAfterSweep1.getStartTime(), historyAfterSweep3.getStartTime());
+            Assertions.assertEquals(
+                    historyAfterSweep1.getFinishTime(), historyAfterSweep3.getFinishTime());
+
+            // Verify capacity is reusable by a subsequent allocation.
+            followUpSlots =
+                    originalResourceManager
+                            .applyResources(
+                                    followUpJobId,
+                                    Collections.singletonList(new ResourceProfile()),
+                                    Collections.emptyMap())
+                            .get(30, TimeUnit.SECONDS);
+            Assertions.assertEquals(1, followUpSlots.size());
+        } finally {
+            ReflectionUtils.setField(
+                    coordinatorService, "resourceManager", originalResourceManager);
+            if (!followUpSlots.isEmpty()) {
+                originalResourceManager.releaseResources(followUpJobId, followUpSlots).join();
+            }
+            if (ownedSlotProfilesIMap.containsKey(pipelineLocation)) {
+                originalResourceManager
+                        .releaseResources(jobId, Collections.singletonList(leakedSlot))
+                        .join();
+                ownedSlotProfilesIMap.remove(pipelineLocation);
+            }
+            pendingJobCleanupIMap.remove(jobId);
+            runningJobInfoIMap.remove(jobId);
+            runningJobStateIMap.remove(jobId);
+            runningJobStateIMap.remove(pipelineLocation);
+            runningJobStateTimestampsIMap.remove(jobId);
+        }
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void testSecondMasterSwitchSweepRediscoversRetainedTerminalJobAndReleasesSlot()
+            throws Exception {
+        CoordinatorService coordinatorService = server.getCoordinatorService();
+        long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        PipelineLocation pipelineLocation = new PipelineLocation(jobId, 1);
+        TaskGroupLocation taskGroupLocation = new TaskGroupLocation(jobId, 1, 1L);
+
+        IMap<Long, JobInfo> runningJobInfoIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+        IMap<Object, Object> runningJobStateIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
+        IMap<Object, Long[]> runningJobStateTimestampsIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_STATE_TIMESTAMPS);
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+        IMap<Long, JobCleanupRecord> pendingJobCleanupIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP);
+
+        ResourceManager originalResourceManager = coordinatorService.getResourceManager();
+        List<SlotProfile> allocatedSlots =
+                originalResourceManager
+                        .applyResources(
+                                jobId,
+                                Collections.singletonList(new ResourceProfile()),
+                                Collections.emptyMap())
+                        .get(30, TimeUnit.SECONDS);
+        SlotProfile leakedSlot = allocatedSlots.get(0);
+        ownedSlotProfilesIMap.put(pipelineLocation, slotProfileMap(taskGroupLocation, leakedSlot));
+
+        Data jobData = createJobData(jobId, false, "batch_fake_to_console.conf");
+        JobInfo jobInfo = new JobInfo(100L, jobData);
+        runningJobInfoIMap.put(jobId, jobInfo);
+        runningJobStateIMap.put(jobId, JobStatus.RUNNING);
+        runningJobStateIMap.put(pipelineLocation, PipelineStatus.FINISHED);
+        runningJobStateTimestampsIMap.put(jobId, new Long[JobStatus.values().length]);
+
+        ResourceManager failingResourceManager = Mockito.spy(originalResourceManager);
+        Mockito.doAnswer(
+                        invocation -> {
+                            CompletableFuture<Void> failed = new CompletableFuture<>();
+                            failed.completeExceptionally(
+                                    new IllegalStateException("worker temporarily unreachable"));
+                            return failed;
+                        })
+                .when(failingResourceManager)
+                .releaseResources(Mockito.eq(jobId), Mockito.anyList());
+
+        try {
+            ReflectionUtils.setField(coordinatorService, "resourceManager", failingResourceManager);
+            invokeRestoreJobFromMasterActiveSwitch(coordinatorService, jobId, jobInfo);
+
+            JobHistoryService.JobState historyAfterFirstFailover =
+                    coordinatorService.getJobHistoryService().getJobDetailState(jobId);
+            Assertions.assertNotNull(historyAfterFirstFailover);
+            Assertions.assertEquals(JobStatus.FINISHED, historyAfterFirstFailover.getJobStatus());
+            Assertions.assertTrue(runningJobInfoIMap.containsKey(jobId));
+            Assertions.assertTrue(pendingJobCleanupIMap.containsKey(jobId));
+            Assertions.assertTrue(ownedSlotProfilesIMap.containsKey(pipelineLocation));
+
+            // Simulate a second master failover once the worker is reachable again.
+            ReflectionUtils.setField(
+                    coordinatorService, "resourceManager", originalResourceManager);
+            invokeRestoreJobFromMasterActiveSwitch(coordinatorService, jobId, jobInfo);
+
+            await().atMost(10, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertFalse(
+                                        ownedSlotProfilesIMap.containsKey(pipelineLocation));
+                                Assertions.assertFalse(runningJobInfoIMap.containsKey(jobId));
+                                Assertions.assertFalse(pendingJobCleanupIMap.containsKey(jobId));
+                                Assertions.assertEquals(
+                                        0,
+                                        Arrays.stream(
+                                                        server.getSlotService()
+                                                                .getWorkerProfile()
+                                                                .getAssignedSlots())
+                                                .filter(slot -> slot.getOwnerJobID() == jobId)
+                                                .count());
+                            });
+
+            JobHistoryService.JobState historyAfterSecondFailover =
+                    coordinatorService.getJobHistoryService().getJobDetailState(jobId);
+            Assertions.assertEquals(
+                    historyAfterFirstFailover.getJobStatus(),
+                    historyAfterSecondFailover.getJobStatus());
+            Assertions.assertEquals(
+                    historyAfterFirstFailover.getFinishTime(),
+                    historyAfterSecondFailover.getFinishTime());
+        } finally {
+            ReflectionUtils.setField(
+                    coordinatorService, "resourceManager", originalResourceManager);
+            if (ownedSlotProfilesIMap.containsKey(pipelineLocation)) {
+                originalResourceManager
+                        .releaseResources(jobId, Collections.singletonList(leakedSlot))
+                        .join();
+                ownedSlotProfilesIMap.remove(pipelineLocation);
+            }
+            pendingJobCleanupIMap.remove(jobId);
+            runningJobInfoIMap.remove(jobId);
+            runningJobStateIMap.remove(jobId);
+            runningJobStateIMap.remove(pipelineLocation);
+            runningJobStateTimestampsIMap.remove(jobId);
+        }
+    }
+
+    @Test
+    void testPartialRestoreOrphanFinishedPipelineSlotReleaseRetriedByPendingCleanup()
+            throws Exception {
+        CoordinatorService coordinatorService = server.getCoordinatorService();
+        long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        PipelineLocation finishedPipeline = new PipelineLocation(jobId, 1);
+        PipelineLocation runningPipeline = new PipelineLocation(jobId, 2);
+        TaskGroupLocation finishedTaskGroup = new TaskGroupLocation(jobId, 1, 1L);
+        TaskGroupLocation runningTaskGroup = new TaskGroupLocation(jobId, 2, 2L);
+
+        IMap<Long, JobInfo> runningJobInfoIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+        IMap<Object, Object> runningJobStateIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+
+        ResourceManager originalResourceManager = coordinatorService.getResourceManager();
+        List<SlotProfile> allocatedSlots =
+                originalResourceManager
+                        .applyResources(
+                                jobId,
+                                Arrays.asList(new ResourceProfile(), new ResourceProfile()),
+                                Collections.emptyMap())
+                        .get(30, TimeUnit.SECONDS);
+        SlotProfile finishedSlot = allocatedSlots.get(0);
+        SlotProfile runningSlot = allocatedSlots.get(1);
+        ownedSlotProfilesIMap.put(
+                finishedPipeline, slotProfileMap(finishedTaskGroup, finishedSlot));
+        ownedSlotProfilesIMap.put(runningPipeline, slotProfileMap(runningTaskGroup, runningSlot));
+
+        Data jobData =
+                createJobData(jobId, false, "stream_two_pipelines_savepoint_partial_failure.conf");
+        JobInfo jobInfo = new JobInfo(100L, jobData);
+        runningJobInfoIMap.put(jobId, jobInfo);
+        runningJobStateIMap.put(jobId, JobStatus.RUNNING);
+        runningJobStateIMap.put(finishedPipeline, PipelineStatus.FINISHED);
+        runningJobStateIMap.put(runningPipeline, PipelineStatus.RUNNING);
+
+        ResourceManager failingResourceManager = Mockito.spy(originalResourceManager);
+        Mockito.doAnswer(
+                        invocation -> {
+                            CompletableFuture<Void> failed = new CompletableFuture<>();
+                            failed.completeExceptionally(
+                                    new IllegalStateException("worker temporarily unreachable"));
+                            return failed;
+                        })
+                .when(failingResourceManager)
+                .releaseResources(
+                        Mockito.eq(jobId), Mockito.eq(Collections.singletonList(finishedSlot)));
+
+        try {
+            ReflectionUtils.setField(coordinatorService, "resourceManager", failingResourceManager);
+            invokeRestoreJobFromMasterActiveSwitch(coordinatorService, jobId, jobInfo);
+
+            // Initial release of skipped finished pipeline failed -> its slot stays recorded while
+            // running pipeline is restored.
+            Assertions.assertTrue(ownedSlotProfilesIMap.containsKey(finishedPipeline));
+            Assertions.assertTrue(ownedSlotProfilesIMap.containsKey(runningPipeline));
+
+            // Worker recovers -> periodic pipeline cleanup retries and releases only the skipped
+            // finished pipeline's slot.
+            ReflectionUtils.setField(
+                    coordinatorService, "resourceManager", originalResourceManager);
+            coordinatorService.runPendingPipelineCleanupOnce();
+
+            Assertions.assertFalse(ownedSlotProfilesIMap.containsKey(finishedPipeline));
+            Assertions.assertTrue(ownedSlotProfilesIMap.containsKey(runningPipeline));
+            Assertions.assertFalse(
+                    Arrays.stream(server.getSlotService().getWorkerProfile().getAssignedSlots())
+                            .anyMatch(slot -> slot.equals(finishedSlot)));
+            Assertions.assertTrue(
+                    Arrays.stream(server.getSlotService().getWorkerProfile().getAssignedSlots())
+                            .anyMatch(slot -> slot.equals(runningSlot)));
+        } finally {
+            ReflectionUtils.setField(
+                    coordinatorService, "resourceManager", originalResourceManager);
+            coordinatorService.getPendingJobQueue().removeById(jobId);
+            JobMaster activeMaster = getRunningJobMasterMap(coordinatorService).remove(jobId);
+            if (activeMaster != null) {
+                activeMaster.interrupt();
+            }
+            if (ownedSlotProfilesIMap.containsKey(finishedPipeline)) {
+                originalResourceManager
+                        .releaseResources(jobId, Collections.singletonList(finishedSlot))
+                        .join();
+                ownedSlotProfilesIMap.remove(finishedPipeline);
+            }
+            originalResourceManager
+                    .releaseResources(jobId, Collections.singletonList(runningSlot))
+                    .join();
+            ownedSlotProfilesIMap.remove(runningPipeline);
+            runningJobInfoIMap.remove(jobId);
+            runningJobStateIMap.remove(jobId);
+            runningJobStateIMap.remove(finishedPipeline);
+            runningJobStateIMap.remove(runningPipeline);
+        }
     }
 
     @SuppressWarnings("unchecked")
