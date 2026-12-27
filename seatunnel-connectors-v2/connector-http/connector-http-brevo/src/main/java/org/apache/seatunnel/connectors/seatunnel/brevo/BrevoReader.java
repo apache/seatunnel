@@ -341,6 +341,10 @@ final class BrevoReader implements SourceReader<SeaTunnelRow, Split> {
         }
     }
 
+    /** Read progress is captured in the split. There is no external offset to commit. */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     /**
      * Restores the next request and row offset when the engine assigns the only split.
      *
