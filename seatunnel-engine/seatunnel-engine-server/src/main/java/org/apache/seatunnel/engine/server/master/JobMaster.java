@@ -461,6 +461,9 @@ public class JobMaster {
                 defaultCheckpointConfig.getRestoreProgressTimeout());
         jobCheckpointConfig.setRestoreProgressFailFast(
                 defaultCheckpointConfig.isRestoreProgressFailFast());
+        jobCheckpointConfig.setSchemaChangeCheckpointTimeout(
+                defaultCheckpointConfig.getSchemaChangeCheckpointTimeout());
+        jobCheckpointConfig.setMonitorHistorySize(defaultCheckpointConfig.getMonitorHistorySize());
         jobCheckpointConfig.setRetainAfterJobCancelled(
                 defaultCheckpointConfig.isRetainAfterJobCancelled());
 
