@@ -40,14 +40,16 @@ import ChangeLog from '../changelog/connector-clickhouse.md';
 |-----------------------------------------------------------------------------------------------------------------------------------------------|---------------------|
 | String / Int128 / UInt128 / Int256 / UInt256 / Point / Ring / Polygon MultiPolygon                                                            | STRING              |
 | Int8                                                                                                                                          | TINYINT             |
-| UInt8 / Int16                                                                                                                                 | SMALLINT            |
-| UInt16 / Int32                                                                                                                                | INT                 |
-| UInt64 / Int64 / IntervalYear / IntervalQuarter / IntervalMonth / IntervalWeek / IntervalDay / IntervalHour / IntervalMinute / IntervalSecond | BIGINT              |
+| Int16 / UInt8                                                                                                                                 | SMALLINT            |
+| Int32 / UInt16                                                                                                                                | INT                 |
+| Int64 / UInt32 / UInt64 / IntervalYear / IntervalQuarter / IntervalMonth / IntervalWeek / IntervalDay / IntervalHour / IntervalMinute / IntervalSecond | BIGINT       |
+| Bool                                                                                                                                          | BOOLEAN             |
 | Float64                                                                                                                                       | DOUBLE              |
 | Decimal                                                                                                                                       | DECIMAL             |
 | Float32                                                                                                                                       | FLOAT               |
 | Date                                                                                                                                          | DATE                |
-| DateTime                                                                                                                                      | TIMESTAMP           |
+| DateTime / DateTime32 / DateTime64                                                                                                            | TIMESTAMP           |
+| UUID / IPv4 / IPv6                                                                                                                            | STRING              |
 | Array                                                                                                                                         | ARRAY               |
 | Map                                                                                                                                           | MAP                 |
 
@@ -61,6 +63,8 @@ import ChangeLog from '../changelog/connector-clickhouse.md';
 | table_list        | Array  | 否       | -                      | 要读取的数据表列表，支持配置多表.                                                                 |
 | clickhouse.config | Map    | 否       | -                      | 除了上述必须由 `clickhouse-jdbc` 指定的必填参数外，用户还可以指定多个可选参数，这些参数涵盖了 `clickhouse-jdbc` 提供的所有[参数](https://github.com/ClickHouse/clickhouse-jdbc/tree/master/clickhouse-client#configuration). |
 | server_time_zone  | String | 否       | ZoneId.systemDefault() | 数据库服务中的会话时区。如果未设置，则使用ZoneId.systemDefault（）设置服务时区.                                                                                                                                                                                |
+| read_timestamp_tz | Boolean | 否 | false | 将显式指定时区的标量 `DateTime64` 列读取为 UTC 的 `TIMESTAMP_TZ`。 |
+| split.size        | Int    | 否       | Integer.MAX_VALUE      | 配置在 source 外层时，每个 SeaTunnel split 包含的 ClickHouse part 数量。仅在单个表的 `table_list` 配置展平到外层时使用；在 `table_list` 条目内部请配置 `split_size`。最小值为 `1`，值越小，拆分越多，并行读取粒度越细。 |
 | common-options    |        | 否       | -                      | 源插件常用参数，详见 [源通用选项](../common-options/source-common-options.md).                                                                                                                                                                                          |
 
 多表配置：
@@ -76,6 +80,12 @@ import ChangeLog from '../changelog/connector-clickhouse.md';
 
 注意: 当此配置对应于单个表时，您可以将table_list中的配置项展平到外层。展开到外层时，分片大小参数使用 `split.size`，而不是 `split_size`。
 
+注意: 每一个 `table_list` 条目（或展平后的外层配置）必须至少配置 `table_path` 和 `sql` 中的一个。如果两者都为空，连接器会抛出 `table_path` and `sql` parameter cannot be both empty. 错误。
+
+### 带时区的时间戳
+
+启用 `read_timestamp_tz = true` 后，显式指定时区的标量 `DateTime64` 列会保留原始时刻和小数秒精度，包括可空列。ClickHouse 在发送数据前将值转换为 UTC。未显式指定时区的列仍按 `TIMESTAMP` 读取。此选项对源中的所有表生效。如果启用此选项的列是可空排序键，则源会以流式方式读取查询结果，以包含所有空值键。恢复作业时请使用相同的设置。Spark 的时间戳转换精度为毫秒。
+
 ## 并行读取
 
 Clickhouse源连接器支持并行读取数据。
@@ -89,7 +99,7 @@ Clickhouse源连接器支持并行读取数据。
 ## Tips
 当指定`table_path`参数时，如果不想读取整个表，可以指定`partition_list`或`filter_query`参数过滤指定条件或分区的数据。
 * `partition_list`: 过滤指定分区的数据
-* `filter_query`: 根据指定条件对数据进行过滤。它也可以和 `sql` 一起使用，SeaTunnel 会把它作为额外的 ClickHouse 侧过滤条件。
+* `filter_query`: 根据指定条件对数据进行过滤。当读取走批量 SQL 路径时，它可以和 `sql` 一起使用，SeaTunnel 会把它作为额外的 ClickHouse 侧过滤条件；当读取走流式 SQL 路径（复杂 SQL、表没有排序键、投影列中缺少排序键列、或在 `read_timestamp_tz = true` 时存在可空的显式带时区 `DateTime64` 排序键列）时，`filter_query` 不会被应用，此时应把过滤条件直接写进 `sql` 查询里；最后一种情况是例外，此时 `filter_query` 会被包在查询外层。
 * `split.size`: 使用 `table_path` 读取时，控制每个 SeaTunnel split 包含多少个 ClickHouse part
 
 `batch_size`参数可用于控制每次查询读取的数据量，以避免在读取大量数据时出现OOM异常。适当增加这个值将有助于提高读取过程的性能。
@@ -247,7 +257,11 @@ sink {
 ### 如何只读取 ClickHouse 表的部分分区或部分行？
 
 优先使用 `partition_list` 按分区过滤，或使用 `filter_query` 在服务端下推谓词；这两种方式都能在大表上避免全表扫描。
-当同时需要投影特定列时，可以把它们和 `sql` 一起配置；此时连接器会进入 SQL 模式，并结合分区/过滤提示一起执行用户查询。
+`partition_list` 仅在查表模式（配置 `table_path`）下生效；如果还需要投影特定列，可以配置 `sql` 并配合 `filter_query` 使用，
+批量 SQL 读取器会把 `filter_query` 作为额外的服务端过滤条件附加到用户查询上。当连接器走流式 SQL 路径
+（复杂查询、表没有排序键、投影列中缺少排序键列、或在 `read_timestamp_tz = true` 时存在可空的显式带时区 `DateTime64` 排序键列）时，
+`filter_query` 不会被应用，此时应把过滤条件直接写进 `sql` 查询；最后一种情况是例外，此时 `filter_query` 会被包在查询外层。
+SQL 模式下 `partition_list` 会被忽略。
 
 ### 什么时候使用 SQL 模式，什么时候使用查表模式？
 

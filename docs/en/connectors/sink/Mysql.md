@@ -49,8 +49,9 @@ semantics (using XA transaction guarantee).
 
 |                                                          Mysql Data Type                                                          |                                                                 SeaTunnel Data Type                                                                 |
 |-----------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------|
-| BIT(1)                                                                                                                            | BOOLEAN                                                                                                                                             |
-| TINYINT                                                                                                                           | TINYINT                                                                                                                                             |
+| BIT(1)                                                                                                                            | BOOLEAN when `int_type_narrowing` is `true` (default); otherwise BYTES                                                                                      |
+| TINYINT(1)                                                                                                                        | BOOLEAN when `int_type_narrowing` is `true` (default); otherwise BYTE                                                                                       |
+| TINYINT                                                                                                                           | BYTE                                                                                                                                                |
 | TINYINT UNSIGNED<br/>SMALLINT                                                                                                     | SMALLINT                                                                                                                                            |
 | SMALLINT UNSIGNED<br/>MEDIUMINT<br/>MEDIUMINT UNSIGNED<br/>INT<br/>INTEGER<br/>YEAR                                               | INT                                                                                                                                                 |
 | INT UNSIGNED<br/>INTEGER UNSIGNED<br/>BIGINT                                                                                      | BIGINT                                                                                                                                              |
@@ -65,7 +66,7 @@ semantics (using XA transaction guarantee).
 | TIME                                                                                                                              | TIME                                                                                                                                                |
 | DATETIME                                                                                                                          | TIMESTAMP                                                                                                                                           |
 | TIMESTAMP                                                                                                                         | TIMESTAMP_TZ                                                                                                                                        |
-| TINYBLOB<br/>MEDIUMBLOB<br/>BLOB<br/>LONGBLOB<br/>BINARY<br/>VARBINAR<br/>BIT(n)<br/>GEOMETRY                                     | BYTES                                                                                                                                               |
+| TINYBLOB<br/>MEDIUMBLOB<br/>BLOB<br/>LONGBLOB<br/>BINARY<br/>VARBINARY<br/>BIT(n)<br/>GEOMETRY                                    | BYTES                                                                                                                                               |
 | UNKNOWN                                                                                                                           | Not supported yet                                                                                                                                   |
 
 ## Sink Options
@@ -101,7 +102,8 @@ semantics (using XA transaction guarantee).
 
 ### Tips
 
-> If partition_column is not set, it will run in single concurrency, and if partition_column is set, it will be executed  in parallel according to the concurrency of tasks.
+> Sink concurrency follows the job or pipeline parallelism. `partition_column` is a JDBC
+> source option for splitting reads; it does not control how the sink distributes writes.
 
 ## Task Example
 

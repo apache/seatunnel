@@ -29,6 +29,8 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.executor.JdbcBatc
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javax.annotation.Nullable;
+
 import java.io.IOException;
 import java.io.Serializable;
 import java.sql.Connection;
@@ -41,6 +43,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Supplier;
 
 import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkNotNull;
@@ -57,6 +60,9 @@ public class JdbcOutputFormat<I, E extends JdbcBatchStatementExecutor<I>> implem
     private final JdbcConnectionConfig jdbcConnectionConfig;
     private final StatementExecutorFactory<E> statementExecutorFactory;
     private final boolean commitOnFlush;
+    // Target table used only to add database/table context to flush failures. Null when the
+    // builder cannot resolve it, in which case the messages stay unchanged.
+    @Nullable private final String tableIdentifier;
 
     private transient E jdbcStatementExecutor;
     private transient int batchCount = 0;
@@ -77,7 +83,7 @@ public class JdbcOutputFormat<I, E extends JdbcBatchStatementExecutor<I>> implem
             JdbcConnectionProvider connectionProvider,
             JdbcConnectionConfig jdbcConnectionConfig,
             StatementExecutorFactory<E> statementExecutorFactory) {
-        this(connectionProvider, jdbcConnectionConfig, statementExecutorFactory, false);
+        this(connectionProvider, jdbcConnectionConfig, statementExecutorFactory, false, null);
     }
 
     public JdbcOutputFormat(
@@ -85,10 +91,54 @@ public class JdbcOutputFormat<I, E extends JdbcBatchStatementExecutor<I>> implem
             JdbcConnectionConfig jdbcConnectionConfig,
             StatementExecutorFactory<E> statementExecutorFactory,
             boolean commitOnFlush) {
+        this(
+                connectionProvider,
+                jdbcConnectionConfig,
+                statementExecutorFactory,
+                commitOnFlush,
+                null);
+    }
+
+    /**
+     * Creates an output format with an optional target-table label.
+     *
+     * <p>The label is diagnostic only: it is appended to flush and commit failure messages so a
+     * multi-table job can identify the failing {@code database.table}. It does not affect the
+     * generated SQL or route records to another table. Passing {@code null} (as the compatibility
+     * constructors do) keeps the previous messages unchanged.
+     *
+     * @param tableIdentifier {@code database.table} label for failure messages, or {@code null}
+     */
+    public JdbcOutputFormat(
+            JdbcConnectionProvider connectionProvider,
+            JdbcConnectionConfig jdbcConnectionConfig,
+            StatementExecutorFactory<E> statementExecutorFactory,
+            boolean commitOnFlush,
+            @Nullable String tableIdentifier) {
         this.connectionProvider = checkNotNull(connectionProvider);
         this.jdbcConnectionConfig = checkNotNull(jdbcConnectionConfig);
         this.statementExecutorFactory = checkNotNull(statementExecutorFactory);
         this.commitOnFlush = commitOnFlush;
+        this.tableIdentifier = tableIdentifier;
+    }
+
+    /** Adds the target table to a failure message when it is known. */
+    private String tableSuffix() {
+        return tableIdentifier == null ? "" : " for table " + tableIdentifier;
+    }
+
+    /**
+     * Builds the exception for a batch failure. With a known target the message names the table;
+     * without one, the cause-only constructor preserves the legacy message exactly.
+     */
+    private JdbcConnectorException batchFlushFailed(SQLException cause) {
+        if (tableIdentifier == null) {
+            return new JdbcConnectorException(CommonErrorCodeDeprecated.FLUSH_DATA_FAILED, cause);
+        }
+        return new JdbcConnectorException(
+                CommonErrorCodeDeprecated.FLUSH_DATA_FAILED,
+                "JDBC batch flush failed" + tableSuffix() + ".",
+                cause);
     }
 
     /** Opens the connection and initializes statements and the transaction state. */
@@ -130,7 +180,7 @@ public class JdbcOutputFormat<I, E extends JdbcBatchStatementExecutor<I>> implem
         if (flushException != null) {
             throw new JdbcConnectorException(
                     CommonErrorCodeDeprecated.FLUSH_DATA_FAILED,
-                    "Writing records to JDBC failed.",
+                    "Writing records to JDBC failed" + tableSuffix() + ".",
                     flushException);
         }
     }
@@ -152,7 +202,7 @@ public class JdbcOutputFormat<I, E extends JdbcBatchStatementExecutor<I>> implem
         } catch (Exception e) {
             throw new JdbcConnectorException(
                     CommonErrorCodeDeprecated.SQL_OPERATION_FAILED,
-                    "Writing records to JDBC failed.",
+                    "Writing records to JDBC failed" + tableSuffix() + ".",
                     e);
         }
     }
@@ -172,7 +222,7 @@ public class JdbcOutputFormat<I, E extends JdbcBatchStatementExecutor<I>> implem
         } catch (SQLException e) {
             throw new JdbcConnectorException(
                     CommonErrorCodeDeprecated.SQL_OPERATION_FAILED,
-                    "Failed to clear JDBC batch after row-level error.",
+                    "Failed to clear JDBC batch after row-level error" + tableSuffix() + ".",
                     e);
         }
     }
@@ -248,10 +298,45 @@ public class JdbcOutputFormat<I, E extends JdbcBatchStatementExecutor<I>> implem
                 }
                 // Row-error mode delegates failed data batches to the writer for rollback.
                 if (failFastOnRowLevelSqlState && isRowLevelSqlState(e)) {
-                    throw new JdbcConnectorException(
-                            CommonErrorCodeDeprecated.FLUSH_DATA_FAILED, e);
+                    throw batchFlushFailed(e);
                 }
 
+                boolean retryableTransactionConflict =
+                        isRetryableTransactionConflict(sqlExceptions);
+                boolean transactionConflict = false;
+                if (retryableTransactionConflict) {
+                    // An auto-commit connection keeps every statement in its own transaction, so
+                    // the failed attempt replayed nothing and the legacy generic retry below is
+                    // safe. Fail fast only when the flush does not own the transaction boundary
+                    // (checkpoint / XA) or the executor cannot retain its records for replay.
+                    boolean canRetry;
+                    try {
+                        canRetry = canRetryTransactionConflict();
+                        if (!canRetry && !isAutoCommitConnection()) {
+                            throw new JdbcConnectorException(
+                                    CommonErrorCodeDeprecated.FLUSH_DATA_FAILED,
+                                    "JDBC transaction conflict cannot be retried inside the current"
+                                            + " transaction boundary.",
+                                    e);
+                        }
+                    } catch (SQLException transactionStateException) {
+                        throw new JdbcConnectorException(
+                                CommonErrorCodeDeprecated.FLUSH_DATA_FAILED,
+                                "Unable to inspect JDBC transaction state after a transaction conflict.",
+                                transactionStateException);
+                    }
+                    if (canRetry) {
+                        transactionConflict = true;
+                        try {
+                            rollbackAfterTransactionConflict();
+                        } catch (SQLException rollbackException) {
+                            throw new JdbcConnectorException(
+                                    CommonErrorCodeDeprecated.FLUSH_DATA_FAILED,
+                                    "Unable to rollback JDBC transaction after a transaction conflict.",
+                                    rollbackException);
+                        }
+                    }
+                }
                 SQLException nonRetryableDataException =
                         findNonRetryableDataException(sqlExceptions);
                 if (nonRetryableDataException != null) {
@@ -274,14 +359,12 @@ public class JdbcOutputFormat<I, E extends JdbcBatchStatementExecutor<I>> implem
                                 nonRetryableDataException.getSQLState(),
                                 nonRetryableDataException.getErrorCode(),
                                 e);
-                        throw new JdbcConnectorException(
-                                CommonErrorCodeDeprecated.FLUSH_DATA_FAILED, e);
+                        throw batchFlushFailed(e);
                     }
                 }
 
                 if (i >= jdbcConnectionConfig.getMaxRetries()) {
-                    throw new JdbcConnectorException(
-                            CommonErrorCodeDeprecated.FLUSH_DATA_FAILED, e);
+                    throw batchFlushFailed(e);
                 }
                 if (transactionStateManager.hasPendingOrLostWork()) {
                     // A retry would re-send only the current batch. Earlier batches live only in
@@ -293,7 +376,9 @@ public class JdbcOutputFormat<I, E extends JdbcBatchStatementExecutor<I>> implem
                     // so re-sending it is safe.
                     throw new JdbcConnectorException(
                             CommonErrorCodeDeprecated.FLUSH_DATA_FAILED,
-                            "JDBC flush failed while the open transaction may hold earlier"
+                            "JDBC flush failed"
+                                    + tableSuffix()
+                                    + " while the open transaction may hold earlier"
                                     + " flushed, uncommitted batches. Not retrying only the"
                                     + " current batch, because those batches may already be"
                                     + " rolled back. The job will recover from the last"
@@ -301,7 +386,9 @@ public class JdbcOutputFormat<I, E extends JdbcBatchStatementExecutor<I>> implem
                             e);
                 }
                 try {
-                    if (shouldRefreshExecutor(sqlExceptions)) {
+                    // A transaction-conflict retry must keep the executor: its buffer still
+                    // holds the records the next attempt replays after the rollback.
+                    if (!transactionConflict && shouldRefreshExecutor(sqlExceptions)) {
                         updateExecutor(true);
                     }
                 } catch (Exception exception) {
@@ -314,12 +401,20 @@ public class JdbcOutputFormat<I, E extends JdbcBatchStatementExecutor<I>> implem
                             exception);
                 }
                 try {
-                    sleepBeforeFlushRetry((long) sleepMs * i);
+                    long retrySleepMs = (long) sleepMs * i;
+                    if (retryableTransactionConflict) {
+                        retrySleepMs =
+                                (long) sleepMs * (i + 1)
+                                        + ThreadLocalRandom.current().nextLong(sleepMs);
+                    }
+                    sleepBeforeFlushRetry(retrySleepMs);
                 } catch (InterruptedException ex) {
                     Thread.currentThread().interrupt();
                     throw new JdbcConnectorException(
                             CommonErrorCodeDeprecated.FLUSH_DATA_FAILED,
-                            "unable to flush; interrupted while doing another attempt",
+                            "unable to flush"
+                                    + tableSuffix()
+                                    + "; interrupted while doing another attempt",
                             e);
                 }
             }
@@ -327,7 +422,31 @@ public class JdbcOutputFormat<I, E extends JdbcBatchStatementExecutor<I>> implem
     }
 
     protected void attemptFlush() throws SQLException {
-        jdbcStatementExecutor.executeBatch();
+        try {
+            jdbcStatementExecutor.executeBatch();
+        } catch (JdbcConnectorException exception) {
+            // Row binding wraps a closed statement as a connector exception. Flush retry
+            // only catches SQLException, so surface the original connection failure.
+            SQLException connectionFailure = closedConnectionFailure(exception);
+            if (connectionFailure == null) {
+                throw exception;
+            }
+            throw connectionFailure;
+        }
+    }
+
+    /**
+     * Returns the outermost SQLException when the chain contains a lost connection or a closed
+     * statement. The whole chain is scanned so a connection failure buried under a conversion
+     * wrapper still retries, but the returned exception keeps its next-exception chain. A chain
+     * that only contains a data error returns null and flush stays fail-fast.
+     */
+    private SQLException closedConnectionFailure(Throwable failure) {
+        List<SQLException> sqlExceptions = findSqlExceptions(failure);
+        if (sqlExceptions.isEmpty() || !isConnectionLost(sqlExceptions)) {
+            return null;
+        }
+        return sqlExceptions.get(0);
     }
 
     /**
@@ -353,7 +472,9 @@ public class JdbcOutputFormat<I, E extends JdbcBatchStatementExecutor<I>> implem
                 recordFlushException(e);
                 throw new JdbcConnectorException(
                         CommonErrorCodeDeprecated.FLUSH_DATA_FAILED,
-                        "JDBC commit after flush failed. The batch commit result is unknown, so"
+                        "JDBC commit after flush failed"
+                                + tableSuffix()
+                                + ". The batch commit result is unknown, so"
                                 + " the writer will not retry this batch silently.",
                         e);
             }
@@ -437,29 +558,35 @@ public class JdbcOutputFormat<I, E extends JdbcBatchStatementExecutor<I>> implem
     }
 
     /**
-     * Sequence number of the latest flush on this writer's transaction. The writer stores it with a
-     * savepoint, so a later rollback to that savepoint can tell whether another writer flushed
-     * after it.
+     * Replaces the savepoint boundary of row-level error handling with a new savepoint at the
+     * current end of the transaction of {@code connection}. The boundary is shared by every writer
+     * on the connection, so no writer keeps a savepoint that another writer's release, rollback or
+     * commit destroyed.
      *
      * <p>Part of the manual-commit protocol driven by {@code JdbcSinkWriter}. Other writers, for
      * example the XA writer, must not call it.
+     *
+     * @param connection the connection whose transaction gets the new boundary
+     * @throws SQLException if the savepoint cannot be set
      */
-    public long currentFlushSequence() {
-        return transactionStateManager.currentFlushSequence();
+    public void moveSavepointBoundary(Connection connection) throws SQLException {
+        transactionStateManager.moveBoundary(connection);
     }
 
     /**
-     * Called by the writer after it rolled back to a savepoint taken at {@code savepointSequence}.
-     * Work flushed before the savepoint stays pending.
+     * Rolls {@code connection} back to the savepoint boundary, if it has one. Work flushed before
+     * the boundary stays pending; if another writer flushed after it, no writer on the connection
+     * may commit in this checkpoint interval any more.
      *
      * <p>Part of the manual-commit protocol driven by {@code JdbcSinkWriter}. Other writers, for
      * example the XA writer, must not call it.
      *
-     * @param savepointSequence the value of {@link #currentFlushSequence()} when the savepoint was
-     *     set
+     * @param connection the connection to roll back
+     * @return false when there is no boundary and nothing was rolled back
+     * @throws SQLException if the rollback fails
      */
-    public void markRolledBackToSavepoint(long savepointSequence) {
-        transactionStateManager.markRolledBackToSavepoint(connectionProvider, savepointSequence);
+    public boolean rollbackToSavepointBoundary(Connection connection) throws SQLException {
+        return transactionStateManager.rollbackToBoundary(connectionProvider, connection);
     }
 
     /**
@@ -479,6 +606,19 @@ public class JdbcOutputFormat<I, E extends JdbcBatchStatementExecutor<I>> implem
             checkFlushException();
         }
         transactionStateManager.checkCommit(commitConnection);
+    }
+
+    /**
+     * Whether flushed but uncommitted work on this writer's transaction was lost in this checkpoint
+     * interval, so that no writer on the transaction may commit any more.
+     *
+     * <p>Part of the manual-commit protocol driven by {@code JdbcSinkWriter}. Other writers, for
+     * example the XA writer, must not call it.
+     *
+     * @return whether a commit of the transaction would be refused
+     */
+    public boolean isPendingWorkLost() {
+        return transactionStateManager != null && transactionStateManager.isPoisoned();
     }
 
     private boolean isRowLevelSqlState(SQLException sqlException) {
@@ -515,7 +655,7 @@ public class JdbcOutputFormat<I, E extends JdbcBatchStatementExecutor<I>> implem
                 flushException =
                         new JdbcConnectorException(
                                 CommonErrorCodeDeprecated.FLUSH_DATA_FAILED,
-                                "Writing records to JDBC failed.",
+                                "Writing records to JDBC failed" + tableSuffix() + ".",
                                 e);
             }
         } else if (batchCount > 0) {
@@ -553,7 +693,7 @@ public class JdbcOutputFormat<I, E extends JdbcBatchStatementExecutor<I>> implem
                         ? e
                         : new JdbcConnectorException(
                                 CommonErrorCodeDeprecated.FLUSH_DATA_FAILED,
-                                "Writing records to JDBC failed.",
+                                "Writing records to JDBC failed" + tableSuffix() + ".",
                                 e);
     }
 
@@ -603,6 +743,63 @@ public class JdbcOutputFormat<I, E extends JdbcBatchStatementExecutor<I>> implem
         }
 
         return isOracleDataException(sqlException);
+    }
+
+    /**
+     * Returns whether the current transaction is owned by this flush and can be replayed safely.
+     * Checkpoint and XA transactions span multiple flushes, so their conflicts must be propagated
+     * to the owner that can replay the complete transaction.
+     */
+    private boolean canRetryTransactionConflict() throws SQLException {
+        if (!commitOnFlush) {
+            return false;
+        }
+        if (jdbcStatementExecutor == null
+                || !jdbcStatementExecutor.supportsTransactionConflictRetry()) {
+            return false;
+        }
+        Connection connection = connectionProvider.getConnection();
+        return connection != null && !connection.getAutoCommit();
+    }
+
+    /** Returns whether the current connection keeps each JDBC statement in its own transaction. */
+    private boolean isAutoCommitConnection() throws SQLException {
+        Connection connection = connectionProvider.getConnection();
+        return connection != null && connection.getAutoCommit();
+    }
+
+    /**
+     * Rolls back the failed flush transaction and clears only the driver's partial batch. The
+     * executor retains its logical records so a following flush attempt can replay them.
+     */
+    private void rollbackAfterTransactionConflict() throws SQLException {
+        Connection connection = connectionProvider.getConnection();
+        if (connection != null && !connection.getAutoCommit()) {
+            connection.rollback();
+        }
+        // Clear the driver's partially submitted batch while retaining the logical records.
+        jdbcStatementExecutor.resetForTransactionConflictRetry();
+    }
+
+    /**
+     * Identifies database transaction conflicts using PostgreSQL SQLSTATEs 40P01/40001 and Oracle
+     * vendor code 60 with the ORA-00060 message.
+     */
+    private boolean isRetryableTransactionConflict(List<SQLException> sqlExceptions) {
+        for (SQLException sqlException : sqlExceptions) {
+            String sqlState = sqlException.getSQLState();
+            int vendorCode = sqlException.getErrorCode();
+            if ("40P01".equals(sqlState) || "40001".equals(sqlState)) {
+                return true;
+            }
+            String message = sqlException.getMessage();
+            if (vendorCode == 60
+                    && message != null
+                    && message.toUpperCase(Locale.ROOT).contains("ORA-00060")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean isOracleDataException(SQLException sqlException) {
@@ -672,8 +869,10 @@ public class JdbcOutputFormat<I, E extends JdbcBatchStatementExecutor<I>> implem
 
         String normalizedMessage = message.toLowerCase(Locale.ROOT);
         // SQL Server may report a closed statement handle without using "closed".
+        // PostgreSQL reports "This statement has been closed."
         return normalizedMessage.contains("statement closed")
                 || normalizedMessage.contains("statement is closed")
+                || normalizedMessage.contains("has been closed")
                 || normalizedMessage.contains("statement handle is not executing")
                 || normalizedMessage.contains("statement handle is closed");
     }
