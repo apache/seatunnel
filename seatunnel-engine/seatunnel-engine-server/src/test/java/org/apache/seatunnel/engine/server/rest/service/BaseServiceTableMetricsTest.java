@@ -657,6 +657,75 @@ public class BaseServiceTableMetricsTest {
         Assertions.assertNull(result.get("CDCRecordEmitDelayTimestampPerVertex"));
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testSourceLagKeepsTimestampPairedWithSelectedSubtaskReading() throws Exception {
+        JobDAGInfo dagInfo = createDAGInfoWithTwoSources();
+        long nowTs = 1735281120000L;
+        long oneMinuteAgoTs = nowTs - 60_000L;
+
+        // Subtask A reported 125 s fetch delay a minute ago; Subtask B reported 4 s just now.
+        // The aggregated max delay (125 s) must keep Subtask A's stale timestamp rather than
+        // borrowing Subtask B's newer timestamp. Also verify measured zero stays 0 with its ts.
+        String jobMetrics =
+                "{"
+                        + "\"CDCRecordEmitDelay\": ["
+                        + "  {\"tags\": {\"taskName\": \"pipeline-1 [Source[0]-MySQL-CDC]\"}, \"timestamp\": "
+                        + nowTs
+                        + ", \"value\": 128000},"
+                        + "  {\"tags\": {\"taskName\": \"pipeline-1 [Source[1]-MySQL-CDC]\"}, \"timestamp\": "
+                        + nowTs
+                        + ", \"value\": 0}"
+                        + "],"
+                        + "\"CDCRecordFetchDelay\": ["
+                        + "  {\"tags\": {\"taskName\": \"pipeline-1 [Source[0]-MySQL-CDC]\"}, \"timestamp\": "
+                        + oneMinuteAgoTs
+                        + ", \"value\": 125000},"
+                        + "  {\"tags\": {\"taskName\": \"pipeline-1 [Source[0]-MySQL-CDC]\"}, \"timestamp\": "
+                        + nowTs
+                        + ", \"value\": 4000}"
+                        + "]"
+                        + "}";
+
+        Map<String, Object> result =
+                (Map<String, Object>)
+                        getJobMetricsMethod.invoke(jobInfoService, jobMetrics, dagInfo);
+
+        Map<String, Object> fetchDelay =
+                (Map<String, Object>) result.get("CDCRecordFetchDelayPerVertex");
+        Map<String, Object> fetchTs =
+                (Map<String, Object>) result.get("CDCRecordFetchDelayTimestampPerVertex");
+        Map<String, Object> emitDelay =
+                (Map<String, Object>) result.get("CDCRecordEmitDelayPerVertex");
+        Map<String, Object> emitTs =
+                (Map<String, Object>) result.get("CDCRecordEmitDelayTimestampPerVertex");
+
+        Assertions.assertEquals(125000L, fetchDelay.get("Source[0]"));
+        Assertions.assertEquals(oneMinuteAgoTs, fetchTs.get("Source[0]"));
+        Assertions.assertEquals(128000L, emitDelay.get("Source[0]"));
+        Assertions.assertEquals(nowTs, emitTs.get("Source[0]"));
+        Assertions.assertEquals(0L, emitDelay.get("Source[1]"));
+        Assertions.assertEquals(nowTs, emitTs.get("Source[1]"));
+
+        // If the max-delay subtask has no timestamp, do not borrow another subtask's timestamp.
+        String missingMaxTsMetrics =
+                "{"
+                        + "\"CDCRecordFetchDelay\": ["
+                        + "  {\"tags\": {\"taskName\": \"pipeline-1 [Source[0]-MySQL-CDC]\"}, \"value\": 125000},"
+                        + "  {\"tags\": {\"taskName\": \"pipeline-1 [Source[0]-MySQL-CDC]\"}, \"timestamp\": "
+                        + nowTs
+                        + ", \"value\": 4000}"
+                        + "]"
+                        + "}";
+        Map<String, Object> missingMaxTsResult =
+                (Map<String, Object>)
+                        getJobMetricsMethod.invoke(jobInfoService, missingMaxTsMetrics, dagInfo);
+        Map<String, Object> fetchDelayMissingTs =
+                (Map<String, Object>) missingMaxTsResult.get("CDCRecordFetchDelayPerVertex");
+        Assertions.assertEquals(125000L, fetchDelayMissingTs.get("Source[0]"));
+        Assertions.assertNull(missingMaxTsResult.get("CDCRecordFetchDelayTimestampPerVertex"));
+    }
+
     private JobDAGInfo createDAGInfoWithTwoSources() {
         Map<Long, VertexInfo> vertexInfoMap = new LinkedHashMap<>();
 

@@ -1181,8 +1181,10 @@ public abstract class BaseService {
     }
 
     /**
-     * Aggregates per-source lag readings (max across subtasks) and latest sample timestamps without
-     * fabricating zeros for missing telemetry or guessing attribution across multiple sources.
+     * Aggregates per-source lag readings (max across subtasks) while keeping each selected reading
+     * paired with its own sample timestamp. Missing telemetry is never turned into zero, timestamps
+     * are never borrowed from another subtask's reading, and multi-source attribution is never
+     * guessed when vertex tags are absent.
      */
     private void aggregateSourceLagMetricsByVertex(
             JsonNode jobMetricsJson,
@@ -1196,8 +1198,7 @@ public abstract class BaseService {
             if (metricNode == null || !metricNode.isArray() || metricNode.isEmpty()) {
                 continue;
             }
-            Map<String, Long> maxLagByVertex = new LinkedHashMap<>();
-            Map<String, Long> latestTsByVertex = new LinkedHashMap<>();
+            Map<String, SourceLagSample> maxSampleByVertex = new LinkedHashMap<>();
             String singleSourceFallback =
                     sourceIdentifiers != null && sourceIdentifiers.size() == 1
                             ? sourceIdentifiers.get(0)
@@ -1218,23 +1219,62 @@ public abstract class BaseService {
                 if (StringUtils.isBlank(vertexId)) {
                     continue;
                 }
-                maxLagByVertex.merge(vertexId, value, Math::max);
 
+                Long timestamp = null;
                 JsonNode tsNode = node.get("timestamp");
                 if (tsNode != null && !tsNode.isNull()) {
-                    Long ts = parseNonNegativeLong(tsNode);
-                    if (ts != null && ts > 0L) {
-                        latestTsByVertex.merge(vertexId, ts, Math::max);
+                    Long parsedTs = parseNonNegativeLong(tsNode);
+                    if (parsedTs != null && parsedTs > 0L) {
+                        timestamp = parsedTs;
                     }
                 }
+
+                SourceLagSample candidate = new SourceLagSample(value, timestamp);
+                maxSampleByVertex.merge(vertexId, candidate, BaseService::selectMaxLagSample);
             }
 
-            if (!maxLagByVertex.isEmpty()) {
+            if (!maxSampleByVertex.isEmpty()) {
+                Map<String, Long> maxLagByVertex = new LinkedHashMap<>();
+                Map<String, Long> sampleTsByVertex = new LinkedHashMap<>();
+                maxSampleByVertex.forEach(
+                        (vertexId, sample) -> {
+                            maxLagByVertex.put(vertexId, sample.value);
+                            if (sample.timestamp != null) {
+                                sampleTsByVertex.put(vertexId, sample.timestamp);
+                            }
+                        });
                 metricsMap.put(metricName + "PerVertex", maxLagByVertex);
+                if (!sampleTsByVertex.isEmpty()) {
+                    metricsMap.put(metricName + "TimestampPerVertex", sampleTsByVertex);
+                }
             }
-            if (!latestTsByVertex.isEmpty()) {
-                metricsMap.put(metricName + "TimestampPerVertex", latestTsByVertex);
-            }
+        }
+    }
+
+    private static SourceLagSample selectMaxLagSample(
+            SourceLagSample current, SourceLagSample candidate) {
+        if (candidate.value > current.value) {
+            return candidate;
+        }
+        if (candidate.value < current.value) {
+            return current;
+        }
+        if (candidate.timestamp == null) {
+            return current;
+        }
+        if (current.timestamp == null || candidate.timestamp > current.timestamp) {
+            return candidate;
+        }
+        return current;
+    }
+
+    private static final class SourceLagSample {
+        private final long value;
+        private final Long timestamp;
+
+        private SourceLagSample(long value, Long timestamp) {
+            this.value = value;
+            this.timestamp = timestamp;
         }
     }
 

@@ -334,6 +334,75 @@ describe('source lag extraction and path diagnosis (#14317)', () => {
     expect(stalePressureDiag.kind).toBe('undetermined')
     expect(stalePressureDiag.bottleneckVertexId).toBeNull()
     expect(stalePressureDiag.pressureMissingOrStale).toBe(true)
+
+    // 6) Two-subtask stale fetch case: fresh emit lag (128s now) + stale fetch lag (125s from 1m ago)
+    //    + low downstream pressure -> diagnosis must stay undetermined (never blame source fetch).
+    const staleFetchJob = singleSourceJob({
+      metrics: {
+        CDCRecordEmitDelayPerVertex: { 'Source[0]': '128000' },
+        CDCRecordEmitDelayTimestampPerVertex: { 'Source[0]': String(NOW - 2000) },
+        CDCRecordFetchDelayPerVertex: { 'Source[0]': '125000' },
+        CDCRecordFetchDelayTimestampPerVertex: { 'Source[0]': String(NOW - 60_000) }
+      } as unknown as Job['metrics']
+    })
+    const [staleFetchLag] = extractSourceLagReadings(staleFetchJob, NOW)
+    expect(staleFetchLag.freshness).toBe('fresh')
+    expect(staleFetchLag.fetchDelayValue).toBe(125)
+    expect(staleFetchLag.fetchDelayFreshness).toBe('stale')
+    const staleFetchDiag = diagnoseSourceLagPath(
+      staleFetchLag,
+      path,
+      staleFetchJob.jobDag.vertexInfoMap,
+      lowPressureVertices,
+      lowPressureEdges,
+      NOW
+    )
+    expect(staleFetchDiag.kind).toBe('undetermined')
+    expect(staleFetchDiag.bottleneckVertexId).toBeNull()
+
+    // 7) Fresh emit lag + fetch delay without its own timestamp -> not verifiably fresh -> undetermined
+    const untimestampedFetchJob = singleSourceJob({
+      metrics: {
+        CDCRecordEmitDelayPerVertex: { 'Source[0]': '128000' },
+        CDCRecordEmitDelayTimestampPerVertex: { 'Source[0]': String(NOW - 2000) },
+        CDCRecordFetchDelayPerVertex: { 'Source[0]': '125000' }
+      } as unknown as Job['metrics']
+    })
+    const [untimestampedFetchLag] = extractSourceLagReadings(untimestampedFetchJob, NOW)
+    expect(untimestampedFetchLag.fetchDelaySampleTimeMs).toBeNull()
+    expect(untimestampedFetchLag.fetchDelayFreshness).toBe('unavailable')
+    const untimestampedFetchDiag = diagnoseSourceLagPath(
+      untimestampedFetchLag,
+      path,
+      untimestampedFetchJob.jobDag.vertexInfoMap,
+      lowPressureVertices,
+      lowPressureEdges,
+      NOW
+    )
+    expect(untimestampedFetchDiag.kind).toBe('undetermined')
+    expect(untimestampedFetchDiag.bottleneckVertexId).toBeNull()
+
+    // 8) Measured zero still displays as fresh 0 s and diagnoses as healthy
+    const zeroLagJob = singleSourceJob({
+      metrics: {
+        CDCRecordEmitDelayPerVertex: { 'Source[0]': '0' },
+        CDCRecordEmitDelayTimestampPerVertex: { 'Source[0]': String(NOW - 2000) },
+        CDCRecordFetchDelayPerVertex: { 'Source[0]': '0' },
+        CDCRecordFetchDelayTimestampPerVertex: { 'Source[0]': String(NOW - 2000) }
+      } as unknown as Job['metrics']
+    })
+    const [zeroLag] = extractSourceLagReadings(zeroLagJob, NOW)
+    expect(zeroLag.freshness).toBe('fresh')
+    expect(zeroLag.value).toBe(0)
+    const zeroDiag = diagnoseSourceLagPath(
+      zeroLag,
+      path,
+      zeroLagJob.jobDag.vertexInfoMap,
+      lowPressureVertices,
+      lowPressureEdges,
+      NOW
+    )
+    expect(zeroDiag.kind).toBe('healthy')
   })
 
   test('handles multi-source jobs with mixed units, shared downstream sink, unrelated busy branch, and measured zero vs stale', () => {

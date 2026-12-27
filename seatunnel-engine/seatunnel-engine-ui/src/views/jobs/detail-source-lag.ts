@@ -120,7 +120,8 @@ const resolveFreshness = (
   nowMs: number,
   staleThresholdMs: number,
   explicitStale?: boolean,
-  explicitFreshness?: LagFreshness
+  explicitFreshness?: LagFreshness,
+  requireVerifiableTimestamp: boolean = false
 ): { freshness: LagFreshness; staleAgeMs: number | null } => {
   if (explicitFreshness === 'unavailable' || !hasValue) {
     return {
@@ -140,6 +141,9 @@ const resolveFreshness = (
       return { freshness: 'stale', staleAgeMs: ageMs }
     }
     return { freshness: 'fresh', staleAgeMs: ageMs }
+  }
+  if (requireVerifiableTimestamp && explicitFreshness !== 'fresh') {
+    return { freshness: 'unavailable', staleAgeMs: null }
   }
   return { freshness: explicitFreshness || 'fresh', staleAgeMs: null }
 }
@@ -245,7 +249,8 @@ export const extractSourceLagReadings = (
             nowMs,
             staleThresholdMs,
             progress.eventToFetchFresh === false || progress.stale,
-            progress.freshness
+            progress.eventToFetchFresh === true ? 'fresh' : progress.freshness,
+            progress.eventToFetchFresh !== true
           )
         : { freshness: 'unavailable' as LagFreshness, staleAgeMs: null }
 
@@ -283,8 +288,9 @@ export const extractSourceLagReadings = (
     if (emitDelayMs !== null) {
       const { freshness, staleAgeMs } = resolveFreshness(true, emitTsMs, nowMs, staleThresholdMs)
       const fetchSupported = fetchDelayMs !== null
+      // Never borrow the emit timestamp for fetch delay; require fetch delay's own fresh timestamp.
       const fetchState = fetchSupported
-        ? resolveFreshness(true, fetchTsMs ?? emitTsMs, nowMs, staleThresholdMs)
+        ? resolveFreshness(true, fetchTsMs, nowMs, staleThresholdMs, undefined, undefined, true)
         : { freshness: 'unavailable' as LagFreshness, staleAgeMs: null }
       readings.push({
         vertexId: vertex.vertexId,
@@ -300,7 +306,7 @@ export const extractSourceLagReadings = (
         staleAgeMs,
         fetchDelaySupported: fetchSupported,
         fetchDelayValue: fetchDelayMs !== null ? msToSeconds(fetchDelayMs) : null,
-        fetchDelaySampleTimeMs: fetchTsMs ?? emitTsMs,
+        fetchDelaySampleTimeMs: fetchTsMs,
         fetchDelayFreshness: fetchState.freshness
       })
       continue
