@@ -63,7 +63,7 @@ public final class BeamerSource
     }
 
     private static PhysicalColumn stringColumn(String name, boolean nullable, String comment) {
-        return PhysicalColumn.of(name, BasicType.STRING_TYPE, null, nullable, null, comment);
+        return PhysicalColumn.of(name, BasicType.STRING_TYPE, (Long) null, nullable, null, comment);
     }
 
     @Override
