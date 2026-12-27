@@ -20,9 +20,10 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
-import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+
+import java.util.Optional;
 
 /**
  * Writes SeaTunnel inserts to a native InfluxDB 2.x bucket.
@@ -34,9 +35,11 @@ public final class InfluxDBV2Sink implements SeaTunnelSink<SeaTunnelRow, Void, V
     static final String IDENTIFIER = "InfluxDBV2";
 
     private final InfluxV2Config config;
+    private final CatalogTable catalogTable;
     private final SeaTunnelRowType rowType;
 
     InfluxDBV2Sink(ReadonlyConfig options, CatalogTable upstream) {
+        catalogTable = upstream;
         config = new InfluxV2Config(options);
         rowType = upstream == null ? null : upstream.getSeaTunnelRowType();
         new InfluxV2Point(config, rowType);
@@ -47,9 +50,10 @@ public final class InfluxDBV2Sink implements SeaTunnelSink<SeaTunnelRow, Void, V
         return IDENTIFIER;
     }
 
+    /** Returns the factory-provided catalog schema used by the writer and sink metrics. */
     @Override
-    public SeaTunnelDataType<SeaTunnelRow> getConsumedType() {
-        return rowType;
+    public Optional<CatalogTable> getWriteCatalogTable() {
+        return Optional.ofNullable(catalogTable);
     }
 
     /**
