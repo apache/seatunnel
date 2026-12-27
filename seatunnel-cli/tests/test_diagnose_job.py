@@ -1025,3 +1025,165 @@ def test_realtime_preserves_engine_backpressure_ratios_above_one():
     edges, vertices = _realtime_payloads(bp=1.2)
     finding = _by_rule(diagnose_realtime(edges, vertices), "realtime_queue_pressure")
     assert "bpRatio=1.20" in finding.evidence
+
+
+# ─── restoreCauses ───
+#
+# The engine retains why each earlier run of a pipeline ended
+# (`SubPlan.retainRestoreCause`), publishes it in the job-info `diagnostics`
+# block as `restoreCauses`, and nothing was reading it: the diagnosis could
+# say a pipeline had restarted five times but not whether that was one
+# problem five times or five problems once. Entries arrive oldest first and
+# are prefixed with the attempt, as `"restore <n>: <text>"`.
+
+
+def _pipeline_with_causes(causes, restores=3, status="SCHEDULED"):
+    return {
+        "jobStatus": "RUNNING",
+        "diagnostics": {
+            "pipelines": [
+                {
+                    "pipelineId": 1,
+                    "restoreCount": restores,
+                    "maxRestoreCount": 10,
+                    "pipelineStatus": status,
+                    "restoreCauses": causes,
+                }
+            ]
+        },
+    }
+
+
+def test_one_repeated_cause_is_reported_as_the_same_reason_every_time():
+    findings = diagnose_job(
+        _pipeline_with_causes(
+            [
+                "restore 1: ErrorCode:[JDBC-05], ErrorDescription:[Connection failed]",
+                "restore 2: ErrorCode:[JDBC-05], ErrorDescription:[Connection failed]",
+                "restore 3: ErrorCode:[JDBC-05], ErrorDescription:[Connection failed]",
+            ]
+        ),
+        now_ms=NOW,
+    )
+
+    finding = _by_rule(findings, "pipeline_restore_causes")
+    assert "same reason every time" in finding.detail
+    assert "JDBC-05" in finding.detail
+    assert finding.evidence == "restoreCauses=3 distinct=1"
+
+
+def test_mixed_causes_name_the_most_frequent_with_a_count():
+    findings = diagnose_job(
+        _pipeline_with_causes(
+            [
+                "restore 1: ErrorCode:[JDBC-05], ErrorDescription:[Connection failed]",
+                "restore 2: ErrorCode:[JDBC-05], ErrorDescription:[Connection failed]",
+                "restore 3: java.lang.OutOfMemoryError: Java heap space",
+            ]
+        ),
+        now_ms=NOW,
+    )
+
+    finding = _by_rule(findings, "pipeline_restore_causes")
+    assert "2 different reasons" in finding.detail
+    assert "2 of 3" in finding.detail
+    assert "JDBC-05" in finding.detail
+    assert finding.evidence == "restoreCauses=3 distinct=2"
+
+
+def test_the_attempt_prefix_does_not_leak_into_the_parsed_failure():
+    findings = diagnose_job(
+        _pipeline_with_causes(["restore 7: java.lang.OutOfMemoryError: Java heap space"]),
+        now_ms=NOW,
+    )
+
+    finding = _by_rule(findings, "pipeline_restore_causes")
+    assert "restore 7" not in finding.detail
+
+
+def test_the_engines_unknown_cause_placeholder_is_passed_through():
+    # The engine deliberately records a placeholder rather than omitting a
+    # restore with no error: "restarted and we do not know why" is a different
+    # state from "restarted because the sink refused the connection".
+    findings = diagnose_job(
+        _pipeline_with_causes(["restore 1: no error was recorded for this run"]),
+        now_ms=NOW,
+    )
+
+    assert "no error was recorded" in _by_rule(findings, "pipeline_restore_causes").detail
+
+
+def test_causes_are_reported_alongside_an_exhausted_budget():
+    # The branch that matters most: the next failure ends the job, so why the
+    # earlier ones happened is exactly what the reader needs.
+    findings = diagnose_job(
+        _pipeline_with_causes(
+            ["restore 1: ErrorCode:[JDBC-05], ErrorDescription:[Connection failed]"],
+            restores=10,
+            status="SCHEDULED",
+        ),
+        now_ms=NOW,
+    )
+
+    assert "pipeline_restore_exhausted" in _rules(findings)
+    assert "pipeline_restore_causes" in _rules(findings)
+
+
+def test_a_finished_pipeline_does_not_report_its_causes():
+    # Consistent with the counters: a pipeline in an end state is history, and
+    # the existing rules deliberately stay silent about it.
+    findings = diagnose_job(
+        _pipeline_with_causes(
+            ["restore 1: ErrorCode:[JDBC-05], ErrorDescription:[Connection failed]"],
+            status="FINISHED",
+        ),
+        now_ms=NOW,
+    )
+
+    assert "pipeline_restore_causes" not in _rules(findings)
+
+
+def test_a_pipeline_below_the_restore_threshold_stays_silent():
+    # Gated identically to the counter rules, so adding causes does not start
+    # reporting pipelines that were deliberately quiet before.
+    findings = diagnose_job(
+        _pipeline_with_causes(
+            ["restore 1: ErrorCode:[JDBC-05], ErrorDescription:[Connection failed]"],
+            restores=1,
+            status="RUNNING",
+        ),
+        now_ms=NOW,
+    )
+
+    assert "pipeline_restore_causes" not in _rules(findings)
+
+
+@pytest.mark.parametrize("causes", [None, [], ["", "   "], "not a list", [None, 7]])
+def test_absent_or_malformed_causes_produce_no_finding(causes):
+    findings = diagnose_job(_pipeline_with_causes(causes), now_ms=NOW)
+    assert "pipeline_restore_causes" not in _rules(findings)
+
+
+def test_an_unparseable_cause_keeps_its_text_instead_of_unknown_failure():
+    # ParsedError.headline() answers "unknown failure" when it recognises
+    # neither a code nor an exception. Using that verbatim would throw away
+    # the cause the engine actually recorded, which is the only thing the
+    # reader has in exactly the case where nothing else is identifiable.
+    findings = diagnose_job(
+        _pipeline_with_causes(["restore 1: the sink refused the connection"]),
+        now_ms=NOW,
+    )
+
+    finding = _by_rule(findings, "pipeline_restore_causes")
+    assert "the sink refused the connection" in finding.detail
+    assert "unknown failure" not in finding.detail
+
+
+def test_a_very_long_unparseable_cause_is_clipped():
+    findings = diagnose_job(
+        _pipeline_with_causes(["restore 1: " + "x" * 500]), now_ms=NOW
+    )
+
+    detail = _by_rule(findings, "pipeline_restore_causes").detail
+    assert "..." in detail
+    assert len(detail) < 400

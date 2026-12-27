@@ -83,7 +83,7 @@ import ChangeLog from '../changelog/connector-file-local.md';
 | csv_string_quote_mode                 | enum    | 否    | MINIMAL                                    | 仅在文件格式为 CSV 时使用。                                                |
 | xml_root_tag                          | string  | 否    | RECORDS                                    | 仅在 file_format 为 xml 时使用                                        |
 | xml_row_tag                           | string  | 否    | RECORD                                     | 仅在 file_format 为 xml 时使用                                        |
-| xml_use_attr_format                   | boolean | 否    | -                                          | 仅在 file_format 为 xml 时使用                                        |
+| xml_use_attr_format | boolean | 条件必填 | - | 仅在 file_format 为 xml 时使用。写入 `xml` 文件时必填。 |
 | parquet_avro_write_timestamp_as_int96 | boolean | 否    | false                                      | 仅在 file_format 为 parquet 时使用                                    |
 | parquet_avro_write_fixed_as_int96     | array   | 否    | -                                          | 仅在 file_format 为 parquet 时使用                                    |
 | enable_header_write                   | boolean | 否    | false                                      | 仅在 file_format_type 为 text,csv 时使用。<br/> false:不写入表头,true:写入表头。 |
@@ -220,6 +220,8 @@ Sink 插件的常见参数，请参阅 [Sink 常见选项](../common-options/sin
 
 当文件格式为 CSV 时，CSV 的字符串引号模式。
 
+ARRAY、MAP 和 ROW 列的值包含字段分隔符、引号或换行符时，在 `ALL` 和 `MINIMAL` 模式下会加引号。
+
 - ALL：所有字符串字段都会加引号。
 - MINIMAL：仅为包含特殊字符（如字段分隔符、引号字符或行分隔符字符串中的任何字符）的字段加引号。
 - NONE：从不为字段加引号。当数据中包含分隔符时，输出会在前面加上转义字符。如果未设置转义字符，则格式验证会抛出异常。
@@ -234,7 +236,7 @@ Sink 插件的常见参数，请参阅 [Sink 常见选项](../common-options/sin
 
 ### xml_use_attr_format [boolean]
 
-指定是否使用标签属性格式处理数据。
+指定是否使用标签属性格式处理数据。写入 `xml` 文件时必填。
 
 ### parquet_avro_write_timestamp_as_int96 [boolean]
 

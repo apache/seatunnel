@@ -266,6 +266,11 @@ public class SqlToPaimonPredicateConverter {
             Object jsqlEndVal = getJSQLParserDataTypeValue(between.getBetweenExpressionEnd());
             Object paimonEndVal =
                     convertValueByPaimonDataType(rowType, column.getColumnName(), jsqlEndVal);
+            if (between.isNot()) {
+                return PredicateBuilder.or(
+                        builder.lessThan(columnIndex, paimonStartVal),
+                        builder.greaterThan(columnIndex, paimonEndVal));
+            }
             return builder.between(columnIndex, paimonStartVal, paimonEndVal);
         } else if (expression instanceof LikeExpression) {
             LikeExpression like = (LikeExpression) expression;
