@@ -2450,9 +2450,9 @@ public class KafkaIT extends AbstractKafkaIT {
     private static Set<Integer> extractRegisteredReaderIndices(String serverLogs, String jobId) {
         Pattern pattern =
                 Pattern.compile(
-                        "received reader register, readerID: TaskLocation\\(taskGroupLocation=TaskGroupLocation\\{jobId="
+                        "received reader register, readerID: TaskLocation\\{taskGroupLocation=TaskGroupLocation\\{jobId="
                                 + Pattern.quote(jobId)
-                                + ",[^}]*\\}[^)]*, index=(\\d+)\\)");
+                                + ",[^}]*\\}[^}]*, index=(\\d+)\\}");
         Matcher matcher = pattern.matcher(serverLogs);
         Set<Integer> indices = new HashSet<>();
         while (matcher.find()) {
