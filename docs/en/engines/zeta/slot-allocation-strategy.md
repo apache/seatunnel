@@ -59,17 +59,19 @@ $$
 
 ### 4. **Dynamic adjustment of resource idle rate for slot allocation**
 
-When allocating multiple slots, considering the real-time update and dynamic simulation of resource status (because the resource load of the same task will not change quickly):
+A job can request several slots between load reports. When a job first selects a worker in an allocation round, `SYSTEM_LOAD` records the estimated resource usage per slot for that worker.
 
-- **Resource ratio used by each slot** = (1 - Comprehensive resource idle rate) ÷ Number of allocated slots
+- Workers without load samples have the lowest priority. If selected before the first sample arrives, their per-slot estimate stays at zero for this round.
+- With load samples but no assigned slots, the estimate is 0.1 (10%).
+- Otherwise, the estimate is `(1 - idle rate) / number of assigned slots`, rounded to two decimal places.
 
-- Update the idle rate of the corresponding node after allocating the slot:
+For subsequent selections in the same round, the scheduler adjusts the worker's current idle rate using the number of slots already assigned to this job on this worker.
 
-  $$ \text{Idle rate after slot allocation} = \text{Comprehensive resource idle rate} - \text{Resource ratio used by each slot} $$
+$$
+\text{Adjusted idle rate} = \text{Current idle rate} - \text{Slots assigned to this job} \times \text{Estimated usage per slot}
+$$
 
-- By default, a single slot uses 10% of resources (it is not known how much resources a slot occupies when it is first started, so it is set to 10% by default. The reason for not setting it too low is to prevent allocating too many resources and causing the node to be overloaded. The next time monitoring information is captured, it will be relatively accurate).
-
-This method makes scheduling more in line with the actual resource usage.
+For example, if the idle rate stays at 0.80 and the estimate is 0.10, the adjusted idle rate is 0.70 after one slot and 0.60 after two. Each job tracks its own assignments.
 
 ### 5. **Introduction of balance factor**
 

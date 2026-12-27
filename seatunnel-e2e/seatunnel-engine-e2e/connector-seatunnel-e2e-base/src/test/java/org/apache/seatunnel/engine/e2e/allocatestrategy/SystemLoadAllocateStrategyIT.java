@@ -33,6 +33,7 @@ import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 
 import org.awaitility.Awaitility;
@@ -49,6 +50,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentMap;
@@ -241,12 +243,12 @@ public class SystemLoadAllocateStrategyIT {
                             () -> {
                                 ConcurrentMap<Address, WorkerProfile> registerWorker =
                                         resourceManager.getRegisterWorker();
-                                int node1AssignedSlotsNum =
-                                        registerWorker.get(node1Address).getAssignedSlots().length;
-                                int node2AssignedSlotsNum =
-                                        registerWorker.get(node2Address).getAssignedSlots().length;
-                                Assertions.assertEquals(7, node1AssignedSlotsNum);
-                                Assertions.assertEquals(7, node2AssignedSlotsNum);
+                                assertJobAllocation(
+                                        registerWorker.get(node1Address),
+                                        clientJobProxyStepTwo.getJobId());
+                                assertJobAllocation(
+                                        registerWorker.get(node2Address),
+                                        clientJobProxyStepTwo.getJobId());
                             });
             log.info("The second step is completed");
 
@@ -268,6 +270,13 @@ public class SystemLoadAllocateStrategyIT {
                 node2.shutdown();
             }
         }
+    }
+
+    private static void assertJobAllocation(WorkerProfile worker, long jobId) {
+        SlotProfile[] assigned = worker.getAssignedSlots();
+        Assertions.assertEquals(7, assigned.length);
+        Assertions.assertEquals(
+                2, Arrays.stream(assigned).filter(slot -> slot.getOwnerJobID() == jobId).count());
     }
 
     /**

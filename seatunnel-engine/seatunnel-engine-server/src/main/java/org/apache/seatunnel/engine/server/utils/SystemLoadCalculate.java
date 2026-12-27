@@ -24,6 +24,9 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInf
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 
 import com.hazelcast.cluster.Address;
+import lombok.AccessLevel;
+import lombok.AllArgsConstructor;
+import lombok.Getter;
 
 import java.util.LinkedList;
 import java.util.Map;
@@ -123,10 +126,26 @@ public class SystemLoadCalculate {
             EvictingQueue<SystemLoadInfo> systemLoads,
             WorkerProfile workerProfile,
             Map<Address, SlotAssignedProfile> workerAssignedSlots) {
+        return scoreWorker(systemLoads, workerProfile, workerAssignedSlots).getWeight();
+    }
+
+    /** Keep the weight and the per-slot estimate from the same load samples. */
+    @Getter
+    @AllArgsConstructor(access = AccessLevel.PRIVATE)
+    public static final class WorkerScore {
+        private final WorkerProfile worker;
+        private final boolean loadAvailable;
+        private final double weight;
+        private final double singleSlotUseResource;
+    }
+
+    /** Score a candidate without recording an assignment until the strategy selects it. */
+    public WorkerScore scoreWorker(
+            EvictingQueue<SystemLoadInfo> systemLoads,
+            WorkerProfile workerProfile,
+            Map<Address, SlotAssignedProfile> workerAssignedSlots) {
         if (Objects.isNull(systemLoads) || systemLoads.isEmpty()) {
-            // If the node load is not obtained, zero is returned. This only happens when the
-            // service is just started and the load status has not yet been obtained.
-            return 0.0;
+            return new WorkerScore(workerProfile, false, 0.0, 0.0);
         }
         systemLoads.forEach(
                 v -> {
@@ -134,15 +153,23 @@ public class SystemLoadCalculate {
                     Double memPercentage = v.getMemPercentage();
                     this.addUtilizationData(cpuPercentage, memPercentage);
                 });
-        // step3.The comprehensive resource idle rate calculated
-        double comprehensiveResourceAvailability = this.calculateSchedulingPriority();
-        // step4
-        double resourceAvailabilityStep4 =
-                this.calculateComprehensiveResourceAvailability(
-                        comprehensiveResourceAvailability, workerProfile, workerAssignedSlots);
-        // step5
-        double slotWeight = this.balanceFactor(workerProfile, workerAssignedSlots);
-        return this.calculateResourceAvailability(resourceAvailabilityStep4, slotWeight);
+        double idleRate = calculateSchedulingPriority();
+        SlotAssignedProfile assigned = workerAssignedSlots.get(workerProfile.getAddress());
+        double singleSlotUseResource =
+                assigned == null
+                        ? estimateSlotUsage(idleRate, workerProfile.getAssignedSlots().length)
+                        : assigned.getSingleSlotUseResource();
+        double weight =
+                calculateResourceAvailability(
+                        adjustedIdleRate(idleRate, assigned),
+                        slotBalanceFactor(workerProfile, assigned));
+        return new WorkerScore(workerProfile, true, weight, singleSlotUseResource);
+    }
+
+    private static double estimateSlotUsage(double idleRate, int assignedSlots) {
+        return assignedSlots == 0
+                ? 0.1
+                : Math.round(((1.0 - idleRate) / assignedSlots) * 100.0) / 100.0;
     }
 
     public double calculateResourceAvailability(
@@ -164,49 +191,32 @@ public class SystemLoadCalculate {
             double comprehensiveResourceAvailability,
             WorkerProfile workerProfile,
             Map<Address, SlotAssignedProfile> workerAssignedSlots) {
-        // Start step 4
-        // Number of assigned slots
-        int assignedSlotsNum = workerProfile.getAssignedSlots().length;
-        // Resource usage per slot, default is 0.1
-        double singleSlotUseResource = 0.1;
-        SlotAssignedProfile slotAssignedProfile;
-        if (workerAssignedSlots.get(workerProfile.getAddress()) == null) {
-            if (assignedSlotsNum != 0) {
-                singleSlotUseResource =
-                        Math.round(
-                                        ((1.0 - comprehensiveResourceAvailability)
-                                                        / assignedSlotsNum)
-                                                * 100.0)
-                                / 100.0;
-            }
-            slotAssignedProfile =
-                    workerAssignedSlots.getOrDefault(
-                            workerProfile.getAddress(),
-                            new SlotAssignedProfile(singleSlotUseResource, 0, assignedSlotsNum));
-        } else {
-            slotAssignedProfile = workerAssignedSlots.get(workerProfile.getAddress());
-            singleSlotUseResource = slotAssignedProfile.getSingleSlotUseResource();
-        }
+        return adjustedIdleRate(
+                comprehensiveResourceAvailability,
+                workerAssignedSlots.get(workerProfile.getAddress()));
+    }
 
-        Integer assignedTimesForTask = slotAssignedProfile.getCurrentTaskAssignedSlotsNum();
-        // Calculate the weight of the current task on the Worker node, step 4 completed
-        comprehensiveResourceAvailability =
-                comprehensiveResourceAvailability - (assignedTimesForTask * singleSlotUseResource);
-        return comprehensiveResourceAvailability;
+    private static double adjustedIdleRate(double idleRate, SlotAssignedProfile assigned) {
+        return assigned == null
+                ? idleRate
+                : idleRate
+                        - assigned.getCurrentTaskAssignedSlotsNum()
+                                * assigned.getSingleSlotUseResource();
     }
 
     public double balanceFactor(
             WorkerProfile workerProfile, Map<Address, SlotAssignedProfile> workerAssignedSlots) {
-        SlotAssignedProfile slotAssignedProfile =
-                workerAssignedSlots.get(workerProfile.getAddress());
-        if (slotAssignedProfile != null) {
-            return balanceFactor(
-                    workerProfile,
-                    slotAssignedProfile.getCurrentTaskAssignedSlotsNum()
-                            + slotAssignedProfile.getAssignedSlotsNum());
-        } else {
-            return balanceFactor(workerProfile, workerProfile.getAssignedSlots().length);
-        }
+        return slotBalanceFactor(
+                workerProfile, workerAssignedSlots.get(workerProfile.getAddress()));
+    }
+
+    private double slotBalanceFactor(WorkerProfile worker, SlotAssignedProfile assigned) {
+        int usedSlots =
+                assigned == null
+                        ? worker.getAssignedSlots().length
+                        : assigned.getAssignedSlotsNum()
+                                + assigned.getCurrentTaskAssignedSlotsNum();
+        return balanceFactor(worker, usedSlots);
     }
 
     public double balanceFactor(WorkerProfile workerProfile, Integer assignedSlots) {

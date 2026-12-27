@@ -23,6 +23,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAssignedP
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.utils.SystemLoadCalculate;
+import org.apache.seatunnel.engine.server.utils.SystemLoadCalculate.WorkerScore;
 
 import com.hazelcast.cluster.Address;
 
@@ -90,24 +91,32 @@ public class SystemLoadStrategy implements SlotAllocationStrategy {
     @Override
     public Optional<WorkerProfile> selectWorker(List<WorkerProfile> availableWorkers, long jobId) {
         Map<Address, SlotAssignedProfile> workerAssignedSlots = assignedSlotsForJob(jobId);
-        Optional<WorkerProfile> workerProfile =
-                availableWorkers.stream()
-                        .max(
-                                Comparator.comparingDouble(
-                                        w -> calculateWeight(w, workerAssignedSlots)));
+        // Score even a single candidate: max alone would never invoke its comparator.
+        return availableWorkers.stream()
+                .map(worker -> scoreWorker(worker, workerAssignedSlots))
+                // A sampled worker can have a negative weight after consecutive allocations.
+                .max(
+                        Comparator.comparing(WorkerScore::isLoadAvailable)
+                                .thenComparingDouble(WorkerScore::getWeight))
+                .map(score -> recordAssignment(score, workerAssignedSlots));
+    }
 
-        workerProfile.ifPresent(
-                profile -> {
-                    workerAssignedSlots.merge(
-                            profile.getAddress(),
-                            new SlotAssignedProfile(0.0, 1, profile.getAssignedSlots().length),
-                            (oldVal, newVal) ->
-                                    new SlotAssignedProfile(
-                                            oldVal.getSingleSlotUseResource(),
-                                            oldVal.getCurrentTaskAssignedSlotsNum() + 1,
-                                            oldVal.getAssignedSlotsNum()));
-                });
-        return workerProfile;
+    private static WorkerProfile recordAssignment(
+            WorkerScore score, Map<Address, SlotAssignedProfile> workerAssignedSlots) {
+        WorkerProfile worker = score.getWorker();
+        workerAssignedSlots.compute(
+                worker.getAddress(),
+                (address, assigned) ->
+                        assigned == null
+                                ? new SlotAssignedProfile(
+                                        score.getSingleSlotUseResource(),
+                                        1,
+                                        worker.getAssignedSlots().length)
+                                : new SlotAssignedProfile(
+                                        assigned.getSingleSlotUseResource(),
+                                        assigned.getCurrentTaskAssignedSlotsNum() + 1,
+                                        assigned.getAssignedSlotsNum()));
+        return worker;
     }
 
     @Override
@@ -172,8 +181,15 @@ public class SystemLoadStrategy implements SlotAllocationStrategy {
 
     public Double calculateWeight(
             WorkerProfile workerProfile, Map<Address, SlotAssignedProfile> workerAssignedSlots) {
-        SystemLoadCalculate systemLoadCalculate = new SystemLoadCalculate();
-        return systemLoadCalculate.calculate(
-                workerLoadMap.get(workerProfile.getAddress()), workerProfile, workerAssignedSlots);
+        return scoreWorker(workerProfile, workerAssignedSlots).getWeight();
+    }
+
+    private WorkerScore scoreWorker(
+            WorkerProfile workerProfile, Map<Address, SlotAssignedProfile> workerAssignedSlots) {
+        return new SystemLoadCalculate()
+                .scoreWorker(
+                        workerLoadMap.get(workerProfile.getAddress()),
+                        workerProfile,
+                        workerAssignedSlots);
     }
 }
