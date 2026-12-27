@@ -28,6 +28,7 @@ import com.hazelcast.internal.services.MembershipServiceEvent;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentMap;
 
 /**
@@ -144,14 +145,20 @@ public interface ResourceManager {
      * Registers or refreshes the latest worker resources and slot assignments reported to the
      * master.
      *
-     * <p>Called by worker heartbeats and slot-operation responses. In the current implementation a
-     * previously unknown worker is first asked to reset its resource state, so this call can wait
-     * for an RPC and propagate a runtime communication failure. Reports and membership events may
-     * race; callers must not interpret the resulting registry as a linearizable cluster snapshot.
+     * <p>Use this overload for local reports only. Remote reports must carry the caller UUID via
+     * {@link #heartbeat(WorkerProfile, UUID)}. An unknown worker is asked to reset, so this call
+     * can wait for an RPC and propagate a runtime communication failure. Reports and membership
+     * events may race; callers must not interpret the resulting registry as a linearizable cluster
+     * snapshot.
      *
      * @param workerProfile current worker address, attributes, resources, assignments, and load
      */
     void heartbeat(WorkerProfile workerProfile);
+
+    /** Passes the reporting member identity to managers that track address reuse. */
+    default void heartbeat(WorkerProfile workerProfile, UUID senderMemberUuid) {
+        heartbeat(workerProfile);
+    }
 
     /**
      * Removes a departed member from the master's worker registry.

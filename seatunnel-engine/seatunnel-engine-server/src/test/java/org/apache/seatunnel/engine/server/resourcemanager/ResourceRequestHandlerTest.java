@@ -20,8 +20,12 @@ package org.apache.seatunnel.engine.server.resourcemanager;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ReleaseSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerProfileOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.WorkerHeartbeatOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
@@ -32,6 +36,9 @@ import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 import org.junit.jupiter.api.Test;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.cluster.impl.MemberImpl;
+import com.hazelcast.internal.services.MembershipServiceEvent;
+import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.util.ArrayList;
@@ -42,6 +49,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -52,11 +60,207 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class ResourceRequestHandlerTest {
+
+    @Test
+    void lateHeartbeatCannotOverwriteReplacementSlot() throws Exception {
+        Rejoin rejoin = new Rejoin();
+        rejoin.replaceAndAcquire();
+        rejoin.report(rejoin.oldMember, rejoin.free);
+        rejoin.assertOwnerAndRelease();
+    }
+
+    @Test
+    void lateRemovalCannotClearReplacementOrItsReservation() throws Exception {
+        Rejoin rejoin = new Rejoin();
+        rejoin.replaceAndAcquire();
+        rejoin.manager.reserveFixedSlotUntil(
+                rejoin.address, 1, System.nanoTime() + TimeUnit.MINUTES.toNanos(1));
+        rejoin.removeOldMember();
+        assertTrue(rejoin.manager.isFixedSlotReserved(rejoin.address, 1));
+        rejoin.assertOwnerAndRelease();
+    }
+
+    @Test
+    void lateSlotGrantCannotCompleteRequestAfterAddressReuse() throws Exception {
+        Rejoin rejoin = new Rejoin();
+        CompletableFuture<SlotProfile> pending = rejoin.request(11L);
+        rejoin.removeOldMember();
+        rejoin.replaceAndAcquire();
+        SlotProfile stale = slot(rejoin.address, 0);
+        stale.assign(11L, "old");
+        rejoin.oldReply.complete(new SlotAndWorkerProfile(rejoin.free, stale));
+        assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+        assertEquals(1, rejoin.manager.getRequestSlotOperationStats().getSuccessCount());
+        assertEquals(1, rejoin.manager.getRequestSlotOperationStats().getFailureCount());
+        rejoin.assertOwnerAndRelease();
+    }
+
+    @Test
+    void replacementClearsOldLeaseBeforeRemovalArrives() throws Exception {
+        Rejoin rejoin = new Rejoin();
+        rejoin.manager.reserveFixedSlotUntil(
+                rejoin.address, 0, System.nanoTime() + TimeUnit.MINUTES.toNanos(1));
+        rejoin.current = rejoin.replacement;
+        rejoin.report(
+                rejoin.replacement,
+                workers(rejoin.address, slot(rejoin.address, 0)).get(rejoin.address));
+        assertFalse(rejoin.manager.isFixedSlotReserved(rejoin.address, 0));
+    }
+
+    @Test
+    void departedHeartbeatCannotRegisterDuringVacancy() throws Exception {
+        Rejoin rejoin = new Rejoin();
+        rejoin.current = null;
+        rejoin.removeOldMember();
+        rejoin.report(rejoin.oldMember, rejoin.free);
+        assertFalse(rejoin.manager.getRegisterWorker().containsKey(rejoin.address));
+        rejoin.report(null, rejoin.free);
+        assertFalse(rejoin.manager.getRegisterWorker().containsKey(rejoin.address));
+    }
+
+    @Test
+    void lateReleaseCannotPublishOldProfile() throws Exception {
+        Rejoin rejoin = new Rejoin();
+        CompletableFuture<Void> release =
+                rejoin.manager.releaseResource(11L, slot(rejoin.address, 0));
+        rejoin.replaceAndAcquire();
+        rejoin.oldRelease.complete(rejoin.free);
+        release.get(5, TimeUnit.SECONDS);
+        rejoin.assertOwnerAndRelease();
+    }
+
+    @Test
+    void liveRefreshCannotRepublishDepartedWorker() throws Exception {
+        Rejoin rejoin = new Rejoin();
+        CompletableFuture<WorkerProfile> refresh =
+                CompletableFuture.supplyAsync(
+                        () -> rejoin.manager.syncLiveWorkerProfile(rejoin.address));
+        try {
+            rejoin.syncStarted.get(5, TimeUnit.SECONDS);
+            rejoin.replaceAndAcquire();
+        } finally {
+            rejoin.oldSync.complete(rejoin.free);
+        }
+        assertNull(refresh.get(5, TimeUnit.SECONDS));
+        rejoin.assertOwnerAndRelease();
+    }
+
+    @Test
+    void retryCannotUseReplacementWithoutRequestedTag() throws Exception {
+        Rejoin rejoin = new Rejoin();
+        Map<String, String> tags = Collections.singletonMap("rack", "a");
+        rejoin.free.setAttributes(tags);
+        CompletableFuture<SlotProfile> pending =
+                rejoin.manager.applyResource(11L, new ResourceProfile(), tags);
+        rejoin.removeOldMember();
+        rejoin.replaceAndAcquire();
+        rejoin.busy.setUnassignedSlots(new SlotProfile[] {slot(rejoin.address, 1)});
+        rejoin.oldReply.complete(new SlotAndWorkerProfile(rejoin.free, null));
+        assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+        assertEquals(1, rejoin.replacementRequests.get());
+        rejoin.assertOwnerAndRelease();
+    }
+
+    private static final class Rejoin {
+        final Address address = new Address("localhost", 5801);
+        final MemberImpl oldMember = member();
+        final MemberImpl replacement = member();
+        final WorkerProfile free = workers(address, slot(address, 0)).get(address);
+        final WorkerProfile busy = workers(address, new SlotProfile[0]).get(address);
+        final SlotProfile held = slot(address, 0);
+        final CompletableFuture<SlotAndWorkerProfile> oldReply = new CompletableFuture<>();
+        final CompletableFuture<WorkerProfile> oldRelease = new CompletableFuture<>();
+        final CompletableFuture<Void> syncStarted = new CompletableFuture<>();
+        final CompletableFuture<WorkerProfile> oldSync = new CompletableFuture<>();
+        final AtomicInteger replacementRequests = new AtomicInteger();
+        final NodeEngine node = mock(NodeEngine.class, RETURNS_DEEP_STUBS);
+        final SeaTunnelServer server = mock(SeaTunnelServer.class, RETURNS_DEEP_STUBS);
+        volatile MemberImpl current = oldMember;
+        final AbstractResourceManager manager =
+                new AbstractResourceManager(node, new EngineConfig()) {
+                    @Override
+                    @SuppressWarnings("unchecked")
+                    protected <E> CompletableFuture<E> sendToMember(Operation op, Address target) {
+                        if (op instanceof RequestSlotOperation) {
+                            if (current == oldMember) {
+                                return completedGate(oldReply);
+                            }
+                            replacementRequests.incrementAndGet();
+                            return completed(new SlotAndWorkerProfile(busy, held));
+                        }
+                        if (op instanceof ReleaseSlotOperation) {
+                            return current == oldMember
+                                    ? (CompletableFuture<E>) oldRelease
+                                    : completed(free);
+                        }
+                        if (op instanceof SyncWorkerProfileOperation) {
+                            if (current == oldMember) {
+                                syncStarted.complete(null);
+                                return (CompletableFuture<E>) oldSync;
+                            }
+                            return completed(busy);
+                        }
+                        return completed(null);
+                    }
+                };
+
+        Rejoin() throws Exception {
+            when(node.getClusterService().getMember(address)).thenAnswer(invocation -> current);
+            when(server.getCoordinatorService().getResourceManager()).thenReturn(manager);
+            held.assign(22L, "replacement");
+            busy.setAssignedSlots(new SlotProfile[] {held});
+            report(oldMember, free);
+        }
+
+        MemberImpl member() {
+            MemberImpl member = mock(MemberImpl.class);
+            when(member.getAddress()).thenReturn(address);
+            when(member.getUuid()).thenReturn(UUID.randomUUID());
+            return member;
+        }
+
+        void report(MemberImpl sender, WorkerProfile profile) throws Exception {
+            WorkerHeartbeatOperation heartbeat = new WorkerHeartbeatOperation(profile);
+            heartbeat.setService(server);
+            if (sender != null) {
+                heartbeat.setCallerUuid(sender.getUuid());
+            }
+            heartbeat.run();
+        }
+
+        void removeOldMember() {
+            MembershipServiceEvent removal = mock(MembershipServiceEvent.class);
+            when(removal.getMember()).thenReturn(oldMember);
+            manager.memberRemoved(removal);
+        }
+
+        CompletableFuture<SlotProfile> request(long job) {
+            return manager.applyResource(job, new ResourceProfile(), Collections.emptyMap());
+        }
+
+        void replaceAndAcquire() throws Exception {
+            current = replacement;
+            report(replacement, workers(address, slot(address, 0)).get(address));
+            assertSame(held, request(22L).get(5, TimeUnit.SECONDS));
+        }
+
+        void assertOwnerAndRelease() throws Exception {
+            assertSame(busy, manager.getRegisterWorker().get(address));
+            assertTrue(manager.slotActiveCheck(held));
+            manager.releaseResource(22L, held).get(5, TimeUnit.SECONDS);
+            assertFalse(manager.slotActiveCheck(held));
+            assertSame(free, manager.getRegisterWorker().get(address));
+        }
+    }
 
     @Test
     void partialAllocationFailureWaitsForRollbackBeforeCompletingRequest() throws Exception {

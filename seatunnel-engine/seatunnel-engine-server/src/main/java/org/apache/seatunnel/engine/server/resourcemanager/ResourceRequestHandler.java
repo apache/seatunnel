@@ -35,12 +35,12 @@ import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -63,6 +63,7 @@ public class ResourceRequestHandler {
      */
     private final ConcurrentMap<Integer, SlotProfile> resultSlotProfiles;
     private final ConcurrentMap<Address, WorkerProfile> registerWorker;
+    private Map<String, String> tagFilter;
 
     private static final int MAX_RETRY_TIMES = 3;
 
@@ -103,6 +104,7 @@ public class ResourceRequestHandler {
     }
 
     public CompletableFuture<List<SlotProfile>> request(Map<String, String> tags) {
+        this.tagFilter = tags;
         // An empty request has to be completed here, because the only code that
         // completes this future is addSlotToCacheMap(), and that runs once per
         // arriving slot result. With nothing requested it never runs: the
@@ -251,8 +253,7 @@ public class ResourceRequestHandler {
             if (selection.workerProfile.isPresent()) {
                 // request slot to member
                 CompletableFuture<SlotAndWorkerProfile> internalCompletableFuture =
-                        singleResourceRequestToMember(
-                                index, r, selection.workerProfile.get(), selection.reservation);
+                        singleResourceRequestToMember(index, r, selection);
                 allRequestFuture.add(internalCompletableFuture);
             } else {
                 // Leave the original index unassigned so a live-profile refresh, retry, or
@@ -276,7 +277,8 @@ public class ResourceRequestHandler {
         }
         for (Address address : new ArrayList<>(registerWorker.keySet())) {
             WorkerProfile fresh = resourceManager.syncLiveWorkerProfile(address);
-            if (fresh != null) {
+            // The shared registry was already updated under the membership check.
+            if (fresh != null && registerWorker != resourceManager.getRegisterWorker()) {
                 registerWorker.put(address, fresh);
             }
         }
@@ -293,15 +295,23 @@ public class ResourceRequestHandler {
     private WorkerSelection selectWorker(ResourceProfile resourceProfile) {
         synchronized (resourceManager.fixedSlotReservationLock()) {
             Optional<WorkerProfile> workerProfile = preCheckWorkerResource(resourceProfile);
-            if (!workerProfile.isPresent() || workerProfile.get().isDynamicSlot()) {
-                return new WorkerSelection(workerProfile, null);
+            if (!workerProfile.isPresent()) {
+                return new WorkerSelection(Optional.empty(), null, null);
+            }
+            Address address = workerProfile.get().getAddress();
+            UUID memberId = resourceManager.registeredMember(address);
+            if (!resourceManager.isCurrentMember(address, memberId)) {
+                return new WorkerSelection(Optional.empty(), null, null);
+            }
+            if (workerProfile.get().isDynamicSlot()) {
+                return new WorkerSelection(workerProfile, null, memberId);
             }
             FixedSlotReservations.FixedSlotReservation reservation =
                     resourceManager.reserveFixedSlot(workerProfile.get(), resourceProfile);
             if (reservation == null) {
-                return new WorkerSelection(Optional.empty(), null);
+                return new WorkerSelection(Optional.empty(), null, null);
             }
-            return new WorkerSelection(workerProfile, reservation);
+            return new WorkerSelection(workerProfile, reservation, memberId);
         }
     }
 
@@ -337,16 +347,14 @@ public class ResourceRequestHandler {
     }
 
     private CompletableFuture<SlotAndWorkerProfile> singleResourceRequestToMember(
-            int i,
-            ResourceProfile r,
-            WorkerProfile workerProfile,
-            FixedSlotReservations.FixedSlotReservation reservation) {
+            int i, ResourceProfile r, WorkerSelection selection) {
+        WorkerProfile workerProfile = selection.workerProfile.get();
         long invocationStartNanos = System.nanoTime();
         AtomicBoolean reservationReleased = new AtomicBoolean(false);
         Runnable releaseReservation =
                 () -> {
                     if (reservationReleased.compareAndSet(false, true)) {
-                        resourceManager.releaseFixedSlotReservation(reservation);
+                        resourceManager.releaseFixedSlotReservation(selection.reservation);
                     }
                 };
         final CompletableFuture<SlotAndWorkerProfile> future;
@@ -371,6 +379,15 @@ public class ResourceRequestHandler {
                                                 elapsedMillis);
                                         throw new RuntimeException(error);
                                     } else {
+                                        // A stale grant must leave the index unfilled for the
+                                        // normal retry path.
+                                        if (!resourceManager.acceptSlotReply(
+                                                slotAndWorkerProfile.getWorkerProfile(),
+                                                selection.memberId)) {
+                                            resourceManager.recordRequestSlotOperationFailure(
+                                                    elapsedMillis);
+                                            return;
+                                        }
                                         if (slotAndWorkerProfile.getSlotProfile() == null) {
                                             resourceManager.recordRequestSlotOperationNoSlot(
                                                     elapsedMillis);
@@ -378,10 +395,6 @@ public class ResourceRequestHandler {
                                             resourceManager.recordRequestSlotOperationSuccess(
                                                     elapsedMillis);
                                         }
-                                        // Apply the worker snapshot before dropping the lease so a
-                                        // concurrent handler observes the assignment first.
-                                        resourceManager.heartbeat(
-                                                slotAndWorkerProfile.getWorkerProfile());
                                     }
                                 } finally {
                                     releaseReservation.run();
@@ -417,8 +430,20 @@ public class ResourceRequestHandler {
      */
     @VisibleForTesting
     public Optional<WorkerProfile> preCheckWorkerResource(ResourceProfile r) {
-        List<WorkerProfile> workerProfiles =
-                Arrays.asList(registerWorker.values().toArray(new WorkerProfile[0]));
+        List<WorkerProfile> workerProfiles;
+        if (tagFilter == null || tagFilter.isEmpty()) {
+            workerProfiles = new ArrayList<>(registerWorker.values());
+        } else {
+            // A tag-filtered view is a copy. A retry must not inherit the old member's tags.
+            workerProfiles =
+                    registerWorker.keySet().stream()
+                            .map(resourceManager.getRegisterWorker()::get)
+                            .filter(Objects::nonNull)
+                            .filter(
+                                    worker ->
+                                            AbstractResourceManager.matchesTags(worker, tagFilter))
+                            .collect(Collectors.toList());
+        }
 
         List<WorkerProfile> availableWorkers =
                 workerProfiles.stream()
@@ -597,10 +622,13 @@ public class ResourceRequestHandler {
     private static final class WorkerSelection {
         private final Optional<WorkerProfile> workerProfile;
         private final FixedSlotReservations.FixedSlotReservation reservation;
+        private final UUID memberId;
 
         private WorkerSelection(
                 Optional<WorkerProfile> workerProfile,
-                FixedSlotReservations.FixedSlotReservation reservation) {
+                FixedSlotReservations.FixedSlotReservation reservation,
+                UUID memberId) {
+            this.memberId = memberId;
             this.workerProfile = workerProfile;
             this.reservation = reservation;
         }
