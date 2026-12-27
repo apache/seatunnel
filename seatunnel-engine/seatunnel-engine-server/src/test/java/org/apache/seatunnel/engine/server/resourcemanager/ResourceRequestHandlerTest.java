@@ -529,6 +529,57 @@ class ResourceRequestHandlerTest {
     }
 
     @Test
+    void taggedRetryUsesCurrentProcessCapacity() throws Exception {
+        Address first = new Address("localhost", 5801);
+        Address second = new Address("localhost", 5802);
+        Map<String, String> tags = Map.of("team", "b");
+        CompletableFuture<SlotAndWorkerProfile> reply = new CompletableFuture<>();
+        List<Address> requests = new ArrayList<>();
+        SlotProfile granted = slot(second, 1);
+        granted.assign(42L);
+        AbstractResourceManager manager =
+                new AbstractResourceManager(null, new EngineConfig()) {
+                    @Override
+                    protected <E> CompletableFuture<E> sendToMember(
+                            Operation operation, Address address) {
+                        requests.add(address);
+                        if (first.equals(address)) {
+                            return completedGate(reply);
+                        }
+                        WorkerProfile allocated = taggedProcessWorker(second, tags, 3, false);
+                        allocated.setAssignedSlots(new SlotProfile[] {granted});
+                        return completed(new SlotAndWorkerProfile(allocated, granted));
+                    }
+                };
+        // An untagged fixed slot would take precedence over both dynamic workers.
+        manager.registerWorker.putAll(workers(new Address("localhost", 5803)));
+        assertThrows(
+                NoEnoughResourceException.class,
+                () -> manager.applyResource(42L, new ResourceProfile(), tags));
+        manager.registerWorker.put(first, taggedProcessWorker(first, tags, 1, true));
+        manager.registerWorker.put(second, taggedProcessWorker(second, tags, 1, false));
+        CompletableFuture<SlotProfile> allocation =
+                manager.applyResource(42L, new ResourceProfile(), tags);
+        assertEquals(List.of(first), requests);
+
+        // Capacity moves to the second worker while the first request is in flight.
+        manager.heartbeat(taggedProcessWorker(second, tags, 2, true));
+        reply.complete(new SlotAndWorkerProfile(taggedProcessWorker(first, tags, 2, false), null));
+        assertEquals(granted, allocation.get(10, TimeUnit.SECONDS));
+        assertEquals(List.of(first, second), requests);
+    }
+
+    private static WorkerProfile taggedProcessWorker(
+            Address address, Map<String, String> tags, long sequence, boolean available) {
+        WorkerProfile worker = workers(address, new SlotProfile[0]).get(address);
+        worker.setAttributes(tags);
+        worker.setDynamicSlot(true);
+        worker.setProcessCapacity(available ? 1 : 0, Set.of(), Set.of(), null);
+        worker.recordProcessUsage(available ? 0 : 1, 0, address.toString(), sequence, 0);
+        return worker;
+    }
+
+    @Test
     void expiredFixedSlotReservationDoesNotHideTheSlot() throws Exception {
         Address workerAddress = new Address("localhost", 5801);
         SlotProfile onlySlot = slot(workerAddress, 4);

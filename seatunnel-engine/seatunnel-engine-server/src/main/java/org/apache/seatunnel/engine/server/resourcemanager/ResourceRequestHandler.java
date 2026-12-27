@@ -35,6 +35,7 @@ import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -47,6 +48,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static com.hazelcast.jet.impl.util.ExceptionUtil.withTryCatch;
@@ -63,6 +65,7 @@ public class ResourceRequestHandler {
      */
     private final ConcurrentMap<Integer, SlotProfile> resultSlotProfiles;
     private final ConcurrentMap<Address, WorkerProfile> registerWorker;
+    private final Supplier<Collection<WorkerProfile>> candidateWorkers;
 
     private static final int MAX_RETRY_TIMES = 3;
 
@@ -92,6 +95,24 @@ public class ResourceRequestHandler {
             ConcurrentMap<Address, WorkerProfile> registerWorker,
             AbstractResourceManager resourceManager,
             SlotAllocationStrategy slotAllocationStrategy) {
+        this(
+                jobId,
+                resourceProfile,
+                registerWorker,
+                resourceManager,
+                slotAllocationStrategy,
+                registerWorker::values);
+    }
+
+    /** Read eligible workers for every choice, including after an in-flight request was refused. */
+    ResourceRequestHandler(
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            ConcurrentMap<Address, WorkerProfile> registerWorker,
+            AbstractResourceManager resourceManager,
+            SlotAllocationStrategy slotAllocationStrategy,
+            Supplier<Collection<WorkerProfile>> candidateWorkers) {
+        this.candidateWorkers = candidateWorkers;
         this.completableFuture = new CompletableFuture<>();
         this.resultSlotProfiles = new ConcurrentHashMap<>();
         this.jobId = jobId;
@@ -184,7 +205,7 @@ public class ResourceRequestHandler {
                                                                     resourceProfile.get(
                                                                             failedIndex));
                                                     for (WorkerProfile worker :
-                                                            registerWorker.values()) {
+                                                            candidateWorkers.get()) {
                                                         if (!worker.accepts(jobId)) {
                                                             failureMessage +=
                                                                     ", worker "
@@ -288,10 +309,10 @@ public class ResourceRequestHandler {
         if (!refreshRound.tryStartRefresh()) {
             return;
         }
-        for (Address address : new ArrayList<>(registerWorker.keySet())) {
+        for (WorkerProfile candidate : new ArrayList<>(candidateWorkers.get())) {
+            Address address = candidate.getAddress();
             WorkerProfile fresh = resourceManager.syncLiveWorkerProfile(address);
-            // The manager already published into the shared map. Only a tag-filtered copy
-            // needs a local update, and it must not republish discarded process capacity.
+            // Only callers supplying their own registry need a separate update.
             if (registerWorker != resourceManager.getRegisterWorker()
                     && fresh != null
                     && resourceManager.acceptsProcessSnapshot(fresh)) {
@@ -451,7 +472,7 @@ public class ResourceRequestHandler {
     @VisibleForTesting
     public Optional<WorkerProfile> preCheckWorkerResource(ResourceProfile r) {
         List<WorkerProfile> workerProfiles =
-                registerWorker.values().stream()
+                candidateWorkers.get().stream()
                         .filter(
                                 worker ->
                                         !worker.supportsProcessAdmission() || worker.accepts(jobId))

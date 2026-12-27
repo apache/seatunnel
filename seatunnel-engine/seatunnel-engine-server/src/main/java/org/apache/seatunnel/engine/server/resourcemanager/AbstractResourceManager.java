@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager;
 
+import org.apache.seatunnel.shade.com.google.common.collect.Maps;
+
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -282,13 +284,18 @@ public abstract class AbstractResourceManager implements ResourceManager {
             long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException {
         waitingWorkerRegister();
-        ConcurrentMap<Address, WorkerProfile> matchedWorker = filterWorkerByTag(tagFilter);
+        Map<Address, WorkerProfile> matchedWorker = filterWorkerByTag(tagFilter);
         if (matchedWorker.isEmpty()) {
             log.error("No matched worker with tag filter {}.", tagFilter);
             throw new NoEnoughResourceException();
         }
         return new ResourceRequestHandler(
-                        jobId, resourceProfile, matchedWorker, this, slotAllocationStrategy)
+                        jobId,
+                        resourceProfile,
+                        registerWorker,
+                        this,
+                        slotAllocationStrategy,
+                        matchedWorker::values)
                 .request(tagFilter);
     }
 
@@ -547,29 +554,18 @@ public abstract class AbstractResourceManager implements ResourceManager {
         return filterWorkerByTag(tags).size();
     }
 
-    private ConcurrentMap<Address, WorkerProfile> filterWorkerByTag(Map<String, String> tagFilter) {
+    /** A live view keeps retries and refresh sweeps on the same registry as slot replies. */
+    private Map<Address, WorkerProfile> filterWorkerByTag(Map<String, String> tagFilter) {
         if (tagFilter == null || tagFilter.isEmpty()) {
             return registerWorker;
         }
-        return registerWorker.entrySet().stream()
-                .filter(
-                        e -> {
-                            Map<String, String> workerAttr = e.getValue().getAttributes();
-                            if (workerAttr == null || workerAttr.isEmpty()) {
-                                return false;
-                            }
-                            boolean match = true;
-                            for (Map.Entry<String, String> entry : tagFilter.entrySet()) {
-                                if (!workerAttr.containsKey(entry.getKey())
-                                        || !workerAttr
-                                                .get(entry.getKey())
-                                                .equals(entry.getValue())) {
-                                    return false;
-                                }
-                            }
-                            return match;
-                        })
-                .collect(Collectors.toConcurrentMap(Map.Entry::getKey, Map.Entry::getValue));
+        return Maps.filterValues(
+                registerWorker,
+                worker ->
+                        worker.getAttributes() != null
+                                && worker.getAttributes()
+                                        .entrySet()
+                                        .containsAll(tagFilter.entrySet()));
     }
 
     /**
