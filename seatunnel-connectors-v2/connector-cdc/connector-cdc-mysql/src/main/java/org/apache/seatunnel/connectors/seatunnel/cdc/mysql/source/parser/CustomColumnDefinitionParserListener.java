@@ -33,6 +33,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.sql.Types;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -261,7 +262,11 @@ public class CustomColumnDefinitionParserListener extends MySqlParserBaseListene
             }
         }
 
-        String dataTypeName = dataType.name().toUpperCase();
+        // The type name is matched against the SeaTunnel type constants further down the line, so
+        // it has to be upper-cased independently of the default locale: a Turkish or Azerbaijani
+        // locale turns a lower-case "i" into a dotted "I", and the already converted name would
+        // not match the "INT" constant any more.
+        String dataTypeName = dataType.name().toUpperCase(Locale.ROOT);
 
         if (dataTypeName.equals("ENUM") || dataTypeName.equals("SET")) {
             // type expression has to be set, because the value converter needs to know the enum or
