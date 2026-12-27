@@ -181,6 +181,10 @@ public class PhysicalPlanGenerator {
                 unclosedPipelines.add(pipeline);
             }
         }
+        if (!this.pipelines.isEmpty() && unclosedPipelines.isEmpty()) {
+            throw new AllPipelinesFinishedException(
+                    "All pipelines in the physical plan are already FINISHED");
+        }
 
         Map<Integer, CheckpointPlan> checkpointPlans = new HashMap<>();
         final int totalPipelineNum = unclosedPipelines.size();

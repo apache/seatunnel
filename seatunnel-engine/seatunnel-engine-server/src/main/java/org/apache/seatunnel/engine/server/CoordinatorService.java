@@ -42,6 +42,7 @@ import org.apache.seatunnel.engine.common.exception.JobRestoreInProgressExceptio
 import org.apache.seatunnel.engine.common.exception.SavePointFailedException;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobResult;
+import org.apache.seatunnel.engine.common.job.JobStateEvent;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
@@ -56,6 +57,7 @@ import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.dag.DAGUtils;
+import org.apache.seatunnel.engine.server.dag.physical.AllPipelinesFinishedException;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
@@ -124,6 +126,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.api.options.EnvCommonOptions.CHECKPOINT_INTERVAL;
@@ -1055,7 +1058,9 @@ public class CoordinatorService {
                                 entry.getKey(), e.getMessage()));
                 continue;
             }
-            if (jobState instanceof JobStatus && ((JobStatus) jobState).isEndState()) {
+            if (jobState instanceof JobStatus
+                    && ((JobStatus) jobState).isEndState()
+                    && !hasOwnedSlotProfiles(entry.getKey())) {
                 restoreJobFromMasterActiveSwitch(entry.getKey(), entry.getValue());
                 zombieIterator.remove();
             }
@@ -1170,9 +1175,25 @@ public class CoordinatorService {
 
         try {
             jobMaster.init(jobInfo.getInitializationTimestamp(), true);
+        } catch (AllPipelinesFinishedException e) {
+            reconcileAllFinishedPipelinesJob(
+                    jobId, jobInfo, jobState instanceof JobStatus ? (JobStatus) jobState : null);
+            return;
         } catch (Exception e) {
             throw new SeaTunnelEngineException(String.format("Job id %s init failed", jobId), e);
         }
+
+        // Release any slots still recorded for already-FINISHED pipelines skipped during restore.
+        Set<PipelineLocation> activePipelines =
+                jobMaster.getPhysicalPlan().getPipelineList().stream()
+                        .map(SubPlan::getPipelineLocation)
+                        .collect(Collectors.toSet());
+        releaseOwnedSlotProfiles(
+                jobId,
+                pipelineLocation ->
+                        !activePipelines.contains(pipelineLocation)
+                                && PipelineStatus.FINISHED.equals(
+                                        runningJobStateIMap.get(pipelineLocation)));
 
         PendingJobInfo pendingJobInfo = new PendingJobInfo(PendingSourceState.RESTORE, jobMaster);
         try {
@@ -1188,11 +1209,160 @@ public class CoordinatorService {
         logger.info(String.format("The restore job enter pending queue, JobId: %s", jobId));
     }
 
-    private void cleanupTerminalZombieJob(long jobId, JobInfo jobInfo, JobStatus finalStatus) {
+    private void reconcileAllFinishedPipelinesJob(
+            long jobId, JobInfo jobInfo, JobStatus currentJobStatus) {
+        JobStatus finalStatus =
+                JobStatus.DOING_SAVEPOINT.equals(currentJobStatus)
+                        ? JobStatus.SAVEPOINT_DONE
+                        : JobStatus.FINISHED;
+        logger.info(
+                String.format(
+                        "All pipelines for job %s are already FINISHED during master switch"
+                                + " restore; reconciling job to %s",
+                        jobId, finalStatus));
         JobImmutableInformation jobImmutableInformation = restoreJobImmutableInformation(jobInfo);
+        releaseOwnedSlotProfiles(jobId, pipelineLocation -> true);
+        recordTerminalJobStatus(jobId, finalStatus);
+        reportTerminalJobStateEvent(jobId, jobImmutableInformation, finalStatus);
+        cleanupTerminalZombieJob(jobId, jobInfo, jobImmutableInformation, finalStatus);
+    }
+
+    private void recordTerminalJobStatus(long jobId, JobStatus finalStatus) {
+        long finishTime = System.currentTimeMillis();
+        if (runningJobStateTimestampsIMap != null) {
+            Long[] stateTimestamps = runningJobStateTimestampsIMap.get(jobId);
+            if (stateTimestamps == null || stateTimestamps.length <= finalStatus.ordinal()) {
+                Long[] resized = new Long[JobStatus.values().length];
+                if (stateTimestamps != null) {
+                    System.arraycopy(stateTimestamps, 0, resized, 0, stateTimestamps.length);
+                }
+                stateTimestamps = resized;
+            }
+            if (stateTimestamps[finalStatus.ordinal()] == null) {
+                stateTimestamps[finalStatus.ordinal()] = finishTime;
+            }
+            runningJobStateTimestampsIMap.set(jobId, stateTimestamps);
+        }
+        if (runningJobStateIMap != null) {
+            runningJobStateIMap.set(jobId, finalStatus);
+        }
+    }
+
+    private void reportTerminalJobStateEvent(
+            long jobId, JobImmutableInformation jobImmutableInformation, JobStatus finalStatus) {
+        EventProcessor processor = eventProcessor;
+        if (processor == null || jobImmutableInformation == null) {
+            return;
+        }
+        try {
+            processor.process(
+                    new JobStateEvent(jobId, jobImmutableInformation.getJobName(), finalStatus));
+        } catch (Exception e) {
+            logger.warning(String.format("Failed to report job %s state event", jobId), e);
+        }
+    }
+
+    private boolean hasOwnedSlotProfiles(long jobId) {
+        if (ownedSlotProfilesIMap == null || ownedSlotProfilesIMap.isEmpty()) {
+            return false;
+        }
+        for (Map.Entry<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> entry :
+                ownedSlotProfilesIMap.entrySet()) {
+            PipelineLocation pipelineLocation = entry.getKey();
+            Map<TaskGroupLocation, SlotProfile> profiles = entry.getValue();
+            if (pipelineLocation != null
+                    && pipelineLocation.getJobId() == jobId
+                    && profiles != null
+                    && !profiles.isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void releaseOwnedSlotProfiles(long jobId, Predicate<PipelineLocation> pipelineFilter) {
+        if (ownedSlotProfilesIMap == null || ownedSlotProfilesIMap.isEmpty()) {
+            return;
+        }
+        List<PipelineLocation> matchingPipelines =
+                ownedSlotProfilesIMap.keySet().stream()
+                        .filter(
+                                location ->
+                                        location != null
+                                                && location.getJobId() == jobId
+                                                && pipelineFilter.test(location))
+                        .collect(Collectors.toList());
+        for (PipelineLocation pipelineLocation : matchingPipelines) {
+            Map<TaskGroupLocation, SlotProfile> slotMap =
+                    ownedSlotProfilesIMap.get(pipelineLocation);
+            if (slotMap == null || slotMap.isEmpty()) {
+                ownedSlotProfilesIMap.remove(pipelineLocation);
+                continue;
+            }
+            List<SlotProfile> slotProfiles =
+                    slotMap.values().stream().filter(Objects::nonNull).collect(Collectors.toList());
+            if (slotProfiles.isEmpty()) {
+                ownedSlotProfilesIMap.remove(pipelineLocation);
+                continue;
+            }
+            ResourceManager currentResourceManager = getResourceManager();
+            if (currentResourceManager == null) {
+                continue;
+            }
+            try {
+                RetryUtils.retryWithException(
+                        () -> {
+                            logger.info(
+                                    String.format(
+                                            "Release remaining slot resources for %s during master"
+                                                    + " switch reconcile",
+                                            pipelineLocation));
+                            currentResourceManager.releaseResources(jobId, slotProfiles).join();
+                            ownedSlotProfilesIMap.remove(pipelineLocation);
+                            return null;
+                        },
+                        new RetryUtils.RetryMaterial(
+                                Constant.OPERATION_RETRY_TIME,
+                                true,
+                                ExceptionUtil::isOperationNeedRetryException,
+                                Constant.OPERATION_RETRY_SLEEP));
+            } catch (Exception e) {
+                logger.warning(
+                        String.format(
+                                "Failed to release remaining slot resources for %s during master"
+                                        + " switch reconcile: %s",
+                                pipelineLocation, ExceptionUtils.getMessage(e)));
+            }
+        }
+    }
+
+    private void cleanupTerminalZombieJob(long jobId, JobInfo jobInfo, JobStatus finalStatus) {
+        cleanupTerminalZombieJob(
+                jobId, jobInfo, restoreJobImmutableInformation(jobInfo), finalStatus);
+    }
+
+    private void cleanupTerminalZombieJob(
+            long jobId,
+            JobInfo jobInfo,
+            JobImmutableInformation jobImmutableInformation,
+            JobStatus finalStatus) {
+        releaseOwnedSlotProfiles(jobId, pipelineLocation -> true);
+        if (getResourceManager() != null) {
+            getResourceManager().resetSlotAllocationState(jobId);
+        }
         cleanupTerminalZombieCheckpointIfNecessary(jobId, jobImmutableInformation, finalStatus);
         persistTerminalZombieHistoryIfNecessary(jobId, jobImmutableInformation, finalStatus);
         cleanupPendingJobStateMaps(createTerminalZombieCleanupRecord(jobId, jobInfo, finalStatus));
+        if (engineConfig != null
+                && engineConfig.getConnectorJarStorageConfig() != null
+                && engineConfig.getConnectorJarStorageConfig().getEnable()
+                && seaTunnelServer != null
+                && seaTunnelServer.getConnectorPackageService() != null) {
+            seaTunnelServer
+                    .getConnectorPackageService()
+                    .cleanUpWhenJobFinished(
+                            jobId, jobImmutableInformation.getPluginJarIdentifiers());
+        }
         runningJobInfoIMap.remove(jobId);
     }
 

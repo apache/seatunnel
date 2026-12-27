@@ -29,12 +29,14 @@ import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.job.JobStatusData;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobInfo;
+import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
@@ -45,24 +47,34 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.map.IMap;
 import lombok.extern.slf4j.Slf4j;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Regression test for <a href="https://github.com/apache/seatunnel/issues/10675">#10675</a>, fixed
@@ -464,6 +476,304 @@ public class SplitClusterTerminalZombieJobMasterSwitchIT {
                 masterNode2.shutdown();
             }
         }
+    }
+
+    /**
+     * Regression test for <a href="https://github.com/apache/seatunnel/issues/14365">#14365</a>: a
+     * batch job whose only pipeline already persisted {@link PipelineStatus#FINISHED}, while the
+     * job status is still non-terminal ({@link JobStatus#RUNNING}) with no history yet and its
+     * fixed slots still held on the worker, must reconcile to {@link JobStatus#FINISHED} after
+     * active-master switch instead of failing restore with {@code UnknownPhysicalPlanException},
+     * becoming {@link JobStatus#UNKNOWABLE}, leaking fixed slots, or replaying output rows.
+     */
+    @Test
+    public void testFinishedPipelineNonTerminalJobReconcilesAndReleasesFixedSlotsAfterMasterSwitch(
+            @TempDir Path tempDir) throws Exception {
+        String testClusterName =
+                "SplitClusterTerminalZombieJobMasterSwitchIT_"
+                        + "testFinishedPipelineNonTerminalJobReconcilesAndReleasesFixedSlots";
+        int fixedSlots = 3;
+
+        HazelcastInstanceImpl masterNode1 = null;
+        HazelcastInstanceImpl masterNode2 = null;
+        HazelcastInstanceImpl workerNode = null;
+        SeaTunnelClient engineClient = null;
+
+        SeaTunnelConfig masterNode1Config =
+                getFixedSlotSeaTunnelConfig(testClusterName, fixedSlots);
+        SeaTunnelConfig masterNode2Config =
+                getFixedSlotSeaTunnelConfig(testClusterName, fixedSlots);
+        SeaTunnelConfig workerConfig = getFixedSlotSeaTunnelConfig(testClusterName, fixedSlots);
+
+        try {
+            masterNode1 = SeaTunnelServerStarter.createMasterHazelcastInstance(masterNode1Config);
+            masterNode2 = SeaTunnelServerStarter.createMasterHazelcastInstance(masterNode2Config);
+            workerNode = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerConfig);
+
+            HazelcastInstanceImpl finalMasterNode1 = masterNode1;
+            Awaitility.await()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            3, finalMasterNode1.getCluster().getMembers().size()));
+
+            HazelcastInstanceImpl activeMaster = waitAndFindActiveMaster(masterNode1, masterNode2);
+            HazelcastInstanceImpl standbyMaster =
+                    activeMaster == masterNode1 ? masterNode2 : masterNode1;
+            CoordinatorService activeCoordinator = coordinatorService(activeMaster);
+            SeaTunnelServer workerServer = seaTunnelServer(workerNode);
+
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            1,
+                                            activeCoordinator
+                                                    .getResourceManager()
+                                                    .workerCount(Collections.emptyMap())));
+
+            Common.setDeployMode(DeployMode.CLUSTER);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(testClusterName));
+            engineClient = new SeaTunnelClient(clientConfig);
+
+            Path outputDir1 = tempDir.resolve("job1_output");
+            Path tmpDir1 = tempDir.resolve("job1_tmp");
+            Path job1ConfigFile =
+                    writeBatchLocalFileJobConfig(tempDir, "job1.conf", outputDir1, tmpDir1, 20);
+
+            ClientJobProxy job1 =
+                    submitJob(
+                            engineClient,
+                            masterNode1Config,
+                            "finished_pipeline_master_switch_job1",
+                            job1ConfigFile.toString());
+            long jobId = job1.getJobId();
+            JobResult job1Result = job1.waitForJobCompleteV2();
+            Assertions.assertEquals(JobStatus.FINISHED, job1Result.getStatus());
+            Assertions.assertEquals(20L, countOutputLines(outputDir1));
+            List<Path> publishedFilesBeforeSwitch = listRegularFiles(outputDir1);
+            Assertions.assertFalse(publishedFilesBeforeSwitch.isEmpty());
+
+            // Construct the exact crash window from #14365 deterministically:
+            // job is still RUNNING in runningJobStateIMap, its only pipeline is already FINISHED,
+            // no terminal history or cleanup tombstone exists yet, and the worker still holds the
+            // job's two fixed slots (leaving 0 free slots on the worker).
+            PipelineLocation pipelineLocation = new PipelineLocation(jobId, 1);
+            TaskGroupLocation enumeratorLocation = new TaskGroupLocation(jobId, 1, 1L);
+            TaskGroupLocation committerLocation = new TaskGroupLocation(jobId, 1, 2L);
+            TaskGroupLocation taskLocation = new TaskGroupLocation(jobId, 1, 3L);
+
+            List<SlotProfile> heldSlots =
+                    activeCoordinator
+                            .getResourceManager()
+                            .applyResources(
+                                    jobId,
+                                    Arrays.asList(
+                                            new ResourceProfile(),
+                                            new ResourceProfile(),
+                                            new ResourceProfile()),
+                                    Collections.emptyMap())
+                            .get(30, TimeUnit.SECONDS);
+            Assertions.assertEquals(fixedSlots, heldSlots.size());
+            Assertions.assertEquals(
+                    fixedSlots,
+                    workerServer.getSlotService().getWorkerProfile().getAssignedSlots().length);
+            Assertions.assertEquals(
+                    0,
+                    workerServer.getSlotService().getWorkerProfile().getUnassignedSlots().length);
+
+            IMap<Long, JobInfo> runningJobInfoIMap =
+                    activeMaster.getMap(Constant.IMAP_RUNNING_JOB_INFO);
+            IMap<Object, Object> runningJobStateIMap =
+                    activeMaster.getMap(Constant.IMAP_RUNNING_JOB_STATE);
+            IMap<Object, Long[]> runningJobStateTimestampsIMap =
+                    activeMaster.getMap(Constant.IMAP_STATE_TIMESTAMPS);
+            IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
+                    activeMaster.getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+            IMap<Long, JobHistoryService.JobState> finishedJobStateIMap =
+                    activeMaster.getMap(Constant.IMAP_FINISHED_JOB_STATE);
+            IMap<Long, JobDAGInfo> finishedJobDagInfoIMap =
+                    activeMaster.getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO);
+            IMap<Long, JobCleanupRecord> pendingJobCleanupIMap =
+                    activeMaster.getMap(Constant.IMAP_PENDING_JOB_CLEANUP);
+
+            Assertions.assertNotNull(
+                    runningJobInfoIMap.get(jobId),
+                    "JobInfo must still be present during the delayed-cleanup window");
+            Map<TaskGroupLocation, SlotProfile> ownedMap = new HashMap<>();
+            ownedMap.put(enumeratorLocation, heldSlots.get(0));
+            ownedMap.put(committerLocation, heldSlots.get(1));
+            ownedMap.put(taskLocation, heldSlots.get(2));
+            ownedSlotProfilesIMap.put(pipelineLocation, ownedMap);
+            runningJobStateIMap.put(jobId, JobStatus.RUNNING);
+            runningJobStateIMap.put(pipelineLocation, PipelineStatus.FINISHED);
+            Long[] timestamps = new Long[JobStatus.values().length];
+            timestamps[JobStatus.INITIALIZING.ordinal()] = System.currentTimeMillis() - 5000;
+            timestamps[JobStatus.SCHEDULED.ordinal()] = System.currentTimeMillis() - 4000;
+            timestamps[JobStatus.RUNNING.ordinal()] = System.currentTimeMillis() - 3000;
+            runningJobStateTimestampsIMap.put(jobId, timestamps);
+            finishedJobStateIMap.remove(jobId);
+            finishedJobDagInfoIMap.remove(jobId);
+            pendingJobCleanupIMap.remove(jobId);
+
+            // Trigger active-master switch so standbyMaster takes over and reconciles the job.
+            activeMaster.shutdown();
+
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertTrue(
+                                            isCoordinatorActive(standbyMaster),
+                                            "Standby master must become active after switch"));
+
+            CoordinatorService newCoordinator = coordinatorService(standbyMaster);
+            SeaTunnelClient finalClient = engineClient;
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertEquals(
+                                        JobStatus.FINISHED.name(), finalClient.getJobStatus(jobId));
+                                JobHistoryService.JobState restoredHistory =
+                                        newCoordinator
+                                                .getJobHistoryService()
+                                                .getJobDetailState(jobId);
+                                Assertions.assertNotNull(restoredHistory);
+                                Assertions.assertEquals(
+                                        JobStatus.FINISHED, restoredHistory.getJobStatus());
+                                Assertions.assertNotNull(restoredHistory.getFinishTime());
+                                Assertions.assertFalse(
+                                        standbyMaster
+                                                .getMap(Constant.IMAP_RUNNING_JOB_INFO)
+                                                .containsKey(jobId));
+                                Assertions.assertFalse(
+                                        standbyMaster
+                                                .getMap(Constant.IMAP_OWNED_SLOT_PROFILES)
+                                                .containsKey(pipelineLocation));
+                                Assertions.assertTrue(
+                                        collectJobOwnedKeys(
+                                                        standbyMaster.getMap(
+                                                                Constant.IMAP_RUNNING_JOB_STATE),
+                                                        jobId)
+                                                .isEmpty());
+                                Assertions.assertEquals(
+                                        0,
+                                        workerServer
+                                                .getSlotService()
+                                                .getWorkerProfile()
+                                                .getAssignedSlots()
+                                                .length);
+                                Assertions.assertEquals(
+                                        fixedSlots,
+                                        workerServer
+                                                .getSlotService()
+                                                .getWorkerProfile()
+                                                .getUnassignedSlots()
+                                                .length);
+                            });
+
+            // Verify zero replay / duplicate rows on the already-published output.
+            Assertions.assertEquals(publishedFilesBeforeSwitch, listRegularFiles(outputDir1));
+            Assertions.assertEquals(20L, countOutputLines(outputDir1));
+
+            // Verify a follow-up batch job can immediately acquire the released fixed slots.
+            Path outputDir2 = tempDir.resolve("job2_output");
+            Path tmpDir2 = tempDir.resolve("job2_tmp");
+            Path job2ConfigFile =
+                    writeBatchLocalFileJobConfig(tempDir, "job2.conf", outputDir2, tmpDir2, 15);
+            ClientJobProxy job2 =
+                    submitJob(
+                            engineClient,
+                            masterNode2Config,
+                            "finished_pipeline_master_switch_followup",
+                            job2ConfigFile.toString());
+            JobResult job2Result = job2.waitForJobCompleteV2();
+            Assertions.assertEquals(JobStatus.FINISHED, job2Result.getStatus());
+            Assertions.assertEquals(15L, countOutputLines(outputDir2));
+        } finally {
+            if (engineClient != null) {
+                engineClient.close();
+            }
+            if (workerNode != null && workerNode.getLifecycleService().isRunning()) {
+                workerNode.shutdown();
+            }
+            if (masterNode1 != null && masterNode1.getLifecycleService().isRunning()) {
+                masterNode1.shutdown();
+            }
+            if (masterNode2 != null && masterNode2.getLifecycleService().isRunning()) {
+                masterNode2.shutdown();
+            }
+        }
+    }
+
+    private static SeaTunnelConfig getFixedSlotSeaTunnelConfig(
+            String testClusterName, int slotNum) {
+        SeaTunnelConfig seaTunnelConfig = getSeaTunnelConfig(testClusterName);
+        seaTunnelConfig.getEngineConfig().setScheduleStrategy(ScheduleStrategy.WAIT);
+        seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setDynamicSlot(false);
+        seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(slotNum);
+        return seaTunnelConfig;
+    }
+
+    private static Path writeBatchLocalFileJobConfig(
+            Path tempDir, String fileName, Path outputDir, Path tmpDir, int rowNum)
+            throws Exception {
+        String config =
+                "env {\n"
+                        + "  parallelism = 1\n"
+                        + "  job.mode = \"BATCH\"\n"
+                        + "  job.retry.times = 0\n"
+                        + "}\n"
+                        + "source {\n"
+                        + "  FakeSource {\n"
+                        + "    row.num = "
+                        + rowNum
+                        + "\n"
+                        + "    split.num = 1\n"
+                        + "    schema = {\n"
+                        + "      fields {\n"
+                        + "        id = \"int\"\n"
+                        + "        name = \"string\"\n"
+                        + "      }\n"
+                        + "    }\n"
+                        + "  }\n"
+                        + "}\n"
+                        + "sink {\n"
+                        + "  LocalFile {\n"
+                        + "    path = \""
+                        + outputDir.toAbsolutePath().toString().replace("\\", "/")
+                        + "\"\n"
+                        + "    tmp_path = \""
+                        + tmpDir.toAbsolutePath().toString().replace("\\", "/")
+                        + "\"\n"
+                        + "    file_format_type = \"text\"\n"
+                        + "    is_enable_transaction = true\n"
+                        + "  }\n"
+                        + "}\n";
+        Path configPath = tempDir.resolve(fileName);
+        Files.write(configPath, config.getBytes(StandardCharsets.UTF_8));
+        return configPath;
+    }
+
+    private static List<Path> listRegularFiles(Path dir) throws Exception {
+        if (!Files.exists(dir)) {
+            return Collections.emptyList();
+        }
+        try (Stream<Path> stream = Files.walk(dir)) {
+            return stream.filter(Files::isRegularFile).sorted().collect(Collectors.toList());
+        }
+    }
+
+    private static long countOutputLines(Path dir) throws Exception {
+        long count = 0;
+        for (Path file : listRegularFiles(dir)) {
+            count += Files.readAllLines(file, StandardCharsets.UTF_8).size();
+        }
+        return count;
     }
 
     /**
