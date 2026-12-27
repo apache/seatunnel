@@ -431,7 +431,6 @@ public abstract class AbstractResourceManager implements ResourceManager {
             if (!isCurrentMember(address, senderMemberUuid)) {
                 return;
             }
-            log.info("received new worker register: {}", address);
             sendToMember(new ResetResourceOperation(), address).join();
         }
         publishProfile(workerProfile, senderMemberUuid);
@@ -473,7 +472,10 @@ public abstract class AbstractResourceManager implements ResourceManager {
                     releaseFixedSlotReservationsForWorker(address);
                 }
             }
-            registerWorker.put(address, profile);
+            // SeaTunnelContainer waits for this message on startup and heartbeat registration.
+            if (registerWorker.put(address, profile) == null) {
+                log.info("received new worker register: {}", address);
+            }
             updateWorkerLoad(profile);
             return true;
         }
