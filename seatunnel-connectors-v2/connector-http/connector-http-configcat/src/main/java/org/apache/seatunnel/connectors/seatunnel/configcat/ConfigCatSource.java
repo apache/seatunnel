@@ -270,6 +270,10 @@ public final class ConfigCatSource
             return new State(config.scope, pending);
         }
 
+        /** Split ownership is fully recorded in the enumerator snapshot. */
+        @Override
+        public void notifyCheckpointComplete(long checkpointId) {}
+
         private void assign() {
             if (!started || !context.registeredReaders().contains(0)) {
                 return;
