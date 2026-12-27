@@ -1770,7 +1770,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     try {
                         tracker.task.close();
                     } catch (Throwable e) {
-                        if (taskGroupExecutionTracker.isCancel.get()
+                        if (taskGroupExecutionTracker.cancellingTasks
                                 && isCancellationInterrupt(e)) {
                             // Sinks such as MultiTableSinkWriter abort queue draining via
                             // InterruptedException when cancelled; do not drain a healthy worker
@@ -1992,6 +1992,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
 
         private final AtomicBoolean isCancel = new AtomicBoolean(false);
 
+        // Sibling failure also interrupts tasks, but the group must still be reported as FAILED.
+        private volatile boolean cancellingTasks;
+
         private final Map<Long, Future<?>> currRunningTaskFuture = new ConcurrentHashMap<>();
 
         /** The concrete deployment whose tasks and resources are tracked by this instance. */
@@ -2058,6 +2061,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
          * Cancels tasks and background work owned by this tracker, regardless of active generation.
          */
         private void cancelAllTask() {
+            cancellingTasks = true;
             try {
                 ExecutorService tracingExecutorService = MDCTracer.tracing(executorService);
                 taskGroup

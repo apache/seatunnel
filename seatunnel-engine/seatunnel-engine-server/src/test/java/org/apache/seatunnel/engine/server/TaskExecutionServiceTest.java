@@ -2182,6 +2182,83 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     }
 
     @Test
+    public void testSiblingCancellationInterruptDoesNotDrainWorker() throws Exception {
+        TaskExecutionService service = Mockito.spy(server.getTaskExecutionService());
+        Mockito.doNothing().when(service).notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
+        DefaultSlotService slots = newFixedSlotService(1, service);
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch stop = new CountDownLatch(1);
+        AtomicBoolean interruptedDuringClose = new AtomicBoolean();
+        long job = FLAKE_ID_GENERATOR.newId();
+        try {
+            SlotProfile slot = slots.requestSlot(job, new ResourceProfile()).getSlotProfile();
+            Task reader =
+                    new TestTask(new AtomicBoolean(false), 0, false) {
+                        @Override
+                        public ProgressState call() {
+                            started.countDown();
+                            try {
+                                stop.await();
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                            }
+                            return ProgressState.MADE_PROGRESS;
+                        }
+
+                        @Override
+                        public void close() {
+                            if (Thread.currentThread().isInterrupted()) {
+                                interruptedDuringClose.set(true);
+                                throw new RuntimeException(
+                                        new InterruptedException("queue drain cancelled"));
+                            }
+                        }
+                    };
+            Task failing =
+                    new TestTask(new AtomicBoolean(false), 0, false) {
+                        @Override
+                        public void init() throws Exception {
+                            assertTrue(started.await(5, TimeUnit.SECONDS));
+                            throw new IllegalStateException("injected sibling failure");
+                        }
+                    };
+            TaskGroup group =
+                    new TaskGroupDefaultImpl(
+                            new TaskGroupLocation(job, 1, 1),
+                            "sibling-failure",
+                            Lists.newArrayList(reader, failing));
+            TaskExecutionState result =
+                    service.deployLocalTask(
+                                    FLAKE_ID_GENERATOR.newId(),
+                                    group,
+                                    new ConcurrentHashMap<>(),
+                                    new ConcurrentHashMap<>(),
+                                    () -> {},
+                                    failure -> {
+                                        throw new AssertionError(failure);
+                                    },
+                                    slot,
+                                    slots.getSlotContext(slot))
+                            .get(10, TimeUnit.SECONDS);
+            assertEquals(FAILED, result.getExecutionState());
+            assertTrue(result.getThrowableMsg().contains("injected sibling failure"));
+            assertTrue(
+                    interruptedDuringClose.get(), "Sibling cancellation must stop queue draining");
+            slots.releaseSlot(job, slot);
+            await().atMost(5, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    assertEquals(
+                                            1,
+                                            slots.getWorkerProfile().getUnassignedSlots().length));
+            Assertions.assertFalse(slots.isDraining());
+        } finally {
+            stop.countDown();
+            slots.close();
+        }
+    }
+
+    @Test
     public void testReleaseAfterFailedTaskCleanupStillDrainsWorker() throws Exception {
         assertFailedTaskQuarantinesSlot(true);
     }
@@ -2319,7 +2396,16 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             assertTrue(duplicate.getMessage().contains("CLEANUP_IN_PROGRESS"));
 
             secondAttempt.complete(null);
-            assertEquals(1, slotService.getWorkerProfile().getUnassignedSlots().length);
+            // The retry thread can still be attaching its completion callback.
+            await().atMost(5, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    assertEquals(
+                                            1,
+                                            slotService
+                                                    .getWorkerProfile()
+                                                    .getUnassignedSlots()
+                                                    .length));
             assertResourceEquals(
                     new ResourceProfile(), getResource(slotService, "assignedResource"));
             assertResourceEquals(initialUnassigned, getResource(slotService, "unassignedResource"));

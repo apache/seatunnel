@@ -982,6 +982,38 @@ public class MultiTableSinkWriterTest {
     }
 
     @Test
+    public void testInterruptedQueueDrainPreservesChildCloseFailure() throws Exception {
+        SinkIdentifier id = SinkIdentifier.of(TablePath.DEFAULT.toString(), 0);
+        BlockingSuccessSinkWriter child =
+                new BlockingSuccessSinkWriter() {
+                    @Override
+                    public void close() throws IOException {
+                        throw new IOException("child close failed");
+                    }
+                };
+        Map<SinkIdentifier, SinkWriter<SeaTunnelRow, ?, ?>> writers = new HashMap<>();
+        Map<SinkIdentifier, SinkWriter.Context> contexts = new HashMap<>();
+        writers.put(id, child);
+        contexts.put(id, new TestSinkWriterContext());
+        MultiTableSinkWriter writer = new MultiTableSinkWriter(writers, 1, contexts);
+        writer.write(buildRow(null, 1));
+        try {
+            Assertions.assertTrue(child.awaitWriteStarted());
+            Thread.currentThread().interrupt();
+            RuntimeException failure =
+                    Assertions.assertThrows(RuntimeException.class, writer::close);
+            Throwable drainFailure = failure.getCause();
+            Assertions.assertTrue(drainFailure.getCause() instanceof InterruptedException);
+            Assertions.assertTrue(
+                    java.util.Arrays.stream(drainFailure.getSuppressed())
+                            .anyMatch(e -> "child close failed".equals(e.getMessage())));
+        } finally {
+            Thread.interrupted();
+            child.releaseWrite();
+        }
+    }
+
+    @Test
     public void testCloseWaitsForExecutorTermination() throws Exception {
         Map<SinkIdentifier, SinkWriter<SeaTunnelRow, ?, ?>> sinkWriters = new HashMap<>();
         Map<SinkIdentifier, SinkWriter.Context> sinkWritersContext = new HashMap<>();

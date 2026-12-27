@@ -277,6 +277,9 @@ public class DrainedWorkerReplacementIT {
                 failedRelease.getRootFailure()
                         instanceof TaskExecutionService.NonRetryableCleanupException);
         Assertions.assertTrue(failedRelease.getRootFailure().getCause() instanceof IOException);
+        Assertions.assertEquals(
+                "simulated task close failure",
+                failedRelease.getRootFailure().getCause().getSuppressed()[0].getMessage());
 
         // 5. Worker A rejects direct slot requests, refuses reset, and advertises zero free slots.
         Assertions.assertNull(
@@ -590,7 +593,11 @@ public class DrainedWorkerReplacementIT {
                     throw new IOException("interrupted during simulated close", e);
                 }
             }
-            throw new IOException("simulated task close failure");
+            // An interrupted queue drain must not hide a subsequent writer close failure.
+            IOException interrupted =
+                    new IOException(new InterruptedException("queue drain cancelled"));
+            interrupted.addSuppressed(new IOException("simulated task close failure"));
+            throw interrupted;
         }
 
         @NonNull @Override

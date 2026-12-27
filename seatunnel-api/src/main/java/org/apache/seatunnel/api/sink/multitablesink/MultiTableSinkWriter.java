@@ -983,6 +983,12 @@ public class MultiTableSinkWriter
                             } catch (Throwable e) {
                                 if (firstE[0] == null) {
                                     firstE[0] = e;
+                                } else if (firstE[0] != e) {
+                                    // An interrupted queue drain may be expected during
+                                    // cancellation.
+                                    // Preserve genuine close failures for the slot release
+                                    // decision.
+                                    firstE[0].addSuppressed(e);
                                 }
                                 log.error("close error", e);
                             }
