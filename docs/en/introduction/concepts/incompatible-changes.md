@@ -71,6 +71,19 @@ relying on checkpoint flushes. `wal_write = false` still does not protect agains
 crash.
 No configuration or checkpoint-format migration is required.
 
+### MongoDB and MongoDB CDC sources reject invalid conversions from BSON `Double` to integers
+
+Two conversions that previously produced incorrect integers now fail the source read in both batch and CDC jobs.
+
+| BSON `Double` value | Target type | Previous result |
+| --- | --- | --- |
+| `NaN` | `INT` or `BIGINT` | `0` |
+| `2^63` (`9223372036854775808`) | `BIGINT` | `9223372036854775807` |
+
+Both sources truncate finite fractions toward zero. For `BIGINT`, the valid range is `[-2^63, 2^63)`.
+
+Before upgrading, check fields mapped to `INT` or `BIGINT`. If the job requires integers, correct non-finite and out-of-range values in MongoDB. To preserve the original values, map the field to `DOUBLE` in the source schema, for example `schema.fields.quantity = "double"`. For multi-collection CDC jobs, update the corresponding schema in `tables_configs`.
+
 ### MongoDB sink: omitted buffer and retry options now use their documented defaults
 
 - **Behavior change: a non-transactional MongoDB sink without `buffer-flush.*` or `retry.*` options writes in batches and retries failed writes**
