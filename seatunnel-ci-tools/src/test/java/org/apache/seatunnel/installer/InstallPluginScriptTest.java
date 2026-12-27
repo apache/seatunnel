@@ -31,6 +31,7 @@ import java.nio.file.Paths;
 import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
@@ -200,14 +201,14 @@ public class InstallPluginScriptTest {
                         distribution, fakeBinaryDirectory, "3.1.1-SNAPSHOT", capturedArguments);
 
         Assertions.assertEquals(0, exitCode);
-        String arguments =
-                new String(Files.readAllBytes(capturedArguments), StandardCharsets.UTF_8);
-        Assertions.assertTrue(arguments.contains("maven-dependency-plugin:3.1.1:copy"));
+        List<String> arguments = Files.readAllLines(capturedArguments, StandardCharsets.UTF_8);
+        Assertions.assertTrue(
+                arguments.contains("org.apache.maven.plugins:maven-dependency-plugin:3.1.1:copy"));
         Assertions.assertTrue(
                 arguments.contains(
                         "-Dartifact=org.apache.seatunnel:connector-fake:3.1.1-SNAPSHOT:jar"));
-        Assertions.assertTrue(arguments.lines().anyMatch("-Dmdep.useBaseVersion=true"::equals));
-        Assertions.assertTrue(arguments.lines().anyMatch("-Dmdep.overWriteSnapshots=true"::equals));
+        Assertions.assertTrue(arguments.contains("-Dmdep.useBaseVersion=true"));
+        Assertions.assertTrue(arguments.contains("-Dmdep.overWriteSnapshots=true"));
         Assertions.assertTrue(
                 arguments.contains("-DoutputDirectory=" + distribution.resolve("connectors")));
     }

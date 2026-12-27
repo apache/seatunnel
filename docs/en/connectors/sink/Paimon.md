@@ -86,10 +86,10 @@ libfb303-xxx.jar
 | password                     | String  | No       | -                            | The Paimon user password. Set it when the underlying catalog enforces authentication; the connector does not enforce a pairing with `user`.                                       |
 | hdfs_site_path               | String  | No       | -                            | Deprecated. The path of `hdfs-site.xml`. Prefer `paimon.hadoop.conf` or `paimon.hadoop.conf-path` for new jobs.                                                  |
 | schema_save_mode             | Enum    | No       | CREATE_SCHEMA_WHEN_NOT_EXIST | The schema save mode.                                                                                                                                            |
-| data_save_mode               | Enum    | No       | APPEND_DATA                  | The data save mode.                                                                                                                                              |
+| data_save_mode               | Enum    | No       | APPEND_DATA                  | The data save mode. When set to `DROP_DATA`, Paimon clears current active rows via a native truncate (`OVERWRITE`) commit instead of dropping and recreating the table, so table identity, schema history, tags, branches, and earlier snapshots (subject to Paimon's snapshot retention policy) are preserved. |
 | paimon.table.primary-keys    | String  | No       | -                            | Default comma-separated list of columns (primary key) that identify a row in tables. (Notice: The partition field needs to be included in the primary key fields.) |
 | paimon.table.partition-keys  | String  | No       | -                            | Default comma-separated list of partition fields to use when creating tables.                                                                                    |
-| paimon.table.write-props     | Map     | No       | -                            | Properties passed through to Paimon table initialization, see [Paimon CoreOptions](https://paimon.apache.org/docs/master/maintenance/configurations/#coreoptions). |
+| paimon.table.write-props     | Map     | No       | -                            | Properties passed to Paimon table creation and dynamically overlaid onto existing tables at runtime (immutable options apply only at table creation), see [Paimon CoreOptions](https://paimon.apache.org/docs/master/maintenance/configurations/#coreoptions). |
 | table_options                | Map     | No       | -                            | Sink-specific table options for SaveMode auto-create only (not runtime write-props). See below.                                                                  |
 | paimon.hadoop.conf           | Map     | No       | -                            | Properties in Hadoop conf.                                                                                                                                       |
 | paimon.hadoop.conf-path      | String  | No       | -                            | The specified loading path for `core-site.xml`, `hdfs-site.xml`, and `hive-site.xml` files.                                                                      |
@@ -102,6 +102,10 @@ libfb303-xxx.jar
 Sink-specific table options applied when SaveMode auto-creates the target table. They take effect only when `schema_save_mode` triggers table creation, such as `CREATE_SCHEMA_WHEN_NOT_EXIST` or `RECREATE_SCHEMA`. They do **not** alter an existing table and do **not** change runtime writer settings such as `changelog-producer` / `changelog-tmp-path` derived from `paimon.table.write-props`.
 
 `table_options` are merged into the schema options used by auto-create. **On key conflict, `paimon.table.write-props` wins**, so existing jobs that only set write-props keep their current behavior. `paimon.table.write-props` remains the runtime writer config. Use CoreOptions keys from the [Paimon CoreOptions documentation](https://paimon.apache.org/docs/master/maintenance/configurations/#coreoptions); SeaTunnel does not maintain an allowlist—invalid keys fail when Paimon creates the table. Blank keys and null values are rejected at job submission.
+
+> **Upgrade Note**
+>
+> Starting with dynamic `paimon.table.write-props` overlay on existing tables, mutable Paimon options configured in `paimon.table.write-props` (for example `write-buffer-size`, `file.format`, compaction, or snapshot retention options) now take effect at runtime even when the target table already exists, without altering the persisted catalog/metastore table options. Immutable table-creation options (such as `bucket`, `bucket-key`, `merge-engine`) and `changelog-producer` / `changelog-tmp-path` remain skipped on existing tables. Before upgrading, review existing jobs that write to pre-existing Paimon tables and remove any unintended `paimon.table.write-props` entries that were previously ignored.
 
 Example:
 
@@ -180,6 +184,10 @@ CDC ingestion supports a limited number of schema changes. The currently support
   comment / nullability changes listed under "Modifying a column type" above — the change
   handler applies those updates and renames the column in the same step when the name
   differs).
+
+### Field Name Alignment
+
+When writing to an existing Paimon table whose column order differs from the upstream schema (for example, after column reordering by a transform or when the target table was pre-created out-of-band), the Paimon sink aligns upstream fields to target columns by **exact field name** (case-sensitive) instead of column position, including nested `ROW` fields. Both source and target schemas must still have the exact same field count, field names, and compatible types at every level (including when a nested `ROW` value is `null`); missing, extra, or type-incompatible fields are rejected.
 
 
 ## Examples
