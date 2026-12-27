@@ -17,6 +17,21 @@
 
 package org.apache.seatunnel.connectors.seatunnel.cdc.mysql;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.options.ConnectorCommonOptions;
+import org.apache.seatunnel.api.source.Collector;
+import org.apache.seatunnel.api.source.SeaTunnelSource;
+import org.apache.seatunnel.api.source.SourceEvent;
+import org.apache.seatunnel.api.source.SourceReader;
+import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.IncrementalPhaseState;
+import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.PendingSplitsState;
+import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
+import org.apache.seatunnel.connectors.cdc.base.source.split.SourceSplitBase;
+import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.MySqlIncrementalSourceFactory;
+import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.offset.BinlogOffset;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.testutils.MySqlContainer;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.testutils.MySqlVersion;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.testutils.UniqueDatabase;
@@ -35,11 +50,15 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.TestTemplate;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.Mockito;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.output.Slf4jLogConsumer;
 import org.testcontainers.lifecycle.Startables;
 import org.testcontainers.utility.DockerLoggerFactory;
 
+import io.debezium.relational.TableId;
 import lombok.extern.slf4j.Slf4j;
 
 import java.sql.Connection;
@@ -48,9 +67,16 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 @Slf4j
@@ -197,6 +223,327 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
         Assertions.assertEquals(0, restoreFuture.get().getExitCode());
     }
 
+    /**
+     * Verifies that a savepoint taken after the incremental stream starts can restore the same job
+     * without replaying already replicated CDC records.
+     *
+     * @param container engine test container used to run and restore the job
+     * @throws Exception when savepoint or restore fails
+     */
+    @TestTemplate
+    public void testMysqlCdcSavepointRestoreDuringIncrementalStreaming(TestContainer container)
+            throws Exception {
+        clearTable(MYSQL_DATABASE, SOURCE_TABLE);
+        insertCheckpointRestoreRows(MYSQL_DATABASE, SOURCE_TABLE, 1, 2, 3);
+        createAppendOnlySinkTable(MYSQL_DATABASE, SOURCE_TABLE, SINK_TABLE);
+
+        long jobId = JobIdGenerator.newJobId();
+        CompletableFuture<Container.ExecResult> sourceJobFuture =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            try {
+                                return container.executeJob(CONF_FILE, String.valueOf(jobId));
+                            } catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        });
+
+        awaitSourceAndSinkConsistent(MYSQL_DATABASE, SOURCE_TABLE, SINK_TABLE);
+        awaitCompletedCheckpointCountAtLeast(container, jobId, 1);
+
+        insertCheckpointRestoreRows(MYSQL_DATABASE, SOURCE_TABLE, 11, 12);
+        awaitSourceAndSinkConsistent(MYSQL_DATABASE, SOURCE_TABLE, SINK_TABLE);
+
+        Assertions.assertEquals(0, container.savepointJob(String.valueOf(jobId)).getExitCode());
+        awaitJobStatus(container, jobId, "SAVEPOINT_DONE");
+        Assertions.assertEquals(0, sourceJobFuture.get().getExitCode());
+
+        CompletableFuture<Container.ExecResult> restoreFuture =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            try {
+                                return container.restoreJob(CONF_FILE, String.valueOf(jobId));
+                            } catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        });
+
+        awaitJobStatus(container, jobId, "RUNNING");
+        insertCheckpointRestoreRows(MYSQL_DATABASE, SOURCE_TABLE, 21, 22);
+        awaitSourceAndSinkConsistent(MYSQL_DATABASE, SOURCE_TABLE, SINK_TABLE);
+
+        Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 1));
+        Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 2));
+        Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 3));
+        Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 11));
+        Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 12));
+        Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 21));
+        Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 22));
+
+        container.stopJob(String.valueOf(jobId));
+        awaitJobStatus(container, jobId, "CANCELED");
+        Assertions.assertEquals(0, restoreFuture.get().getExitCode());
+    }
+
+    /**
+     * Verifies that a full pipeline failure after completed checkpoints can restore from the last
+     * checkpoint and converge source and sink contents again.
+     *
+     * @param container engine test container used to run and restore the job
+     * @throws Exception when the failure injection or restore flow fails
+     */
+    @TestTemplate
+    public void testMysqlCdcRestoresAfterCheckpointedFullPipelineFailure(TestContainer container)
+            throws Exception {
+        clearTable(MYSQL_DATABASE, SOURCE_TABLE);
+        insertCheckpointRestoreRows(MYSQL_DATABASE, SOURCE_TABLE, 1, 2, 3);
+        createAppendOnlySinkTable(MYSQL_DATABASE, SOURCE_TABLE, SINK_TABLE);
+
+        long sourceJobId = JobIdGenerator.newJobId();
+        long restoreJobId = JobIdGenerator.newJobId();
+        CompletableFuture<Container.ExecResult> sourceJobFuture =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            try {
+                                return container.executeJob(CONF_FILE, String.valueOf(sourceJobId));
+                            } catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        });
+
+        awaitSourceAndSinkConsistent(MYSQL_DATABASE, SOURCE_TABLE, SINK_TABLE);
+        awaitCompletedCheckpointCountAtLeast(container, sourceJobId, 1);
+
+        insertCheckpointRestoreRows(MYSQL_DATABASE, SOURCE_TABLE, 11, 12);
+        awaitSourceAndSinkConsistent(MYSQL_DATABASE, SOURCE_TABLE, SINK_TABLE);
+        awaitCompletedCheckpointCountAtLeast(container, sourceJobId, 2);
+
+        addPrimaryKeyOnId(MYSQL_DATABASE, SINK_TABLE);
+
+        // Insert a duplicate id after the checkpoint to trigger a sink-side pipeline failure
+        // without deleting already replicated sink data.
+        insertCheckpointRestoreRow(MYSQL_DATABASE, SOURCE_TABLE, 12);
+        awaitJobStatus(container, sourceJobId, "FAILED");
+        Assertions.assertNotEquals(0, sourceJobFuture.get().getExitCode());
+
+        dropPrimaryKey(MYSQL_DATABASE, SINK_TABLE);
+        insertCheckpointRestoreRows(MYSQL_DATABASE, SOURCE_TABLE, 21, 22);
+
+        CompletableFuture<Container.ExecResult> restoreFuture =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            try {
+                                return container.restoreJobWithCheckpoint(
+                                        CONF_FILE,
+                                        String.valueOf(sourceJobId),
+                                        String.valueOf(restoreJobId));
+                            } catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        });
+
+        awaitJobStatus(container, restoreJobId, "RUNNING");
+        awaitSourceAndSinkConsistent(MYSQL_DATABASE, SOURCE_TABLE, SINK_TABLE);
+
+        Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 1));
+        Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 2));
+        Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 3));
+        Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 11));
+        Assertions.assertEquals(2L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 12));
+        Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 21));
+        Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 22));
+
+        container.stopJob(String.valueOf(restoreJobId));
+        awaitJobStatus(container, restoreJobId, "CANCELED");
+        Assertions.assertEquals(0, restoreFuture.get().getExitCode());
+    }
+
+    /**
+     * Exercises binlog output for reader ownership recovery under both legacy and current
+     * checkpoints.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @SuppressWarnings("unchecked")
+    void testIncrementalReaderOwnershipRecovery(boolean legacy) throws Exception {
+        List<String> tableNames = Arrays.asList("restore_owner_a", "restore_owner_b");
+        BinlogOffset start;
+        BinlogOffset end;
+        try (Connection connection = getJdbcConnection();
+                Statement statement = connection.createStatement()) {
+            for (String table : tableNames) {
+                statement.execute("DROP TABLE IF EXISTS " + MYSQL_DATABASE + "." + table);
+                statement.execute(
+                        "CREATE TABLE " + MYSQL_DATABASE + "." + table + " (id INT PRIMARY KEY)");
+                statement.execute("INSERT INTO " + MYSQL_DATABASE + "." + table + " VALUES (1)");
+            }
+            try (ResultSet status = statement.executeQuery("SHOW MASTER STATUS")) {
+                Assertions.assertTrue(status.next());
+                start = new BinlogOffset(status.getString("File"), status.getLong("Position"));
+            }
+            for (String table : tableNames) {
+                statement.execute("INSERT INTO " + MYSQL_DATABASE + "." + table + " VALUES (2)");
+            }
+            try (ResultSet status = statement.executeQuery("SHOW MASTER STATUS")) {
+                Assertions.assertTrue(status.next());
+                end = new BinlogOffset(status.getString("File"), status.getLong("Position"));
+            }
+        }
+        List<String> capturedTables =
+                tableNames.stream()
+                        .map(table -> MYSQL_DATABASE + "." + table)
+                        .collect(Collectors.toList());
+        MySqlIncrementalSourceFactory sourceFactory = new MySqlIncrementalSourceFactory();
+        Map<String, Object> options = new HashMap<>();
+        options.put(ConnectorCommonOptions.PLUGIN_NAME.key(), sourceFactory.factoryIdentifier());
+        options.put("url", MYSQL_CONTAINER.getJdbcUrl());
+        options.put("username", MYSQL_USER_NAME);
+        options.put("password", MYSQL_USER_PASSWORD);
+        options.put("table-names", capturedTables);
+        options.put("server-id", "6654-6655");
+        options.put("startup.mode", "specific");
+        options.put("startup.specific-offset.file", start.getFilename());
+        options.put("startup.specific-offset.pos", start.getPosition());
+        options.put("stop.mode", "specific");
+        options.put("stop.specific-offset.file", end.getFilename());
+        options.put("stop.specific-offset.pos", end.getPosition());
+        options.put("incremental.parallelism", 1);
+        SeaTunnelSource<SeaTunnelRow, SourceSplitBase, PendingSplitsState> source =
+                sourceFactory
+                        .<SeaTunnelRow, SourceSplitBase, PendingSplitsState>restoreSource(
+                                new TableSourceFactoryContext(
+                                        ReadonlyConfig.fromMap(options),
+                                        getClass().getClassLoader()),
+                                Collections.emptyList())
+                        .createSource();
+        SourceSplitEnumerator.Context<SourceSplitBase> enumContext =
+                Mockito.mock(SourceSplitEnumerator.Context.class);
+        Mockito.when(enumContext.currentParallelism()).thenReturn(2);
+        Mockito.when(enumContext.registeredReaders())
+                .thenReturn(new HashSet<>(Arrays.asList(0, 1)));
+        IncrementalPhaseState checkpoint =
+                legacy
+                        ? new IncrementalPhaseState(start, end, true)
+                        : new IncrementalPhaseState(
+                                start,
+                                end,
+                                true,
+                                Collections.emptyList(),
+                                capturedTables.stream()
+                                        .map(TableId::parse)
+                                        .collect(Collectors.toSet()));
+        SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> enumerator =
+                source.restoreEnumerator(enumContext, checkpoint);
+        List<SourceReader<SeaTunnelRow, SourceSplitBase>> readers = new ArrayList<>();
+        Set<Integer> finished = new HashSet<>();
+        List<String> records = new ArrayList<>();
+        Collector<SeaTunnelRow> collector = Mockito.mock(Collector.class);
+        Mockito.when(collector.getCheckpointLock()).thenReturn(records);
+        Mockito.doAnswer(
+                        invocation -> {
+                            SeaTunnelRow row = invocation.getArgument(0);
+                            records.add(row.getTableId() + ":" + row.getField(0));
+                            return null;
+                        })
+                .when(collector)
+                .collect(Mockito.any(SeaTunnelRow.class));
+        try {
+            for (int i = 0; i < 2; i++) {
+                int readerId = i;
+                SourceReader.Context readerContext =
+                        Mockito.mock(SourceReader.Context.class, Mockito.RETURNS_DEEP_STUBS);
+                Mockito.when(readerContext.getIndexOfSubtask()).thenReturn(readerId);
+                Mockito.when(readerContext.getBoundedness()).thenReturn(source.getBoundedness());
+                Mockito.doAnswer(
+                                invocation -> {
+                                    enumerator.handleSplitRequest(readerId);
+                                    return null;
+                                })
+                        .when(readerContext)
+                        .sendSplitRequest();
+                Mockito.doAnswer(
+                                invocation -> {
+                                    enumerator.handleSourceEvent(
+                                            readerId, invocation.getArgument(0));
+                                    return null;
+                                })
+                        .when(readerContext)
+                        .sendSourceEventToEnumerator(Mockito.any(SourceEvent.class));
+                Mockito.doAnswer(
+                                invocation -> {
+                                    finished.add(readerId);
+                                    return null;
+                                })
+                        .when(readerContext)
+                        .signalNoMoreElement();
+                SourceReader<SeaTunnelRow, SourceSplitBase> reader =
+                        source.createReader(readerContext);
+                readers.add(reader);
+                reader.open();
+            }
+            IncrementalSplit split =
+                    new IncrementalSplit(
+                            "incremental-split-0",
+                            capturedTables.stream()
+                                    .map(TableId::parse)
+                                    .collect(Collectors.toList()),
+                            start,
+                            end,
+                            Collections.emptyList());
+            readers.get(1).addSplits(Collections.singletonList(split));
+            Mockito.doAnswer(
+                            invocation -> {
+                                readers.get((Integer) invocation.getArgument(0))
+                                        .addSplits(
+                                                Collections.singletonList(
+                                                        invocation.getArgument(1)));
+                                return null;
+                            })
+                    .when(enumContext)
+                    .assignSplit(Mockito.anyInt(), Mockito.any(SourceSplitBase.class));
+            Mockito.doAnswer(
+                            invocation -> {
+                                readers.get((Integer) invocation.getArgument(0))
+                                        .handleSourceEvent(invocation.getArgument(1));
+                                return null;
+                            })
+                    .when(enumContext)
+                    .sendEventToSourceReader(Mockito.anyInt(), Mockito.any(SourceEvent.class));
+            Mockito.doAnswer(
+                            invocation -> {
+                                readers.get((Integer) invocation.getArgument(0))
+                                        .handleNoMoreSplits();
+                                return null;
+                            })
+                    .when(enumContext)
+                    .signalNoMoreSplits(Mockito.anyInt());
+            enumerator.open();
+            enumerator.run();
+            Awaitility.await()
+                    .atMost(2, TimeUnit.MINUTES)
+                    .untilAsserted(
+                            () -> {
+                                for (int i = 0; i < readers.size(); i++) {
+                                    if (!finished.contains(i)) {
+                                        readers.get(i).pollNext(collector);
+                                    }
+                                }
+                                Assertions.assertEquals(2, finished.size());
+                            });
+            Assertions.assertEquals(
+                    capturedTables.stream()
+                            .map(table -> table + ":2")
+                            .sorted()
+                            .collect(Collectors.toList()),
+                    records.stream().sorted().collect(Collectors.toList()));
+        } finally {
+            for (SourceReader<SeaTunnelRow, SourceSplitBase> reader : readers) {
+                reader.close();
+            }
+            enumerator.close();
+        }
+    }
+
     private Connection getJdbcConnection() throws SQLException {
         return DriverManager.getConnection(
                 MYSQL_CONTAINER.getJdbcUrl(),
@@ -235,6 +582,41 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
         executeSql("truncate table " + database + "." + tableName);
     }
 
+    /**
+     * Waits until the target job reaches the expected terminal or running state.
+     *
+     * @param container test container hosting the job
+     * @param jobId target job id
+     * @param expectedStatus expected status string from REST polling
+     */
+    private void awaitJobStatus(TestContainer container, long jobId, String expectedStatus) {
+        Awaitility.await()
+                .atMost(2, TimeUnit.MINUTES)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        expectedStatus,
+                                        container.getJobStatus(String.valueOf(jobId))));
+    }
+
+    /**
+     * Waits until the target job exposes at least the required number of completed checkpoints.
+     *
+     * @param container test container hosting the job
+     * @param jobId target job id
+     * @param expectedCompletedCheckpoints minimum completed checkpoint count
+     */
+    private void awaitCompletedCheckpointCountAtLeast(
+            TestContainer container, long jobId, long expectedCompletedCheckpoints) {
+        Awaitility.await()
+                .atMost(2, TimeUnit.MINUTES)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertTrue(
+                                        container.getCompletedCheckpointCount(String.valueOf(jobId))
+                                                >= expectedCompletedCheckpoints));
+    }
+
     private void awaitSourceAndSinkConsistent(
             String database, String sourceTable, String sinkTable) {
         Awaitility.await()
@@ -258,6 +640,28 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
                         + database
                         + "."
                         + sourceTable);
+    }
+
+    /**
+     * Adds a primary key on the replicated id column to make a duplicate CDC event fail in the
+     * append-only sink table.
+     *
+     * @param database target database
+     * @param tableName target sink table
+     */
+    private void addPrimaryKeyOnId(String database, String tableName) {
+        executeSql("ALTER TABLE " + database + "." + tableName + " ADD PRIMARY KEY (id)");
+    }
+
+    /**
+     * Drops the temporary primary key so the restored pipeline can replay duplicate source rows
+     * again.
+     *
+     * @param database target database
+     * @param tableName target sink table
+     */
+    private void dropPrimaryKey(String database, String tableName) {
+        executeSql("ALTER TABLE " + database + "." + tableName + " DROP PRIMARY KEY");
     }
 
     private long getRowCountById(String database, String tableName, int id) {

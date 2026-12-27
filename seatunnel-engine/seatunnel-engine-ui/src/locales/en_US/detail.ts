@@ -19,11 +19,22 @@ export default {
   id: 'ID',
   createTime: 'Create Time',
   duration: 'Duration',
+  notFound: {
+    title: 'Job not found',
+    description:
+      'Job {jobId} is unknown to this cluster, or it has expired from the finished-job history.'
+  },
+  loadError: {
+    title: 'Could not load job',
+    description: 'Could not load job {jobId}: {error}',
+    refresh: 'Could not refresh job {jobId}: {error}. Retrying.'
+  },
   tabs: {
     overview: 'Overview',
     exception: 'Exception',
     configuration: 'Configuration',
-    log: 'Log',
+    checkpoints: 'Checkpoints',
+    log: 'Log'
   },
   table: {
     name: 'Name',
@@ -34,7 +45,7 @@ export default {
     receivedQps: 'Received QPS',
     writeQps: 'Write QPS',
     receivedBytesPerSecond: 'Received Bytes PerSecond',
-    writeBytesPerSecond: 'Write Bytes PerSecond',
+    writeBytesPerSecond: 'Write Bytes PerSecond'
   },
   observability: {
     time: 'Time',
@@ -51,6 +62,42 @@ export default {
     writeMsPerRecord: 'Write (ms/record)',
     // Edge
     bpRatio: 'Downstream Wait Ratio',
-    queueFillRatio: 'Queue Fill Ratio',
+    queueFillRatio: 'Queue Fill Ratio'
   },
+  checkpoints: {
+    refresh: 'Refresh',
+    noSnapshot: 'No checkpoint snapshot',
+    updatedAt: 'Updated at {time}',
+    loadFailed: 'Failed to load checkpoint data.',
+    pipeline: 'Pipeline',
+    triggered: 'Triggered',
+    completed: 'Completed',
+    failed: 'Failed',
+    inProgress: 'In Progress',
+    restored: 'Restored',
+    latestCompleted: 'Latest Completed',
+    latestSavepoint: 'Latest Savepoint',
+    checkpoint: 'Checkpoint',
+    status: 'Status',
+    duration: 'Duration (ms)',
+    stateSize: 'State Size',
+    failureReason: 'Failure Reason',
+    action: 'Action',
+    restoreLatest: 'Restore Latest State',
+    restoreFromCheckpoint: 'Restore From Checkpoint',
+    restoreFromSavepoint: 'Restore From Savepoint',
+    stopBeforeRestore: 'Stop, savepoint-stop, or cancel this job before restoring its state.'
+  },
+  liveMetrics: {
+    pinnedTitle: 'Pinned live metrics',
+    pinnedHint: 'Session · max {limit} · shared Overview poll',
+    emptyPinned: 'Pin a metric from the vertex/edge drawer to keep watching here.',
+    pin: 'Pin',
+    unpin: 'Unpin',
+    pinLimit: 'Pin limit reached ({limit}). Unpin one first.',
+    chartEmpty: 'No series in the current window',
+    unitRatio: 'Ratio',
+    unitDuration: 'Duration (ms/record)',
+    unitCount: 'Records'
+  }
 }

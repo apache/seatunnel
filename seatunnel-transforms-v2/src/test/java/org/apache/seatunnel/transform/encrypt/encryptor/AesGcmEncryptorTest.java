@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.transform.encrypt.encryptor;
 
+import org.apache.seatunnel.common.exception.CommonErrorCode;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -94,6 +95,19 @@ class AesGcmEncryptorTest {
                 assertThrows(SeaTunnelRuntimeException.class, () -> encryptor.decrypt(invalid));
 
         assertTrue(ex.getMessage().contains("Invalid encrypted value (too short)"));
+    }
+
+    @Test
+    void testDecryptWithInvalidBase64CipherText() {
+        String invalidCipherText = "not-base64!!!";
+        SeaTunnelRuntimeException ex =
+                assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () -> encryptor.decrypt(invalidCipherText));
+
+        assertEquals(CommonErrorCode.ILLEGAL_ARGUMENT, ex.getSeaTunnelErrorCode());
+        assertTrue(ex.getMessage().contains("Invalid Base64 encoding in encrypted value"));
+        assertFalse(ex.getMessage().contains(invalidCipherText));
     }
 
     @Test

@@ -112,6 +112,11 @@ For specific types in MongoDB, we use Extended JSON format to map them to Seatun
 
 ## Source Options
 
+> **Note:** MongoDB-CDC shares the CDC base option rule, so a few JDBC-oriented snapshot options
+> (`snapshot.split.size`, `snapshot.fetch.size`, `enable_concurrent_read`) are accepted by
+> validation but are not used by MongoDB-CDC. Snapshot chunking is controlled by
+> `incremental.snapshot.chunk.size.mb` instead.
+
 | Name                               | Type    | Required | Default | Description                                                                                                                                                                                                                                                               |
 |------------------------------------|---------|----------|---------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | hosts                              | String  | Yes      | -       | The comma-separated list of hostname and port pairs of the MongoDB servers, or a standard MongoDB connection URI using `mongodb://` or `mongodb+srv://`. For example: `localhost:27017,localhost:27018` or `mongodb+srv://cluster.example.net`.                         |
@@ -119,18 +124,22 @@ For specific types in MongoDB, we use Extended JSON format to map them to Seatun
 | password                           | String  | No       | -       | Password to be used when connecting to MongoDB. Required only when MongoDB authentication is enabled.                                                                                                                                                                     |
 | database                           | List    | Yes      | -       | Database names to watch for changes. Regular expressions are supported, for example `["inventory"]` or `["db.*"]`.                                                                                                                                                      |
 | collection                         | List    | Yes      | -       | Collection names to watch for changes. Each value should use the fully qualified `database.collection` format, for example `["inventory.products", "inventory.orders"]`. Regular expressions are supported.                                                             |
-| schema                             | Config  | No       | -       | Schema for one collection, including field names, field types, and optional primary key. For more details, see [Schema Feature](../../introduction/concepts/schema-feature.md).                                                                                          |
-| tables_configs                     | List    | No       | -       | Schema list for multiple collections. Each item contains a `schema` block. The number and order of `tables_configs` items must match the `collection` list.                                                                                                               |
+| schema                             | Config  | Conditionally required (exactly one of `schema` or `tables_configs`)      | -       | Schema for one collection, including field names, field types, and optional primary key. For more details, see [Schema Feature](../../introduction/concepts/schema-feature.md).                                                                                          |
+| tables_configs                     | List    | Conditionally required (exactly one of `schema` or `tables_configs`)      | -       | Schema list for multiple collections. Each item contains a `schema` block. The number and order of `tables_configs` items must match the `collection` list.                                                                                                               |
 | connection.options                 | String  | No       | -       | Ampersand-separated MongoDB connection options. For example: `replicaSet=test&connectTimeoutMS=300000`.                                                                                                                                                                  |
 | batch.size                         | Integer | No       | 1024    | Cursor batch size used when reading snapshot data.                                                                                                                                                                                                                       |
 | poll.max.batch.size                | Integer | No       | 1024    | Maximum number of change stream documents to include in one poll batch.                                                                                                                                                                                                   |
 | poll.await.time.ms                 | Integer | No       | 1000    | Time in milliseconds to wait before checking for new change stream results.                                                                                                                                                                                               |
 | heartbeat.interval.ms              | Integer | No       | 0       | Time in milliseconds between heartbeat messages. Use `0` to disable heartbeat messages.                                                                                                                                                                                   |
 | incremental.snapshot.chunk.size.mb | Integer | No       | 64      | Chunk size, in MB, for incremental snapshot reading.                                                                                                                                                                                                                     |
+| incremental.parallelism            | Integer | No       | 1       | The number of parallel readers in the incremental phase.                                                                                                                                                                                                                 |
 | startup.mode                       | Enum    | No       | INITIAL | Optional startup mode for MongoDB CDC consumer. Valid values are `initial`, `latest`, and `timestamp`. See the [Startup Mode](#startup-mode) section below.                                                                                                               |
 | startup.timestamp                  | Long    | No       | -       | Start from the specified epoch timestamp in milliseconds. Only used when `startup.mode` is `timestamp`.                                                                                                                                                                   |
-| exactly_once                       | Boolean | No       | false   | Enable exactly-once semantics. Enabling this may increase memory usage during large table snapshot recovery.                                                                                                                                                              |
-| debezium                           | Config  | No       | -       | Pass-through Debezium properties used by the embedded engine.                                                                                                                                                                                                             |
+| stop.mode                          | Enum    | No       | NEVER   | Optional stop mode for MongoDB CDC consumer. Valid values are `never` and `timestamp`. See the [Stop Mode](#stop-mode) section below.                                                                                                                                      |
+| stop.timestamp                     | Long    | No       | -       | Stop at the change-stream position derived from this epoch timestamp in milliseconds. Only used when `stop.mode` is `timestamp`.                                                                                                                                           |
+| exactly_once                       | Boolean | No       | false   | Enable exactly-once semantics. When false, snapshot backfill is skipped and changes made during the snapshot are read in the incremental phase; duplicate records may be emitted. When true, snapshot backfill merges overlapping changes and may increase memory usage. |
+| format                             | Enum    | No       | DEFAULT | The output data format of MongoDB CDC. Valid values are `DEFAULT` and `COMPATIBLE_DEBEZIUM_JSON`.                                                                                                                                                                         |
+| debezium                           | Config  | No       | {key.converter.schemas.enable=false, value.converter.schemas.enable=false} | Pass-through Debezium properties used by the embedded engine.                                                                                                                                                                                                       |
 | common-options                     |         | No       | -       | Source plugin common parameters. For details, see [Source Common Options](../common-options/source-common-options.md).                                                                                                                                                    |
 
 ### Startup Mode
@@ -164,12 +173,52 @@ source {
 }
 ```
 
+### Stop Mode
+
+The `stop.mode` option controls whether the connector runs continuously or finishes at a bounded change-stream position:
+
+- `never` (default): keeps reading the change stream.
+- `timestamp`: reads until the MongoDB change-stream timestamp reaches the position derived from `stop.timestamp`, drains the records already produced by the source, and then finishes the job.
+
+MongoDB change-stream timestamps have second precision. `stop.timestamp` is supplied as epoch milliseconds and converted to that timestamp representation. Events after the stop position are not emitted.
+
+- A timestamp startup and timestamp stop must resolve to different positions, with the stop position later than the startup position. Values within the same second resolve to the same position and are rejected.
+- Timestamp stop mode makes the source bounded, so a streaming job finishes after every split reaches the stop position.
+- With `startup.mode = initial`, the initial snapshot is read completely. The stop timestamp only bounds the incremental change-stream phase.
+- With `startup.mode = latest`, a stop position that has already passed produces no incremental records and the bounded source finishes.
+- After checkpoint or savepoint restore, the stop position stored in the restored split takes precedence over a changed `stop.timestamp` in the submitted configuration.
+- On an idle bounded stream, the connector checks MongoDB cluster time once per poll so it can finish even when no change event reaches the boundary.
+
+For example, to read a bounded interval:
+
+```hocon
+source {
+  MongoDB-CDC {
+    hosts = "mongo0:27017"
+    database = ["inventory"]
+    collection = ["inventory.products"]
+    startup.mode = "timestamp"
+    startup.timestamp = 1785542400000
+    stop.mode = "timestamp"
+    stop.timestamp = 1785546000000
+    schema = {
+      fields {
+        "_id" : string,
+        "name" : string,
+        "description" : string,
+        "weight" : string
+      }
+    }
+  }
+}
+```
+
 ### Tips
 
 > 1.If the collection changes at a slow pace, it is strongly recommended to set an appropriate value greater than 0 for the heartbeat.interval.ms parameter. When we recover a Seatunnel job from a checkpoint or savepoint, the heartbeat events can push the resumeToken forward to avoid its expiration.<br/>
 > 2.MongoDB has a limit of 16MB for a single document. Change documents include additional information, so even if the original document is not larger than 15MB, the change document may exceed the 16MB limit, resulting in the termination of the Change Stream operation.<br/>
 > 3.It is recommended to use immutable shard keys. In MongoDB, shard keys allow modifications after transactions are enabled, but changing the shard key can cause frequent shard migrations, resulting in additional performance overhead. Additionally, modifying the shard key can also cause the Update Lookup feature to become ineffective, leading to inconsistent results in CDC (Change Data Capture) scenarios.<br/>
-> 4. `schema` and `tables_configs` are mutually exclusive. Use `schema` for one collection and `tables_configs` for multiple collections.
+> 4. `schema` and `tables_configs` are mutually exclusive and exactly one of them is required. Use `schema` for one collection and `tables_configs` for multiple collections. A job that sets neither fails option validation at submission.
 
 ## Change Streams
 
@@ -178,7 +227,7 @@ Applications can use change streams to subscribe to all data changes on a single
 
 **Lookup Full Document for Update Operations** is a feature provided by **Change Stream** which can configure the change stream to return the most current majority-committed version of the updated document. Because of this feature, we can easily collect the latest full document and convert the change log to Changelog Stream.
 
-The format of the data captured by delete events in change streams: [delete event](https://www.mongodb.com/docs/v5.0/reference/change-events/delete/)
+The format of the data captured by delete events in change streams: [delete event](https://www.mongodb.com/docs/manual/reference/change-events/delete/)
 ```
 {
    "_id": { <Resume Token> },
@@ -543,15 +592,17 @@ sink {
 
 ## CDC Metadata Fields
 
-MongoDB CDC exposes metadata fields that can be used by the `Metadata` transform:
+MongoDB CDC exposes metadata fields that can be used by the `Metadata` transform.
+
+Field names are case-sensitive and must be written exactly as shown below (e.g. `Database`, not `database`), otherwise the job fails with a "cannot find metadata field" error:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| database | STRING | Source database name. |
-| table | STRING | Source collection name. |
-| rowKind | STRING | Change type, such as insert, update, or delete. |
-| ts_ms | LONG | Source event timestamp in milliseconds. |
-| delay | LONG | Delay between event time and processing time in milliseconds. |
+| Database | STRING | Source database name. |
+| Table | STRING | Source collection name. |
+| RowKind | STRING | Change type; emitted as the RowKind short code: `+I` (insert), `+U` (update after), `-D` (delete). |
+| EventTime | LONG | The time when the connector fetched and processed the event, in milliseconds. |
+| Delay | LONG | Delay between the source event time and the connector fetch time, in milliseconds. |
 
 Example:
 

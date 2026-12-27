@@ -31,7 +31,32 @@ The Metadata transform plugin is used to extract metadata information from data 
 | BinlogPos  | long   | Binlog byte offset. `null` for snapshot rows. | MySQL-CDC only |
 | BinlogRow  | int    | Row index (0-based) within the binlog event. `null` for snapshot rows. | MySQL-CDC only |
 | Gtid       | string | Global Transaction ID (`server_uuid:transaction_id`). `null` when GTID is disabled or for snapshot rows. | MySQL-CDC only |
-| Partition |  string  |  Partition information of the data, multiple partition fields separated by commas  | Connectors supporting partitions |
+| Partition | declared by the input table's `MetadataSchema`  |  Partition information of the data. The value is returned as-is from the connector's partition option; no comma joining is applied by the transform. This key is only available when the input table's `MetadataSchema` declares it  | Connectors that write partition metadata |
+
+## Connector-Declared Metadata Fields
+
+Connectors can expose source-specific metadata through `CatalogTable.MetadataSchema` without registering every key in the global metadata registry. The `Metadata` transform accepts a logical key when **either**:
+
+1. It is a globally supported metadata key (see the tables in this document), or
+2. It is explicitly declared by the input table's `MetadataSchema`
+
+For connector-declared keys, the output physical column keeps the declared data type, nullability, length, default value, and comment. Runtime values are read from `SeaTunnelRow.options`.
+
+This does **not** allow arbitrary row-option keys. A key present only in `SeaTunnelRow.options`, but absent from both the global registry and `MetadataSchema`, is rejected. Matching is case-sensitive. The transform does not read physical columns that happen to use the same name.
+
+```hocon
+transform {
+  Metadata {
+    plugin_input = "source_rows"
+    plugin_output = "rows_with_source_metadata"
+    metadata_fields {
+      KafkaOffset = kafka_offset
+    }
+  }
+}
+```
+
+The upstream source or transform must declare `KafkaOffset` in `CatalogTable.metadataSchema` and write the corresponding value into `SeaTunnelRow.options`. The `Metadata` transform does not invent connector-specific metadata by itself.
 
 ## Knowledge Sync Metadata Fields
 
@@ -54,24 +79,69 @@ The `Metadata` transform does not generate Knowledge Sync metadata by itself. Th
 
 ### Important Notes
 
-1. **Metadata field names are case-sensitive**: Configuration must strictly follow the Key names in the table above (e.g., `Database`, `Table`, `RowKind`, etc.)
+1. **Metadata field names are case-sensitive**: Configuration must strictly follow the Key names in the tables above (e.g., `Database`, `Table`, `RowKind`) or the exact names declared in the input `MetadataSchema`.
 2. **Time fields**: `Delay` and `SourceTimestamp` are only available for CDC connectors. `EventTime` is also provided by the Kafka source via `ConsumerRecord.timestamp` when available.
 3. **Kafka event time**: The Kafka source writes `ConsumerRecord.timestamp` (milliseconds) into `EventTime` when it is non-negative, so you can surface it with the `Metadata` transform.
 4. **Binlog/GTID fields**: `BinlogFile`, `BinlogPos`, `BinlogRow`, and `Gtid` are MySQL-CDC specific. For `startup.mode = initial`, snapshot rows return `null` for all four fields.
 5. **Knowledge Sync projection is explicit**: Knowledge Sync metadata fields are projected only when they are configured in `metadata_fields`, declared in the input table metadata schema, and present in row options. This transform reads logical row metadata; it does not read existing physical columns with the same names.
-6. **Markdown RAG compatibility**: Existing Markdown RAG output currently exposes physical fields such as `source_uri`, `document_id`, `chunk_id`, `chunk_index`, and `content_hash`. This transform does not migrate those physical fields into logical Knowledge Sync metadata, and this change does not rename them.
-7. **Source URI security**: Producers must remove URI user info, access tokens, signatures, and other transient authentication material before writing `SourceUri` into row options. Non-sensitive query parameters that are part of the stable resource identity may be retained.
+6. **Markdown RAG compatibility**: With `markdown_rag_metadata_enabled=true`, Markdown declares and emits logical `SourceUri`, `DocumentId`, `DocumentHash`, and `ChunkHash` in addition to its existing physical `source_uri`, `document_id`, `chunk_id`, `chunk_index`, and `content_hash` columns. The physical names, order, values, formulas, and routing behavior are unchanged.
+7. **Source URI security**: Producers must remove URI user info, access tokens, signatures, and other transient authentication material before writing `SourceUri` into row options. The generic Markdown bridge removes the complete query and fragment from hierarchical remote URIs; a source whose identity depends on a query must provide a stable, non-sensitive path.
 8. **Knowledge Sync nullability**: `DocumentId` identifies every document lifecycle event. When `Deleted` is declared, producers must write `false` for normal rows and `true` for document tombstones rather than `null`. Normal chunk rows require `ChunkId`, `ChunkHash`, and `ChunkIndex`; compact document tombstones may leave those chunk fields `null`.
+9. **Projection collisions**: An output name cannot duplicate an existing physical field. Because enabled Markdown already contains physical `source_uri` and `document_id`, project the logical values to aliases such as `ks_source_uri` and `ks_document_id`.
+
+### Markdown Source Bridge
+
+The Markdown source is a Knowledge Sync metadata producer when `file_format_type=markdown` and `markdown_rag_metadata_enabled=true`.
+
+| Logical Key | Markdown Value |
+|:---:|:---|
+| SourceUri | Local paths keep existing normalization. Hierarchical remote URIs keep lowercased scheme and host, explicit port, and path, while user info, query, and fragment are removed. |
+| DocumentId | `doc_` plus lowercase SHA-256 of the UTF-8 logical `SourceUri`. |
+| DocumentHash | Lowercase SHA-256 of the exact source bytes read before UTF-8 decoding and Markdown parsing. |
+| ChunkHash | Lowercase SHA-256 of the immediate emitted row's UTF-8 `text`, treating null as an empty string. It equals physical `content_hash` at the Markdown source boundary. |
+
+The logical identity is separate from the compatibility identity. For a signed or credential-bearing remote URL, logical `SourceUri` and `DocumentId` can differ from physical `source_uri` and `document_id`; the physical values and split-routing formula remain unchanged.
+
+Use aliases for the two colliding identity fields:
+
+```hocon
+source {
+  LocalFile {
+    plugin_output = "markdown_rows"
+    path = "/data/knowledge"
+    file_format_type = "markdown"
+    markdown_rag_metadata_enabled = true
+  }
+}
+
+transform {
+  Metadata {
+    plugin_input = "markdown_rows"
+    plugin_output = "markdown_rows_with_logical_metadata"
+    metadata_fields = {
+      SourceUri = "ks_source_uri"
+      DocumentId = "ks_document_id"
+      DocumentHash = "document_hash"
+      ChunkHash = "chunk_hash"
+    }
+  }
+}
+```
+
+`ChunkHash` is valid for the immediate Markdown row only. If a downstream transform changes `text` or expands one row into multiple chunks, recompute the final `ChunkHash`, `ChunkId`, and `ChunkIndex` before sending rows to a lifecycle sink. This bridge is producer integration only; it does not implement incremental comparison, writer affinity, stale-chunk deletion, or tombstones.
 
 ## Options
 
 |      name       | type | required | default value | description       |
 |:---------------:|------|:--------:|:-------------:|-------------------|
-| metadata_fields | map  |    no     |   empty map   | Mapping relationship between metadata fields and output fields, format: `Metadata Key = output field name` |
+| metadata_fields | map  | conditional |       -       | Mapping from metadata keys to output field names: `Metadata Key = output field name`. Required without per-table rules; each per-table entry requires a non-empty map. |
+| table_match_regex | string |    no    |     `.*`      | Regex of the table paths that the transform level rule applies to. |
+| table_transform | array |    no    | `[]` | Per-table rules, see [Multi-Table Transform](transform-multi-table.md). |
+| rule_match_mode | string |    no    | `FIRST_MATCH` | How multiple `table_transform` entries with the same `table_path` are evaluated. |
 
 ### metadata_fields [map]
 
-Defines the mapping relationship between metadata fields and output fields.
+Defines the mapping relationship between metadata fields and output fields. A non-empty map is required when `table_transform` is absent or empty, and in each per-table entry. With per-table rules, omit the transform-level map to leave unmatched tables unchanged.
 
 **Configuration Format:**
 ```hocon
@@ -95,9 +165,21 @@ metadata_fields {
 ```
 
 **Notes:**
-- The left side must be a supported metadata Key (see table above), and is strictly case-sensitive
+- The left side must be a globally supported metadata Key (see the tables above) or a key declared in the input table `MetadataSchema`, and is strictly case-sensitive
 - The right side is a custom output field name, which cannot duplicate existing field names
 - You can select only the metadata fields you need, not all of them must be configured
+
+### table_match_regex [string]
+
+Regex of the table paths that the transform level rule applies to. The default `.*` matches every table.
+
+### table_transform [array]
+
+Per-table rules, see [Multi-Table Transform](transform-multi-table.md). Each entry must have a `table_path` and a non-empty `metadata_fields` map. Entries take precedence over the transform-level `metadata_fields` for tables whose exact `table_path` matches.
+
+### rule_match_mode [string]
+
+Controls repeated `table_path` entries. If omitted, the default is `FIRST_MATCH`, but duplicate paths are rejected. Explicit `FIRST_MATCH` keeps only the first matching entry; `ALL_MATCH` applies matching entries in configuration order, each receiving the previous entry's output.
 
 ### Knowledge Sync Projection Example
 
@@ -120,6 +202,102 @@ transform {
 ```
 
 After this transform, downstream components can read `document_id`, `chunk_id`, and `chunk_hash` as regular physical fields in the input schema.
+
+## Multi-Table Configuration
+
+Metadata supports multi-table transform through the same common options described in [Multi-Table Transform](transform-multi-table.md).
+
+In multi-table mode, `table_transform` entries take precedence over the transform-level rule. A table matched by a `table_transform` entry uses that entry's `metadata_fields`. Tables not matched by any entry fall back to the transform-level rule if `table_match_regex` matches and transform-level `metadata_fields` is configured. If no rule applies, the table is passed through unchanged.
+
+If only `table_transform` entries are provided (no transform-level `metadata_fields`), the configuration is valid and all unmatched tables are passed through unchanged. Use this form to project metadata for only some tables.
+
+Examples below use FakeSource with two tables and Console sink to demonstrate both default and per-table override configurations.
+
+### Default Rule with Per-Table Override
+
+This example applies a default `RowKind` mapping to all tables, but overrides it for `fake.table2` to use a different output field name.
+
+```hocon
+env {
+  job.mode = "BATCH"
+  parallelism = 1
+}
+
+source {
+  FakeSource {
+    tables_configs = [
+      {
+        row.num = 1
+        schema = {
+          table = "fake.table1"
+          fields {
+            id = int
+          }
+        }
+      },
+      {
+        row.num = 1
+        schema = {
+          table = "fake.table2"
+          fields {
+            id = int
+          }
+        }
+      }
+    ]
+    plugin_output = "fake"
+  }
+}
+
+transform {
+  Metadata {
+    plugin_input = "fake"
+    plugin_output = "metadata"
+    metadata_fields = {
+      RowKind = "default_op"
+    }
+    table_transform = [
+      {
+        table_path = "fake.table2"
+        metadata_fields = {
+          RowKind = "special_op"
+        }
+      }
+    ]
+  }
+}
+
+sink {
+  Console {
+    plugin_input = "metadata"
+  }
+}
+```
+
+Expected output columns: `fake.table1` -> `id`, `default_op`; `fake.table2` -> `id`, `special_op`. Both get `+I` as the RowKind value for FakeSource INSERT rows.
+
+### Per-Table Rules Only
+
+To project metadata for only one table, replace the `transform` section of the job above with the following. Without transform-level `metadata_fields`, unmatched tables pass through unchanged:
+
+```hocon
+transform {
+  Metadata {
+    plugin_input = "fake"
+    plugin_output = "metadata"
+    table_transform = [
+      {
+        table_path = "fake.table1"
+        metadata_fields = {
+          RowKind = "op"
+        }
+      }
+    ]
+  }
+}
+```
+
+Expected output: `fake.table1` gets an additional `op` column; `fake.table2` remains unchanged with only `id`.
 
 ## Complete Examples
 
@@ -230,7 +408,7 @@ Expose Kafka `ConsumerRecord.timestamp` (injected into `EventTime`) as `kafka_ts
 
 ```hocon
 env {
-  execution.parallelism = 4
+  parallelism = 4
   job.mode = "STREAMING"
   checkpoint.interval = 60000
 }

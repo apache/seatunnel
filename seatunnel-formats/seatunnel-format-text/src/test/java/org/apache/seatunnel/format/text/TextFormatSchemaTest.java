@@ -34,10 +34,12 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.Map;
+import java.util.TimeZone;
 
 import static org.apache.seatunnel.api.table.type.BasicType.BOOLEAN_TYPE;
 import static org.apache.seatunnel.api.table.type.BasicType.FLOAT_TYPE;
@@ -289,6 +291,44 @@ public class TextFormatSchemaTest {
     }
 
     @Test
+    void testTimestampTzWallClockUsesSessionTimezone() {
+        // Issue #10795: wall-clock serialization must convert the instant to the
+        // session (JVM) timezone, not strip the value's own offset.
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"ts_tz"},
+                        new SeaTunnelDataType<?>[] {LocalTimeType.OFFSET_DATE_TIME_TYPE});
+        TimeZone original = TimeZone.getDefault();
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("Asia/Shanghai"));
+            TextSerializationSchema ser =
+                    TextSerializationSchema.builder()
+                            .seaTunnelRowType(rowType)
+                            .delimiter(",")
+                            .wallClockTimestampTz(true)
+                            .build();
+
+            // 2024-01-01T10:00:00Z == 2024-01-01 18:00:00 in Asia/Shanghai.
+            SeaTunnelRow utcRow =
+                    new SeaTunnelRow(
+                            new Object[] {
+                                OffsetDateTime.of(2024, 1, 1, 10, 0, 0, 0, ZoneOffset.UTC)
+                            });
+            Assertions.assertEquals("2024-01-01 18:00:00", new String(ser.serialize(utcRow)));
+
+            // A value already carrying the session offset keeps its wall-clock.
+            SeaTunnelRow localRow =
+                    new SeaTunnelRow(
+                            new Object[] {
+                                OffsetDateTime.of(2024, 1, 1, 18, 0, 0, 0, ZoneOffset.ofHours(8))
+                            });
+            Assertions.assertEquals("2024-01-01 18:00:00", new String(ser.serialize(localRow)));
+        } finally {
+            TimeZone.setDefault(original);
+        }
+    }
+
+    @Test
     void testTimestampTzBackwardCompatFallback() throws IOException {
         // Old SeaTunnel wrote TIMESTAMP_TZ as wall-clock ("2024-01-01 03:00:00").
         // The new deserialization must not throw; it falls back to LocalDateTime.atOffset(UTC).
@@ -312,6 +352,39 @@ public class TextFormatSchemaTest {
     }
 
     @Test
+    void testTimestampTzWallClockExplicitZoneIdIsIndependentOfJvmDefault() {
+        // When an explicit target zone is supplied, the JVM default must not affect the output
+        // (issue #10795 follow-up). Run the assertion under a JVM default that does NOT match the
+        // target zone to prove the explicit zone is the only thing that matters.
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"ts_tz"},
+                        new SeaTunnelDataType<?>[] {LocalTimeType.OFFSET_DATE_TIME_TYPE});
+        TextSerializationSchema ser =
+                TextSerializationSchema.builder()
+                        .seaTunnelRowType(rowType)
+                        .delimiter(",")
+                        .wallClockTimestampTz(true)
+                        .wallClockTimestampTzZoneId(java.time.ZoneId.of("Asia/Shanghai"))
+                        .build();
+
+        TimeZone original = TimeZone.getDefault();
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
+            // 2024-01-01T10:00:00Z == 2024-01-01 18:00:00 in Asia/Shanghai, regardless of JVM
+            // default being UTC.
+            SeaTunnelRow utcRow =
+                    new SeaTunnelRow(
+                            new Object[] {
+                                OffsetDateTime.of(2024, 1, 1, 10, 0, 0, 0, ZoneOffset.UTC)
+                            });
+            Assertions.assertEquals("2024-01-01 18:00:00", new String(ser.serialize(utcRow)));
+        } finally {
+            TimeZone.setDefault(original);
+        }
+    }
+
+    @Test
     void testFormatDecimal() {
         // test 0000.01000
         assertEquals("0.01000", formatDecimalWithToString(new BigDecimal("0000.01000")));
@@ -329,6 +402,68 @@ public class TextFormatSchemaTest {
         assertEquals("0E-15", formatDecimalWithToString(new BigDecimal("0E-15")));
         assertEquals("0.000000000000000", formatDecimalWithToPlainString(new BigDecimal("0E-15")));
         assertEquals("0", formatDecimal(new BigDecimal("0E-15")));
+    }
+
+    @Test
+    void testSerializationKeepsStringFieldsByteExact() throws IOException {
+        SeaTunnelRowType stringRowType =
+                new SeaTunnelRowType(
+                        new String[] {"name", "city"},
+                        new SeaTunnelDataType<?>[] {STRING_TYPE, STRING_TYPE});
+        TextSerializationSchema serializationSchema =
+                TextSerializationSchema.builder()
+                        .seaTunnelRowType(stringRowType)
+                        .delimiter(",")
+                        .build();
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {"张三-emoji-\uD83D\uDE00", "São Paulo"});
+
+        // A STRING field must be emitted exactly as it is held in the row: no intermediate
+        // charset conversion is allowed to alter the value.
+        assertEquals(
+                "张三-emoji-\uD83D\uDE00,São Paulo",
+                new String(serializationSchema.serialize(row), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void testMalformedStringKeepsLegacyReplacementBytesWithNonDefaultCharset() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"name"}, new SeaTunnelDataType<?>[] {STRING_TYPE});
+        TextSerializationSchema serializationSchema =
+                TextSerializationSchema.builder()
+                        .seaTunnelRowType(rowType)
+                        .delimiter(",")
+                        .charset(StandardCharsets.UTF_16BE)
+                        .build();
+
+        // An isolated high surrogate is not valid Unicode text. The former per-field UTF-8 round
+        // trip replaced it with '?' before the configured charset encoded the line, so UTF-16BE
+        // emitted 00 3F. The fast path must keep that normalization for malformed input.
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {"a\uD800b"});
+
+        Assertions.assertArrayEquals(
+                new byte[] {0x00, 0x61, 0x00, 0x3F, 0x00, 0x62},
+                serializationSchema.serialize(row));
+    }
+
+    @Test
+    void testWellFormedStringKeepsFastPathWithNonDefaultCharset() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"name"}, new SeaTunnelDataType<?>[] {STRING_TYPE});
+        TextSerializationSchema serializationSchema =
+                TextSerializationSchema.builder()
+                        .seaTunnelRowType(rowType)
+                        .delimiter(",")
+                        .charset(StandardCharsets.UTF_16BE)
+                        .build();
+
+        // A supplementary character is a valid surrogate pair and must be encoded unchanged.
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {"a\uD83D\uDE00b"});
+
+        Assertions.assertArrayEquals(
+                new byte[] {0x00, 0x61, (byte) 0xD8, 0x3D, (byte) 0xDE, 0x00, 0x00, 0x62},
+                serializationSchema.serialize(row));
     }
 
     private String formatDecimal(BigDecimal bd) {

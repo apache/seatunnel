@@ -20,6 +20,7 @@ package org.apache.seatunnel.connectors.seatunnel.iceberg.sink;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.configuration.util.Conditions;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.options.SinkConnectorCommonOptions;
 import org.apache.seatunnel.api.sink.DataSaveMode;
@@ -64,13 +65,23 @@ public class IcebergSinkFactory implements TableSinkFactory {
                         IcebergSinkOptions.TABLE_PRIMARY_KEYS,
                         IcebergSinkOptions.TABLE_DEFAULT_PARTITION_KEYS,
                         IcebergSinkOptions.TABLE_UPSERT_MODE_ENABLED_PROP,
+                        IcebergSinkOptions.TABLE_OVERWRITE_MODE_ENABLED_PROP,
                         IcebergSinkOptions.TABLE_SCHEMA_EVOLUTION_ENABLED_PROP,
                         IcebergSinkOptions.TABLES_DEFAULT_COMMIT_BRANCH,
-                        SinkConnectorCommonOptions.MULTI_TABLE_SINK_REPLICA)
+                        SinkConnectorCommonOptions.MULTI_TABLE_SINK_REPLICA,
+                        IcebergSinkOptions.FLUSH_ROW_SIZE)
                 .conditional(
                         IcebergSinkOptions.DATA_SAVE_MODE,
                         DataSaveMode.CUSTOM_PROCESSING,
                         IcebergSinkOptions.DATA_SAVE_MODE_CUSTOM_SQL)
+                .conditional(
+                        IcebergSinkOptions.TABLE_UPSERT_MODE_ENABLED_PROP,
+                        true,
+                        IcebergSinkOptions.TABLE_PRIMARY_KEYS)
+                .conditional(
+                        IcebergSinkOptions.TABLE_UPSERT_MODE_ENABLED_PROP,
+                        true,
+                        Conditions.notBlank(IcebergSinkOptions.TABLE_PRIMARY_KEYS))
                 .build();
     }
 

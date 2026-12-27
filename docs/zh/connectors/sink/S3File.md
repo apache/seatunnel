@@ -116,7 +116,8 @@ import ChangeLog from '../changelog/connector-file-s3.md';
 | file_name_expression                  | string  | 否    | "${transactionId}"                                    | 仅当 custom_filename 为 true 时使用                                                                                                       |
 | filename_time_format                  | string  | 否    | "yyyy.MM.dd"                                          | 仅当 custom_filename 为 true 时使用                                                                                                       |
 | file_format_type                      | string  | 否    | "csv"                                                 |                                                                                                                                     |
-| field_delimiter                       | string  | 否    | '\001'                                                | 仅当 file_format 为 text 时使用                                                                                                           |
+| filename_extension                    | string  | 否    | -                                                     | 使用自定义的文件扩展名覆盖默认的文件扩展名。例如：`.xml`、`.json`、`dat`、`.customtype`                                                          |
+| field_delimiter                       | string  | 否    | '\001' for text and ',' for csv                       | 仅当 file_format 为 text 和 csv 时使用                                                                                                           |
 | row_delimiter                         | string  | 否    | "\n"                                                  | 仅当 file_format 为 `text`、`csv`、`json` 时使用                                                                                            |
 | have_partition                        | boolean | 否    | false                                                 | 是否需要处理分区。                                                                                                                           |
 | partition_by                          | array   | 否    | -                                                     | 仅当 have_partition 为 true 时使用                                                                                                        |
@@ -126,13 +127,15 @@ import ChangeLog from '../changelog/connector-file-s3.md';
 | is_enable_transaction                 | boolean | 否    | true                                                  |                                                                                                                                     |
 | batch_size                            | int     | 否    | 1000000                                               |                                                                                                                                     |
 | compress_codec                        | string  | 否    | none                                                  |                                                                                                                                     |
+| multi_table_sink_replica              | int     | 否    | 1                                                     | 多表 sink 作业中每张表使用的 sink writer 副本数量。                                                                                              |
 | common-options                        | object  | 否    | -                                                     |                                                                                                                                     |
 | max_rows_in_memory                    | int     | 否    | -                                                     | 仅当 file_format 为 excel 时使用                                                                                                          |
-| sheet_name                            | string  | 否    | Sheet${Random number}                                 | 仅当 file_format 为 excel 时使用                                                                                                          |
+| sheet_max_rows                        | int     | 否    | 1048576                                               | 仅当 file_format 为 excel 时使用，每个工作表允许写入的最大行数。                                                                                          |
+| sheet_name                            | string  | 否    | Sheet0                                 | 仅当 file_format 为 excel 时使用                                                                                                          |
 | csv_string_quote_mode                 | enum    | 否    | MINIMAL                                               | 仅当 file_format 为 csv 时使用                                                                                                            |
 | xml_root_tag                          | string  | 否    | RECORDS                                               | 仅当 file_format 为 xml 时使用，指定 XML 文件中根元素的标签名称。                                                                                        |
 | xml_row_tag                           | string  | 否    | RECORD                                                | 仅当 file_format 为 xml 时使用，指定 XML 文件中数据行的标签名称。                                                                                        |
-| xml_use_attr_format                   | boolean | 否    | -                                                     | 仅当 file_format 为 xml 时使用，指定是否使用标签属性格式处理数据。                                                                                          |
+| xml_use_attr_format                   | boolean | 条件必填 | -                                                      | 写入 `xml` 文件时必填。指定是否使用标签属性格式处理数据。                                                                                                  |
 | single_file_mode                      | boolean | 否    | false                                                 | 每个并行度只会输出一个文件。当此参数开启时，batch_size 将不会生效。输出文件名不会有文件块后缀。                                                                               |
 | create_empty_file_when_no_data        | boolean | 否    | false                                                 | 当上游没有数据同步时，仍然会生成相应的数据文件。                                                                                                            |
 | parquet_avro_write_timestamp_as_int96 | boolean | 否    | false                                                 | 仅当 file_format 为 parquet 时使用                                                                                                        |
@@ -143,7 +146,10 @@ import ChangeLog from '../changelog/connector-file-s3.md';
 | data_save_mode                        | Enum    | 否    | APPEND_DATA                                           | 在开启同步任务之前，对目标路径中的数据文件进行不同的处理                                                                                                        |
 | enable_header_write                   | boolean | 否    | false                                                 | 仅当 file_format_type 为 text,csv 时使用。<br/> false: 不写入表头, true: 写入表头。                                                                  |
 | encoding                              | string  | 否    | "UTF-8"                                               | 仅当 file_format_type 为 json,text,csv,xml 时使用。                                                                                        |
-| merge_update_event                    | boolean | 否    | false                                                 | 仅当file_format_type为canal_json、debezium_json、maxwell_json.                                                                           |
+| merge_update_event                    | boolean | 否    | false                                                 | 仅当 file_format_type 为 canal_json、debezium_json、maxwell_json 时使用。<br/> 设置为 true 时，UPDATE_AFTER 和 UPDATE_BEFORE 事件会合并为 UPDATE 事件数据。                                                                                                |
+| date_format                           | string  | 否    | yyyy-MM-dd                                            | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。日期类型格式，用于告知 connector 如何写出 date 值。支持格式（示例）：`yyyy-MM-dd`、`yyyy.MM.dd`、`yyyy/MM/dd`。 |
+| datetime_format                       | string  | 否    | yyyy-MM-dd HH:mm:ss                                   | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间戳类型格式，用于告知 connector 如何写出 datetime 值。支持格式：`yyyy-MM-dd HH:mm:ss`、`yyyy.MM.dd HH:mm:ss`、`yyyy/MM/dd HH:mm:ss`、`yyyyMMddHHmmss`。 |
+| time_format                           | string  | 否    | HH:mm:ss                                              | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间类型格式，用于告知 connector 如何写出 time 值。支持格式（示例）：`HH:mm:ss`、`HH:mm:ss.SSS`。 |
 
 ### path [string]
 
@@ -198,7 +204,7 @@ hadoop_s3_properties {
 
 ### field_delimiter [string]
 
-行数据中列之间的分隔符。仅在 `text` 文件格式中需要。
+行数据中列之间的分隔符。仅在 `text` 和 `csv` 文件格式中需要。
 
 ### row_delimiter [string]
 
@@ -254,7 +260,7 @@ hadoop_s3_properties {
 - txt: `lzo` `none`
 - json: `lzo` `none`
 - csv: `lzo` `none`
-- orc: `lzo` `snappy` `lz4` `zlib` `none`
+- orc: `lzo` `snappy` `lz4` `zlib` `zstd` `none`
 - parquet: `lzo` `snappy` `lz4` `gzip` `brotli` `zstd` `none`
 
 提示：excel 类型不支持任何压缩格式
@@ -267,13 +273,19 @@ Sink 插件通用参数，请参考 [Sink 通用选项](../common-options/sink-c
 
 当文件格式为 Excel 时，内存中可以缓存的最大数据项数。
 
+### sheet_max_rows [int]
+
+当文件格式为 Excel 时，每个工作表允许写入的最大行数。
+
 ### sheet_name [string]
 
 写入工作表的名称
 
-### csv_string_quote_mode [string]
+### csv_string_quote_mode [enum]
 
 当文件格式为 CSV 时，CSV 的字符串引用模式。
+
+ARRAY、MAP 和 ROW 列的值包含字段分隔符、引号或换行符时，在 `ALL` 和 `MINIMAL` 模式下会加引号。
 
 - ALL: 所有字符串字段都会被引用。
 - MINIMAL: 引用包含特殊字符的字段，如字段分隔符、引用字符或行分隔符字符串中的任何字符。
@@ -289,7 +301,7 @@ Sink 插件通用参数，请参考 [Sink 通用选项](../common-options/sink-c
 
 ### xml_use_attr_format [boolean]
 
-指定是否使用标签属性格式处理数据。
+写入 `xml` 文件时必填。指定是否使用标签属性格式处理数据。
 
 ### parquet_avro_write_timestamp_as_int96 [boolean]
 
@@ -370,7 +382,6 @@ source {
   }
 # 如果您想了解更多关于如何配置SeaTunnel以及查看完整的源插件列表，
 # 请访问 https://seatunnel.apache.org/docs/connectors/source
-source {
 }
 
 transform {
@@ -571,6 +582,109 @@ sink {
 ```
 
 对于 AWS SSO / Profile 角色，把 provider 类换成 `com.amazonaws.auth.profile.ProfileCredentialsProvider`，并把 `fs.s3a.profile`、`fs.s3a.credentialsFile` 等 provider 特定键放在 `hadoop_s3_properties` 里。完整的 `fs.s3a.*` 键集合参见 [Hadoop AWS](https://hadoop.apache.org/docs/stable/hadoop-aws/tools/hadoop-aws/index.html) 文档。
+
+## 容器环境中的凭据提供程序
+
+在容器环境（Kubernetes、ECS、EKS、Docker）中运行 SeaTunnel 时，S3File 连接器接受任何实现 `com.amazonaws.auth.AWSCredentialsProvider` 接口且在 classpath 上可用的全限定 S3A 凭据提供程序类。`fs.s3a.aws.credentials.provider` 选项在配置解析时进行验证（当类在构建配置的节点上可解析时）：类必须实现 AWS 凭据提供程序接口，且不能是抽象类。当类无法解析时（例如，提供程序 JAR 仅在 worker 节点上可用），验证将延迟到实际运行 S3A 的 worker 节点上的运行时进行。
+
+### 支持的凭据提供程序
+
+| 提供程序 | 类名 | 典型场景 |
+|----------|------|----------|
+| Simple AWSCredentials | `org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider` | 静态 access key / secret key |
+| Instance Profile | `com.amazonaws.auth.InstanceProfileCredentialsProvider` | EC2 实例角色（默认） |
+| Container | `com.amazonaws.auth.ContainerCredentialsProvider` | ECS 任务角色 |
+| Default Chain | `com.amazonaws.auth.DefaultAWSCredentialsProviderChain` | 多源回退链 |
+| 自定义 | 任何 `com.amazonaws.auth.AWSCredentialsProvider` 实现 | 用户自定义提供程序 |
+
+### Kubernetes / EKS 配置
+
+**EC2 节点实例角色（推荐）**：如果您的 EKS 工作节点具有包含 S3 权限的 EC2 实例配置文件，默认的 `InstanceProfileCredentialsProvider` 会自动从实例元数据服务解析凭据：
+
+```hocon
+S3File {
+  bucket = "s3a://my-bucket"
+  tmp_path = "/tmp/seatunnel"
+  fs.s3a.endpoint = "s3.amazonaws.com"
+  path = "/data/output"
+  file_format_type = "parquet"
+}
+```
+
+**通过 Kubernetes Secret 注入静态密钥（备选方案）**：如果实例角色不可用，从 Kubernetes Secret 注入凭据：
+
+```hocon
+S3File {
+  bucket = "s3a://my-bucket"
+  tmp_path = "/tmp/seatunnel"
+  fs.s3a.endpoint = "s3.amazonaws.com"
+  fs.s3a.aws.credentials.provider = "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider"
+  access_key = "<from-k8s-secret>"
+  secret_key = "<from-k8s-secret>"
+  path = "/data/output"
+  file_format_type = "parquet"
+}
+```
+
+**DefaultAWSCredentialsProviderChain**：对于需要灵活部署的场景，默认链按顺序尝试多个凭据来源（环境变量 → 系统属性 → profile → 容器 → 实例配置文件）：
+
+```hocon
+S3File {
+  bucket = "s3a://my-bucket"
+  tmp_path = "/tmp/seatunnel"
+  fs.s3a.endpoint = "s3.amazonaws.com"
+  fs.s3a.aws.credentials.provider = "com.amazonaws.auth.DefaultAWSCredentialsProviderChain"
+  path = "/data/output"
+  file_format_type = "parquet"
+}
+```
+
+### ECS 任务角色
+
+在 ECS 上运行时，ECS 代理会自动设置 `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` 环境变量：
+
+```hocon
+S3File {
+  bucket = "s3a://my-bucket"
+  tmp_path = "/tmp/seatunnel"
+  fs.s3a.endpoint = "s3.amazonaws.com"
+  fs.s3a.aws.credentials.provider = "com.amazonaws.auth.ContainerCredentialsProvider"
+  path = "/data/output"
+  file_format_type = "parquet"
+}
+```
+
+### EKS IRSA
+
+EKS IAM Roles for Service Accounts (IRSA) 需要 `WebIdentityTokenCredentialsProvider` 类。该类在较新的 AWS SDK v1.x 版本（如 1.11.5xx+）中可用，但 **不包含** 在 SeaTunnel 捆绑的旧版 AWS SDK v1.x（1.11.271）中。推荐以下替代方案：
+
+1. **使用 EC2 节点实例角色** — 为 EKS 工作节点附加 IAM 角色，保持默认的 `InstanceProfileCredentialsProvider`。
+2. **使用 `SimpleAWSCredentialsProvider`**，从 Kubernetes Secret 注入凭据。
+3. **在所有集群节点** 的 `${SEATUNNEL_HOME}/lib` 中添加包含 `WebIdentityTokenCredentialsProvider` 的较新 AWS SDK JAR。
+
+### 通过 `hadoop_s3_properties` 传递额外选项
+
+对于 provider 特定的配置键（如 `fs.s3a.session.token`、`fs.s3a.assumed.role.arn`），使用 `hadoop_s3_properties` 映射：
+
+```hocon
+hadoop_s3_properties {
+  "fs.s3a.session.token" = "<session-token>"
+  "fs.s3a.assumed.role.arn" = "arn:aws:iam::123456789012:role/my-role"
+}
+```
+
+连接器将这些键直接传递给 Hadoop S3A 配置。注意：连接器始终会用选项值覆盖 `fs.s3a.aws.credentials.provider` 键，因此无法通过 `hadoop_s3_properties` 覆盖它。
+
+### 故障排查
+
+**您可能会看到 `Factory initialize failed`（或类似的类加载）错误**：这通常意味着凭据提供程序类不在 classpath 上。请确保 provider JAR 存在于 **每个** 集群节点（不仅仅是提交节点）的 `${SEATUNNEL_HOME}/lib` 中。
+
+**`No AWS Credentials provided by ...`**：配置的凭据提供程序无法解析凭据。请检查：
+- `SimpleAWSCredentialsProvider`：验证 `access_key` 和 `secret_key` 已设置。
+- `InstanceProfileCredentialsProvider`：验证 EC2 实例已附加 IAM 角色。
+- `ContainerCredentialsProvider`：验证 `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` 环境变量已设置。
+
+**配置解析时的 `IllegalArgumentException`**：类名格式错误或类未实现 `com.amazonaws.auth.AWSCredentialsProvider`。请验证全限定类名是否正确，以及类是否实现了所需的接口。
 
 ## 变更日志
 

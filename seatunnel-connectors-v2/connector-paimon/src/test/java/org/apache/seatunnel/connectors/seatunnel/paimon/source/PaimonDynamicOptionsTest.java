@@ -17,16 +17,180 @@
 
 package org.apache.seatunnel.connectors.seatunnel.paimon.source;
 
+import org.apache.seatunnel.api.common.JobContext;
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.source.Boundedness;
+import org.apache.seatunnel.api.source.Collector;
+import org.apache.seatunnel.api.source.SourceReader;
+import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.common.constants.JobMode;
+import org.apache.seatunnel.connectors.seatunnel.paimon.catalog.PaimonCatalog;
 import org.apache.seatunnel.connectors.seatunnel.paimon.source.converter.SqlToPaimonPredicateConverter;
 
-import org.junit.jupiter.api.Test;
+import org.apache.paimon.catalog.Catalog;
+import org.apache.paimon.catalog.CatalogContext;
+import org.apache.paimon.catalog.CatalogFactory;
+import org.apache.paimon.catalog.Identifier;
+import org.apache.paimon.data.GenericRow;
+import org.apache.paimon.options.Options;
+import org.apache.paimon.predicate.Predicate;
+import org.apache.paimon.schema.Schema;
+import org.apache.paimon.table.Table;
+import org.apache.paimon.table.sink.BatchTableCommit;
+import org.apache.paimon.table.sink.BatchTableWrite;
+import org.apache.paimon.table.sink.BatchWriteBuilder;
+import org.apache.paimon.types.DataType;
+import org.apache.paimon.types.DataTypes;
+import org.apache.paimon.types.RowType;
 
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 public class PaimonDynamicOptionsTest {
+
+    @Test
+    public void testNotBetweenReadsExactRowsThroughSource(@TempDir Path directory)
+            throws Exception {
+        Options options = new Options();
+        options.set("warehouse", directory.toUri().toString());
+        try (Catalog catalog = CatalogFactory.createCatalog(CatalogContext.create(options))) {
+            catalog.createDatabase("test_db", false);
+            Identifier id = Identifier.create("test_db", "test_table");
+            catalog.createTable(
+                    id,
+                    Schema.newBuilder()
+                            .column("v", DataTypes.INT())
+                            .option("bucket", "-1")
+                            .option("file.format", "avro")
+                            .build(),
+                    false);
+            Table table = catalog.getTable(id);
+            BatchWriteBuilder writeBuilder = table.newBatchWriteBuilder();
+            try (BatchTableWrite writer = writeBuilder.newWrite();
+                    BatchTableCommit commit = writeBuilder.newCommit()) {
+                for (Integer value : new Integer[] {0, 1, 2, 3, 4, null}) {
+                    writer.write(GenericRow.of(value));
+                }
+                commit.commit(writer.prepareCommit());
+            }
+            Map<String, Object> config = new HashMap<>();
+            config.put("warehouse", directory.toUri().toString());
+            config.put("database", "test_db");
+            config.put("table", "test_table");
+            config.put("query", "SELECT v FROM test_table WHERE v NOT BETWEEN 1 AND 3");
+            ReadonlyConfig readonlyConfig = ReadonlyConfig.fromMap(config);
+            try (PaimonCatalog sourceCatalog = new PaimonCatalog("paimon", readonlyConfig)) {
+                sourceCatalog.open();
+                PaimonSource source = new PaimonSource(readonlyConfig, sourceCatalog);
+                source.setJobContext(new JobContext().setJobMode(JobMode.BATCH));
+                SourceReader.Context readerContext = mock(SourceReader.Context.class);
+                when(readerContext.getBoundedness()).thenReturn(Boundedness.BOUNDED);
+                SourceReader<SeaTunnelRow, PaimonSourceSplit> reader =
+                        source.createReader(readerContext);
+                SourceSplitEnumerator.Context<PaimonSourceSplit> context =
+                        mock(SourceSplitEnumerator.Context.class);
+                when(context.currentParallelism()).thenReturn(1);
+                when(context.registeredReaders()).thenReturn(Collections.singleton(0));
+                List<PaimonSourceSplit> splits = new ArrayList<>();
+                doAnswer(
+                                call -> {
+                                    splits.addAll(call.getArgument(1));
+                                    return null;
+                                })
+                        .when(context)
+                        .assignSplit(eq(0), anyList());
+                SourceSplitEnumerator<PaimonSourceSplit, PaimonSourceState> enumerator =
+                        source.createEnumerator(context);
+                try {
+                    enumerator.open();
+                    enumerator.registerReader(0);
+                    enumerator.run();
+                    assertTrue(!splits.isEmpty());
+                    reader.open();
+                    reader.addSplits(splits);
+                    reader.handleNoMoreSplits();
+                    List<Integer> actual = new ArrayList<>();
+                    Collector<SeaTunnelRow> collector = mock(Collector.class);
+                    when(collector.getCheckpointLock()).thenReturn(new Object());
+                    doAnswer(
+                                    call -> {
+                                        SeaTunnelRow row = call.getArgument(0);
+                                        actual.add((Integer) row.getField(0));
+                                        return null;
+                                    })
+                            .when(collector)
+                            .collect(any(SeaTunnelRow.class));
+                    for (int i = 0; i < splits.size(); i++) {
+                        reader.pollNext(collector);
+                    }
+                    Collections.sort(actual);
+                    assertEquals(Arrays.asList(0, 4), actual);
+                } finally {
+                    reader.close();
+                    enumerator.close();
+                }
+            }
+        }
+    }
+
+    @Test
+    public void testNotBetweenBoundariesAndNull() {
+        assertIntPredicate(
+                "v BETWEEN 1 AND 3", new boolean[] {false, true, true, true, false, false});
+        assertIntPredicate(
+                "v NOT BETWEEN 1 AND 3", new boolean[] {true, false, false, false, true, false});
+        assertIntPredicate(
+                "v NOT BETWEEN 2 AND 2", new boolean[] {true, true, false, true, true, false});
+        assertIntPredicate(
+                "v NOT BETWEEN 3 AND 1", new boolean[] {true, true, true, true, true, false});
+    }
+
+    @Test
+    public void testNotBetweenCombinedConditions() {
+        assertIntPredicate(
+                "v NOT BETWEEN 1 AND 3 AND v > 0",
+                new boolean[] {false, false, false, false, true, false});
+        assertIntPredicate(
+                "v NOT BETWEEN 1 AND 3 OR v = 2",
+                new boolean[] {true, false, true, false, true, false});
+        assertIntPredicate(
+                "(v NOT BETWEEN 1 AND 3) OR v IS NULL",
+                new boolean[] {true, false, false, false, true, true});
+    }
+
+    private void assertIntPredicate(String condition, boolean[] expected) {
+        RowType rowType = RowType.of(new DataType[] {DataTypes.INT()}, new String[] {"v"});
+        Predicate predicate =
+                SqlToPaimonPredicateConverter.convertSqlWhereToPaimonPredicate(
+                        rowType,
+                        SqlToPaimonPredicateConverter.convertToPlainSelect(
+                                "SELECT v FROM t WHERE " + condition));
+        Integer[] values = {0, 1, 2, 3, 4, null};
+        for (int i = 0; i < values.length; i++) {
+            assertEquals(
+                    expected[i],
+                    predicate.test(GenericRow.of(values[i])),
+                    condition + ": " + values[i]);
+        }
+    }
 
     @Test
     public void testParseDynamicOptionsWithIncrementalTimestamp() {

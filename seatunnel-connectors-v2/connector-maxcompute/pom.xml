@@ -32,6 +32,7 @@
     <properties>
         <maxcompute.version>0.51.2</maxcompute.version>
         <commons.lang3.version>3.18.0</commons.lang3.version>
+        <credentials-java.version>1.0.8</credentials-java.version>
     </properties>
 
     <dependencies>
@@ -45,6 +46,11 @@
             <artifactId>odps-sdk-core</artifactId>
             <version>${maxcompute.version}-public</version>
         </dependency>
+        <dependency>
+            <groupId>com.aliyun</groupId>
+            <artifactId>credentials-java</artifactId>
+            <version>${credentials-java.version}</version>
+        </dependency>
 
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
@@ -53,8 +59,7 @@
         </dependency>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>
-            <artifactId>seatunnel-commons-lang3</artifactId>
-            <version>${project.version}</version>
+            <artifactId>seatunnel-shade-commons-lang3</artifactId>
         </dependency>
     </dependencies>
 
