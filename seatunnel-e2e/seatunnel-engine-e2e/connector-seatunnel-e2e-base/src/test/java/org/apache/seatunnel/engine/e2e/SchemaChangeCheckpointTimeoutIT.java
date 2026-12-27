@@ -50,6 +50,7 @@ import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * End-to-end guard for the cluster's {@code checkpoint.schema-change-timeout} on the checkpoint
@@ -86,7 +87,15 @@ public class SchemaChangeCheckpointTimeoutIT {
 
     private static final long SCHEMA_CHANGE_TIMEOUT_MILLIS = 4000L;
     private static final long ORDINARY_TIMEOUT_MILLIS = 12000L;
-    private static final long TIMEOUT_OBSERVATION_MILLIS = 15000L;
+    /**
+     * The observation window must stay inside the discriminating gap between the two configured
+     * timeouts ({@value #ORDINARY_TIMEOUT_MILLIS} - {@value #SCHEMA_CHANGE_TIMEOUT_MILLIS} = 8000
+     * ms): the coordinator-clock comparison of the expiry is only meaningful while the observer
+     * cannot lag past the ordinary timeout that the test rejects.
+     */
+    private static final long TIMEOUT_OBSERVATION_MILLIS = 8000L;
+
+    private static final long CLOCK_SLACK_MILLIS = 2000L;
     private static final long STARTUP_TIMEOUT_SECONDS = 120L;
     private static final long RESTORE_TIMEOUT_SECONDS = 120L;
     private static final long CANCEL_TIMEOUT_SECONDS = 30L;
@@ -161,7 +170,7 @@ public class SchemaChangeCheckpointTimeoutIT {
 
             // Second checkpoint: schema-change-after. The sink parks in its snapshot, so the
             // coordinator's timeout for this checkpoint is the only way it can become terminal.
-            long armedAtNanos = System.nanoTime();
+            long armedAtMillis = System.currentTimeMillis();
             invokeCheckpointSchedule(coordinator, "scheduleSchemaChangeAfterCheckpoint");
             CheckpointTimeoutHoldGate.awaitHeld(holdKey, STARTUP_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             long heldCheckpointId = CheckpointTimeoutHoldGate.heldCheckpointId(holdKey);
@@ -172,6 +181,7 @@ public class SchemaChangeCheckpointTimeoutIT {
                             + " <= "
                             + beforeCheckpointId);
 
+            AtomicLong expiredTriggerTimestamp = new AtomicLong(Long.MAX_VALUE);
             Awaitility.await()
                     .atMost(TIMEOUT_OBSERVATION_MILLIS, TimeUnit.MILLISECONDS)
                     .pollInterval(200L, TimeUnit.MILLISECONDS)
@@ -201,22 +211,36 @@ public class SchemaChangeCheckpointTimeoutIT {
                                                                 .message()),
                                         "Expected CHECKPOINT_EXPIRED, but got: "
                                                 + latestFailed.getFailureReason());
+                                expiredTriggerTimestamp.set(latestFailed.getTriggerTimestamp());
                             });
-            long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - armedAtNanos);
+            // Measure the expiry on the coordinator's own clock: the failed checkpoint carries its
+            // trigger timestamp, so the comparison is not inflated by how long this observer took
+            // to schedule the checkpoint, to reach the held barrier or to poll the status.
+            long observationMillis = System.currentTimeMillis();
+            long coordinatorElapsedMillis = observationMillis - expiredTriggerTimestamp.get();
             Assertions.assertTrue(
-                    elapsedMillis >= SCHEMA_CHANGE_TIMEOUT_MILLIS - 500L,
+                    expiredTriggerTimestamp.get() < Long.MAX_VALUE,
+                    "The failed checkpoint did not report its coordinator trigger timestamp");
+            Assertions.assertTrue(
+                    expiredTriggerTimestamp.get() >= armedAtMillis - CLOCK_SLACK_MILLIS,
+                    "The reported trigger timestamp predates the checkpoint this test armed: "
+                            + expiredTriggerTimestamp.get()
+                            + " < "
+                            + armedAtMillis);
+            Assertions.assertTrue(
+                    coordinatorElapsedMillis >= SCHEMA_CHANGE_TIMEOUT_MILLIS - CLOCK_SLACK_MILLIS,
                     "The schema-change checkpoint expired earlier than configured: "
-                            + elapsedMillis
-                            + " ms");
+                            + coordinatorElapsedMillis
+                            + " ms after the coordinator triggered it");
             Assertions.assertTrue(
-                    elapsedMillis < ORDINARY_TIMEOUT_MILLIS,
+                    coordinatorElapsedMillis < ORDINARY_TIMEOUT_MILLIS,
                     "The after-change checkpoint must use the schema-change timeout ("
                             + SCHEMA_CHANGE_TIMEOUT_MILLIS
                             + " ms), not the ordinary timeout ("
                             + ORDINARY_TIMEOUT_MILLIS
-                            + " ms): elapsed "
-                            + elapsedMillis
-                            + " ms");
+                            + " ms): the failure was observed "
+                            + coordinatorElapsedMillis
+                            + " ms after the coordinator triggered the checkpoint");
 
             // Let the held snapshot finish so the pipeline can restore from the durable before
             // checkpoint. A timeout must not fail the streaming job.
@@ -253,7 +277,7 @@ public class SchemaChangeCheckpointTimeoutIT {
                     "Schema-change-after checkpoint {} expired after {} ms and the pipeline"
                             + " restored; the job canceled cleanly",
                     heldCheckpointId,
-                    elapsedMillis);
+                    coordinatorElapsedMillis);
         } finally {
             CheckpointTimeoutHoldGate.clear(holdKey);
             if (jobConfigPath != null) {
