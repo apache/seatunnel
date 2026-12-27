@@ -22,6 +22,7 @@ import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.ConstraintKey;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
@@ -30,15 +31,27 @@ import org.apache.seatunnel.api.table.connector.TableSink;
 import org.apache.seatunnel.api.table.factory.TableSinkFactoryContext;
 import org.apache.seatunnel.api.table.schema.SchemaChangeType;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.exception.JdbcConnectorException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
+import java.sql.Connection;
+import java.sql.Driver;
+import java.sql.DriverPropertyInfo;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Properties;
+import java.util.logging.Logger;
 
 class JdbcSinkFactoryTest {
 
@@ -85,6 +98,48 @@ class JdbcSinkFactoryTest {
                 new ArrayList<>(),
                 null,
                 "catalog");
+    }
+
+    /**
+     * A table with a UNIQUE key on {@code name} (column 1) and deliberately no primary key: the
+     * factory then takes {@code primary_keys} from the unique key, which is the fallback that the
+     * routing tests below need. Adding a primary key would make them test the primary key path.
+     */
+    private CatalogTable createCatalogTableWithUniqueKeyOnName() {
+        TableSchema schema =
+                TableSchema.builder()
+                        .column(PhysicalColumn.of("id", BasicType.LONG_TYPE, 22, false, null, "id"))
+                        .column(
+                                PhysicalColumn.of(
+                                        "name", BasicType.STRING_TYPE, 128, false, null, "name"))
+                        .constraintKey(
+                                ConstraintKey.of(
+                                        ConstraintKey.ConstraintType.UNIQUE_KEY,
+                                        "uk_name",
+                                        Collections.singletonList(
+                                                ConstraintKey.ConstraintKeyColumn.of(
+                                                        "name", ConstraintKey.ColumnSortType.ASC))))
+                        .build();
+        return CatalogTable.of(
+                TableIdentifier.of("catalog", "ORCL", null, "TEST_TABLE"),
+                schema,
+                new HashMap<>(),
+                new ArrayList<>(),
+                null,
+                "catalog");
+    }
+
+    /**
+     * Creates the sink as a job submission does: the option rule validates {@code cfg}, then {@code
+     * factory.createSink} derives the effective key, so the sink sees the same {@code primary_keys}
+     * and schema as at runtime.
+     */
+    private JdbcSink createJdbcSink(Map<String, Object> cfg, CatalogTable catalogTable) {
+        ReadonlyConfig config = ReadonlyConfig.fromMap(cfg);
+        ConfigValidator.of(config).validate(factory.optionRule());
+        TableSinkFactoryContext context =
+                new TableSinkFactoryContext(catalogTable, config, getClass().getClassLoader());
+        return (JdbcSink) factory.createSink(context).createSink();
     }
 
     /**
@@ -325,6 +380,146 @@ class JdbcSinkFactoryTest {
             cfg.put("schema_save_mode", schemaMode);
             Assertions.assertThrows(
                     JdbcConnectorException.class, () -> createSinkViaFactoryContext(cfg, true));
+        }
+    }
+
+    /**
+     * A table with only a UNIQUE key gets {@code primary_keys} from it, so the sink upserts by that
+     * column. Its writers must route by the same column, or the changes of one row could reach
+     * different writers when {@code multi_table_sink_replica} is above 1.
+     */
+    @Test
+    void testUniqueKeyOnlyTableRoutesByItsUniqueColumn() {
+        JdbcSink sink = createJdbcSink(baseConfig(), createCatalogTableWithUniqueKeyOnName());
+
+        Assertions.assertEquals(1, sink.routingKeyIndex().get());
+    }
+
+    @Test
+    void testRoutingKeyFollowsConfiguredPrimaryKeysAndIsEmptyWithoutAnyKey() {
+        Map<String, Object> cfg = baseConfig();
+        cfg.put("primary_keys", Arrays.asList("name"));
+        Assertions.assertEquals(
+                1, createJdbcSink(cfg, createCatalogTable(false)).routingKeyIndex().get());
+
+        Assertions.assertFalse(
+                createJdbcSink(baseConfig(), createCatalogTable(false))
+                        .routingKeyIndex()
+                        .isPresent());
+        Assertions.assertEquals(
+                0, createJdbcSink(baseConfig(), createCatalogTable(true)).routingKeyIndex().get());
+    }
+
+    /**
+     * Configured {@code primary_keys} replace the primary key of the table for upserts, so the
+     * writers route by them too, not by the primary key of the table.
+     */
+    @Test
+    void testConfiguredPrimaryKeysRouteInsteadOfThePrimaryKeyOfTheTable() {
+        Map<String, Object> cfg = baseConfig();
+        cfg.put("primary_keys", Arrays.asList("name"));
+
+        Assertions.assertEquals(
+                1, createJdbcSink(cfg, createCatalogTable(true)).routingKeyIndex().get());
+    }
+
+    /**
+     * A custom query writes to a table chosen by the user, not to the upstream table that {@link
+     * JdbcSinkFactory} copies into {@code database}/{@code table} when they are not configured. A
+     * failed insert into {@code sales.orders} from an upstream {@code source_db.customers} must
+     * keep the legacy batch-failure message instead of naming the source as the destination.
+     */
+    @Test
+    void testCustomQueryBatchFailureDoesNotLabelTheUpstreamTable() throws Exception {
+        SQLException batchFailure = new SQLException("Table 'sales.orders' doesn't exist", "42S02");
+        StubDriver.connection = failingConnection(batchFailure);
+
+        Map<String, Object> cfg = new HashMap<>();
+        cfg.put("url", "jdbc:stub:custom-query");
+        cfg.put("driver", StubDriver.class.getName());
+        cfg.put("schema_save_mode", "CREATE_SCHEMA_WHEN_NOT_EXIST");
+        cfg.put("data_save_mode", "APPEND_DATA");
+        cfg.put("generate_sink_sql", false);
+        cfg.put("query", "INSERT INTO sales.orders (id, name) VALUES (:id, :name)");
+
+        TableSchema schema =
+                TableSchema.builder()
+                        .column(PhysicalColumn.of("id", BasicType.LONG_TYPE, 22, false, null, "id"))
+                        .column(
+                                PhysicalColumn.of(
+                                        "name", BasicType.STRING_TYPE, 128, false, null, "name"))
+                        .build();
+        CatalogTable upstream =
+                CatalogTable.of(
+                        TableIdentifier.of("catalog", "source_db", null, "customers"),
+                        schema,
+                        new HashMap<>(),
+                        new ArrayList<>(),
+                        null,
+                        "catalog");
+
+        JdbcSink sink = createJdbcSink(cfg, upstream);
+        JdbcSinkWriter writer = (JdbcSinkWriter) sink.createWriter(null);
+        writer.outputFormat.open();
+        writer.outputFormat.writeRecord(new SeaTunnelRow(new Object[] {1L, "alice"}));
+
+        JdbcConnectorException exception =
+                Assertions.assertThrows(JdbcConnectorException.class, writer.outputFormat::flush);
+
+        Assertions.assertEquals(
+                CommonErrorCodeDeprecated.FLUSH_DATA_FAILED, exception.getSeaTunnelErrorCode());
+        Assertions.assertSame(batchFailure, exception.getCause());
+        Assertions.assertEquals(
+                CommonErrorCodeDeprecated.FLUSH_DATA_FAILED.getErrorMessage(),
+                exception.getMessage());
+        Assertions.assertFalse(exception.getMessage().contains("source_db.customers"));
+    }
+
+    private static Connection failingConnection(SQLException batchFailure) throws SQLException {
+        Connection connection = Mockito.mock(Connection.class);
+        PreparedStatement statement = Mockito.mock(PreparedStatement.class);
+        Mockito.when(connection.prepareStatement(Mockito.anyString())).thenReturn(statement);
+        Mockito.when(statement.executeBatch()).thenThrow(batchFailure);
+        return connection;
+    }
+
+    /** A minimal public JDBC driver so the sink opens a mocked connection without a database. */
+    public static class StubDriver implements Driver {
+        private static Connection connection;
+
+        @Override
+        public Connection connect(String url, Properties info) {
+            return connection;
+        }
+
+        @Override
+        public boolean acceptsURL(String url) {
+            return url != null && url.startsWith("jdbc:stub:");
+        }
+
+        @Override
+        public DriverPropertyInfo[] getPropertyInfo(String url, Properties info) {
+            return new DriverPropertyInfo[0];
+        }
+
+        @Override
+        public int getMajorVersion() {
+            return 1;
+        }
+
+        @Override
+        public int getMinorVersion() {
+            return 0;
+        }
+
+        @Override
+        public boolean jdbcCompliant() {
+            return false;
+        }
+
+        @Override
+        public Logger getParentLogger() throws SQLFeatureNotSupportedException {
+            throw new SQLFeatureNotSupportedException();
         }
     }
 }

@@ -19,6 +19,7 @@ package org.apache.seatunnel.e2e.connector.paimon;
 
 import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.sink.DefaultSinkWriterContext;
 import org.apache.seatunnel.api.sink.SaveModeHandler;
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
@@ -75,18 +76,24 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @Timeout(60)
 class PaimonRestCatalogIT {
+    private static final Map<Integer, String> EXPECTED_ROWS =
+            Map.of(1, "rest-row", 2, "second-row");
+
     @TempDir private Path directory;
 
     @Test
@@ -103,6 +110,8 @@ class PaimonRestCatalogIT {
             Map<String, Object> options = options(server.getUrl());
             options.put("token.provider", "bear");
             options.put("token", "test-bearer");
+            // Separate partitions ensure that the same reader receives two distinct splits.
+            options.put("paimon.table.partition-keys", "id");
             ReadonlyConfig config = ReadonlyConfig.fromMap(options);
             CatalogTable table = catalogTable();
             PaimonSink sink =
@@ -125,6 +134,7 @@ class PaimonRestCatalogIT {
                     sink.createAggregatedCommitter().get();
             try {
                 writer.write(new SeaTunnelRow(new Object[] {1, "rest-row"}));
+                writer.write(new SeaTunnelRow(new Object[] {2, "second-row"}));
                 PaimonCommitInfo commit = writer.prepareCommit(1L).get();
                 committer.init();
                 assertTrue(
@@ -159,11 +169,12 @@ class PaimonRestCatalogIT {
                 try (RecordReaderIterator<InternalRow> rows =
                         new RecordReaderIterator<>(
                                 read.newRead().createReader(read.newScan().plan()))) {
-                    assertTrue(rows.hasNext());
-                    InternalRow row = rows.next();
-                    assertEquals(1, row.getInt(0));
-                    assertEquals("rest-row", row.getString(1).toString());
-                    assertFalse(rows.hasNext());
+                    Map<Integer, String> stored = new HashMap<>();
+                    while (rows.hasNext()) {
+                        InternalRow row = rows.next();
+                        assertNull(stored.put(row.getInt(0), row.getString(1).toString()));
+                    }
+                    assertEquals(EXPECTED_ROWS, stored);
                 }
             }
             options.put("token", "wrong-bearer");
@@ -215,11 +226,44 @@ class PaimonRestCatalogIT {
                 mock(SourceSplitEnumerator.Context.class);
         when(enumeratorContext.registeredReaders()).thenReturn(Collections.singleton(0));
         when(enumeratorContext.currentParallelism()).thenReturn(1);
-        List<SeaTunnelRow> records = new ArrayList<>();
+        Serializer<PaimonSourceState> serializer = source.getEnumeratorStateSerializer();
+        List<PaimonSourceSplit> delivered = new ArrayList<>();
+        byte[] checkpoint;
+        try (SourceSplitEnumerator<PaimonSourceSplit, PaimonSourceState> enumerator =
+                source.createEnumerator(enumeratorContext)) {
+            IllegalStateException failure = new IllegalStateException("Assignment failed");
+            doAnswer(
+                            invocation -> {
+                                List<PaimonSourceSplit> splits = invocation.getArgument(1);
+                                for (PaimonSourceSplit split : splits) {
+                                    if (!delivered.isEmpty()) {
+                                        throw failure;
+                                    }
+                                    delivered.add(split);
+                                }
+                                return null;
+                            })
+                    .when(enumeratorContext)
+                    .assignSplit(eq(0), anyList());
+            enumerator.open();
+            enumerator.registerReader(0);
+            assertSame(failure, assertThrows(IllegalStateException.class, enumerator::run));
+            verify(enumeratorContext, never()).signalNoMoreSplits(0);
+            PaimonSourceState state = enumerator.snapshotState(1L);
+            assertEquals(1, delivered.size());
+            assertEquals(1, state.getAssignedSplits().size());
+            assertNotEquals(
+                    delivered.get(0).splitId(), state.getAssignedSplits().getFirst().splitId());
+            checkpoint = serializer.serialize(state);
+        }
+
+        byte[] completedCheckpoint;
+        Map<Integer, String> records = new HashMap<>();
         try (SourceReader<SeaTunnelRow, PaimonSourceSplit> reader =
                         source.createReader(readerContext);
                 SourceSplitEnumerator<PaimonSourceSplit, PaimonSourceState> enumerator =
-                        source.createEnumerator(enumeratorContext)) {
+                        source.restoreEnumerator(
+                                enumeratorContext, serializer.deserialize(checkpoint))) {
             doAnswer(
                             invocation -> {
                                 reader.addSplits(invocation.getArgument(1));
@@ -235,27 +279,45 @@ class PaimonRestCatalogIT {
                     .when(enumeratorContext)
                     .signalNoMoreSplits(0);
             reader.open();
+            reader.addSplits(delivered);
             enumerator.open();
             enumerator.registerReader(0);
             enumerator.run();
-            reader.pollNext(
+            Collector<SeaTunnelRow> collector =
                     new Collector<SeaTunnelRow>() {
                         @Override
                         public void collect(SeaTunnelRow row) {
-                            records.add(row);
+                            assertEquals("test_db.test_table", row.getTableId());
+                            assertNull(
+                                    records.put(
+                                            (Integer) row.getField(0), (String) row.getField(1)));
                         }
 
                         @Override
                         public Object getCheckpointLock() {
                             return records;
                         }
-                    });
+                    };
+            reader.pollNext(collector);
+            reader.pollNext(collector);
             verify(readerContext).signalNoMoreElement();
+            completedCheckpoint = serializer.serialize(enumerator.snapshotState(2L));
         }
-        assertEquals(1, records.size());
-        assertEquals(1, records.get(0).getField(0));
-        assertEquals("rest-row", records.get(0).getField(1));
-        assertEquals("test_db.test_table", records.get(0).getTableId());
+        assertEquals(EXPECTED_ROWS, records);
+
+        SourceSplitEnumerator.Context<PaimonSourceSplit> restoredContext =
+                mock(SourceSplitEnumerator.Context.class);
+        when(restoredContext.registeredReaders()).thenReturn(Collections.singleton(0));
+        when(restoredContext.currentParallelism()).thenReturn(1);
+        try (SourceSplitEnumerator<PaimonSourceSplit, PaimonSourceState> restored =
+                source.restoreEnumerator(
+                        restoredContext, serializer.deserialize(completedCheckpoint))) {
+            restored.open();
+            restored.registerReader(0);
+            restored.run();
+            verify(restoredContext, never()).assignSplit(eq(0), anyList());
+            verify(restoredContext).signalNoMoreSplits(0);
+        }
     }
 
     @Test
@@ -316,10 +378,10 @@ class PaimonRestCatalogIT {
                                         "value",
                                         BasicType.STRING_TYPE,
                                         (Long) null,
-                                        true,
+                                        false,
                                         null,
                                         null))
-                        .primaryKey(PrimaryKey.of("pk", Collections.singletonList("id")))
+                        .primaryKey(PrimaryKey.of("pk", List.of("id", "value")))
                         .build();
         return CatalogTable.of(
                 TableIdentifier.of("paimon", "test_db", null, "test_table"),

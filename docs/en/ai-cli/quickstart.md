@@ -71,6 +71,18 @@ export ORCAROUTER_API_KEY=orc_...
 # export ORCAROUTER_ECHO_REASONING_CONTENT=true   # optional: replay reasoning_content for reasoning models
 ```
 
+### Reasoning models and output limits
+
+For any OpenAI-compatible endpoint, the reasoning block is read under either
+field name servers use for it — `reasoning_content` or `reasoning` (vLLM's
+reasoning parser emits the latter from 0.34 on) — so no extra setting is
+needed to keep reasoning working across servers.
+
+If a model stops at its output token limit before writing any answer, the CLI
+reports that explicitly instead of treating the empty response as a finished
+one. This usually means the reasoning consumed the whole budget: raise
+`max_tokens`, shorten the request, or turn thinking off for the run.
+
 ### OrcaRouter AI gateway
 
 [OrcaRouter](https://www.orcarouter.ai) is an OpenAI-compatible AI gateway
@@ -181,11 +193,34 @@ seatunnel
 
 | Command | Description |
 |---------|-------------|
-| `/check` | Validate the last config; auto-diagnoses and fixes on failure |
+| `/check` | Validate the last config; auto-diagnoses and fixes on an actual rejection |
 | `/run` | Execute via REST API or `seatunnel.sh`; auto-repairs on failure |
 | `/connectors` | List available sources, sinks, and transforms |
 | `/remember <text>` | Save a non-sensitive fact (hosts, ports, database names) |
 | `/sessions`, `/resume` | List and resume previous conversations |
+
+### Validation outcomes
+
+A generated config comes back in one of three states, and they mean different
+things:
+
+| What you see | Meaning |
+|--------------|---------|
+| `📋 Generated SeaTunnel Config` (green) with `Dry-run: PASSED` | Nothing rejected it: the local checks passed, and the engine's `--check` either passed **or was not available to run**. See the note below. |
+| `⚠ Generated SeaTunnel Config (did not pass validation)` (yellow), plus an `⚠ Unresolved validation failure` panel | A gate rejected it and the repair attempts ran out. The config is still returned and saved, because one that needs a single edit beats none — but it is not finished. The panel holds the error verbatim. |
+| `**Dry-run note:**` in the explanation, or `Dry-run Incomplete` from `/check` | The check started but could **not** reach a verdict — the launcher failed to start, or the check timed out. This is not a verdict on your config, so nothing is rewritten. Fix the environment and run `/check` again. |
+
+The last case is deliberately kept separate from a rejection: a config the
+engine never evaluated is not repaired, because there is no error to repair
+from.
+
+:::note
+With no engine installed there is nothing to run `--check` with, and the
+result is reported as `Dry-run: PASSED` — so a green result means "nothing
+rejected this", not "the engine verified this". `/check` is explicit about the
+difference and prints `Engine --check: SKIPPED (seatunnel.sh not found)`, so
+use it when you need to know whether the engine actually saw the config.
+:::
 
 ## Tips for Good Results
 

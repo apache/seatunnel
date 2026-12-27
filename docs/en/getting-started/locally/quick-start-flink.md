@@ -128,7 +128,7 @@ The log prefix (time, thread, logger layout) and the `tableId` value depend on t
 
 ## What's More
 
-- Start write your own config file now, choose the [connector](../../connectors/source) you want to use, and configure the parameters according to the connector's documentation.
+- Start write your own config file now, choose the [connector](../../connectors/source-overview.md) you want to use, and configure the parameters according to the connector's documentation.
 - See [SeaTunnel With Flink](../../engines/flink.md) if you want to know more about SeaTunnel With Flink.
 - See [Flink Translation Layer](../../architecture/api-design/flink-translation-layer.md) if you want to understand how SeaTunnel APIs are adapted to Flink.
 - SeaTunnel has a builtin engine named `Zeta`, and it is the default engine of SeaTunnel. You can follow [Quick Start With SeaTunnel Engine](quick-start-seatunnel-engine.md) if you want the shortest local validation path.
