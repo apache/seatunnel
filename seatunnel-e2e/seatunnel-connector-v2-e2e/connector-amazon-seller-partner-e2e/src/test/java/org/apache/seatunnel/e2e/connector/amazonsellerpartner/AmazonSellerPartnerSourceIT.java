@@ -1722,10 +1722,10 @@ class AmazonSellerPartnerSourceIT extends TestSuiteBase implements TestResource 
         // Keep both sources in a single pipeline. The Console union requires identical row types.
         String tail =
                 keepJobOpen
-                        ? "\n FakeSource {\n plugin_output=unrelated\n schema.columns=["
+                        ? "\n FakeSource {\n plugin_output=unrelated\n schema { columns=["
                                 + "{name=resource,type=string},{name=record_id,type=string},"
                                 + "{name=parent_id,type=string},{name=marketplace_id,type=string},"
-                                + "{name=payload,type=string}]\n row.num=1\n split.read-interval=100\n"
+                                + "{name=payload,type=string}] }\n row.num=1\n split.read-interval=100\n"
                                 + " rows=[{kind=INSERT,fields=[\"unrelated\",\"id\",\"parent\",\"market\",\"{}\"]}]\n }"
                         : "";
         String names = keepJobOpen ? "[sp,unrelated]" : "[sp]";
