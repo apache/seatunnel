@@ -341,8 +341,7 @@ final class ChiftTransport implements AutoCloseable {
         MediaType type = body == null ? null : body.contentType();
         if (type == null
                 || !"application".equals(type.type())
-                || (!"json".equals(type.subtype())
-                        && !(allowHal && "hal+json".equals(type.subtype())))
+                || !"json".equals(type.subtype())
                 || (type.parameter("charset") != null
                         && !StandardCharsets.UTF_8.equals(type.charset()))) {
             throw resource.failure("expected Content-Type application/json with UTF-8");

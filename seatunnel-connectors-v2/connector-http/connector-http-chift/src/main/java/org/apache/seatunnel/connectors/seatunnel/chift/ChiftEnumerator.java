@@ -108,6 +108,10 @@ final class ChiftEnumerator implements SourceSplitEnumerator<ChiftSplit, ChiftEn
         return new Snapshot(scope, pending);
     }
 
+    /** Split ownership is fully recorded in the enumerator snapshot. */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     private void offer() {
         if (!running || !context.registeredReaders().contains(0)) {
             return;
