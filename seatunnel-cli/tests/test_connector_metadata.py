@@ -328,6 +328,20 @@ class ConnectorMetadataSyncTest(unittest.TestCase):
         self.assertIn("known connector", detail)
         self.assertIn("--export-metadata", detail)
 
+    def test_connector_detail_does_not_suggest_export_for_wrong_type(self):
+        metadata = {"sink:Doris": {"type": "sink", "name": "Doris"}}
+        with patch.object(connectors, "_fetch_option_rules", return_value=None):
+            with patch.object(
+                connectors, "_load_runtime_metadata", return_value=metadata
+            ):
+                detail = connectors.get_connector_detail(
+                    "Doris", connector_type="transform"
+                )
+
+        self.assertIn("Connector 'Doris' not found", detail)
+        self.assertNotIn("--export-metadata", detail)
+        self.assertNotIn("Did you mean", detail)
+
     def test_connector_detail_keeps_other_suggestions_when_metadata_missing(self):
         """Suggestions other than the queried name itself are still offered."""
         with patch.object(connectors, "_fetch_option_rules", return_value=None):

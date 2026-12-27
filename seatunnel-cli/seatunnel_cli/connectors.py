@@ -343,7 +343,7 @@ def _load_runtime_metadata() -> dict | None:
 
     _RUNTIME_METADATA = {}  # Empty dict = tried but not found
     logger.warning(
-        "No connector_metadata.json found. Connector KB will be empty. "
+        "Could not load connector_metadata.json. Connector KB will be empty. "
         "Run `seatunnel --export-metadata` or set SEATUNNEL_HOME to generate it."
     )
     return _RUNTIME_METADATA
@@ -1081,12 +1081,15 @@ def get_connector_detail(name: str, connector_type: str | None = None) -> str | 
     if suggestions:
         return f"Connector '{name}' not found. Did you mean: {', '.join(suggestions)}?\nUse get_connector_info with the exact name."
 
-    # Check if the name matches a known connector alias (even without metadata)
-    all_known_connectors = set()
-    for aliases in KEYWORD_ALIASES.values():
-        all_known_connectors.update(a.lower() for a in aliases)
-    if name.lower() in all_known_connectors:
-        return f"Connector '{name}' is a known connector but its metadata is not available. Run `seatunnel --export-metadata` to generate connector metadata."
+    if not runtime_meta and any(
+        alias.lower() == name.lower()
+        for aliases in KEYWORD_ALIASES.values()
+        for alias in aliases
+    ):
+        return (
+            f"Connector '{name}' is a known connector but its metadata is not available. "
+            "Run `seatunnel --export-metadata` to generate connector metadata."
+        )
     return f"Connector '{name}' not found. Use list_connectors to see all available connectors."
 
 
