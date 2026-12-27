@@ -35,6 +35,16 @@ import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOperationStats;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.LoggerContext;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Configuration;
+import org.apache.logging.log4j.core.config.LoggerConfig;
+import org.apache.logging.log4j.core.config.Property;
+import org.apache.logging.log4j.core.layout.PatternLayout;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -55,6 +65,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
@@ -647,5 +658,91 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
                                 new RandomStrategy())
                         .preCheckWorkerResource(new ResourceProfile());
         Assertions.assertEquals(result.isPresent(), dynamicSlot);
+    }
+
+    @Test
+    void testCombinedMemberStartupEmitsRegistrationLogOnceAndSkipsRejectedSnapshots() {
+        Address address = nodeEngine.getThisAddress();
+        String expectedMessage = "received new worker register: " + address;
+        LoggerContext loggerContext = (LoggerContext) LogManager.getContext(false);
+        String loggerName = AbstractResourceManager.class.getName();
+        List<String> messages = new CopyOnWriteArrayList<>();
+        AbstractAppender appender =
+                new AbstractAppender(
+                        "ResourceManagerTest-worker-register-capture",
+                        null,
+                        PatternLayout.createDefaultLayout(),
+                        false,
+                        Property.EMPTY_ARRAY) {
+                    @Override
+                    public void append(LogEvent event) {
+                        messages.add(event.getMessage().getFormattedMessage());
+                    }
+                };
+        appender.start();
+        LoggerConfig loggerConfig = new LoggerConfig(loggerName, Level.INFO, true);
+        loggerConfig.addAppender(appender, Level.INFO, null);
+        Configuration configuration = loggerContext.getConfiguration();
+        configuration.addLogger(loggerName, loggerConfig);
+        loggerContext.updateLoggers();
+        try {
+            StandaloneResourceManager startupManager =
+                    new StandaloneResourceManager(nodeEngine, new EngineConfig());
+            try {
+                startupManager.init();
+                Assertions.assertNotNull(startupManager.registerWorker.get(address));
+                Assertions.assertEquals(
+                        1,
+                        messages.stream().filter(expectedMessage::equals).count(),
+                        "combined-member startup sync must emit worker registration once: "
+                                + messages);
+
+                startupManager.heartbeat(startupManager.registerWorker.get(address));
+                Assertions.assertEquals(
+                        1,
+                        messages.stream().filter(expectedMessage::equals).count(),
+                        "subsequent heartbeats must not duplicate registration log: " + messages);
+            } finally {
+                startupManager.close();
+            }
+
+            messages.clear();
+            StandaloneResourceManager heartbeatManager =
+                    new StandaloneResourceManager(nodeEngine, new EngineConfig()) {
+                        @Override
+                        protected <E> CompletableFuture<E> sendToMember(
+                                Operation operation, Address worker) {
+                            return CompletableFuture.completedFuture(null);
+                        }
+                    };
+            try {
+                WorkerProfile stale = new WorkerProfile(address);
+                stale.setProcessCapacity(1, Collections.emptySet(), Collections.emptySet(), null);
+                stale.recordProcessUsage(0, 0, UUID.randomUUID().toString(), 1, 0);
+                heartbeatManager.heartbeat(stale);
+                Assertions.assertNull(heartbeatManager.registerWorker.get(address));
+                Assertions.assertEquals(
+                        0,
+                        messages.stream().filter(expectedMessage::equals).count(),
+                        "rejected stale snapshot must not emit registration log: " + messages);
+
+                WorkerProfile live = new WorkerProfile(address);
+                live.setProcessCapacity(1, Collections.emptySet(), Collections.emptySet(), null);
+                live.recordProcessUsage(
+                        0, 0, nodeEngine.getLocalMember().getUuid().toString(), 1, 0);
+                heartbeatManager.heartbeat(live);
+                Assertions.assertSame(live, heartbeatManager.registerWorker.get(address));
+                Assertions.assertEquals(
+                        1,
+                        messages.stream().filter(expectedMessage::equals).count(),
+                        "accepted first heartbeat must emit registration log once: " + messages);
+            } finally {
+                heartbeatManager.close();
+            }
+        } finally {
+            appender.stop();
+            configuration.removeLogger(loggerName);
+            loggerContext.updateLoggers();
+        }
     }
 }

@@ -460,7 +460,6 @@ public abstract class AbstractResourceManager implements ResourceManager {
             if (!acceptsProcessSnapshot(workerProfile)) {
                 return;
             }
-            log.info("received new worker register: {}", address);
             sendToMember(new ResetResourceOperation(), address).join();
         }
         publishWorkerProfile(workerProfile);
@@ -471,6 +470,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
      * Sequence numbers order only snapshots from the same live member.
      */
     private void publishWorkerProfile(WorkerProfile snapshot) {
+        AtomicBoolean registered = new AtomicBoolean(false);
+        AtomicBoolean updated = new AtomicBoolean(false);
         registerWorker.compute(
                 snapshot.getAddress(),
                 (address, current) -> {
@@ -478,10 +479,18 @@ public abstract class AbstractResourceManager implements ResourceManager {
                         return current;
                     }
                     updateWorkerLoad(snapshot);
-                    return current != null && current.isNewerProcessSnapshotThan(snapshot)
-                            ? current
-                            : snapshot;
+                    if (current == null) {
+                        registered.set(true);
+                        return snapshot;
+                    }
+                    updated.set(true);
+                    return current.isNewerProcessSnapshotThan(snapshot) ? current : snapshot;
                 });
+        if (registered.get()) {
+            log.info("received new worker register: {}", snapshot.getAddress());
+        } else if (updated.get()) {
+            log.debug("received worker heartbeat from: {}", snapshot.getAddress());
+        }
     }
 
     /**
