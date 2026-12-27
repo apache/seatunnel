@@ -601,4 +601,33 @@ public class ConfigBuilderTest {
         Assertions.assertThrows(
                 ConfigCheckException.class, () -> ConfigBuilder.extractUserVariables(variables));
     }
+
+    @Test
+    void testAdapterConfigWithMalformedVariablesPropagatesConfigCheckException(
+            @TempDir Path tempDir) throws IOException {
+        String sql =
+                "CREATE TABLE source_table WITH (\n"
+                        + "  'connector' = 'FakeSource',\n"
+                        + "  'type' = 'source'\n"
+                        + ");\n"
+                        + "CREATE TABLE sink_table WITH (\n"
+                        + "  'connector' = 'Console',\n"
+                        + "  'type' = 'sink'\n"
+                        + ");\n"
+                        + "INSERT INTO sink_table SELECT * FROM source_table;\n";
+        Path sqlFile = tempDir.resolve("adapter.sql");
+        Files.write(sqlFile, sql.getBytes(StandardCharsets.UTF_8));
+
+        List<String> variables = Arrays.asList("k1={not json", "k2=[not json");
+
+        ConfigCheckException ex =
+                Assertions.assertThrows(
+                        ConfigCheckException.class, () -> ConfigBuilder.of(sqlFile, variables));
+
+        Assertions.assertTrue(ex.getMessage().contains("k1"));
+        Assertions.assertTrue(ex.getMessage().contains("k2"));
+
+        Assertions.assertFalse(ex.getMessage().contains("{not json"));
+        Assertions.assertFalse(ex.getMessage().contains("[not json"));
+    }
 }
