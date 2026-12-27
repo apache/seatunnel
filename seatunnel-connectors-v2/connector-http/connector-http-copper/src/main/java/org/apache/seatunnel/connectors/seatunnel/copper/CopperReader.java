@@ -249,6 +249,10 @@ final class CopperReader implements SourceReader<SeaTunnelRow, Split> {
         }
     }
 
+    /** Read progress is captured in the split. There is no external offset to commit. */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     /**
      * Restores one ordered split after checking its scope and possible search position.
      *
