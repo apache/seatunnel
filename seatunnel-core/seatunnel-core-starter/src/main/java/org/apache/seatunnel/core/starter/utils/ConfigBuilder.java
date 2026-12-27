@@ -29,6 +29,7 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 import org.apache.seatunnel.api.configuration.ConfigAdapter;
 import org.apache.seatunnel.api.configuration.util.ConfigMapPathUtils;
 import org.apache.seatunnel.api.sink.TablePlaceholder;
+import org.apache.seatunnel.common.utils.ConfigValueUtils;
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.common.utils.ParserException;
 import org.apache.seatunnel.common.utils.PlaceholderUtils;
@@ -271,18 +272,35 @@ public class ConfigBuilder {
         return ConfigFactory.parseMap(ConfigMapPathUtils.quoteInvalidPathKeys(resolvedConfigMap));
     }
 
+    private static String buildParseErrorMessage(Map<String, String> parseErrors) {
+        String details =
+                parseErrors.entrySet().stream()
+                        .map(e -> "  - " + e.getKey() + ": " + e.getValue())
+                        .collect(Collectors.joining("\n"));
+        return "Failed to parse "
+                + parseErrors.size()
+                + " -i variable(s):\n"
+                + details
+                + "\nPlease fix the listed keys and re-run.";
+    }
+
     public static Config substituteUserConfig(
             Config originalConfig, Map<String, String> userConfigMap) {
+        Map<String, Object> parsedUserValues = new LinkedHashMap<>();
+        Map<String, String> parseErrors = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : userConfigMap.entrySet()) {
+            try {
+                parsedUserValues.put(entry.getKey(), parseValue(entry.getValue()).unwrapped());
+            } catch (ConfigValueUtils.StructuredValueParseException e) {
+                parseErrors.put(entry.getKey(), e.getMessage());
+            }
+        }
+        if (!parseErrors.isEmpty()) {
+            throw new ConfigCheckException(buildParseErrorMessage(parseErrors));
+        }
+
         Config userConfig =
-                ConfigFactory.parseMap(
-                        ConfigMapPathUtils.quoteInvalidPathKeys(
-                                userConfigMap.entrySet().stream()
-                                        .collect(
-                                                Collectors.toMap(
-                                                        Map.Entry::getKey,
-                                                        entry ->
-                                                                parseValue(entry.getValue())
-                                                                        .unwrapped()))));
+                ConfigFactory.parseMap(ConfigMapPathUtils.quoteInvalidPathKeys(parsedUserValues));
 
         Config systemConfig =
                 Parseable.newProperties(
