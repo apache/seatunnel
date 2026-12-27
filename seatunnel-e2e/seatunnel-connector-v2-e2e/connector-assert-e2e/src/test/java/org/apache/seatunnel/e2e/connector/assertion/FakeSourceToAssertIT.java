@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.e2e.connector.assertion;
 
+import org.apache.seatunnel.connectors.seatunnel.assertion.exception.AssertConnectorErrorCode;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
@@ -44,6 +45,25 @@ public class FakeSourceToAssertIT extends TestSuiteBase {
         Container.ExecResult execResult =
                 container.executeJob("/assertion/fake_row_to_assert.conf");
         Assertions.assertEquals(0, execResult.getExitCode());
+    }
+
+    @TestTemplate
+    public void testNestedRowMissingField(TestContainer container)
+            throws IOException, InterruptedException {
+        assertRuleValidationFailed(container.executeJob("/assertion/fake_row_missing_field.conf"));
+    }
+
+    @TestTemplate
+    public void testNestedRowExtraField(TestContainer container)
+            throws IOException, InterruptedException {
+        assertRuleValidationFailed(container.executeJob("/assertion/fake_row_extra_field.conf"));
+    }
+
+    private void assertRuleValidationFailed(Container.ExecResult result) {
+        String output = result.getStdout() + result.getStderr();
+        Assertions.assertNotEquals(0, result.getExitCode(), output);
+        Assertions.assertTrue(
+                output.contains(AssertConnectorErrorCode.RULE_VALIDATION_FAILED.getCode()), output);
     }
 
     @TestTemplate
