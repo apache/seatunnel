@@ -56,7 +56,7 @@ import ChangeLog from '../changelog/connector-http-feishu.md';
 
 | 名称                          | 类型      | 是否必需 | 默认值   | 描述                                                                                       |
 |-----------------------------|---------|------|-------|------------------------------------------------------------------------------------------|
-| url                         | String  | 是    | -     | 飞书 Webhook URL，不能为空或仅包含空白字符。当前 Sink 写入器会向这个固定 URL 发送请求，不会替换表名相关占位符。 |
+| url                         | String  | 是    | -     | 飞书 Webhook URL，不能为空或仅包含空白字符。当前 Sink 写入器会把一张表的所有数据发送到这个 URL；多表作业中，URL 里的 `${database_name}`、`${schema_name}`、`${table_name}` 等表占位符会在 Sink 创建时按表替换。 |
 | headers                     | Map     | 否    | -     | HTTP 请求头。Webhook 网关需要额外请求头时使用。                                                            |
 | params                      | Map     | 否    | -     | 该参数会通过参数校验，但当前 Sink 写入器不会把它传入请求。如需查询参数，请把非敏感参数直接写在 `url` 中。                         |
 | retry                       | Int     | 否    | -     | 该参数会通过参数校验，但当前 Sink 写入器不会读取它，因此不会进行任何重试。                                                |
@@ -72,7 +72,7 @@ import ChangeLog from '../changelog/connector-http-feishu.md';
 
 - Sink 固定发送 `POST` JSON 请求，不提供 `method` 配置。
 - 如果 Webhook URL 需要查询参数，请把非敏感参数直接写在 `url` 中。鉴权类信息建议优先放在 `headers` 里，前提是网关支持这种方式，因为完整 URL（包括查询参数）可能出现在日志或作业元数据中。
-- 多表作业可以使用 `multi_table_sink_replica`，但飞书 Sink 会把所有数据发送到配置的固定 `url`，不会替换 URL 中的 `${database_name}`、`${schema_name}` 或 `${table_name}`。
+- 多表作业可以使用 `multi_table_sink_replica`。`url` 中配置的 `${database_name}`、`${schema_name}`、`${table_name}` 等表占位符会在 Sink 创建时替换为每张表的标识，因此每张表可以发送到各自的 Webhook URL。
 - 当接收端支持 JSON 数组，且希望减少 HTTP 请求次数时，可以启用 `array_mode`。
 - 飞书 Webhook 投递不是精确一次。如果请求被外部网关重发而远端已经处理成功，接收端可能看到重复消息。注意：本 Sink 的 `retry` 相关参数仅会被接受，当前 Sink 写入器不会实际应用。
 

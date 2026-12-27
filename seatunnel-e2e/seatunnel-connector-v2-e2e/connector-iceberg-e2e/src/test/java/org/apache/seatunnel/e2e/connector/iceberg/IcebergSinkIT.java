@@ -59,6 +59,7 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -77,6 +78,11 @@ import static org.awaitility.Awaitility.given;
 public class IcebergSinkIT extends TestSuiteBase {
 
     private static final String CATALOG_DIR = "/tmp/seatunnel_mnt/iceberg/hadoop-sink/";
+    private static final String OVERWRITE_TABLE = "iceberg_overwrite";
+    private static final String OVERWRITE_JOB = "/iceberg/fake_to_iceberg_overwrite.conf";
+    private static final String CHECKPOINT_OVERWRITE_JOB =
+            "/iceberg/fake_to_iceberg_overwrite_with_checkpoint.conf";
+    private static final String KEEP_SCHEMA = "schema_mode=CREATE_SCHEMA_WHEN_NOT_EXIST";
     private static final String V3_TABLE = "iceberg_v3_table";
     private static final String V3_COPY_TABLE = "iceberg_v3_copy";
     private static final String V3_UPSERT_TABLE = "iceberg_v3_upsert";
@@ -129,6 +135,123 @@ public class IcebergSinkIT extends TestSuiteBase {
         Container.ExecResult textWriteResult =
                 container.executeJob("/iceberg/fake_to_orc_iceberg.conf");
         Assertions.assertEquals(0, textWriteResult.getExitCode());
+    }
+
+    @TestTemplate
+    public void testAtomicOverwriteE2e(TestContainer container)
+            throws IOException, InterruptedException {
+        resetTableDirectory(container, OVERWRITE_TABLE);
+        Snapshot previous = seedOverwriteTable(container);
+
+        Container.ExecResult replacement =
+                container.executeJob(
+                        OVERWRITE_JOB,
+                        Arrays.asList(
+                                "row_id=2",
+                                "row_kind=INSERT",
+                                "row_count=1",
+                                "overwrite=true",
+                                KEEP_SCHEMA));
+        Assertions.assertEquals(0, replacement.getExitCode(), replacement.getStderr());
+
+        Table table = loadIcebergTableObject(OVERWRITE_TABLE);
+        Assertions.assertEquals(
+                previous.snapshotId(), table.currentSnapshot().parentId().longValue());
+        List<Long> ids = new ArrayList<>();
+        try (CloseableIterable<Record> records = IcebergGenerics.read(table).build()) {
+            for (Record record : records) {
+                ids.add((Long) record.getField("id"));
+            }
+        }
+        Assertions.assertEquals(Arrays.asList(2L), ids);
+        long published = table.currentSnapshot().snapshotId();
+
+        Container.ExecResult empty =
+                container.executeJob(
+                        OVERWRITE_JOB,
+                        Arrays.asList(
+                                "row_id=2",
+                                "row_kind=INSERT",
+                                "row_count=0",
+                                "overwrite=true",
+                                KEEP_SCHEMA));
+        Assertions.assertEquals(0, empty.getExitCode(), empty.getStderr());
+        // The expected snapshot is captured before the empty job: the after-state comes from a
+        // fresh table load, so an unintended empty commit cannot compare a snapshot to itself.
+        assertOverwriteSnapshot(published);
+    }
+
+    @TestTemplate
+    public void testOverwriteRejectsUnsafeJobsE2e(TestContainer container)
+            throws IOException, InterruptedException {
+        resetTableDirectory(container, OVERWRITE_TABLE);
+        Snapshot previous = seedOverwriteTable(container);
+
+        assertOverwriteJobRejected(
+                container.executeJob(
+                        CHECKPOINT_OVERWRITE_JOB,
+                        Arrays.asList(
+                                "row_id=2",
+                                "row_kind=INSERT",
+                                "row_count=1",
+                                "overwrite=true",
+                                KEEP_SCHEMA)),
+                "without periodic checkpoints",
+                previous);
+        assertOverwriteJobRejected(
+                container.executeJob(
+                        OVERWRITE_JOB,
+                        Arrays.asList(
+                                "row_id=2",
+                                "row_kind=INSERT",
+                                "row_count=1",
+                                "overwrite=true",
+                                "schema_mode=RECREATE_SCHEMA")),
+                "schema_save_mode = RECREATE_SCHEMA",
+                previous);
+        assertOverwriteJobRejected(
+                container.executeJob(
+                        OVERWRITE_JOB,
+                        Arrays.asList(
+                                "row_id=1",
+                                "row_kind=DELETE",
+                                "row_count=1",
+                                "overwrite=true",
+                                KEEP_SCHEMA)),
+                "only supports INSERT rows",
+                previous);
+    }
+
+    private Snapshot seedOverwriteTable(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult initial =
+                container.executeJob(
+                        OVERWRITE_JOB,
+                        Arrays.asList(
+                                "row_id=1",
+                                "row_kind=INSERT",
+                                "row_count=1",
+                                "overwrite=false",
+                                KEEP_SCHEMA));
+        Assertions.assertEquals(0, initial.getExitCode(), initial.getStderr());
+        Snapshot snapshot = loadIcebergTableObject(OVERWRITE_TABLE).currentSnapshot();
+        Assertions.assertNotNull(snapshot, initial.getStdout());
+        return snapshot;
+    }
+
+    private void assertOverwriteJobRejected(
+            Container.ExecResult result, String expectedMessage, Snapshot previous)
+            throws IOException {
+        String output = result.getStdout() + result.getStderr();
+        Assertions.assertNotEquals(0, result.getExitCode(), output);
+        Assertions.assertTrue(output.contains(expectedMessage), output);
+        assertOverwriteSnapshot(previous.snapshotId());
+    }
+
+    private void assertOverwriteSnapshot(long expectedSnapshotId) throws IOException {
+        Assertions.assertEquals(
+                expectedSnapshotId,
+                loadIcebergTableObject(OVERWRITE_TABLE).currentSnapshot().snapshotId());
     }
 
     @TestTemplate

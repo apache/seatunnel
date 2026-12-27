@@ -47,6 +47,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -125,12 +126,7 @@ class CassandraSinkWriterTest {
         IllegalStateException e =
                 Assertions.assertThrows(
                         IllegalStateException.class,
-                        () ->
-                                new CassandraSinkWriter(
-                                        parameters,
-                                        rowType(),
-                                        mock(ColumnDefinitions.class),
-                                        session));
+                        () -> new CassandraSinkWriter(parameters, rowType(), session));
 
         Assertions.assertSame(prepareFailure, e);
         verify(session).close();
@@ -319,6 +315,87 @@ class CassandraSinkWriterTest {
         Assertions.assertSame(closeFailure, e.getCause());
     }
 
+    @Test
+    void writerFailsAndClosesTheSessionWhenAConfiguredFieldIsMissingFromTheRowType() {
+        // The lookup moved from addIntoBatch() to the constructor: a mismatched schema now fails
+        // before the first row, even when the writer never receives one.
+        SeaTunnelRowType missingColumn =
+                new SeaTunnelRowType(
+                        new String[] {"id"}, new SeaTunnelDataType[] {BasicType.LONG_TYPE});
+
+        IllegalArgumentException e =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class, () -> writer(false, "t", missingColumn));
+
+        Assertions.assertTrue(e.getMessage().contains("can't find field [c]"), e.getMessage());
+        verify(session).close();
+        verify(session, never()).executeAsync(any(Statement.class));
+        verify(session, never()).execute(any(Statement.class));
+    }
+
+    @Test
+    void fieldPositionsAreResolvedOnceForTheWriter() throws IOException {
+        CountingRowType rowType = new CountingRowType();
+        CassandraSinkWriter writer = writer(false, "t", rowType);
+
+        writer.write(row(1L));
+        writer.write(row(2L));
+        writer.write(row(3L));
+
+        // One lookup per configured field, not one per field of every row.
+        Assertions.assertEquals(2, rowType.indexOfCalls);
+    }
+
+    @Test
+    void fieldsAreBoundByTheirRowPositionWhenTheOrderDiffers() throws IOException {
+        CassandraSinkWriter writer =
+                writer(
+                        false,
+                        "t",
+                        new SeaTunnelRowType(
+                                new String[] {"c", "id"},
+                                new SeaTunnelDataType[] {
+                                    BasicType.STRING_TYPE, BasicType.LONG_TYPE
+                                }));
+
+        writer.write(new SeaTunnelRow(new Object[] {"text", 7L}));
+
+        verify(statement).setLong(0, 7L);
+        verify(statement).setString(1, "text");
+    }
+
+    @Test
+    void boundTypeComesFromTheInsertPositionWhenTheTableOrderDiffers() throws IOException {
+        // The INSERT lists c before id, while the table declares id before c. The type of the
+        // marker at position 0 must therefore be the type of c, not the first column of the table.
+        CassandraParameters parameters = parameters(false, "t", Arrays.asList("c", "id"));
+        ColumnDefinitions preparedVariables = mock(ColumnDefinitions.class);
+        ColumnDefinition textColumn = column("c", DataTypes.TEXT);
+        ColumnDefinition idColumn = column("id", DataTypes.BIGINT);
+        when(preparedVariables.get(0)).thenReturn(textColumn);
+        when(preparedVariables.get(1)).thenReturn(idColumn);
+        PreparedStatement prepared = mock(PreparedStatement.class);
+        when(session.prepare(anyString())).thenReturn(prepared);
+        when(prepared.bind()).thenReturn(statement);
+        when(prepared.getVariableDefinitions()).thenReturn(preparedVariables);
+        stubPrimaryKeyMetadata();
+        parameters.setBatchSize(batchSize);
+
+        CassandraSinkWriter writer =
+                new CassandraSinkWriter(
+                        parameters,
+                        new SeaTunnelRowType(
+                                new String[] {"c", "id"},
+                                new SeaTunnelDataType[] {
+                                    BasicType.STRING_TYPE, BasicType.LONG_TYPE
+                                }),
+                        session);
+        writer.write(new SeaTunnelRow(new Object[] {"text", 7L}));
+
+        verify(statement).setString(0, "text");
+        verify(statement).setLong(1, 7L);
+    }
+
     private static SeaTunnelRow row(long id) {
         return new SeaTunnelRow(new Object[] {id, "a"});
     }
@@ -349,6 +426,11 @@ class CassandraSinkWriterTest {
     }
 
     private CassandraSinkWriter writer(boolean asyncWrite, String configuredTable) {
+        return writer(asyncWrite, configuredTable, rowType());
+    }
+
+    private CassandraSinkWriter writer(
+            boolean asyncWrite, String configuredTable, SeaTunnelRowType rowType) {
         CassandraParameters parameters = parameters(asyncWrite, configuredTable);
 
         ColumnDefinitions schema = mock(ColumnDefinitions.class);
@@ -362,6 +444,13 @@ class CassandraSinkWriterTest {
         when(prepared.bind()).thenReturn(statement);
         when(prepared.getVariableDefinitions()).thenReturn(schema);
 
+        stubPrimaryKeyMetadata();
+
+        parameters.setBatchSize(batchSize);
+        return new CassandraSinkWriter(parameters, rowType, session);
+    }
+
+    private void stubPrimaryKeyMetadata() {
         ColumnMetadata key = mock(ColumnMetadata.class);
         when(key.getName()).thenReturn(CqlIdentifier.fromCql("id"));
         TableMetadata table = mock(TableMetadata.class);
@@ -370,16 +459,18 @@ class CassandraSinkWriterTest {
         Metadata refreshedMetadata = metadata(tableInRefreshedMetadata ? table : null);
         when(session.getMetadata()).thenReturn(metadata);
         when(session.refreshSchema()).thenReturn(refreshedMetadata);
-
-        parameters.setBatchSize(batchSize);
-        return new CassandraSinkWriter(parameters, rowType(), schema, session);
     }
 
     private static CassandraParameters parameters(boolean asyncWrite, String configuredTable) {
+        return parameters(asyncWrite, configuredTable, Arrays.asList("id", "c"));
+    }
+
+    private static CassandraParameters parameters(
+            boolean asyncWrite, String configuredTable, List<String> configuredFields) {
         CassandraParameters parameters = new CassandraParameters();
         parameters.setKeyspace("ks");
         parameters.setTable(configuredTable);
-        parameters.setFields(Arrays.asList("id", "c"));
+        parameters.setFields(configuredFields);
         parameters.setBatchSize(100);
         parameters.setBatchType(DefaultBatchType.UNLOGGED);
         parameters.setAsyncWrite(asyncWrite);
@@ -408,5 +499,23 @@ class CassandraSinkWriterTest {
         when(column.getTable()).thenReturn(CqlIdentifier.fromCql("t"));
         when(column.getType()).thenReturn(type);
         return column;
+    }
+
+    /** Row type that counts how often a writer scans it for a field position. */
+    private static final class CountingRowType extends SeaTunnelRowType {
+
+        private int indexOfCalls;
+
+        private CountingRowType() {
+            super(
+                    new String[] {"id", "c"},
+                    new SeaTunnelDataType[] {BasicType.LONG_TYPE, BasicType.STRING_TYPE});
+        }
+
+        @Override
+        public int indexOf(String fieldName) {
+            indexOfCalls++;
+            return super.indexOf(fieldName);
+        }
     }
 }

@@ -444,6 +444,8 @@ sink {
 
 ### Use CSV format to import data
 
+CSV uses a tab when the `column_separator` option is omitted. Set `column_separator` explicitly to use a different delimiter.
+
 ```hocon
 sink {
     Doris {

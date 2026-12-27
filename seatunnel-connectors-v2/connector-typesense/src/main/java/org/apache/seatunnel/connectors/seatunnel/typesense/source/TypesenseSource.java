@@ -83,6 +83,6 @@ public class TypesenseSource
     public SourceSplitEnumerator<TypesenseSourceSplit, TypesenseSourceState> restoreEnumerator(
             SourceSplitEnumerator.Context<TypesenseSourceSplit> enumeratorContext,
             TypesenseSourceState checkpointState) {
-        return new TypesenseSourceSplitEnumerator(enumeratorContext, config);
+        return new TypesenseSourceSplitEnumerator(enumeratorContext, checkpointState, config);
     }
 }

@@ -58,6 +58,7 @@ import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.utils.RestUtil;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.cluster.Member;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 
@@ -65,11 +66,13 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -1297,10 +1300,19 @@ public abstract class BaseService {
         return result;
     }
 
+    /**
+     * Resolves the explicit restore contract before the legacy savepoint flag.
+     *
+     * <p>The explicit mode is normalized because REST callers are not limited to the Web UI. The
+     * legacy flag remains the fallback for existing clients that do not send {@code restoreMode}.
+     *
+     * @param requestParams REST query parameters.
+     * @return the requested restore mode, or {@link RestoreMode#NONE} when no restore is requested.
+     */
     private RestoreMode resolveRestoreMode(Map<String, String> requestParams) {
         String restoreModeValue = requestParams.get(RestConstant.RESTORE_MODE);
         if (StringUtils.isNotBlank(restoreModeValue)) {
-            return RestoreMode.valueOf(restoreModeValue.toUpperCase());
+            return RestoreMode.valueOf(restoreModeValue.trim().toUpperCase(Locale.ROOT));
         }
         if (Boolean.parseBoolean(requestParams.get(RestConstant.IS_START_WITH_SAVE_POINT))) {
             return RestoreMode.SAVEPOINT;
@@ -1321,7 +1333,9 @@ public abstract class BaseService {
      */
     protected ArrayNode getSystemMonitoringInformationJsonValues() {
         Map<Address, CompletableFuture<String>> futures = new LinkedHashMap<>();
+        Map<Address, Member> membersByAddress = new LinkedHashMap<>();
         for (Address address : nodeContext.memberAddresses()) {
+            membersByAddress.put(address, memberByAddress(address));
             try {
                 futures.put(address, nodeContext.healthMetrics(address));
             } catch (Exception e) {
@@ -1329,7 +1343,7 @@ public abstract class BaseService {
                 futures.put(address, null);
             }
         }
-        return collectHealthMetrics(futures);
+        return collectHealthMetrics(futures, membersByAddress);
     }
 
     int getHealthMetricsTimeoutSeconds() {
@@ -1346,15 +1360,62 @@ public abstract class BaseService {
         return memberInfo;
     }
 
+    /**
+     * Resolves the cluster member behind {@code address} when this REST node serves a Hazelcast
+     * member directly, so the health metrics entries can carry the member identity. A context that
+     * does not expose one (a forwarded or quorum follower node) reports no identity.
+     */
+    private Member memberByAddress(Address address) {
+        if (nodeContext instanceof HazelcastRestNodeContext) {
+            for (Member member :
+                    ((HazelcastRestNodeContext) nodeContext)
+                            .nodeEngine()
+                            .getHazelcastInstance()
+                            .getCluster()
+                            .getMembers()) {
+                if (member.getAddress().equals(address)) {
+                    return member;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Appends the member identity the Web UI needs to target the local REST node explicitly instead
+     * of updating the wrong worker: the member UUID, whether the member is the one serving this
+     * request, and its current tags. Error entries are decorated as well so a member that timed out
+     * is still identifiable in the UI. Entries whose member is unknown are returned unchanged.
+     */
+    private static ObjectNode withMemberIdentity(ObjectNode memberMetrics, Member member) {
+        if (member == null) {
+            return memberMetrics;
+        }
+        memberMetrics.put("uuid", member.getUuid().toString());
+        memberMetrics.put("localMember", member.localMember());
+        ObjectNode tags = JsonUtils.createObjectNode();
+        member.getAttributes().forEach((key, value) -> tags.put(key, value == null ? "" : value));
+        memberMetrics.set("tags", tags);
+        return memberMetrics;
+    }
+
     ArrayNode collectHealthMetrics(Map<Address, CompletableFuture<String>> futures) {
+        return collectHealthMetrics(futures, Collections.emptyMap());
+    }
+
+    ArrayNode collectHealthMetrics(
+            Map<Address, CompletableFuture<String>> futures,
+            Map<Address, Member> membersByAddress) {
         int timeoutSeconds = getHealthMetricsTimeoutSeconds();
         long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
         ArrayNode jsonValues = JsonUtils.createArrayNode();
         for (Map.Entry<Address, CompletableFuture<String>> entry : futures.entrySet()) {
             Address address = entry.getKey();
             CompletableFuture<String> future = entry.getValue();
+            Member member = membersByAddress.get(address);
             if (future == null) {
-                jsonValues.add(unfinishedMember(address, "dispatch-failure"));
+                jsonValues.add(
+                        withMemberIdentity(unfinishedMember(address, "dispatch-failure"), member));
                 continue;
             }
             // clamp to a positive remaining time so already-completed futures are still collected
@@ -1362,7 +1423,8 @@ public abstract class BaseService {
             long remainingNanos = Math.max(1L, deadlineNanos - System.nanoTime());
             try {
                 String input = future.get(remainingNanos, TimeUnit.NANOSECONDS);
-                jsonValues.add(parseSystemMonitoringMetrics(input, address));
+                jsonValues.add(
+                        withMemberIdentity(parseSystemMonitoringMetrics(input, address), member));
             } catch (TimeoutException e) {
                 log.warn(
                         "Timeout after {}s waiting for health metrics from {}",
@@ -1370,7 +1432,7 @@ public abstract class BaseService {
                         address);
                 // cancel() only releases the local future; it cannot stop the remote operation
                 future.cancel(false);
-                jsonValues.add(unfinishedMember(address, "timeout"));
+                jsonValues.add(withMemberIdentity(unfinishedMember(address, "timeout"), member));
             } catch (InterruptedException e) {
                 future.cancel(false);
                 Thread.currentThread().interrupt();
@@ -1380,7 +1442,8 @@ public abstract class BaseService {
                 break;
             } catch (ExecutionException e) {
                 log.error("Failed to get cluster health metrics from {}", address, e);
-                jsonValues.add(unfinishedMember(address, "execution-failure"));
+                jsonValues.add(
+                        withMemberIdentity(unfinishedMember(address, "execution-failure"), member));
             }
         }
         return jsonValues;

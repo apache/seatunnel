@@ -83,6 +83,11 @@ public final class HazelcastRestNodeContext implements RestNodeContext {
         return new HazelcastRestNodeContext(nodeEngine);
     }
 
+    /** @return the node engine this context serves */
+    public NodeEngineImpl nodeEngine() {
+        return nodeEngine;
+    }
+
     private SeaTunnelServer server() {
         SeaTunnelServer server = null;
         try {

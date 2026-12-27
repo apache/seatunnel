@@ -128,7 +128,7 @@ exposing credentials in logs.
 
 ### table_dfs_path [string]
 
-`table_dfs_path` The dfs root path of hudi table, such as 'hdfs://nameserivce/data/hudi/'.
+`table_dfs_path` The dfs root path of hudi table, such as 'hdfs://nameservice/data/hudi/'.
 
 ### table_type [enum]
 
@@ -295,7 +295,7 @@ transform {
 
 sink {
   Hudi {
-    table_dfs_path = "hdfs://nameserivce/data/"
+    table_dfs_path = "hdfs://nameservice/data/"
     conf_files_path = "/home/test/hdfs-site.xml;/home/test/core-site.xml;/home/test/yarn-site.xml"
     table_list = [
       {

@@ -58,6 +58,8 @@ import org.apache.hudi.config.HoodieWriteConfig;
 import org.apache.hudi.exception.HoodieKeyException;
 import org.apache.hudi.index.HoodieIndex;
 import org.apache.hudi.storage.hadoop.HadoopStorageConfiguration;
+import org.apache.parquet.avro.AvroParquetReader;
+import org.apache.parquet.hadoop.ParquetReader;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -70,6 +72,7 @@ import org.mockito.Mockito;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.file.Files;
 import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -81,6 +84,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.apache.seatunnel.api.table.type.BasicType.BOOLEAN_TYPE;
 import static org.apache.seatunnel.api.table.type.BasicType.FLOAT_TYPE;
@@ -170,6 +174,97 @@ public class HudiTest {
         }
         Mockito.verify(user, Mockito.atLeastOnce()).checkTGTAndReloginFromKeytab();
         Mockito.verify(user).logoutUserFromKeytab();
+    }
+
+    /**
+     * A partitioned INSERT without {@code record_key_fields} is the combination the converter has
+     * to tolerate: the partition path comes from the configured partition field while the record
+     * key is generated. This drives the real sink path (config, provider, writer, commit) instead
+     * of only the converter, and asserts that the commit landed in the expected partition with the
+     * expected payload.
+     */
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void testPartitionedInsertWithoutRecordKeyFieldsCommitsPartitionAndPayload() throws Exception {
+        String partitionedTable = "orders_partitioned";
+        java.nio.file.Path root = tempDir.resolve("partitioned-insert");
+        Map<String, Object> options = new HashMap<>();
+        options.put("table_dfs_path", root.toUri().toString());
+        options.put("table_name", partitionedTable);
+        options.put("partition_fields", "dt");
+        options.put("op_type", "INSERT");
+        options.put("batch_size", 1);
+        HudiSinkConfig config = HudiSinkConfig.of(ReadonlyConfig.fromMap(options));
+        HudiTableConfig table = config.getTableList().get(0);
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "payload", "dt"},
+                        new SeaTunnelDataType[] {INT_TYPE, STRING_TYPE, STRING_TYPE});
+        String path = root.resolve("default").resolve(partitionedTable).toUri().toString();
+        Schema schema =
+                convertToSchema(
+                        rowType, AvroSchemaUtils.getAvroRecordQualifiedName(partitionedTable));
+        Configuration conf = new Configuration();
+        HoodieTableMetaClient.withPropertyBuilder()
+                .setTableType(HoodieTableType.COPY_ON_WRITE)
+                .setTableName(partitionedTable)
+                .setPartitionFields("dt")
+                .setTableCreateSchema(schema.toString())
+                .setPayloadClassName(HoodieAvroPayload.class.getName())
+                .initTable(new HadoopStorageConfiguration(conf), path);
+
+        HudiWriteClientProvider provider =
+                new HudiWriteClientProvider(config, partitionedTable, rowType);
+        HudiRecordWriter writer = new HudiRecordWriter(table, provider, rowType);
+        try {
+            writer.open();
+            writer.writeRecord(new SeaTunnelRow(new Object[] {1, "first", "2026-12-02"}));
+        } finally {
+            writer.close();
+        }
+
+        HoodieTableMetaClient metadata =
+                HoodieTableMetaClient.builder()
+                        .setConf(new HadoopStorageConfiguration(conf))
+                        .setBasePath(path)
+                        .build();
+        Assertions.assertEquals(
+                1,
+                metadata.getActiveTimeline()
+                        .getCommitsTimeline()
+                        .filterCompletedInstants()
+                        .countInstants(),
+                "the partitioned INSERT must commit exactly one instant");
+
+        java.nio.file.Path partitionDir =
+                java.nio.file.Paths.get(java.net.URI.create(path)).resolve("dt=2026-12-02");
+        Assertions.assertTrue(
+                Files.isDirectory(partitionDir),
+                "the implicit-key INSERT must commit into the partition derived from dt, but "
+                        + partitionDir
+                        + " does not exist");
+        List<java.nio.file.Path> dataFiles;
+        try (Stream<java.nio.file.Path> listed = Files.list(partitionDir)) {
+            dataFiles =
+                    listed.filter(file -> file.getFileName().toString().endsWith(".parquet"))
+                            .collect(Collectors.toList());
+        }
+        Assertions.assertEquals(
+                1, dataFiles.size(), "the partition must hold exactly one data file: " + dataFiles);
+
+        try (ParquetReader<GenericRecord> reader =
+                AvroParquetReader.<GenericRecord>builder(
+                                new org.apache.hadoop.fs.Path(dataFiles.get(0).toUri()))
+                        .withConf(conf)
+                        .build()) {
+            GenericRecord committed = reader.read();
+            Assertions.assertNotNull(committed, "the committed file must hold the written record");
+            Assertions.assertEquals(1, committed.get("id"));
+            Assertions.assertEquals("first", committed.get("payload").toString());
+            Assertions.assertEquals("2026-12-02", committed.get("dt").toString());
+            Assertions.assertNull(
+                    reader.read(), "the partitioned INSERT must commit the record exactly once");
+        }
     }
 
     protected static @TempDir java.nio.file.Path tempDir;
