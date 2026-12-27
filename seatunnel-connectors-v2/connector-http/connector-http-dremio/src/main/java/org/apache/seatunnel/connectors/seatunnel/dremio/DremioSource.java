@@ -53,7 +53,7 @@ public final class DremioSource
                                 PhysicalColumn.of(
                                         "path",
                                         ArrayType.STRING_ARRAY_TYPE,
-                                        null,
+                                        (Long) null,
                                         false,
                                         null,
                                         "Native catalog path segments"))
@@ -78,7 +78,8 @@ public final class DremioSource
     }
 
     private static PhysicalColumn text(String name, boolean nullable, String description) {
-        return PhysicalColumn.of(name, BasicType.STRING_TYPE, null, nullable, null, description);
+        return PhysicalColumn.of(
+                name, BasicType.STRING_TYPE, (Long) null, nullable, null, description);
     }
 
     @Override
