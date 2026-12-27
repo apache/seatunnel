@@ -45,4 +45,20 @@ public class PostgresTypeUtils {
                         .build();
         return PostgresTypeConverter.INSTANCE.convert(typeDefine);
     }
+
+    /** Convert a pgoutput RELATION column with the metadata required by schema evolution. */
+    public static BasicTypeDefine convertRelationColumnToTypeDefine(Column column) {
+        return BasicTypeDefine.builder()
+                .name(column.name())
+                .columnType(column.typeName())
+                .dataType(column.typeName())
+                .sqlType(column.jdbcType())
+                .length(column.length() < 0 ? null : (long) column.length())
+                .precision(column.length() < 0 ? null : (long) column.length())
+                .scale(column.scale().orElse(0))
+                .nullable(column.isOptional())
+                .defaultValue(column.defaultValueExpression().orElse(null))
+                .comment(column.comment())
+                .build();
+    }
 }

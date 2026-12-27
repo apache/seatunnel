@@ -21,6 +21,7 @@ Supports multiple backends while presenting a unified interface:
   - bedrock  : AWS Bedrock Converse API (Claude models)
   - anthropic: Anthropic Messages API (direct)
   - openai   : OpenAI Chat Completions API
+  - orcarouter: OrcaRouter AI gateway (OpenAI Chat Completions API)
 
 All providers normalize their responses to a common internal format
 so that the agent layer (agents.py) needs no provider-specific code.
@@ -50,10 +51,56 @@ def _env_bool(name: str, default: bool) -> bool:
     return value.strip().lower() not in {"0", "false", "no", "off"}
 
 
+class TruncatedOutputError(RuntimeError):
+    """The model stopped at the token limit without producing anything usable.
+
+    Raised instead of returning the empty turn, because an empty assistant
+    message is indistinguishable from a model that simply had nothing to say:
+    the caller would carry on, generate no config and report a generic
+    failure, with the real cause -- the output budget -- nowhere in the error.
+    """
+
+
+# OpenAI-compatible servers report why generation stopped in `finish_reason`.
+# The internal format in this module mirrors the Bedrock Converse vocabulary
+# (`output.message.content` plus `stopReason`), so each one is translated into
+# that vocabulary rather than invented here.
+#
+# Anything absent or unrecognised still becomes `end_turn`: OpenAI-compatible
+# servers add their own values, and an unfamiliar one is not a reason to fail a
+# call that returned usable content.
+_OPENAI_STOP_REASONS = {
+    "stop": "end_turn",
+    "tool_calls": "tool_use",
+    "length": "max_tokens",
+    "content_filter": "content_filtered",
+}
+
+# Reasoning models disagree on the field name. vLLM's reasoning parser emits
+# `reasoning` from 0.34 on, while earlier builds and several hosted providers
+# emit `reasoning_content`. Reading only one of them silently discards the
+# whole reasoning block, and for a server that requires it to be replayed
+# after a tool call that turns into a protocol error on the next request.
+_OPENAI_REASONING_FIELDS = ("reasoning_content", "reasoning")
+
+
+def _openai_stop_reason(finish_reason: str | None) -> str:
+    """Translate an OpenAI `finish_reason` into an internal stop reason."""
+    return _OPENAI_STOP_REASONS.get(finish_reason or "", "end_turn")
+
+
 def format_llm_error(error: Exception) -> str:
     """Return an actionable error message for common provider protocol issues."""
     message = str(error)
     lower = message.lower()
+    if isinstance(error, TruncatedOutputError):
+        return (
+            f"{message}\n\n"
+            "Hint: the model hit its output token limit before writing any "
+            "answer. Raise max_tokens, shorten the request, or -- for a "
+            "reasoning model -- disable thinking so the budget is not spent "
+            "on reasoning that is then discarded."
+        )
     if "reasoning_content" in lower and "passed back" in lower:
         return (
             f"{message}\n\n"
@@ -777,17 +824,21 @@ class OpenAIProvider(LLMProvider):
 
         stream = self._client.chat.completions.create(**kwargs)
         started_tools: dict[int, str] = {}  # index -> tool_use_id
+        saw_text = False
+        saw_reasoning = False
         for chunk in stream:
             if not chunk.choices:
                 continue
             choice = chunk.choices[0]
             delta = choice.delta
 
-            reasoning_content = self._get_openai_field(delta, "reasoning_content")
+            reasoning_content = self._get_openai_reasoning(delta)
             if reasoning_content:
+                saw_reasoning = True
                 yield {"type": "reasoning_delta", "text": reasoning_content}
 
             if delta and delta.content:
+                saw_text = True
                 yield {"type": "text_delta", "text": delta.content}
 
             if delta and delta.tool_calls:
@@ -802,8 +853,20 @@ class OpenAIProvider(LLMProvider):
             if choice.finish_reason:
                 for idx in sorted(started_tools):
                     yield {"type": "tool_stop", "tool_use_id": started_tools[idx]}
-                sr = "tool_use" if choice.finish_reason == "tool_calls" else "end_turn"
+                sr = _openai_stop_reason(choice.finish_reason)
                 yield {"type": "message_stop", "stop_reason": sr}
+                # Reasoning that consumed the whole budget is the case worth
+                # failing on: the turn ends with no text and no tool call, so
+                # there is nothing for the caller to act on, and reporting it
+                # as a normal stop sends it on to parse an empty config.
+                if sr == "max_tokens" and not saw_text and not started_tools:
+                    raise TruncatedOutputError(
+                        "The model stopped at the output token limit without "
+                        "producing any content"
+                        + (" (the budget was spent on reasoning)"
+                           if saw_reasoning else "")
+                        + "."
+                    )
 
     def _to_openai_messages(self, messages: list[dict], system: str = "") -> list[dict]:
         """Convert internal message format to OpenAI API format."""
@@ -906,7 +969,7 @@ class OpenAIProvider(LLMProvider):
         message = choice.message
         content = []
 
-        reasoning_content = OpenAIProvider._get_openai_field(message, "reasoning_content")
+        reasoning_content = OpenAIProvider._get_openai_reasoning(message)
         if reasoning_content:
             content.append({"reasoningContent": reasoning_content})
 
@@ -923,14 +986,36 @@ class OpenAIProvider(LLMProvider):
                     }
                 })
 
-        stop_reason = "end_turn"
-        if choice.finish_reason == "tool_calls":
-            stop_reason = "tool_use"
+        stop_reason = _openai_stop_reason(choice.finish_reason)
+
+        # Same rule as the streaming path: a turn cut off before it wrote
+        # anything is a failed call, not an empty answer.
+        if stop_reason == "max_tokens" and not message.content and not message.tool_calls:
+            raise TruncatedOutputError(
+                "The model stopped at the output token limit without producing "
+                "any content"
+                + (" (the budget was spent on reasoning)" if reasoning_content else "")
+                + "."
+            )
 
         return {
             "output": {"message": {"role": "assistant", "content": content}},
             "stopReason": stop_reason,
         }
+
+    @staticmethod
+    def _get_openai_reasoning(obj):
+        """Read the reasoning block under whichever field name the server used.
+
+        Both names are accepted because the field is not standardised; see
+        `_OPENAI_REASONING_FIELDS`. The first non-empty one wins, so a server
+        that sends both does not get its reasoning concatenated twice.
+        """
+        for field_name in _OPENAI_REASONING_FIELDS:
+            value = OpenAIProvider._get_openai_field(obj, field_name)
+            if value:
+                return value
+        return None
 
     @staticmethod
     def _get_openai_field(obj, field_name: str):
@@ -1250,6 +1335,66 @@ class BedrockMantleProvider(LLMProvider):
                 }
 
 
+# ─── OrcaRouter Provider ───
+
+class OrcaRouterProvider(OpenAIProvider):
+    """OrcaRouter AI gateway provider (OpenAI Chat Completions API).
+
+    OrcaRouter is an OpenAI-compatible gateway that exposes many models (and
+    provider/model routing namespaces) behind one endpoint. Models are
+    addressed as ``provider/model``, e.g. ``orcarouter/auto`` routes and
+    grades automatically. Defaults to the ``orcarouter/auto`` model, which
+    automatically selects the best model for each request.
+
+    Since OrcaRouter speaks the OpenAI Chat Completions protocol, this
+    provider mirrors :class:`OpenAIProvider` and only customizes the base
+    URL, the API key environment variable, and the default model.
+    """
+
+    #: OrcaRouter's OpenAI-compatible base URL.
+    DEFAULT_BASE_URL = "https://api.orcarouter.ai/v1"
+    #: Default model: auto-routes to the best model for the request.
+    DEFAULT_MODEL = "orcarouter/auto"
+
+    def __init__(self):
+        try:
+            import openai
+        except ImportError:
+            raise ImportError(
+                "openai package required for AI_PROVIDER=orcarouter. "
+                "Install it: pip install openai"
+            )
+
+        api_key = os.environ.get("ORCAROUTER_API_KEY")
+        if not api_key:
+            raise ValueError(
+                "ORCAROUTER_API_KEY environment variable is required for "
+                "AI_PROVIDER=orcarouter"
+            )
+
+        self._model_id = os.environ.get(
+            "ORCAROUTER_MODEL",
+            os.environ.get("OPENAI_MODEL", self.DEFAULT_MODEL))
+        self._fast_model_id = os.environ.get(
+            "ORCAROUTER_SMALL_FAST_MODEL",
+            os.environ.get("OPENAI_SMALL_FAST_MODEL", self._model_id))
+        self._client = openai.OpenAI(api_key=api_key, base_url=self.DEFAULT_BASE_URL)
+        self._echo_reasoning_content = _env_bool(
+            "ORCAROUTER_ECHO_REASONING_CONTENT", True)
+
+    @property
+    def provider_name(self) -> str:
+        return "orcarouter"
+
+    @property
+    def model_id(self) -> str:
+        return self._model_id
+
+    @property
+    def fast_model_id(self) -> str:
+        return self._fast_model_id
+
+
 # ─── Config file ───
 
 
@@ -1286,11 +1431,15 @@ def _auto_detect_provider() -> str | None:
     if os.environ.get("ANTHROPIC_API_KEY"):
         return "anthropic"
 
-    # 2. OpenAI API key
+    # 2. OrcaRouter gateway key
+    if os.environ.get("ORCAROUTER_API_KEY"):
+        return "orcarouter"
+
+    # 3. OpenAI API key
     if os.environ.get("OPENAI_API_KEY"):
         return "openai"
 
-    # 3. AWS credentials (for Bedrock)
+    # 4. AWS credentials (for Bedrock)
     if os.environ.get("AWS_ACCESS_KEY_ID") or os.environ.get("AWS_PROFILE"):
         return "bedrock"
     try:
@@ -1312,6 +1461,7 @@ _PROVIDERS = {
     "bedrock-mantle": BedrockMantleProvider,
     "anthropic": AnthropicProvider,
     "openai": OpenAIProvider,
+    "orcarouter": OrcaRouterProvider,
 }
 
 
@@ -1354,16 +1504,22 @@ def create_provider(provider: str | None = None) -> LLMProvider:
     # Apply model overrides from config file
     if name and "models" in config:
         model_config = config["models"].get(name, {})
-        if model_config.get("model") and not os.environ.get("ANTHROPIC_MODEL") and not os.environ.get("OPENAI_MODEL"):
-            if name in ("openai", "bedrock-mantle"):
-                os.environ.setdefault("OPENAI_MODEL", model_config["model"])
-            else:
-                os.environ.setdefault("ANTHROPIC_MODEL", model_config["model"])
-        if model_config.get("fast_model") and not os.environ.get("ANTHROPIC_SMALL_FAST_MODEL") and not os.environ.get("OPENAI_SMALL_FAST_MODEL"):
-            if name in ("openai", "bedrock-mantle"):
-                os.environ.setdefault("OPENAI_SMALL_FAST_MODEL", model_config["fast_model"])
-            else:
-                os.environ.setdefault("ANTHROPIC_SMALL_FAST_MODEL", model_config["fast_model"])
+        if model_config.get("model"):
+            if name == "orcarouter":
+                os.environ.setdefault("ORCAROUTER_MODEL", model_config["model"])
+            elif not os.environ.get("ANTHROPIC_MODEL") and not os.environ.get("OPENAI_MODEL"):
+                if name in ("openai", "bedrock-mantle"):
+                    os.environ.setdefault("OPENAI_MODEL", model_config["model"])
+                else:
+                    os.environ.setdefault("ANTHROPIC_MODEL", model_config["model"])
+        if model_config.get("fast_model"):
+            if name == "orcarouter":
+                os.environ.setdefault("ORCAROUTER_SMALL_FAST_MODEL", model_config["fast_model"])
+            elif not os.environ.get("ANTHROPIC_SMALL_FAST_MODEL") and not os.environ.get("OPENAI_SMALL_FAST_MODEL"):
+                if name in ("openai", "bedrock-mantle"):
+                    os.environ.setdefault("OPENAI_SMALL_FAST_MODEL", model_config["fast_model"])
+                else:
+                    os.environ.setdefault("ANTHROPIC_SMALL_FAST_MODEL", model_config["fast_model"])
 
     # 4. Auto-detect
     if not name:

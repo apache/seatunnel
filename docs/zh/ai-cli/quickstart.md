@@ -12,6 +12,7 @@ sidebar_position: 2
   - **AWS Bedrock** —— AWS 凭证（profile、环境变量或 IAM 角色）
   - **Anthropic API** —— `ANTHROPIC_API_KEY`
   - **OpenAI API**（或兼容 API）—— `OPENAI_API_KEY`
+  - **OrcaRouter** —— `ORCAROUTER_API_KEY`
 - （可选）SeaTunnel 安装目录，用于引擎级校验和作业执行
 
 ## 安装
@@ -35,6 +36,7 @@ bin/seatunnel-ai.sh
 ```bash
 cd seatunnel-cli
 bash setup.sh          # 安装全部提供商依赖 + 开发工具
+source .venv/bin/activate
 seatunnel --init       # 交互式配置提供商
 ```
 
@@ -57,7 +59,50 @@ export ANTHROPIC_API_KEY=sk-ant-...
 export AI_PROVIDER=openai
 export OPENAI_API_KEY=sk-...
 # export OPENAI_BASE_URL=https://...   # Azure OpenAI、DeepSeek、本地 vLLM 等
+
+# 方式 D：OrcaRouter AI 网关
+export AI_PROVIDER=orcarouter
+export ORCAROUTER_API_KEY=orc_...
+# 模型 ID 使用 provider/model 命名空间（如 deepseek/deepseek-v4-pro）；
+# `orcarouter/auto` 会自动评级并路由每个请求。
+# export ORCAROUTER_MODEL=orcarouter/auto
+# export ORCAROUTER_SMALL_FAST_MODEL=orcarouter/auto
+# export ORCAROUTER_ECHO_REASONING_CONTENT=true   # 可选：保留并回传推理模型的 reasoning_content
 ```
+
+### 推理模型与输出长度上限
+
+对任意 OpenAI 兼容端点，推理内容会按服务端实际使用的字段名读取 ——
+`reasoning_content` 或 `reasoning`（vLLM 的 reasoning parser 从 0.34 起使用后者）——
+因此跨服务端使用推理模型无需额外设置。
+
+如果模型在写出任何回答之前就达到输出 token 上限，CLI 会明确报告这一情况，
+而不是把空响应当成正常结束。这通常意味着推理占用了全部预算：可以提高
+`max_tokens`、缩短请求，或本次运行关闭思考模式。
+
+### OrcaRouter AI 网关
+
+[OrcaRouter](https://www.orcarouter.ai) 是一个 OpenAI 兼容的 AI 网关，在单个端点
+（`https://api.orcarouter.ai/v1`）之后暴露众多模型——Claude、GPT、Gemini、
+DeepSeek、Qwen 等。模型 ID 使用 `provider/model` 命名空间，特殊的
+`orcarouter/auto` 模型会自动为每个请求选择最佳模型。作为一等提供商配置：
+
+```bash
+# 需要 openai 包（复用 ".[openai]" extra）
+pip install -e ".[openai]"
+
+export AI_PROVIDER=orcarouter
+export ORCAROUTER_API_KEY=orc_...
+# export ORCAROUTER_MODEL=deepseek/deepseek-v4-pro    # 可选覆盖
+# export ORCAROUTER_SMALL_FAST_MODEL=orcarouter/auto  # 可选覆盖
+# export ORCAROUTER_ECHO_REASONING_CONTENT=true       # 可选：回传 reasoning_content
+
+seatunnel "Sync MySQL users table to S3 Parquet"
+```
+
+该提供商使用 OpenAI Chat Completions 协议，因此完全支持 CLI 内部的工具调用循环
+（规划期间的连接器查询）、流式输出、多轮会话，以及兼容推理模型的
+reasoning_content 回放。
 
 ### bedrock-mantle：Bedrock 上的 OpenAI 系模型
 
@@ -138,11 +183,27 @@ seatunnel
 
 | 命令 | 说明 |
 |------|------|
-| `/check` | 校验最近生成的配置；失败时自动诊断修复 |
+| `/check` | 校验最近生成的配置；确实被拒绝时自动诊断修复 |
 | `/run` | 通过 REST API 或 `seatunnel.sh` 执行；失败时自动修复 |
 | `/connectors` | 列出可用的 source、sink 和 transform |
 | `/remember <内容>` | 记住非敏感信息（主机、端口、库名等） |
 | `/sessions`、`/resume` | 查看和恢复历史会话 |
+
+### 校验结果的三种状态
+
+生成的配置会以三种状态之一返回，含义各不相同：
+
+| 你会看到 | 含义 |
+|---------|------|
+| `📋 Generated SeaTunnel Config`（绿色）并带 `Dry-run: PASSED` | 没有任何关卡拒绝它：本地检查通过，且引擎的 `--check` 要么通过、**要么根本没能运行**。详见下方说明。 |
+| `⚠ Generated SeaTunnel Config (did not pass validation)`（黄色），并附 `⚠ Unresolved validation failure` 面板 | 某个关卡拒绝了它，且修复次数已用尽。配置仍会返回并保存——只差一处修改的配置好过没有——但它并未完成。面板中是原样的错误信息。 |
+| 说明中出现 `**Dry-run note:**`，或 `/check` 输出 `Dry-run Incomplete` | 检查已启动但**无法得出判定**——launcher 启动失败，或检查超时。这不是对你配置的判定，因此不会触发任何重写。请修复环境后重新执行 `/check`。 |
+
+最后一种情况被刻意与「被拒绝」区分开：引擎从未评估过的配置不会被修复，因为根本没有可供修复的错误。
+
+:::note
+未安装引擎时没有东西可以执行 `--check`，此时结果会被报告为 `Dry-run: PASSED`——所以绿色结果的含义是「没有任何关卡拒绝它」，而**不是**「引擎已验证它」。`/check` 会明确区分这一点，输出 `Engine --check: SKIPPED (seatunnel.sh not found)`，需要确认引擎是否真的看过配置时请用它。
+:::
 
 ## 提问技巧
 

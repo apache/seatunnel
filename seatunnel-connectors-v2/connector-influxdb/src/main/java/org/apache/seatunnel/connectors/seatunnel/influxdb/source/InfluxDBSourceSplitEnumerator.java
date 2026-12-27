@@ -44,6 +44,7 @@ import java.util.stream.Collectors;
 public class InfluxDBSourceSplitEnumerator
         implements SourceSplitEnumerator<InfluxDBSourceSplit, InfluxDBSourceState> {
     final SourceConfig config;
+    private final List<InfluxDBSourceTable> tables;
     private final Context<InfluxDBSourceSplit> context;
     private final Map<Integer, List<InfluxDBSourceSplit>> pendingSplit;
     private final Object stateLock = new Object();
@@ -59,13 +60,23 @@ public class InfluxDBSourceSplitEnumerator
             SourceSplitEnumerator.Context<InfluxDBSourceSplit> context,
             InfluxDBSourceState sourceState,
             SourceConfig config) {
+        this(context, sourceState, config, Collections.emptyList());
+    }
+
+    InfluxDBSourceSplitEnumerator(
+            SourceSplitEnumerator.Context<InfluxDBSourceSplit> context,
+            InfluxDBSourceState sourceState,
+            SourceConfig config,
+            List<InfluxDBSourceTable> tables) {
         this.context = context;
         this.config = config;
-        this.pendingSplit = new HashMap<>();
-        this.shouldEnumerate = sourceState == null;
-        if (sourceState != null) {
+        this.tables = tables;
+        if (sourceState == null) {
+            this.shouldEnumerate = true;
+            this.pendingSplit = new HashMap<>();
+        } else {
             this.shouldEnumerate = sourceState.isShouldEnumerate();
-            this.pendingSplit.putAll(sourceState.getPendingSplit());
+            this.pendingSplit = copyPendingSplits(sourceState.getPendingSplit());
             this.assignCount.set(sourceState.getAssignCount());
         }
     }
@@ -80,22 +91,26 @@ public class InfluxDBSourceSplitEnumerator
                 addPendingSplit(newSplits);
                 shouldEnumerate = false;
             }
-
-            assignSplit(readers);
         }
 
-        log.debug(
-                "No more splits to assign." + " Sending NoMoreSplitsEvent to reader {}.", readers);
+        synchronized (stateLock) {
+            // Restored splits may still need delivery even when enumeration is complete.
+            readers.forEach(this::assignSplit);
+        }
+        log.debug("Finished split assignment, signaling NoMoreSplitsEvent to readers {}", readers);
         readers.forEach(context::signalNoMoreSplits);
     }
 
     @Override
     public void addSplitsBack(List<InfluxDBSourceSplit> splits, int subtaskId) {
         log.debug("Add back splits {} to InfluxDBSourceSplitEnumerator.", splits);
-        if (!splits.isEmpty()) {
+        if (splits.isEmpty()) {
+            return;
+        }
+        synchronized (stateLock) {
             addPendingSplit(splits, subtaskId);
             if (context.registeredReaders().contains(subtaskId)) {
-                assignSplit(Collections.singletonList(subtaskId));
+                assignSplit(subtaskId);
             } else {
                 log.warn(
                         "Reader {} is not registered. Pending splits {} are not assigned.",
@@ -107,39 +122,75 @@ public class InfluxDBSourceSplitEnumerator
 
     @Override
     public int currentUnassignedSplitSize() {
-        return pendingSplit.size();
+        synchronized (stateLock) {
+            return pendingSplit.size();
+        }
     }
 
     @Override
     public void registerReader(int subtaskId) {
         log.debug("Register reader {} to InfluxDBSourceSplitEnumerator.", subtaskId);
-        if (!pendingSplit.isEmpty()) {
-            assignSplit(Collections.singletonList(subtaskId));
+        synchronized (stateLock) {
+            assignSplit(subtaskId);
         }
     }
 
     @Override
     public InfluxDBSourceState snapshotState(long checkpointId) {
         synchronized (stateLock) {
-            return new InfluxDBSourceState(shouldEnumerate, pendingSplit, assignCount.get());
+            return new InfluxDBSourceState(
+                    shouldEnumerate, copyPendingSplits(pendingSplit), assignCount.get());
         }
     }
 
+    private static Map<Integer, List<InfluxDBSourceSplit>> copyPendingSplits(
+            Map<Integer, List<InfluxDBSourceSplit>> pending) {
+        Map<Integer, List<InfluxDBSourceSplit>> copy = new HashMap<>();
+        pending.forEach((reader, splits) -> copy.put(reader, new ArrayList<>(splits)));
+        return copy;
+    }
+
     private Set<InfluxDBSourceSplit> getInfluxDBSplit() {
+        if (tables.isEmpty()) {
+            return getInfluxDBSplit(config, null);
+        }
+        Set<InfluxDBSourceSplit> splits = new HashSet<>();
+        for (InfluxDBSourceTable table : tables) {
+            splits.addAll(getInfluxDBSplit(table.getSourceConfig(), table.getTableId()));
+        }
+        return splits;
+    }
+
+    private Set<InfluxDBSourceSplit> getInfluxDBSplit(SourceConfig config, String tableId) {
         String sql = config.getSql();
         Set<InfluxDBSourceSplit> influxDBSourceSplits = new HashSet<>();
         // no need numPartitions, use one partition
         if (config.getPartitionNum() == 0) {
             influxDBSourceSplits.add(
-                    new InfluxDBSourceSplit(String.valueOf(SourceConfig.DEFAULT_PARTITIONS), sql));
+                    new InfluxDBSourceSplit(
+                            tableId == null
+                                    ? String.valueOf(SourceConfig.DEFAULT_PARTITIONS)
+                                    : tableId + ":0",
+                            sql,
+                            tableId));
             return influxDBSourceSplits;
         }
         // calculate numRange base on (lowerBound upperBound partitionNum)
         List<Pair<Long, Long>> rangePairs =
-                genSplitNumRange(
-                        config.getLowerBound(), config.getUpperBound(), config.getPartitionNum());
+                tableId == null
+                        ? genSplitNumRange(
+                                config.getLowerBound(),
+                                config.getUpperBound(),
+                                config.getPartitionNum())
+                        : genTableSplitRanges(
+                                config.getLowerBound(),
+                                config.getUpperBound(),
+                                config.getPartitionNum());
 
-        String[] sqls = sql.split(InfluxDBSourceOptions.SQL_WHERE.key());
+        String[] sqls =
+                tableId == null
+                        ? sql.split(InfluxDBSourceOptions.SQL_WHERE.key())
+                        : sql.split("(?i)\\s+where\\s+", 2);
         if (sqls.length > 2) {
             throw new InfluxdbConnectorException(
                     CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT,
@@ -164,7 +215,12 @@ public class InfluxDBSourceSplitEnumerator
                 query = query + " and ( " + sqls[1] + " ) ";
             }
             influxDBSourceSplits.add(
-                    new InfluxDBSourceSplit(String.valueOf(i + System.nanoTime()), query));
+                    new InfluxDBSourceSplit(
+                            tableId == null
+                                    ? String.valueOf(i + System.nanoTime())
+                                    : tableId + ":" + i,
+                            query,
+                            tableId));
         }
         return influxDBSourceSplits;
     }
@@ -191,6 +247,22 @@ public class InfluxDBSourceSplitEnumerator
         return rangeList;
     }
 
+    /**
+     * Splits an inclusive integer range without overlap, including uneven and single-value ranges.
+     */
+    static List<Pair<Long, Long>> genTableSplitRanges(long lower, long upper, int partitions) {
+        long count = upper - lower + 1;
+        int splitCount = (int) Math.min(count, partitions);
+        List<Pair<Long, Long>> ranges = new ArrayList<>(splitCount);
+        long start = lower;
+        for (int i = 0; i < splitCount; i++) {
+            long end = start + count / splitCount + (i < count % splitCount ? 1 : 0);
+            ranges.add(Pair.of(start, end));
+            start = end;
+        }
+        return ranges;
+    }
+
     private void addPendingSplit(Collection<InfluxDBSourceSplit> splits) {
         int readerCount = context.currentParallelism();
 
@@ -201,34 +273,44 @@ public class InfluxDBSourceSplitEnumerator
 
         for (InfluxDBSourceSplit split : sortedSplits) {
             int ownerReader = getSplitOwner(assignCount.getAndIncrement(), readerCount);
-            log.info("Assigning {} to {} reader.", split, ownerReader);
+            log.info("Assigning split {} to reader {}", split.splitId(), ownerReader);
             pendingSplit.computeIfAbsent(ownerReader, r -> new ArrayList<>()).add(split);
         }
     }
 
     private void addPendingSplit(Collection<InfluxDBSourceSplit> splits, int ownerReader) {
-        pendingSplit.computeIfAbsent(ownerReader, r -> new ArrayList<>()).addAll(splits);
-    }
-
-    private void assignSplit(Collection<Integer> readers) {
-        log.debug("Assign pendingSplits to readers {}", readers);
-
-        for (int reader : readers) {
-            List<InfluxDBSourceSplit> assignmentForReader = pendingSplit.remove(reader);
-            if (assignmentForReader != null && !assignmentForReader.isEmpty()) {
-                log.info("Assign splits {} to reader {}", assignmentForReader, reader);
-                try {
-                    context.assignSplit(reader, assignmentForReader);
-                } catch (Exception e) {
-                    log.error(
-                            "Failed to assign splits {} to reader {}",
-                            assignmentForReader,
-                            reader,
-                            e);
-                    pendingSplit.put(reader, assignmentForReader);
-                }
+        // A lost acknowledgement can leave the same split in both checkpoints.
+        List<InfluxDBSourceSplit> pending =
+                pendingSplit.computeIfAbsent(ownerReader, r -> new ArrayList<>());
+        Set<String> pendingIds =
+                pending.stream().map(InfluxDBSourceSplit::splitId).collect(Collectors.toSet());
+        for (InfluxDBSourceSplit split : splits) {
+            if (pendingIds.add(split.splitId())) {
+                pending.add(split);
             }
         }
+    }
+
+    /** Called under stateLock so checkpoints observe only completed handoffs. */
+    private void assignSplit(int reader) {
+        List<InfluxDBSourceSplit> splits = pendingSplit.get(reader);
+        if (splits == null || splits.isEmpty()) {
+            return;
+        }
+        log.info("Assigning {} splits to reader {}", splits.size(), reader);
+        try {
+            context.assignSplit(reader, splits);
+        } catch (Exception e) {
+            List<String> splitIds =
+                    splits.stream().map(InfluxDBSourceSplit::splitId).collect(Collectors.toList());
+            String message =
+                    "Failed to assign InfluxDB splits " + splitIds + " to reader " + reader;
+            // Keep the original exception visible to the engine with the assignment details.
+            e.addSuppressed(new IllegalStateException(message));
+            log.error(message, e);
+            throw e;
+        }
+        pendingSplit.remove(reader);
     }
 
     private static int getSplitOwner(int currentAssignCount, int numReaders) {

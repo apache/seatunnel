@@ -27,12 +27,14 @@ import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.factory.TableSinkFactoryContext;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.config.MongodbBaseOptions;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.config.MongodbSinkOptions;
+import org.apache.seatunnel.connectors.seatunnel.mongodb.exception.MongodbConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.serde.RowDataDocumentSerializer;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.serde.RowDataToBsonConverters;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.sink.MongoKeyExtractor;
@@ -50,25 +52,336 @@ import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 import org.bson.BsonDocument;
 import org.bson.Document;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
+import org.junit.jupiter.api.Timeout;
+import org.mockito.MockedStatic;
 import org.testcontainers.containers.Container;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.utility.DockerImageName;
 
+import com.mongodb.ConnectionString;
+import com.mongodb.MongoClientSettings;
+import com.mongodb.client.MongoClient;
+import com.mongodb.client.MongoClients;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.model.Sorts;
 import com.mongodb.client.model.WriteModel;
+import com.mongodb.event.CommandListener;
+import com.mongodb.event.CommandStartedEvent;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 @Slf4j
 public class MongodbIT extends AbstractMongodbIT {
+
+    @Test
+    @Timeout(60)
+    public void testSinkDryRunLeavesDataAndMissingCollectionsUntouched() {
+        String uri =
+                "mongodb://"
+                        + mongodbContainer.getHost()
+                        + ":"
+                        + mongodbContainer.getMappedPort(MONGODB_PORT)
+                        + "/?serverSelectionTimeoutMS=2000&connectTimeoutMS=2000&socketTimeoutMS=2000";
+        String existing = "dry_run_existing";
+        String missing = "dry_run_missing";
+        Document original = new Document("_id", 1).append("value", "keep");
+        MongoCollection<Document> collection =
+                client.getDatabase(MONGODB_DATABASE).getCollection(existing);
+        collection.insertOne(original);
+        try {
+            for (DataSaveMode mode :
+                    Arrays.asList(
+                            DataSaveMode.APPEND_DATA,
+                            DataSaveMode.DROP_DATA,
+                            DataSaveMode.ERROR_WHEN_DATA_EXISTS)) {
+                Map<String, Object> config = sinkDryRunConfig(uri, existing);
+                config.put(MongodbSinkOptions.DATA_SAVE_MODE.key(), mode.name());
+                config.put(MongodbSinkOptions.TRANSACTION.key(), true);
+                validateSinkDryRun(config);
+                Assertions.assertEquals(
+                        Collections.singletonList(original),
+                        collection.find().into(new ArrayList<>()),
+                        mode.name());
+            }
+            validateSinkDryRun(sinkDryRunConfig(uri, missing));
+            Assertions.assertFalse(
+                    client.getDatabase(MONGODB_DATABASE)
+                            .listCollectionNames()
+                            .into(new ArrayList<>())
+                            .contains(missing));
+            Map<String, Object> newDatabase = sinkDryRunConfig(uri, missing);
+            newDatabase.put(MongodbSinkOptions.DATABASE.key(), "dry_run_missing_database");
+            validateSinkDryRun(newDatabase);
+            Assertions.assertFalse(
+                    client.listDatabaseNames()
+                            .into(new ArrayList<>())
+                            .contains("dry_run_missing_database"));
+        } finally {
+            collection.drop();
+        }
+    }
+
+    @Test
+    @Timeout(180)
+    public void testSinkDryRunAuthenticatesWithoutDataPrivileges() {
+        try (GenericContainer<?> authenticated =
+                new GenericContainer<>(DockerImageName.parse("mongo:8.0.11"))
+                        .withEnv("MONGO_INITDB_ROOT_USERNAME", "admin")
+                        .withEnv("MONGO_INITDB_ROOT_PASSWORD", "admin-password")
+                        .withExposedPorts(MONGODB_PORT)
+                        .waitingFor(Wait.forLogMessage(".*Waiting for connections.*", 2))
+                        .withStartupTimeout(Duration.ofMinutes(2))) {
+            authenticated.start();
+            String endpoint =
+                    authenticated.getHost() + ":" + authenticated.getMappedPort(MONGODB_PORT);
+            String options =
+                    "/?authSource=admin&serverSelectionTimeoutMS=2000&connectTimeoutMS=2000&socketTimeoutMS=2000";
+            try (MongoClient admin =
+                    MongoClients.create("mongodb://admin:admin-password@" + endpoint + options)) {
+                admin.getDatabase("admin")
+                        .runCommand(
+                                new Document("createUser", "probe")
+                                        .append("pwd", "probe-password")
+                                        .append("roles", Collections.emptyList()));
+                MongoCollection<Document> collection =
+                        admin.getDatabase(MONGODB_DATABASE).getCollection("dry_run_auth");
+                Document original = new Document("_id", 1).append("value", "keep");
+                collection.insertOne(original);
+
+                String uri = "mongodb://probe:probe-password@" + endpoint + options;
+                // The account has no document privileges. Only ping (and driver session cleanup)
+                // may be sent, and even destructive save modes must leave the documents intact.
+                List<String> commands = new CopyOnWriteArrayList<>();
+                MongoClientSettings settings =
+                        MongoClientSettings.builder()
+                                .applyConnectionString(new ConnectionString(uri))
+                                .addCommandListener(
+                                        new CommandListener() {
+                                            @Override
+                                            public void commandStarted(CommandStartedEvent event) {
+                                                commands.add(event.getCommandName());
+                                            }
+                                        })
+                                .build();
+                try (MongoClient observed = spy(MongoClients.create(settings));
+                        MockedStatic<MongoClients> clients = mockStatic(MongoClients.class)) {
+                    clients.when(() -> MongoClients.create(any(MongoClientSettings.class)))
+                            .thenReturn(observed);
+                    Map<String, Object> config = sinkDryRunConfig(uri, "dry_run_auth");
+                    config.put(
+                            MongodbSinkOptions.DATA_SAVE_MODE.key(), DataSaveMode.DROP_DATA.name());
+                    config.put(MongodbSinkOptions.TRANSACTION.key(), true);
+                    validateSinkDryRun(config);
+                    verify(observed).close();
+                }
+                Assertions.assertEquals(1, commands.stream().filter("ping"::equals).count());
+                Assertions.assertTrue(
+                        commands.stream()
+                                .allMatch(
+                                        command ->
+                                                command.equals("ping")
+                                                        || command.equals("endSessions")),
+                        commands.toString());
+                Assertions.assertEquals(
+                        Collections.singletonList(original),
+                        collection.find().into(new ArrayList<>()));
+
+                // Exercise the unmodified client creation path against an authenticated server too.
+                validateSinkDryRun(sinkDryRunConfig(uri, "not_created"));
+                Assertions.assertFalse(
+                        admin.getDatabase(MONGODB_DATABASE)
+                                .listCollectionNames()
+                                .into(new ArrayList<>())
+                                .contains("not_created"));
+                IllegalStateException failure =
+                        Assertions.assertThrows(
+                                IllegalStateException.class,
+                                () ->
+                                        validateSinkDryRun(
+                                                sinkDryRunConfig(
+                                                        "mongodb://probe:wrong-password@"
+                                                                + endpoint
+                                                                + options,
+                                                        "dry_run_auth")));
+                Assertions.assertEquals(
+                        "MongoDB sink dry-run authentication failed.", failure.getMessage());
+                Assertions.assertNull(failure.getCause());
+                Assertions.assertEquals(0, failure.getSuppressed().length);
+                // Without configured credentials ping only establishes connectivity, not write
+                // access.
+                validateSinkDryRun(
+                        sinkDryRunConfig("mongodb://" + endpoint + options, "dry_run_auth"));
+            }
+        }
+    }
+
+    @Test
+    @Timeout(10)
+    public void testSinkDryRunFailsWithinConfiguredTimeout() throws IOException {
+        // Keep the port occupied but never speak MongoDB: no race with another process binding it.
+        try (ServerSocket unresponsive =
+                new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            String uri =
+                    "mongodb://127.0.0.1:"
+                            + unresponsive.getLocalPort()
+                            + "/?serverSelectionTimeoutMS=1000&connectTimeoutMS=1000&socketTimeoutMS=1000";
+            IllegalStateException failure =
+                    Assertions.assertThrows(
+                            IllegalStateException.class,
+                            () -> validateSinkDryRun(sinkDryRunConfig(uri, "not_created")));
+            Assertions.assertEquals(
+                    "MongoDB sink dry-run connection timed out.", failure.getMessage());
+            Assertions.assertNull(failure.getCause());
+            Assertions.assertEquals(0, failure.getSuppressed().length);
+        }
+    }
+
+    private Map<String, Object> sinkDryRunConfig(String uri, String collection) {
+        Map<String, Object> config = new HashMap<>();
+        config.put(MongodbSinkOptions.URI.key(), uri);
+        config.put(MongodbSinkOptions.DATABASE.key(), MONGODB_DATABASE);
+        config.put(MongodbSinkOptions.COLLECTION.key(), collection);
+        return config;
+    }
+
+    @Test
+    @Timeout(60)
+    public void testSinkDryRunDoesNotChangeRuntimeSaveModes() throws Exception {
+        String uri =
+                "mongodb://"
+                        + mongodbContainer.getHost()
+                        + ":"
+                        + mongodbContainer.getMappedPort(MONGODB_PORT);
+        String name = "dry_run_then_write";
+        MongoCollection<Document> collection =
+                client.getDatabase(MONGODB_DATABASE).getCollection(name);
+        for (DataSaveMode mode :
+                Arrays.asList(
+                        DataSaveMode.APPEND_DATA,
+                        DataSaveMode.DROP_DATA,
+                        DataSaveMode.ERROR_WHEN_DATA_EXISTS)) {
+            Document original = new Document("_id", 0).append("value", "keep");
+            collection.insertOne(original);
+            try {
+                Map<String, Object> config = sinkDryRunConfig(uri, name);
+                config.put(MongodbSinkOptions.DATA_SAVE_MODE.key(), mode.name());
+                config.put(MongodbSinkOptions.BUFFER_FLUSH_MAX_ROWS.key(), 1);
+                TableSinkFactoryContext context =
+                        new TableSinkFactoryContext(
+                                getCatalogTable(name),
+                                ReadonlyConfig.fromMap(config),
+                                getClass().getClassLoader());
+                MongodbSinkFactory factory = new MongodbSinkFactory();
+                factory.validateConnectionForDryRun(context);
+                Assertions.assertEquals(
+                        Collections.singletonList(original),
+                        collection.find().into(new ArrayList<>()));
+                MongodbSink sink = (MongodbSink) factory.createSink(context).createSink();
+                try (SaveModeHandler handler = sink.getSaveModeHandler().get()) {
+                    handler.open();
+                    if (mode == DataSaveMode.ERROR_WHEN_DATA_EXISTS) {
+                        Assertions.assertThrows(
+                                SeaTunnelRuntimeException.class, handler::handleSaveMode);
+                        Assertions.assertEquals(1, collection.countDocuments());
+                        continue;
+                    }
+                    handler.handleSaveMode();
+                }
+                SinkWriter<SeaTunnelRow, MongodbCommitInfo, DocumentBulk> writer =
+                        sink.createWriter(new DefaultSinkWriterContext(0, 1));
+                try {
+                    writer.write(getSeaTunnelRowOne());
+                } finally {
+                    writer.close();
+                }
+                Assertions.assertEquals(
+                        mode == DataSaveMode.APPEND_DATA ? 2 : 1,
+                        collection.countDocuments(),
+                        mode.name());
+            } finally {
+                collection.drop();
+            }
+        }
+    }
+
+    private void validateSinkDryRun(Map<String, Object> config) {
+        new MongodbSinkFactory()
+                .validateConnectionForDryRun(
+                        new TableSinkFactoryContext(
+                                null, ReadonlyConfig.fromMap(config), getClass().getClassLoader()));
+    }
+
+    @Test
+    @Timeout(60)
+    public void testMissingCompositeKeyPreservesExistingDocument() throws IOException {
+        String name = "missing_composite_key";
+        String uri =
+                String.format(
+                        "mongodb://%s:%d",
+                        mongodbContainer.getHost(), mongodbContainer.getMappedPort(MONGODB_PORT));
+        Map<String, Object> config = sinkDryRunConfig(uri, name);
+        config.put(MongodbSinkOptions.PRIMARY_KEY.key(), Arrays.asList("tenant_id", "c_int"));
+        // With upsert disabled, the writer checks the key only for updates and deletes.
+        config.put(MongodbSinkOptions.UPSERT_ENABLE.key(), false);
+        TableSinkFactoryContext context =
+                new TableSinkFactoryContext(
+                        getCatalogTable(name),
+                        ReadonlyConfig.fromMap(config),
+                        getClass().getClassLoader());
+        MongodbSink sink = (MongodbSink) new MongodbSinkFactory().createSink(context).createSink();
+        MongoCollection<Document> collection =
+                client.getDatabase(MONGODB_DATABASE).getCollection(name);
+        Document original =
+                new Document("_id", "existing")
+                        .append("tenant_id", 2)
+                        .append("c_int", 7L)
+                        .append("score", 100);
+        try {
+            collection.insertOne(original);
+            SinkWriter<SeaTunnelRow, MongodbCommitInfo, DocumentBulk> writer =
+                    sink.createWriter(new DefaultSinkWriterContext(0, 1));
+            try {
+                for (RowKind kind : Arrays.asList(RowKind.UPDATE_AFTER, RowKind.DELETE)) {
+                    SeaTunnelRow row = createRow(kind, 7L, "other tenant", 900);
+                    MongodbConnectorException failure =
+                            Assertions.assertThrows(
+                                    MongodbConnectorException.class, () -> writer.write(row));
+                    Assertions.assertTrue(failure.getMessage().contains("tenant_id"));
+                    writer.prepareCommit();
+                    Assertions.assertEquals(
+                            Collections.singletonList(original),
+                            collection.find().into(new ArrayList<>()),
+                            kind.name());
+                }
+            } finally {
+                writer.close();
+            }
+        } finally {
+            collection.drop();
+        }
+    }
 
     @TestTemplate
     public void testMongodbSourceAndSink(TestContainer container)
@@ -79,6 +392,54 @@ public class MongodbIT extends AbstractMongodbIT {
         Container.ExecResult assertResult = container.executeJob("/mongodb_source_to_assert.conf");
         Assertions.assertEquals(0, assertResult.getExitCode(), assertResult.getStderr());
         clearData(MONGODB_SINK_TABLE);
+    }
+
+    @TestTemplate
+    public void testSinkWithOmittedBufferAndRetryOptions(TestContainer container)
+            throws IOException, InterruptedException {
+        // Without buffer-flush.* / retry.*, the declared defaults apply: rows are batched
+        // (first row, then 1000, then a 233-row tail) and the tail below the batch size is
+        // still written before the job completes.
+        // The insert-command counter is server-wide; the tests of this class run sequentially.
+        try {
+            long insertsBefore = insertCommandCount();
+            Container.ExecResult result =
+                    container.executeJob("/fake_source_to_mongodb_omitted_buffer_options.conf");
+            Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+            long batchedInserts = insertCommandCount() - insertsBefore;
+            log.info("Omitted buffer options: {} insert commands for 1234 rows", batchedInserts);
+
+            Assertions.assertEquals(1234, countDocuments("test_omitted_buffer_options"));
+            // One insert command per bulk write. Per-row writing, the previous behavior, would
+            // issue 1234; the bound leaves room for engine-specific extra flushes.
+            Assertions.assertTrue(
+                    batchedInserts > 0 && batchedInserts <= 10,
+                    "expected batched bulk writes, got " + batchedInserts + " insert commands");
+
+            // Control: explicit options keep their values (one bulk write per row).
+            insertsBefore = insertCommandCount();
+            result = container.executeJob("/fake_source_to_mongodb_explicit_buffer_options.conf");
+            Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+            Assertions.assertEquals(1234, countDocuments("test_explicit_buffer_options"));
+            Assertions.assertEquals(1234, insertCommandCount() - insertsBefore);
+        } finally {
+            clearData("test_omitted_buffer_options");
+            clearData("test_explicit_buffer_options");
+        }
+    }
+
+    private long countDocuments(String collection) {
+        return client.getDatabase(MONGODB_DATABASE).getCollection(collection).countDocuments();
+    }
+
+    /** Number of insert commands the server has executed; each bulk write is one command. */
+    private long insertCommandCount() {
+        Document status = client.getDatabase("admin").runCommand(new Document("serverStatus", 1));
+        Document insert =
+                status.get("metrics", Document.class)
+                        .get("commands", Document.class)
+                        .get("insert", Document.class);
+        return ((Number) insert.get("total")).longValue();
     }
 
     @TestTemplate
@@ -197,6 +558,55 @@ public class MongodbIT extends AbstractMongodbIT {
         clearData(MONGODB_SPLIT_RESULT_TABLE);
     }
 
+    /**
+     * Splits of a split key whose values have several BSON types, or are missing, null or NaN, must
+     * read every document once. A range of the split key matches only values of the type of its
+     * bound, so splits between bounds of two types read nothing, and a sampled document without the
+     * key made a split without bounds that read the whole collection again. A match query on the
+     * split key must hold in every split, and a dotted split key names a field of an embedded
+     * document.
+     */
+    @TestTemplate
+    public void testMongodbSourceSplitKeyOfSeveralTypes(TestContainer container)
+            throws IOException, InterruptedException {
+        List<Integer> all =
+                TEST_SPLIT_KEY_TYPES_DATASET.stream()
+                        .map(d -> d.getInteger("c_id"))
+                        .collect(Collectors.toList());
+        assertSplitKeyTypesJobReads(
+                container, "/splitIT/mongodb_split_key_types_source_to_mongodb.conf", all);
+        assertSplitKeyTypesJobReads(
+                container, "/splitIT/mongodb_split_id_types_source_to_mongodb.conf", all);
+        assertSplitKeyTypesJobReads(
+                container, "/splitIT/mongodb_split_nested_key_source_to_mongodb.conf", all);
+        List<Integer> matched =
+                TEST_SPLIT_KEY_TYPES_DATASET.stream()
+                        .filter(d -> d.get("c_key") instanceof Integer)
+                        .filter(d -> d.getInteger("c_key") >= 150)
+                        .map(d -> d.getInteger("c_id"))
+                        .collect(Collectors.toList());
+        assertSplitKeyTypesJobReads(
+                container, "/splitIT/mongodb_split_key_match_source_to_mongodb.conf", matched);
+    }
+
+    private void assertSplitKeyTypesJobReads(
+            TestContainer container, String config, List<Integer> expectedIds)
+            throws IOException, InterruptedException {
+        try {
+            Container.ExecResult result = container.executeJob(config);
+            Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+            List<Integer> readIds = new ArrayList<>();
+            client.getDatabase(MONGODB_DATABASE)
+                    .getCollection(MONGODB_SPLIT_KEY_TYPES_RESULT_TABLE)
+                    .find()
+                    .forEach(d -> readIds.add(d.getInteger("c_id")));
+            Collections.sort(readIds);
+            Assertions.assertEquals(expectedIds, readIds, config);
+        } finally {
+            clearData(MONGODB_SPLIT_KEY_TYPES_RESULT_TABLE);
+        }
+    }
+
     @TestTemplate
     public void testCompatibleParameters(TestContainer container)
             throws IOException, InterruptedException {
@@ -265,11 +675,14 @@ public class MongodbIT extends AbstractMongodbIT {
                 client.getDatabase(MONGODB_DATABASE)
                         .getCollection(collectionOneStr, BsonDocument.class);
         Assertions.assertEquals(1, collectionOne.countDocuments());
+        Assertions.assertEquals(
+                -128, collectionOne.find().first().getInt32("val_tinyint").getValue());
         String collectionTwoStr = "testDatabase2_testSchema2_testTable2_check";
         MongoCollection<BsonDocument> collectionTwo =
                 client.getDatabase(MONGODB_DATABASE)
                         .getCollection(collectionTwoStr, BsonDocument.class);
         Assertions.assertEquals(1, collectionTwo.countDocuments());
+        Assertions.assertEquals(1, collectionTwo.find().first().getInt32("val_tinyint").getValue());
         clearData(collectionOneStr);
         clearData(collectionTwoStr);
     }

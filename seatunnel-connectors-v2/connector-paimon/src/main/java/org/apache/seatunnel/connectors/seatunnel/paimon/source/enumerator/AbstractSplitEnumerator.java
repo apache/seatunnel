@@ -22,6 +22,7 @@ import org.apache.seatunnel.shade.com.google.common.util.concurrent.ThreadFactor
 
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.common.constants.JobMode;
+import org.apache.seatunnel.common.utils.HashUtils;
 import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.connectors.seatunnel.paimon.source.PaimonSourceSplit;
 import org.apache.seatunnel.connectors.seatunnel.paimon.source.PaimonSourceSplitGenerator;
@@ -39,6 +40,7 @@ import javax.annotation.Nullable;
 
 import java.io.IOException;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -49,7 +51,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -77,6 +78,13 @@ public abstract class AbstractSplitEnumerator
     protected final Map<String, Long> nextSnapshotIds;
 
     private ExecutorService executorService;
+
+    /**
+     * Guarded by {@link #stateLock}. The discovery thread stores the first failure and skips
+     * further scans. The next engine callback clears and rethrows it before scanning or assigning
+     * splits. Checkpoints only need the pending splits and scan positions to resume delivery.
+     */
+    @Nullable private RuntimeException discoveryFailure;
 
     public AbstractSplitEnumerator(
             Context<PaimonSourceSplit> context,
@@ -139,6 +147,7 @@ public abstract class AbstractSplitEnumerator
     @Override
     public void run() throws Exception {
         synchronized (stateLock) {
+            checkDiscoveryFailure();
             loadNewSplits();
         }
     }
@@ -196,6 +205,7 @@ public abstract class AbstractSplitEnumerator
     }
 
     private void assignSplitsLocked() {
+        checkDiscoveryFailure();
         Iterator<Integer> pendingReaderIterator = readersAwaitingSplit.iterator();
         while (pendingReaderIterator.hasNext()) {
             Integer pendingReader = pendingReaderIterator.next();
@@ -203,41 +213,70 @@ public abstract class AbstractSplitEnumerator
                 pendingReaderIterator.remove();
                 continue;
             }
-            LinkedList<PaimonSourceSplit> assignedTaskSplits = new LinkedList<>();
-            for (PaimonSourceSplit fileSourceSplit : pendingSplits) {
-                final int splitOwner =
-                        getSplitOwner(fileSourceSplit.splitId(), context.currentParallelism());
-                if (splitOwner == pendingReader) {
-                    assignedTaskSplits.add(fileSourceSplit);
-                }
-            }
-
-            if (!assignedTaskSplits.isEmpty()) {
-                log.info("Assign splits {} to reader {}", assignedTaskSplits, pendingReader);
-                try {
-                    context.assignSplit(pendingReader, assignedTaskSplits);
-                    // remove the assigned splits from pending splits
-                    assignedTaskSplits.forEach(pendingSplits::remove);
-                } catch (Exception e) {
-                    log.error(
-                            "Failed to assign splits {} to reader {}",
-                            assignedTaskSplits,
-                            pendingReader,
-                            e);
-                    pendingSplits.addAll(assignedTaskSplits);
+            int parallelism = context.currentParallelism();
+            Iterator<PaimonSourceSplit> splits = pendingSplits.iterator();
+            while (splits.hasNext()) {
+                PaimonSourceSplit split = splits.next();
+                if (getSplitOwner(split.splitId(), parallelism) == pendingReader) {
+                    // A context can deliver part of a list before throwing. Track each success.
+                    log.debug("Assign split {} to reader {}", split.splitId(), pendingReader);
+                    context.assignSplit(pendingReader, Collections.singletonList(split));
+                    splits.remove();
                 }
             }
         }
     }
 
     protected void loadNewSplits() {
-        CompletableFuture.supplyAsync(this::scanNextSnapshot, executorService)
-                .whenComplete(this::processDiscoveredSplits);
+        executorService.execute(this::discoverSplitsAsync);
+    }
+
+    /** Defer background failures to the engine before it can resume split delivery. */
+    private void discoverSplitsAsync() {
+        synchronized (stateLock) {
+            if (discoveryFailure != null) {
+                return;
+            }
+            try {
+                scanAndAssignSplits();
+            } catch (Exception failure) {
+                // Zeta can also throw a checked exception while serializing a split.
+                discoveryFailure =
+                        failure instanceof RuntimeException
+                                ? (RuntimeException) failure
+                                : new SeaTunnelException(failure);
+                log.error(
+                        "Failed to discover or assign Paimon splits. The next split request "
+                                + "will report the failure.",
+                        failure);
+            }
+        }
+    }
+
+    /** Report an async failure to the engine before retrying delivery. Called under stateLock. */
+    private void checkDiscoveryFailure() {
+        if (discoveryFailure != null) {
+            RuntimeException failure = discoveryFailure;
+            discoveryFailure = null;
+            throw failure;
+        }
+    }
+
+    /** Scan and assign under {@link #stateLock}, handling end of scan separately from failures. */
+    private void scanAndAssignSplits() {
+        List<PlanWithNextSnapshotId> plans;
+        try {
+            plans = scanNextSnapshot();
+        } catch (RuntimeException e) {
+            processDiscoveredSplits(null, e);
+            return;
+        }
+        processDiscoveredSplits(plans, null);
     }
 
     /** Hash algorithm for assigning splits to readers */
     protected static int getSplitOwner(String tp, int numReaders) {
-        return (tp.hashCode() & Integer.MAX_VALUE) % numReaders;
+        return HashUtils.bucketIndex(tp.hashCode(), numReaders);
     }
 
     // ------------------------------------------------------------------------
@@ -269,24 +308,25 @@ public abstract class AbstractSplitEnumerator
                 log.debug("Catching EndOfStreamException, the stream is finished.");
                 assignSplits();
             } else {
-                log.error("Failed to enumerate files", error);
                 throw new SeaTunnelException(error);
             }
             return;
         }
 
         synchronized (stateLock) {
-            for (PlanWithNextSnapshotId planWithNextSnapshotId : planWithNextSnapshotIds) {
-                nextSnapshotId = planWithNextSnapshotId.nextSnapshotId;
-                nextSnapshotIds.put(
-                        planWithNextSnapshotId.tableId, planWithNextSnapshotId.nextSnapshotId);
-                TableScan.Plan plan = planWithNextSnapshotId.plan;
-                if (plan.splits().isEmpty()) {
-                    continue;
-                }
-                addSplits(splitGenerator.createSplits(planWithNextSnapshotId.tableId, plan));
-            }
+            enqueueDiscoveredSplits(planWithNextSnapshotIds);
             assignSplitsLocked();
+        }
+    }
+
+    /** Queue the plan under {@link #stateLock} before attempting delivery to any reader. */
+    protected void enqueueDiscoveredSplits(List<PlanWithNextSnapshotId> plans) {
+        for (PlanWithNextSnapshotId tablePlan : plans) {
+            nextSnapshotId = tablePlan.nextSnapshotId;
+            nextSnapshotIds.put(tablePlan.tableId, tablePlan.nextSnapshotId);
+            if (!tablePlan.plan.splits().isEmpty()) {
+                addSplits(splitGenerator.createSplits(tablePlan.tableId, tablePlan.plan));
+            }
         }
     }
 

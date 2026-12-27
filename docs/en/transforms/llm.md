@@ -10,37 +10,65 @@ more.
 
 ## Options
 
-| name                   | type   | required | default value |
-|------------------------|--------|----------|---------------|
-| model_provider         | enum   | yes      |               |
-| output_data_type       | enum   | no       | String        |
-| output_column_name     | string | no       | llm_output    |
-| prompt                 | string | yes      |               |
-| inference_columns      | list   | no       |               |
-| model                  | string | yes      |               |
-| api_key                | string | yes      |               |
-| api_path               | string | no       |               |
-| custom_config          | map    | no       |               |
-| custom_response_parse  | string | no       |               |
-| custom_request_headers | map    | no       |               |
-| custom_request_body    | map    | no       |               |
+| name                       | type   | required                              | default value |
+|----------------------------|--------|---------------------------------------|---------------|
+| model_provider             | enum   | yes                                   |               |
+| output_data_type           | enum   | no                                    | String        |
+| strict_boolean_output  | boolean | no      | false         |
+| output_column_name         | string | no                                    | llm_output    |
+| prompt                     | string | yes                                   |               |
+| inference_columns          | list   | no                                    |               |
+| model                      | string | yes                                   |               |
+| api_key                    | string | conditional (required for OPENAI, DOUBAO, MICROSOFT) |             |
+| api_path                   | string | no                                    | provider-specific, see below |
+| process_batch_size         | int    | no                                    | 100           |
+| custom_config              | map    | conditional (required for CUSTOM)     |               |
+| custom_response_parse      | string | no                                    |               |
+| custom_request_headers     | map    | no                                    |               |
+| custom_request_body        | map    | no                                    |               |
+| table_transform            | array  | no                                    |               |
+| table_match_regex          | string | no                                    | `.*`          |
+| rule_match_mode            | enum   | no                                    | FIRST_MATCH   |
+
+> Note: `process_batch_size` is accepted by the LLM transform factory for compatibility and defaults to `100`, but the LLM transform does not currently consume it: every row is sent to the model as a single-element request, so changing this option does not alter batching behavior.
+
+> Note: for multi-table processing, the transform also accepts `table_transform`, `table_match_regex` and `rule_match_mode`; see [Multi-Table Transform](transform-multi-table.md).
 
 ### model_provider
 
 The model provider to use. The available options are:
 OPENAI, DOUBAO, DEEPSEEK, KIMIAI, MICROSOFT, ZHIPU, CUSTOM
 
-> tips: If you use Microsoft, please make sure api_path cannot be empty
+> Note: QIANFAN is accepted by the option enum but the LLM transform does not implement it and fails at initialization; it is only supported by the embedding transform.
 
+> tips: If you use Microsoft, please make sure api_path cannot be empty
 ### output_data_type
 
 The data type of the output data. The available options are:
 STRING,INT,BIGINT,DOUBLE,BOOLEAN.
 Default value is STRING.
 
+### strict_boolean_output
+
+Optional validation for `output_data_type = BOOLEAN`. The default is `false` and preserves
+the existing conversion: only `true` (case-insensitive) becomes `true`; other values,
+including an empty string or a null element, become `false`.
+
+Set `strict_boolean_output = true` to require exactly one non-null `true` or `false`
+value from the model for each input row. Matching is case-insensitive and does not trim
+whitespace. Values such as `"unknown"`, `""`, `" true "`, `1`, null, an empty result, or
+multiple results fail the transform instead of producing a boolean value. The validation
+error does not include the input row or model response. This option does not add row
+skipping or error-table routing, and has no effect on other output data types.
+
+```hocon
+output_data_type = BOOLEAN
+strict_boolean_output = true
+```
+
 ### output_column_name
 
-Custom output data field name. A custom field name that is the same as an existing field name is replaced with 'llm_output'.
+Custom output data field name. It must not duplicate an existing input field name, otherwise the transform fails with the error `llm inference field name ... already exists`.
 
 ### prompt
 
@@ -97,15 +125,30 @@ If you use an OpenAI model, please refer to https://developers.openai.com/api/do
 The API key to use for the model provider.
 If you use OpenAI model, please refer https://help.openai.com/en/articles/4936850-how-to-create-and-use-an-api-key for how to get the API key.
 
+This option is required when `model_provider` is `OPENAI`, `DOUBAO` or `MICROSOFT`.
+
+This option is not used when `model_provider` is `CUSTOM`; in that case the request is fully described by `custom_config`.
+
 ### api_path
 
 The API path to use for the model provider. In most cases, you do not need to change this configuration. If you
 are using an API agent's service, you may need to configure it to the agent's API address.
 
+When unset, a provider-specific built-in default path is used, for example OPENAI
+`https://api.openai.com/v1/chat/completions`, DOUBAO
+`https://ark.cn-beijing.volces.com/api/v3/chat/completions`, KIMIAI
+`https://api.moonshot.cn/v1/chat/completions`, DEEPSEEK `https://api.deepseek.com/chat/completions`
+and ZHIPU `https://open.bigmodel.cn/api/paas/v4/chat/completions`. Among the supported LLM
+providers, MICROSOFT and CUSTOM have no built-in default and require this option to be set
+(for MICROSOFT it is mandatory, see the tip above).
+
 ### custom_config
 
 The `custom_config` option allows you to provide additional custom configurations for the model. This is a map where you
 can define various settings that might be required by the specific model you're using.
+
+`custom_response_parse`, `custom_request_headers` and `custom_request_body` are only read from inside this
+`custom_config` block (see the example below); setting them at the top level of the transform has no effect.
 
 ### custom_response_parse
 

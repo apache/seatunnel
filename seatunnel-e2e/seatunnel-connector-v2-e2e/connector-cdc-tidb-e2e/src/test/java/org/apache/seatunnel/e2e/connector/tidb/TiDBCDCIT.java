@@ -24,27 +24,23 @@ import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 import org.apache.seatunnel.e2e.common.junit.TestContainerExtension;
+import org.apache.seatunnel.e2e.common.util.DependencyJar;
 import org.apache.seatunnel.e2e.common.util.JobIdGenerator;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.TestTemplate;
-import org.testcontainers.containers.Container;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.utility.MountableFile;
 import org.tikv.common.TiSession;
 
 import com.mysql.cj.jdbc.Driver;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -88,59 +84,89 @@ public class TiDBCDCIT extends TiDBTestBase implements TestResource {
     @TestContainerExtension
     protected final ContainerExtendedFactory extendedFactory =
             container -> {
-                Container.ExecResult extraCommands =
-                        container.execInContainer("bash", "-c", "mkdir -p " + TIDB_CDC_PLUGIN_LIB);
-                Assertions.assertEquals(0, extraCommands.getExitCode(), extraCommands.getStderr());
-
-                copyDriverToContainer(container, mysqlDriverJarPath());
-                copyDriverToContainer(container, tiKVClientJarPath());
+                DependencyJar.of(Driver.class).copyTo(container, TIDB_CDC_PLUGIN_LIB);
+                DependencyJar.of(TiSession.class).copyTo(container, TIDB_CDC_PLUGIN_LIB);
             };
-
-    private void copyDriverToContainer(GenericContainer<?> container, Path driverJarPath) {
-        container.copyFileToContainer(
-                MountableFile.forHostPath(driverJarPath),
-                TIDB_CDC_PLUGIN_LIB + "/" + driverJarPath.getFileName());
-    }
-
-    private Path mysqlDriverJarPath() {
-        try {
-            Path driverJarPath =
-                    Paths.get(
-                            Driver.class
-                                    .getProtectionDomain()
-                                    .getCodeSource()
-                                    .getLocation()
-                                    .toURI());
-            Assertions.assertTrue(Files.isRegularFile(driverJarPath));
-            return driverJarPath;
-        } catch (Exception e) {
-            throw new RuntimeException(
-                    "Failed to resolve MySQL JDBC driver jar from the test classpath", e);
-        }
-    }
-
-    private Path tiKVClientJarPath() {
-        try {
-            Path driverJarPath =
-                    Paths.get(
-                            TiSession.class
-                                    .getProtectionDomain()
-                                    .getCodeSource()
-                                    .getLocation()
-                                    .toURI());
-            Assertions.assertTrue(Files.isRegularFile(driverJarPath));
-            return driverJarPath;
-        } catch (Exception e) {
-            throw new RuntimeException(
-                    "Failed to resolve TiKV client jar from the test classpath", e);
-        }
-    }
 
     @BeforeAll
     @Override
     public void startUp() throws Exception {
         startContainers();
         initializeTidbTable("tidb_cdc");
+    }
+
+    /**
+     * Runs real snapshot and CDC operations with a clustered decimal key shorter than eight bytes.
+     * Exact nonempty data reconciliation detects missing keys, lost transaction rows and wrong
+     * images.
+     */
+    @TestTemplate
+    public void testShortClusteredDecimalPrimaryKey(TestContainer container) throws Exception {
+        String source = "tidb_cdc.tidb_cdc_common_handle_source";
+        String sink = "tidb_cdc.tidb_cdc_common_handle_sink";
+        executeSql(
+                "CREATE TABLE IF NOT EXISTS "
+                        + source
+                        + " (id DECIMAL(9,0) NOT NULL, name VARCHAR(64), PRIMARY KEY(id) CLUSTERED)");
+        executeSql(
+                "CREATE TABLE IF NOT EXISTS "
+                        + sink
+                        + " (id DECIMAL(9,0) NOT NULL PRIMARY KEY, name VARCHAR(64))");
+        executeSql("DELETE FROM " + source);
+        executeSql("DELETE FROM " + sink);
+        executeSql("INSERT INTO " + source + " VALUES (1,'snapshot-one'),(2,'snapshot-two')");
+        CompletableFuture<?> running =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            try {
+                                return container.executeJob("/tidb/tidbcdc_common_handle.conf");
+                            } catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        });
+        await().atMost(120, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            if (running.isCompletedExceptionally()) {
+                                running.join();
+                            }
+                            Assertions.assertEquals(2, query("SELECT id,name FROM " + sink).size());
+                            Assertions.assertEquals(
+                                    JsonUtils.toJsonString(
+                                            query(
+                                                    "SELECT id,name FROM "
+                                                            + source
+                                                            + " ORDER BY id")),
+                                    JsonUtils.toJsonString(
+                                            query("SELECT id,name FROM " + sink + " ORDER BY id")));
+                        });
+        // All keys share one transaction timestamp; the reader must keep every full record key.
+        try (Connection connection = getJdbcConnection()) {
+            connection.setAutoCommit(false);
+            try (Statement statement = connection.createStatement()) {
+                statement.executeUpdate(
+                        "INSERT INTO " + source + " VALUES (3,'stream-three'),(4,'stream-four')");
+                statement.executeUpdate("UPDATE " + source + " SET name='updated-one' WHERE id=1");
+                statement.executeUpdate("DELETE FROM " + source + " WHERE id=2");
+            }
+            connection.commit();
+        }
+        await().atMost(120, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            if (running.isCompletedExceptionally()) {
+                                running.join();
+                            }
+                            Assertions.assertEquals(3, query("SELECT id,name FROM " + sink).size());
+                            Assertions.assertEquals(
+                                    JsonUtils.toJsonString(
+                                            query(
+                                                    "SELECT id,name FROM "
+                                                            + source
+                                                            + " ORDER BY id")),
+                                    JsonUtils.toJsonString(
+                                            query("SELECT id,name FROM " + sink + " ORDER BY id")));
+                        });
     }
 
     @TestTemplate

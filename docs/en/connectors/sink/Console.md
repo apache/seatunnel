@@ -29,6 +29,8 @@ For each non-empty row, Console prints the subtask index, row index, table id, r
 
 Console can receive rows from multiple upstream tables and can apply schema change events for display. Because it writes to logs, it does not provide exactly-once delivery or CDC writes to an external system.
 
+> The Console sink always enables schema-evolution handling (`ADD_COLUMN`, `DROP_COLUMN`, `RENAME_COLUMN`, `UPDATE_COLUMN`) so changes to the upstream schema are reflected in the printed row types.
+
 ## Options
 
 | Name                     | Type    | Required | Default | Description                                                                                                  |
@@ -48,7 +50,7 @@ subtaskIndex=<subtask>  rowIndex=<index>:  SeaTunnelRow#tableId=<table-id> SeaTu
 
 - `subtaskIndex` is the sink task that printed the row.
 - `rowIndex` is counted inside each sink writer.
-- `tableId` identifies the upstream table in multi-table jobs. Single-table jobs usually print `-1`.
+- `tableId` identifies the upstream table. It is the table path string resolved from the source (for example `test.table1`), and prints as an empty string when the source never sets it. Older releases printed the numeric table index `-1`; current versions always print a string.
 - `row-kind` shows the row change type, such as `INSERT`, `UPDATE_BEFORE`, `UPDATE_AFTER`, or `DELETE`.
 
 ## Task Example
