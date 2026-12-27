@@ -36,6 +36,8 @@ import org.apache.seatunnel.engine.server.diagnostic.PendingJobDiagnostic;
 import org.apache.seatunnel.engine.server.execution.PendingJobInfo;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
+import org.apache.seatunnel.engine.server.resourcemanager.StandaloneResourceManager;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 
@@ -178,6 +180,31 @@ public class MultiPipelineSlotAdmissionIT {
                                         profile.getAssignedSlots().length,
                                         "No slot may be assigned before the first job");
                             });
+
+            // A previous master died between the worker grant and its ownership write.
+            SeaTunnelServer server =
+                    node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            Assertions.assertNotNull(
+                    server.getSlotService()
+                            .requestSlot(8_000_005L, new ResourceProfile())
+                            .getSlotProfile());
+            StandaloneResourceManager successor =
+                    new StandaloneResourceManager(
+                            node.node.getNodeEngine(), seaTunnelConfig.getEngineConfig());
+            try {
+                successor.init();
+                Assertions.assertEquals(
+                        FIXED_SLOT_NUM, liveWorkerProfile(node).getUnassignedSlots().length);
+                Assertions.assertEquals(
+                        FIXED_SLOT_NUM,
+                        successor
+                                .getRegisterWorker()
+                                .get(node.node.address)
+                                .getUnassignedSlots()
+                                .length);
+            } finally {
+                successor.close();
+            }
 
             Common.setDeployMode(DeployMode.CLIENT);
             ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();

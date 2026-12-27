@@ -30,6 +30,8 @@ import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ResetResourceOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerProfileOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceID;
@@ -47,6 +49,7 @@ import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.services.MembershipServiceEvent;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
+import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.io.IOException;
 import java.net.UnknownHostException;
@@ -89,6 +92,64 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
         super.before();
         resourceManager = server.getCoordinatorService().getResourceManager();
         server.getSlotService();
+    }
+
+    @Test
+    void startupReconcilesUnrecordedFixedSlotsBeforeAdvertisingCapacity() {
+        EngineConfig config = new EngineConfig();
+        config.getSlotServiceConfig().setDynamicSlot(false);
+        Address worker = nodeEngine.getThisAddress();
+        SlotProfile orphan = new SlotProfile(worker, 1, new ResourceProfile(), "old-grant");
+        orphan.assign(8_000_005L);
+        WorkerProfile before =
+                new WorkerProfile(
+                        worker,
+                        new ResourceProfile(),
+                        new ResourceProfile(),
+                        false,
+                        new SlotProfile[] {orphan},
+                        new SlotProfile[0],
+                        Collections.emptyMap());
+        WorkerProfile after =
+                new WorkerProfile(
+                        worker,
+                        new ResourceProfile(),
+                        new ResourceProfile(),
+                        false,
+                        new SlotProfile[0],
+                        new SlotProfile[] {
+                            new SlotProfile(worker, 1, new ResourceProfile(), "free")
+                        },
+                        Collections.emptyMap());
+        AtomicInteger resets = new AtomicInteger();
+        StandaloneResourceManager manager =
+                new StandaloneResourceManager(nodeEngine, config) {
+                    @Override
+                    @SuppressWarnings("unchecked")
+                    protected <E> CompletableFuture<E> sendToMember(Operation op, Address address) {
+                        Assertions.assertEquals(worker, address);
+                        if (op instanceof ResetResourceOperation) {
+                            Assertions.assertFalse(
+                                    ((ResetResourceOperation) op)
+                                            .getLiveAssignments()
+                                            .contains(orphan));
+                            resets.incrementAndGet();
+                            return CompletableFuture.completedFuture(null);
+                        }
+                        Assertions.assertTrue(op instanceof SyncWorkerProfileOperation);
+                        return CompletableFuture.completedFuture(
+                                (E) (resets.get() == 0 ? before : after));
+                    }
+                };
+        try {
+            manager.init();
+            Assertions.assertEquals(1, resets.get());
+            Assertions.assertSame(after, manager.getRegisterWorker().get(worker));
+            manager.heartbeat(after);
+            Assertions.assertEquals(1, resets.get());
+        } finally {
+            manager.close();
+        }
     }
 
     @Test

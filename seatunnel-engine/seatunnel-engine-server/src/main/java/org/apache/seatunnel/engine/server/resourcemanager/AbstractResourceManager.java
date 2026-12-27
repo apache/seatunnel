@@ -148,25 +148,40 @@ public abstract class AbstractResourceManager implements ResourceManager {
                         .map(Member::getAddress)
                         .collect(Collectors.toList());
         log.info("init live nodes: {}", aliveNode);
-        List<CompletableFuture<Void>> futures =
+        List<CompletableFuture<WorkerProfile>> futures =
                 aliveNode.stream()
                         .map(
                                 node ->
-                                        sendToMember(new SyncWorkerProfileOperation(), node)
-                                                .thenAccept(
-                                                        p -> {
-                                                            if (p != null) {
-                                                                registerWorker.put(
-                                                                        node, (WorkerProfile) p);
-                                                                log.info(
-                                                                        "received new worker register: "
-                                                                                + ((WorkerProfile)
-                                                                                                p)
-                                                                                        .getAddress());
-                                                            }
-                                                        }))
+                                        this.<WorkerProfile>sendToMember(
+                                                new SyncWorkerProfileOperation(), node))
                         .collect(Collectors.toList());
-        futures.forEach(CompletableFuture::join);
+        // Run reconciliation on the initializing thread, not on an RPC completion thread.
+        // A concurrent first heartbeat may have registered a newer profile already.
+        for (CompletableFuture<WorkerProfile> future : futures) {
+            WorkerProfile profile = future.join();
+            if (profile != null) {
+                registerWorker.computeIfAbsent(
+                        profile.getAddress(),
+                        address -> {
+                            if (!profile.isDynamicSlot()
+                                    && profile.getAssignedSlots() != null
+                                    && profile.getAssignedSlots().length > 0) {
+                                sendToMember(
+                                                new ResetResourceOperation(
+                                                        collectLiveAssignments()),
+                                                address)
+                                        .join();
+                                // The snapshot taken before reset still counts reclaimed slots as
+                                // assigned.
+                                return this.<WorkerProfile>sendToMember(
+                                                new SyncWorkerProfileOperation(), address)
+                                        .join();
+                            }
+                            return profile;
+                        });
+                log.info("received new worker register: " + profile.getAddress());
+            }
+        }
 
         log.info("registerWorker: {}", registerWorker);
     }
@@ -486,14 +501,25 @@ public abstract class AbstractResourceManager implements ResourceManager {
             // A worker this master has not seen (typically after a master failover) gets one
             // reset. It carries the ownership view so the worker reclaims only assignments the
             // master no longer records, instead of wiping slots that running jobs still use.
-            sendToMember(
-                            new ResetResourceOperation(collectLiveAssignments()),
-                            workerProfile.getAddress())
-                    .join();
+            WorkerProfile registered =
+                    registerWorker.computeIfAbsent(
+                            workerProfile.getAddress(),
+                            address -> {
+                                sendToMember(
+                                                new ResetResourceOperation(
+                                                        collectLiveAssignments()),
+                                                address)
+                                        .join();
+                                return workerProfile;
+                            });
+            if (registered != workerProfile) {
+                // Startup (or another heartbeat) already published a post-reset snapshot.
+                return;
+            }
         } else {
             log.debug("received worker heartbeat from: " + workerProfile.getAddress());
+            registerWorker.put(workerProfile.getAddress(), workerProfile);
         }
-        registerWorker.put(workerProfile.getAddress(), workerProfile);
 
         this.updateWorkerLoad(workerProfile);
         notifyResourceTruthListener();
