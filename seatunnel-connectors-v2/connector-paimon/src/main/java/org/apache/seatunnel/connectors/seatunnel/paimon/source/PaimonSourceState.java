@@ -26,7 +26,7 @@ import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.Map;
 
-/** Paimon connector source state, saves the splits has assigned to readers. */
+/** Checkpoint of pending Paimon splits and the enumerator's scan progress. */
 public class PaimonSourceState implements Serializable {
 
     private static final long serialVersionUID = 1L;
@@ -37,11 +37,27 @@ public class PaimonSourceState implements Serializable {
 
     private final Map<String, Long> currentSnapshotIds;
 
+    /** A completed batch plan can have no pending splits. Older checkpoints default to false. */
+    private final boolean batchSnapshotPlanned;
+
     public PaimonSourceState(
             Deque<PaimonSourceSplit> assignedSplits, @Nullable Long currentSnapshotId) {
+        this(assignedSplits, currentSnapshotId, false);
+    }
+
+    public PaimonSourceState(
+            Deque<PaimonSourceSplit> assignedSplits, boolean batchSnapshotPlanned) {
+        this(assignedSplits, null, batchSnapshotPlanned);
+    }
+
+    private PaimonSourceState(
+            Deque<PaimonSourceSplit> assignedSplits,
+            @Nullable Long currentSnapshotId,
+            boolean batchSnapshotPlanned) {
         this.assignedSplits = new LinkedList<>(assignedSplits);
         this.currentSnapshotId = currentSnapshotId;
         this.currentSnapshotIds = Collections.emptyMap();
+        this.batchSnapshotPlanned = batchSnapshotPlanned;
     }
 
     public PaimonSourceState(
@@ -49,10 +65,15 @@ public class PaimonSourceState implements Serializable {
         this.assignedSplits = new LinkedList<>(assignedSplits);
         this.currentSnapshotIds = new HashMap<>(currentSnapshotIds);
         this.currentSnapshotId = getSingleSnapshotId(this.currentSnapshotIds);
+        this.batchSnapshotPlanned = false;
     }
 
     public Deque<PaimonSourceSplit> getAssignedSplits() {
         return assignedSplits;
+    }
+
+    public boolean isBatchSnapshotPlanned() {
+        return batchSnapshotPlanned;
     }
 
     public @Nullable Long getCurrentSnapshotId() {

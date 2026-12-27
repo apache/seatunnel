@@ -22,11 +22,14 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.source.StringSplitStrategy
 
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class JdbcSourceConfigTest {
 
@@ -45,6 +48,26 @@ public class JdbcSourceConfigTest {
         JdbcSourceConfig sourceConfig = JdbcSourceConfig.of(ReadonlyConfig.fromMap(configMap));
 
         assertEquals(StringSplitStrategy.RANGE, sourceConfig.getStringSplitStrategy());
+    }
+
+    @Test
+    public void testDuplicateTablePathInTableListRejected() {
+        Map<String, Object> configMap = baseConfig();
+        configMap.put(
+                "table_list", Arrays.asList(tableEntry("public.test"), tableEntry("public.test")));
+
+        IllegalArgumentException exception =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> JdbcSourceConfig.of(ReadonlyConfig.fromMap(configMap)));
+
+        assertTrue(exception.getMessage().contains("duplicate"));
+    }
+
+    private Map<String, Object> tableEntry(String tablePath) {
+        Map<String, Object> tableEntry = new HashMap<>();
+        tableEntry.put("table_path", tablePath);
+        return tableEntry;
     }
 
     private Map<String, Object> baseConfig() {
