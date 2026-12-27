@@ -277,19 +277,21 @@ Source plugin common parameters, please refer to [Source Common Options](../comm
 ## Example
 
 ```hocon
-Persistiq{
-  url = "https://api.persistiq.com/v1/users"
-  password = "Your password"
-  content_field = "$.users.*"
-  schema = {
-      fields {
-        id = string
-        name = string
-        email = string
-        activated = boolean
-        default_mailbox_id = string
-        salesforce_id = string
-      }
+source {
+  Persistiq{
+    url = "https://api.persistiq.com/v1/users"
+    password = "Your password"
+    content_field = "$.users.*"
+    schema = {
+        fields {
+          id = string
+          name = string
+          email = string
+          activated = boolean
+          default_mailbox_id = string
+          salesforce_id = string
+        }
+    }
   }
 }
 ```

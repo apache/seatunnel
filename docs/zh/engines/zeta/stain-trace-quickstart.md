@@ -170,7 +170,7 @@ sink {
 ls -lh /tmp/seatunnel/traces/traces/{job_id}/{yyyy-MM-dd}/
 
 # 查看文件内容（JSON Lines 格式）
-cat /tmp/seatunnel/traces/traces/{job_id}/{yyyy-MM-dd}/trace-*.jsonl
+cat /tmp/seatunnel/traces/traces/{job_id}/{yyyy-MM-dd}/traces-*.jsonl
 ```
 
 ### 第五步：使用分析工具生成 HTML 报告
@@ -348,7 +348,7 @@ effectiveEnabled = engineConfig.stainTraceEnabled && jobEnv.stainTrace.enabled
 ls -lh /tmp/seatunnel/traces/traces/{job_id}/{yyyy-MM-dd}/
 
 # 查看文件内容
-head -n 5 /tmp/seatunnel/traces/traces/{job_id}/{yyyy-MM-dd}/trace-*.jsonl
+head -n 5 /tmp/seatunnel/traces/traces/{job_id}/{yyyy-MM-dd}/traces-*.jsonl
 ```
 
 ### 2. 验证数据完整性

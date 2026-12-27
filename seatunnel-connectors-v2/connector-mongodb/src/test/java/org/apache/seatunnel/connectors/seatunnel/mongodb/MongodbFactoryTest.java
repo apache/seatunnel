@@ -23,18 +23,25 @@ import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 import org.apache.seatunnel.api.options.ConnectorCommonOptions;
 import org.apache.seatunnel.api.sink.DataSaveMode;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.factory.SupportSinkDryRunValidation;
 import org.apache.seatunnel.api.table.factory.SupportSourceDryRunValidation;
 import org.apache.seatunnel.api.table.factory.TableSinkFactoryContext;
 import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
+import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
+import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.config.MongodbSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.config.MongodbSourceOptions;
+import org.apache.seatunnel.connectors.seatunnel.mongodb.exception.MongodbConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.sink.MongodbSinkFactory;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.source.MongodbSourceFactory;
 
 import org.bson.Document;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 
 import com.mongodb.ConnectionString;
@@ -376,6 +383,28 @@ class MongodbFactoryTest {
         TableSourceFactoryContext context = context(options);
         sourceFactory.validateConnectionForDryRun(
                 context, sourceFactory.inferSchemaForDryRun(context));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"primary-key", "upsert-key"})
+    void testUpsertRequiresEveryKeyInInputSchema(String keyOption) {
+        Map<String, Object> config = validSinkConfig("mongodb://localhost:27017");
+        config.put(MongodbSinkOptions.UPSERT_ENABLE.key(), true);
+        config.put(keyOption, Arrays.asList("id", "tenant_id"));
+        SeaTunnelRowType projected =
+                new SeaTunnelRowType(
+                        new String[] {"id"}, new SeaTunnelDataType<?>[] {BasicType.INT_TYPE});
+        TableSinkFactoryContext context =
+                new TableSinkFactoryContext(
+                        CatalogTableUtil.getCatalogTable("orders", projected),
+                        ReadonlyConfig.fromMap(config),
+                        getClass().getClassLoader());
+
+        MongodbConnectorException error =
+                Assertions.assertThrows(
+                        MongodbConnectorException.class,
+                        () -> new MongodbSinkFactory().createSink(context).createSink());
+        Assertions.assertTrue(error.getMessage().contains("tenant_id"));
     }
 
     @Test

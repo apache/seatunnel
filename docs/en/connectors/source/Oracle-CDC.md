@@ -225,7 +225,7 @@ exit;
 |                      Name                 |   Type   | Required  | Default | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 |-------------------------------------------|----------|-----------|---------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | hostname                                  | String   | Conditionally required | -       | IP address or hostname of the database server. Must be set together with `port`; use this pair instead of `url` when `url` is not configured. |
-| port                                      | Integer  | Conditionally required | -       | Integer port number of the database server. Must be set together with `hostname`; use this pair instead of `url` when `url` is not configured. |
+| port                                      | Integer  | Conditionally required | 3306    | Integer port number of the database server. Must be set together with `hostname`; use this pair instead of `url` when `url` is not configured. |
 | url                                       | String   | Conditionally required | -       | The URL of the JDBC connection. For example: `jdbc:oracle:thin:@//oracle-host:1521/ORCLCDB`. Required when `hostname`/`port` are not configured. |
 | username                                  | String   | Yes       | -       | Username used to connect to the Oracle database.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | password                                  | String   | Yes       | -       | Password to use when connecting to the database server.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -561,6 +561,14 @@ Treat this primarily as a database and redo-log tuning topic. Reuse the LogMiner
 supplemental logging sections above first, enable logging only for the required tables, and add
 Debezium passthrough tuning only after validating that those properties are supported in the exact
 Oracle CDC runtime you are deploying.
+
+### What happens on `ORA-01289: cannot add duplicate logfile`?
+
+If the redo logs switch while the connector reads the log list, Oracle can reject a log as already added.
+The connector then reads the list again, up to `log.mining.log.query.max.retries` more times (default `5`).
+Debezium uses the same option to repeat the log query while the needed SCN is not in any log yet.
+Both limits apply together, so with the default one start of a mining session runs at most 36 log queries (6 x 6).
+If the error is still there after the last retry, the job fails. Set the option in the `debezium` block.
 
 ### Which Oracle versions are supported?
 

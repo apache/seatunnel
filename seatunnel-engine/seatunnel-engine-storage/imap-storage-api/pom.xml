@@ -30,8 +30,11 @@
     <artifactId>imap-storage-api</artifactId>
     <name>SeaTunnel : Engine : Storage : IMap Storage Api</name>
 
+    <properties>
+        <engine.contract.check.phase>validate</engine.contract.check.phase>
+    </properties>
+
     <dependencies>
 
     </dependencies>
-
 </project>
