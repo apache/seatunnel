@@ -13,13 +13,6 @@ You need to check this document before you upgrade to related version.
 - **Migration Guide**: For unambiguous local timestamps, configure the same `zone_id` on the source and sink. To preserve every instant across daylight-saving transitions, keep tree-model time or table-model TIME keys as `BIGINT` epoch milliseconds throughout the job, or use `zone_id = "UTC"` on both sides. Use UTC on both sides to preserve table-model TIMESTAMP FIELD values and their target type; numeric timestamp-key support does not apply to these FIELD columns. To retain previous sink timestamp conversion results, set the sink `zone_id = "UTC"`; this also changes a previously non-UTC client session, so review session/query behavior. When switching to the intended local time zone, remove any timestamp adjustments previously used to compensate for UTC conversion, such as subtracting eight hours for `Asia/Shanghai`. This change does not rewrite existing rows; correct previously shifted data separately if needed.
 
 
-### SQL transform with Zeta — `LEFT` and `RIGHT` count Unicode code points
-
-Previously these functions counted UTF-16 code units and could split a surrogate pair.
-For example, `LEFT('A😀B', 2)` now returns `A😀`, and `RIGHT('A😀B', 2)` returns `😀B`.
-If a query uses UTF-16 lengths to choose the cut position, adjust the count before upgrading.
-For instance, use a count of 2 instead of 3 to keep the prefix `A😀`.
-
 ### Paimon source: stable split identifiers
 
 Paimon source now uses its generated split ID instead of the underlying Paimon split string
@@ -36,6 +29,13 @@ This change still requires independently enumerated plans to have a consistent s
 - Successful empty responses, including HTTP 200 with no body and HTTP 204, now update pagination even when `enable_multi_lines = false`. Previously, an empty body skipped the pagination state update and could keep the request loop running. An empty response now ends `PageNumber` pagination with an unknown total (`pageing.total_page_size = 0`) and ends `Cursor` pagination because it has no next cursor. A positive `pageing.total_page_size` still makes `PageNumber` continue through empty intermediate pages to the configured final page.
 - With `enable_multi_lines = true`, pagination now advances once per complete response. Unknown-total `PageNumber` pagination compares `pageing.batch_size` with the number of rows emitted from the whole response after field extraction, so a full page continues and a short or empty page stops. Cursor pagination uses the last nonblank line's cursor and stops when it is missing, empty or equal to the request cursor. Previously, updating progress per line could stop pagination prematurely. Non-multiline, non-empty responses retain the existing JSON-size calculation.
 - For APIs that return empty intermediate pages, configure a known positive `pageing.total_page_size` in `PageNumber` mode. For unknown-total or cursor pagination, adjust the API to return a non-empty page while more data is available, including a usable next cursor for `Cursor` mode. For multiline responses, set `pageing.batch_size` to the expected number of emitted rows per full response, including rows expanded by field extraction, and ensure the final nonblank line carries the next cursor when using `Cursor` mode.
+
+### SQL transform with Zeta — `LEFT` and `RIGHT` count Unicode code points
+
+Previously these functions counted UTF-16 code units and could split a surrogate pair.
+For example, `LEFT('A😀B', 2)` now returns `A😀`, and `RIGHT('A😀B', 2)` returns `😀B`.
+If a query uses UTF-16 lengths to choose the cut position, adjust the count before upgrading.
+For instance, use a count of 2 instead of 3 to keep the prefix `A😀`.
 
 ### IoTDBv2 sink applies the default batch size
 
