@@ -12,6 +12,16 @@ You need to check this document before you upgrade to related version.
 - **Impact**: With the default `format_error_handle_way = fail`, a job reading one of these formats now fails on the first message it cannot parse, and the error names the message, instead of silently losing it. With `skip`, the message is dropped and logged at WARN with its topic, partition and offset, without the message content (rows already emitted from a multi-row Canal batch before the failing row are not retracted); previously a message whose JSON parsed but whose field could not be converted was kept with that field set to `null`, and a message that could not be parsed at all was dropped without a log line.
 - **Migration Guide**: To keep dropping unparseable messages, set `format_error_handle_way = skip` on the Kafka source. (#13722)
 
+### Dirty-data collector configuration and extension SPI
+
+These changes apply to the development dirty-data API introduced by #10502.
+
+- The `log` collector rejects unknown keys, null values, unsupported `log_level` or `log_payload` values, and `fail_on_threshold = true` without a positive `threshold`. Remove unknown keys and null overrides, use `ERROR`, `WARN`, `INFO` or `DEBUG` for `log_level`, and `false`, `fields` or `full` for `log_payload`. Set `threshold = 1` to fail on the first collected record; a collector alone does not validate rows.
+- `include_stack_trace` now defaults to `false`. Enable it explicitly when exception diagnostics are needed. With non-empty `mask_fields`, free-text diagnostics are redacted and only exception class names are logged, even when stack traces are enabled.
+- A fatal threshold now throws `DirtyRecordThresholdExceededException` directly instead of a nested `RuntimeException`. Flink wraps it in `SuppressRestartsException` to stop restart loops; Spark retries still follow `spark.task.maxFailures`. Update custom exception handling accordingly.
+- `DirtyRecordCollector.init(Config, CatalogTable)` and `checkThreshold()` are removed. Implement `init(Config)` and enforce custom thresholds inside collection methods. Use the `CatalogTable` passed to collection methods for row metadata.
+- The six-argument `DefaultSinkWriterContext` constructor accepting environment config, sink config and a catalog table is removed. Resolve the collector during planning and pass it to the four-argument constructor `(subtask, parallelism, eventListener, collector)`. Keep the policy serializable and create worker resources lazily; each planning or worker instance owns its resources and must release them in `close()`.
+
 ### IoTDB and IoTDBv2: `zone_id` applies to timestamp conversion
 
 - **Behavior change**: An explicit sink `zone_id` now controls conversion of SeaTunnel `TIMESTAMP` (`LocalDateTime`) values to epoch milliseconds as well as the IoTDB client session. Previously, conversion always used UTC even when a different client time zone was configured. This affects the timestamp key in both connectors and the table-model TIME and TIMESTAMP FIELD columns in IoTDBv2. Both sources now accept the optional `zone_id` to convert epoch milliseconds to `TIMESTAMP` using the same zone and configure the client session.
@@ -28,7 +38,6 @@ serialized split fields are unchanged, but split IDs and hashed reader ownership
 Do not mix old and new connector artifacts within one job. Finish bounded jobs before upgrading;
 validate checkpoint/savepoint recovery and rescaling separately before upgrading stateful jobs.
 This change still requires independently enumerated plans to have a consistent split order.
-
 
 ### HTTP Source pagination with empty and multiline responses
 

@@ -11,6 +11,16 @@
 - **兼容性影响**：在默认的 `format_error_handle_way = fail` 下，读取这些格式的作业现在会在遇到第一条无法解析的消息时失败，并在错误中给出该消息，而不是静默丢失数据。设置为 `skip` 时，该消息被丢弃，并以 WARN 级别记录其 topic、partition 和 offset，不记录消息内容（多行 Canal 批次中在出错行之前已发出的行不会被撤回）；此前 JSON 可解析但某个字段无法转换的消息会保留下来并将该字段置为 `null`，完全无法解析的消息则被静默丢弃。
 - **迁移指南**：若希望继续丢弃无法解析的消息，请在 Kafka source 上设置 `format_error_handle_way = skip`。 (#13722)
 
+### 脏数据收集器配置与扩展 SPI
+
+以下变化针对 #10502 引入的开发版脏数据 API。
+
+- `log` 收集器会拒绝未知配置项、null 值、不支持的 `log_level` 或 `log_payload`，以及未配置正数 `threshold` 的 `fail_on_threshold = true`。请删除未知配置项和 null 覆盖值，`log_level` 使用 `ERROR`、`WARN`、`INFO` 或 `DEBUG`，`log_payload` 使用 `false`、`fields` 或 `full`。如需在收集到第一条记录时失败，设置 `threshold = 1`；仅配置收集器不会校验记录。
+- `include_stack_trace` 默认值改为 `false`。需要异常诊断时请显式开启；当 `mask_fields` 非空时，自由文本诊断信息会被脱敏，异常仅输出类名，即使开启堆栈也不会输出异常消息。
+- 致命阈值异常改为直接抛出 `DirtyRecordThresholdExceededException`，不再使用嵌套的 `RuntimeException`。Flink 将其包装为 `SuppressRestartsException`，避免重启循环；Spark 重试仍由 `spark.task.maxFailures` 控制。请同步调整自定义异常处理。
+- 移除 `DirtyRecordCollector.init(Config, CatalogTable)` 和 `checkThreshold()`。请实现 `init(Config)`，在收集方法内执行自定义阈值检查，并使用收集方法接收的 `CatalogTable` 获取记录元数据。
+- 移除接收环境配置、Sink 配置和表元数据的六参数 `DefaultSinkWriterContext` 构造方法。请在规划阶段解析收集器，再传入四参数构造方法 `(subtask, parallelism, eventListener, collector)`。策略对象必须可序列化，Worker 资源应延迟创建；规划端和 Worker 的每个实例分别拥有自己的资源，并通过 `close()` 释放。
+
 ### IoTDB 与 IoTDBv2：`zone_id` 应用于时间戳转换
 
 - **行为变更**：显式配置的 Sink `zone_id` 现在既设置 IoTDB 客户端会话时区，也决定如何将 SeaTunnel `TIMESTAMP`（`LocalDateTime`）转换为纪元毫秒值。此前，即使客户端配置了其他时区，转换也始终使用 UTC。影响范围包括两个连接器的时间戳键，以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。两个 Source 现在都支持可选的 `zone_id`，按该时区将纪元毫秒值转换为 `TIMESTAMP`，并设置客户端会话时区。
@@ -25,7 +35,6 @@ Paimon source 改用已有生成 ID，而非底层 Paimon split 的字符串表�
 配置项和序列化分片字段不变，但 split ID 与哈希计算出的 reader 归属会改变。
 同一作业内不要混用新旧 connector。升级前先完成有界作业；有状态作业应单独验证
 checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求独立枚举的分片计划顺序一致。
-
 
 ### HTTP Source 空响应与多行响应的分页
 
