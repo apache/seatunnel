@@ -720,11 +720,15 @@ when rebuilding the plan. Replaying an in-flight deployment after takeover uses 
 The worker retries terminal reports while the restored job waits for scheduling.
 A legacy task with no saved ID can still report its terminal state.
 Enumerators sharing a job JVM have a combined limit of 16 in-flight reader barrier sends
-to leave handlers available for other callbacks. Checkpoint completion and end notifications
+to leave handlers available for other callbacks. Checkpoint restore, completion and end notifications
 use a separate bounded queue with up to 16 concurrent handlers per child.
 An unconfirmed cleanup keeps the local reservation. Blocking tasks complete fallback `close()`
 before reporting terminal status, so a non-last group cannot leave an old sink `close()` racing
-with a replacement while a sibling keeps the JVM alive. Normally finished task groups (such as an
+with a replacement while a sibling keeps the JVM alive.
+After a child acknowledges cancellation, the worker allows 30 seconds for the group to finish.
+If the group is still active at the next lease check, the worker revokes the child lease.
+This stops all groups of that job on the worker. Other jobs keep running.
+Normally finished task groups (such as an
 idle-closed unbounded reader) stay retained for late checkpoint callbacks until explicit
 `CleanTaskGroupContextOperation` cleanup retires the last retained group, and the worker retains
 the last reported metrics snapshot per task group across JVM exit until cleanup or retry. When the

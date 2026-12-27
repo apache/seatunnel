@@ -49,6 +49,10 @@ public final class CheckpointIsolationProbeLog {
     /** The writer has not returned this snapshot to the coordinator yet. */
     public static final String PAUSED = "PAUSED";
 
+    public static Path largeStateMarker(Path file) {
+        return file.resolveSibling(file.getFileName() + ".large-state");
+    }
+
     public static Path pauseMarker(Path probe, long writer) {
         return probe.resolveSibling(probe.getFileName() + ".pause-" + writer);
     }

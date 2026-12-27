@@ -25,6 +25,7 @@ import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointEndOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointFinishedOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestoreOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeAfterCheckpointOperation;
@@ -110,6 +111,8 @@ public final class JobProcessManager implements AutoCloseable {
      * {@code CleanTaskGroupContextOperation}.
      */
     private static final int MAX_RETAINED_METRIC_GROUPS = 4096;
+
+    private static final long CANCEL_GRACE_NANOS = TimeUnit.SECONDS.toNanos(30);
 
     // Allow only the exact operations used by the task runtime. Check the destination
     // from the deserialized operation, never from tracing metadata supplied by the child.
@@ -896,7 +899,9 @@ public final class JobProcessManager implements AutoCloseable {
         if (child == null) {
             throw new IllegalStateException("No process for " + target);
         }
-        if (operation instanceof CheckpointFinishedOperation
+        // Restore the same state that the child acknowledged on the checkpoint channel.
+        if (operation instanceof NotifyTaskRestoreOperation
+                || operation instanceof CheckpointFinishedOperation
                 || operation instanceof CheckpointEndOperation) {
             try {
                 child.checkpointCallbacks.acquire();
@@ -972,6 +977,9 @@ public final class JobProcessManager implements AutoCloseable {
                                             // The master is now waiting for a terminal report.
                                             // Fence this generation if delivery is uncertain.
                                             child.channel.close();
+                                        } else {
+                                            // An acknowledgement confirms delivery, not task exit.
+                                            deployment.cancelAcknowledgedAt = System.nanoTime();
                                         }
                                     });
                 });
@@ -1133,13 +1141,14 @@ public final class JobProcessManager implements AutoCloseable {
         log.warn("{} with {} active groups", reason, lost.size());
         for (Map.Entry<TaskGroupLocation, Deployment> entry : lost) {
             TaskGroupLocation group = entry.getKey();
-            long executionId = entry.getValue().executionId;
-            executor.execute(
-                    () ->
-                            owner.notifyTaskStatusToMaster(
-                                    group,
-                                    new TaskExecutionState(
-                                            group, ExecutionState.FAILED, reason, executionId)));
+            Deployment deployment = entry.getValue();
+            TaskExecutionState state =
+                    child.draining && deployment.cancelRequested
+                            ? new TaskExecutionState(
+                                    group, ExecutionState.CANCELED, deployment.executionId)
+                            : new TaskExecutionState(
+                                    group, ExecutionState.FAILED, reason, deployment.executionId);
+            executor.execute(() -> owner.notifyTaskStatusToMaster(group, state));
         }
     }
 
@@ -1316,6 +1325,9 @@ public final class JobProcessManager implements AutoCloseable {
         private final long executionId;
         private final OwnershipClaim claim;
         private final CompletableFuture<TaskDeployState> result = new CompletableFuture<>();
+        // The callback only updates its own attempt, even if the location has been reused.
+        private volatile long cancelAcknowledgedAt;
+
         // All three flags are guarded by JobProcessManager.this.
         private boolean cancelRequested;
         private boolean dispatched;
@@ -1537,6 +1549,18 @@ public final class JobProcessManager implements AutoCloseable {
                 for (Deployment deployment : groups.values()) {
                     if (deployment.dispatched) {
                         if (!hasAllocation(jobId, deployment)) {
+                            return false;
+                        }
+                        long acknowledged = deployment.cancelAcknowledgedAt;
+                        if (acknowledged != 0
+                                && System.nanoTime() - acknowledged >= CANCEL_GRACE_NANOS) {
+                            // A stuck close must not keep a live slot and renew forever.
+                            draining = true;
+                            log.warn(
+                                    "Revoking job JVM {} lease after cancel timeout for {} execution {}",
+                                    process.pid(),
+                                    deployment.claim.getLocation(),
+                                    deployment.executionId);
                             return false;
                         }
                         active.put(deployment.claim, deployment);

@@ -43,6 +43,7 @@ import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
@@ -393,6 +394,75 @@ public class FailedJobStuckCloseIT {
             shutdownQuietly(masterNode1);
             shutdownQuietly(masterNode2);
             shutdownQuietly(workerNode);
+        }
+    }
+
+    /** A live job JVM can keep renewing its lease even while a canceled writer is stuck. */
+    @Test
+    public void testProcessCancellationReclaimsCapacityDespiteStuckClose(@TempDir Path dir)
+            throws Exception {
+        String testName = "FailedJobStuckCloseIT-process-" + System.nanoTime();
+        Path hold = Files.createFile(dir.resolve("hold"));
+        Path closing = dir.resolve("closing");
+        String first = Files.createDirectory(dir.resolve("first")).toString();
+        String held = Files.createDirectory(dir.resolve("held")).toString();
+        HazelcastInstanceImpl master = null;
+        HazelcastInstanceImpl worker = null;
+        SeaTunnelClient client = null;
+        try {
+            SeaTunnelConfig masterConfig = getSeaTunnelConfig(testName);
+            SeaTunnelConfig workerConfig = getSeaTunnelConfig(testName);
+            configureFixedSlotCluster(masterConfig);
+            configureFixedSlotCluster(workerConfig);
+            workerConfig.getEngineConfig().setJobProcessLimit(1);
+            master = SeaTunnelServerStarter.createMasterHazelcastInstance(masterConfig);
+            worker = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerConfig);
+            awaitClusterSize(master, 2);
+
+            Common.setDeployMode(DeployMode.CLIENT);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(testName));
+            client = new SeaTunnelClient(clientConfig);
+            String config =
+                    createJobConfig(testName, testName, hold.toUri().toString(), first, held);
+            JobConfig jobConfig = new JobConfig();
+            jobConfig.setName(testName);
+            ClientJobProxy job =
+                    client.createExecutionContext(config, jobConfig, masterConfig).execute();
+            Awaitility.await()
+                    .atMost(WRITER_TRAFFIC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .until(
+                            () ->
+                                    FileUtils.getFileLineNumberFromDir(first) > 0
+                                            && FileUtils.getFileLineNumberFromDir(held) > 0);
+            Assertions.assertEquals(JobStatus.RUNNING, job.getJobStatus());
+            Assertions.assertFalse(Files.exists(closing));
+
+            job.cancelJob();
+            Awaitility.await()
+                    .atMost(JOB_COMPLETE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .until(() -> Files.exists(closing));
+            long pid = Long.parseLong(Files.readString(closing));
+            Assertions.assertNotEquals(ProcessHandle.current().pid(), pid);
+            log.warn("Job {} entered stuck close in child JVM {}", job.getJobId(), pid);
+            awaitFinishedJobState(master, job.getJobId(), JobStatus.CANCELED);
+            Assertions.assertFalse(
+                    ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false),
+                    "Terminal status was reported before the old job JVM exited");
+
+            // The second job needs all four slots and the sole process permit on this worker.
+            assertProbeJobFinishes(client, testName, testName);
+            Assertions.assertFalse(
+                    Files.exists(dir.resolve("released")),
+                    "The closing writer returned before teardown");
+        } finally {
+            try {
+                Files.deleteIfExists(hold);
+            } finally {
+                closeClientQuietly(client);
+                shutdownQuietly(master);
+                shutdownQuietly(worker);
+            }
         }
     }
 

@@ -35,6 +35,7 @@ import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
+import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 
 import org.awaitility.Awaitility;
@@ -257,7 +258,24 @@ public class JobCheckpointIsolationIT {
     /** No resubmission. Only the second worker can own the restored writer. */
     @Test
     public void testWorkerLossRestoresJobProcess() throws Exception {
+        verifyWorkerLoss(1, false);
+    }
+
+    @Test
+    public void largeCheckpointRestoresInJobProcess() throws Exception {
+        verifyWorkerLoss(1, true);
+    }
+
+    @Test
+    public void largeCheckpointRestoresInThreadMode() throws Exception {
+        verifyWorkerLoss(0, true);
+    }
+
+    private void verifyWorkerLoss(int processLimit, boolean largeState) throws Exception {
         prepareProbeDirectory();
+        if (largeState) {
+            Files.createFile(CheckpointIsolationProbeLog.largeStateMarker(NEIGHBOUR_PROBE));
+        }
         String cluster = "WorkerLoss-" + UUID.randomUUID();
         SeaTunnelConfig config = getSeaTunnelConfig(cluster);
         HazelcastInstanceImpl master = SeaTunnelServerStarter.createMasterHazelcastInstance(config);
@@ -266,7 +284,7 @@ public class JobCheckpointIsolationIT {
         SeaTunnelClient client = null;
         ClientJobProxy job = null;
         try {
-            original = startProcessWorker(cluster);
+            original = startWorker(cluster, processLimit);
             awaitClusterSize(master, 2);
             Common.setDeployMode(DeployMode.CLUSTER);
             ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
@@ -276,7 +294,7 @@ public class JobCheckpointIsolationIT {
             awaitJobStatus(job, JobStatus.RUNNING);
             awaitEventCount(NEIGHBOUR_PROBE, CheckpointIsolationProbeLog.SNAPSHOT, 3);
 
-            replacement = startProcessWorker(cluster);
+            replacement = startWorker(cluster, processLimit);
             awaitClusterSize(master, 3);
             awaitTwoWorkers(master);
             SeaTunnelServer server =
@@ -342,7 +360,15 @@ public class JobCheckpointIsolationIT {
             Assertions.assertTrue(groups.stream().allMatch(tasks::isGroupActive));
             job.cancelJob();
             awaitJobStatus(job, JobStatus.CANCELED);
-            Assertions.assertTrue(groups.stream().noneMatch(tasks::isGroupActive));
+            if (processLimit == 0) {
+                for (TaskGroupLocation group : groups) {
+                    Assertions.assertThrows(
+                            TaskGroupContextNotFoundException.class,
+                            () -> tasks.getActiveExecutionContext(group));
+                }
+            } else {
+                Assertions.assertTrue(groups.stream().noneMatch(tasks::isGroupActive));
+            }
         } finally {
             cancelQuietly(job);
             if (client != null) {
@@ -365,8 +391,12 @@ public class JobCheckpointIsolationIT {
     }
 
     private static HazelcastInstanceImpl startProcessWorker(String cluster) {
+        return startWorker(cluster, 1);
+    }
+
+    private static HazelcastInstanceImpl startWorker(String cluster, int processLimit) {
         SeaTunnelConfig worker = getSeaTunnelConfig(cluster);
-        worker.getEngineConfig().setJobProcessLimit(1);
+        worker.getEngineConfig().setJobProcessLimit(processLimit);
         return SeaTunnelServerStarter.createWorkerHazelcastInstance(worker);
     }
 
