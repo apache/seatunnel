@@ -23,6 +23,7 @@ import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.constants.JobMode;
@@ -40,13 +41,21 @@ final class TableauSink implements SeaTunnelSink<SeaTunnelRow, TableauState, Tab
     private static final long serialVersionUID = 1L;
     static final String NAME = "TableauCRM";
     private final TableauConfig config;
+    private final CatalogTable catalogTable;
     private final SeaTunnelRowType schema;
     private String scope;
 
-    TableauSink(TableauConfig config, SeaTunnelRowType schema) {
+    TableauSink(TableauConfig config, CatalogTable catalogTable) {
+        this.catalogTable = catalogTable;
         this.config = config;
-        this.schema = schema;
+        this.schema = catalogTable.getSeaTunnelRowType();
         new TableauCsv(schema, config);
+    }
+
+    /** Returns the factory-provided catalog schema used by the writer and sink metrics. */
+    @Override
+    public Optional<CatalogTable> getWriteCatalogTable() {
+        return Optional.ofNullable(catalogTable);
     }
 
     @Override

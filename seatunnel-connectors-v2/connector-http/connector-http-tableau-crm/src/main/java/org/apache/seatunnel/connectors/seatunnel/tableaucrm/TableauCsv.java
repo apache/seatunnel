@@ -365,7 +365,7 @@ final class TableauCsv {
                         || precision < 1
                         || scale < 0
                         || !compatible(field, "decimalSeparator", ".")
-                        || !text(field, "defaultValue", 128)) {
+                        || !TableauCsv.text(field, "defaultValue", 128)) {
                     throw TableauConfig.invalid(
                             TableauSinkOptions.METADATA,
                             "numeric input requires precision, scale and a numeric default");
@@ -383,7 +383,7 @@ final class TableauCsv {
                     && (input == SqlType.DATE
                             || input == SqlType.TIMESTAMP
                             || input == SqlType.TIMESTAMP_TZ)
-                    && text(field, "format", 96)) {
+                    && TableauCsv.text(field, "format", 96)) {
                 try {
                     DateTimeFormatter format =
                             DateTimeFormatter.ofPattern(

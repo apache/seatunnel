@@ -21,6 +21,8 @@ import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.event.EventListener;
 import org.apache.seatunnel.api.sink.SinkWriter;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
@@ -206,8 +208,14 @@ public final class TableauRecoveryProbe {
     }
 
     private static TableauSink sink(Map<String, Object> values, SeaTunnelRowType schema, long job) {
+        CatalogTable table =
+                CatalogTableUtil.getCatalogTable(
+                        "TableauCRM", "fixtureApp", null, "fixtureDataset", schema);
         TableauSink sink =
-                new TableauSink(new TableauConfig(ReadonlyConfig.fromMap(values)), schema);
+                new TableauSink(new TableauConfig(ReadonlyConfig.fromMap(values)), table);
+        require(
+                sink.getWriteCatalogTable().orElseThrow() == table,
+                "sink preserves the input catalog table");
         sink.setJobContext(
                 new JobContext(job).setJobMode(JobMode.BATCH).setEnableCheckpoint(false));
         return sink;

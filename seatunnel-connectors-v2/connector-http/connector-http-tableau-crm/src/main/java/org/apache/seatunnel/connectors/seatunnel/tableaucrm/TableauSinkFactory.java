@@ -18,12 +18,12 @@
 package org.apache.seatunnel.connectors.seatunnel.tableaucrm;
 
 import org.apache.seatunnel.api.configuration.util.OptionRule;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.connector.TableSink;
 import org.apache.seatunnel.api.table.factory.Factory;
 import org.apache.seatunnel.api.table.factory.TableSinkFactory;
 import org.apache.seatunnel.api.table.factory.TableSinkFactoryContext;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
-import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 
 import com.google.auto.service.AutoService;
 
@@ -49,7 +49,7 @@ public final class TableauSinkFactory
     public TableSink<SeaTunnelRow, TableauState, TableauUpload, Void> createSink(
             TableSinkFactoryContext context) {
         TableauConfig options = new TableauConfig(context.getOptions());
-        SeaTunnelRowType schema = context.getCatalogTable().getSeaTunnelRowType();
-        return () -> new TableauSink(options, schema);
+        CatalogTable table = context.getCatalogTable();
+        return () -> new TableauSink(options, table);
     }
 }
