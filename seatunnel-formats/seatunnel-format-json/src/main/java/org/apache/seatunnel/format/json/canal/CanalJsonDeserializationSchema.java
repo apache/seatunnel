@@ -38,7 +38,10 @@ import org.apache.seatunnel.format.json.JsonDeserializationSchema;
 import lombok.NonNull;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 import static java.lang.String.format;
@@ -158,6 +161,12 @@ public class CanalJsonDeserializationSchema implements DeserializationSchema<Sea
                         format("Null data value '%s' Cannot send downstream", jsonNode));
             }
 
+            // A later conversion error must not leave part of a skipped message downstream.
+            List<SeaTunnelRow> pending =
+                    !ignoreParseErrors && dataNode.size() > 1
+                            ? new ArrayList<>(dataNode.size())
+                            : null;
+            Consumer<SeaTunnelRow> emit = pending == null ? out::collect : pending::add;
             switch (op) {
                 case OP_INSERT:
                     for (int i = 0; i < dataNode.size(); i++) {
@@ -168,7 +177,7 @@ public class CanalJsonDeserializationSchema implements DeserializationSchema<Sea
                         if (tsNode != null) {
                             MetadataUtil.setEventTime(row, tsNode.asLong());
                         }
-                        out.collect(row);
+                        emit.accept(row);
                     }
                     break;
                 case OP_UPDATE:
@@ -196,8 +205,8 @@ public class CanalJsonDeserializationSchema implements DeserializationSchema<Sea
                             MetadataUtil.setEventTime(before, tsNode.asLong());
                             MetadataUtil.setEventTime(after, tsNode.asLong());
                         }
-                        out.collect(before);
-                        out.collect(after);
+                        emit.accept(before);
+                        emit.accept(after);
                     }
                     break;
                 case OP_DELETE:
@@ -210,12 +219,15 @@ public class CanalJsonDeserializationSchema implements DeserializationSchema<Sea
                         if (tsNode != null) {
                             MetadataUtil.setEventTime(row, tsNode.asLong());
                         }
-                        out.collect(row);
+                        emit.accept(row);
                     }
                     break;
                 default:
                     throw new IllegalStateException(
                             String.format("Unknown operation type '%s'.", op));
+            }
+            if (pending != null) {
+                pending.forEach(out::collect);
             }
         } catch (RuntimeException e) {
             if (!ignoreParseErrors) {

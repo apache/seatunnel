@@ -22,6 +22,9 @@ import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.common.exception.CommonError;
+import org.apache.seatunnel.common.exception.CommonErrorCode;
+import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.connectors.seatunnel.common.source.reader.RecordEmitter;
 import org.apache.seatunnel.connectors.seatunnel.kafka.config.MessageFormatErrorHandleWay;
 import org.apache.seatunnel.format.compatible.kafka.connect.json.CompatibleKafkaConnectDeserializationSchema;
@@ -102,12 +105,36 @@ public class KafkaRecordEmitter
                         consumerRecord.offset(),
                         e.getClass().getSimpleName());
             } else {
-                throw e;
+                throw failureWithRecordContext(e, consumerRecord);
             }
         }
         // consumerRecord.offset + 1 is the offset commit to Kafka and also the start offset
         // for the next run
         splitState.setCurrentOffset(consumerRecord.offset() + 1);
+    }
+
+    private static Exception failureWithRecordContext(
+            Exception failure, ConsumerRecord<byte[], byte[]> record) {
+        if (!(failure instanceof SeaTunnelRuntimeException)) {
+            return failure;
+        }
+        SeaTunnelRuntimeException error = (SeaTunnelRuntimeException) failure;
+        if (error.getSeaTunnelErrorCode() != CommonErrorCode.JSON_OPERATION_FAILED) {
+            return failure;
+        }
+        String format = error.getParams().get("identifier");
+        if (!"Canal".equals(format)
+                && !"Ogg".equals(format)
+                && !"Maxwell".equals(format)
+                && !"Debezium".equals(format)) {
+            return failure;
+        }
+        // Both the JSON error and its parser cause can contain values from the CDC record.
+        return CommonError.jsonOperationError(
+                format,
+                String.format(
+                        "topic: %s, partition: %d, offset: %d",
+                        record.topic(), record.partition(), record.offset()));
     }
 
     private static Collector<SeaTunnelRow> headerInjectingCollector(

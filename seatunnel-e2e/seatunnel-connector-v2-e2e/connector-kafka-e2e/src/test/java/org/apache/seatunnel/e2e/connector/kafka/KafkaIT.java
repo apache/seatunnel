@@ -675,6 +675,8 @@ public class KafkaIT extends AbstractKafkaIT {
                         : jobOutput;
         Assertions.assertTrue(
                 failure.contains("COMMON-02") && failure.contains("Canal JSON"), failure);
+        Assertions.assertTrue(failure.contains("topic: " + topic), failure);
+        Assertions.assertFalse(failure.contains("{not a canal message"), failure);
     }
 
     @TestTemplate
@@ -690,7 +692,7 @@ public class KafkaIT extends AbstractKafkaIT {
     }
 
     /**
-     * Five Canal INSERT rows (id 0..4) with one malformed message after the second row and one DDL
+     * Five Canal INSERT rows (id 0..4), malformed JSON, a bad second row in a batch and one DDL
      * event (TRUNCATE, {@code "isDdl": true}) at the end. The DDL event is not a parse error and
      * produces no row in either handling mode.
      */
@@ -706,6 +708,7 @@ public class KafkaIT extends AbstractKafkaIT {
                             + "\"type\":\"INSERT\",\"ts\":1598944271192,\"isDdl\":false,\"old\":null}");
             if (i == 1) {
                 messages.add("{not a canal message");
+                messages.add("{\"type\":\"INSERT\",\"data\":[{\"id\":99},{\"id\":\"bad\"}]}");
             }
         }
         messages.add(

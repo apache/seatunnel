@@ -426,6 +426,69 @@ public class KafkaSourceConfigTest {
     }
 
     @Test
+    void testMaxwellFailureOmitsRowAndNestedExceptionValues() {
+        byte[] record =
+                bytes(
+                        "{\"type\":\"private-operation\",\"data\":{\"id\":1,\"name\":\"private-row\"}}");
+        SeaTunnelRuntimeException failure = assertCdcFailure("maxwell_json", record);
+        Assertions.assertTrue(failure.getMessage().contains("Maxwell JSON"));
+    }
+
+    @Test
+    void testMalformedCdcJsonOmitsParserInput() {
+        for (String format : CDC_FORMATS) {
+            assertCdcFailure(format, bytes("{private-input"));
+        }
+    }
+
+    private static SeaTunnelRuntimeException assertCdcFailure(String format, byte[] message) {
+        KafkaSourceConfig config = cdcConfig(format, null, false);
+        RowCollector collector = new RowCollector();
+        KafkaSourceSplitState state = emitterState();
+        SeaTunnelRuntimeException failure =
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () -> emit(config, 7L, message, collector, state));
+        Assertions.assertFalse(failure.getMessage().contains("private-"), format);
+        Assertions.assertTrue(failure.getMessage().contains("COMMON-02"), format);
+        Assertions.assertTrue(
+                failure.getMessage().contains("topic: test, partition: 0, offset: 7"), format);
+        Assertions.assertNull(failure.getCause(), format);
+        Assertions.assertEquals(-1L, state.getCurrentOffset());
+        Assertions.assertTrue(collector.rows.isEmpty());
+        return failure;
+    }
+
+    @Test
+    void testCanalConvertsTheWholeMessageBeforeEmittingRows() throws Exception {
+        byte[] bad = bytes("{\"type\":\"INSERT\",\"data\":[{\"id\":2},{\"id\":\"bad\"}]}");
+        byte[] good = bytes("{\"type\":\"INSERT\",\"data\":[{\"id\":3},{\"id\":4}]}");
+        for (String policy : Arrays.asList("fail", "skip")) {
+            KafkaSourceConfig config = cdcConfig("canal_json", policy, false);
+            RowCollector collector = new RowCollector();
+            KafkaSourceSplitState state = emitterState();
+            emit(config, 6L, insert("canal_json"), collector, state);
+            if ("fail".equals(policy)) {
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () -> emit(config, 7L, bad, collector, state));
+                Assertions.assertEquals(7L, state.getCurrentOffset());
+            } else {
+                emit(config, 7L, bad, collector, state);
+                Assertions.assertEquals(8L, state.getCurrentOffset());
+            }
+            Assertions.assertEquals(1, collector.rows.size(), policy);
+            Assertions.assertEquals(1, collector.rows.get(0).getField(0));
+            long next = state.getCurrentOffset();
+            emit(config, next, good, collector, state);
+            Assertions.assertEquals(next + 1, state.getCurrentOffset());
+            Assertions.assertEquals(3, collector.rows.size());
+            Assertions.assertEquals(3, collector.rows.get(1).getField(0));
+            Assertions.assertEquals(4, collector.rows.get(2).getField(0));
+        }
+    }
+
+    @Test
     void testFormatErrorHandleWaySkipDropsMalformedCdcMessages() throws Exception {
         for (String format : CDC_FORMATS) {
             KafkaSourceConfig config = cdcConfig(format, "skip", false);
