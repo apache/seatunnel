@@ -480,20 +480,22 @@ public abstract class SeaTunnelTask extends AbstractTask {
         } catch (IOException e) {
             closeException[0] = e;
         }
-        MDCTracer.tracing(allCycles.stream())
-                .forEach(
-                        flowLifeCycle -> {
-                            try {
-                                flowLifeCycle.close();
-                            } catch (IOException e) {
-                                log.error("Close FlowLifeCycle error.", e);
-                                if (closeException[0] == null) {
-                                    closeException[0] = e;
-                                } else {
-                                    closeException[0].addSuppressed(e);
+        if (allCycles != null) {
+            MDCTracer.tracing(allCycles.stream())
+                    .forEach(
+                            flowLifeCycle -> {
+                                try {
+                                    flowLifeCycle.close();
+                                } catch (IOException e) {
+                                    log.error("Close FlowLifeCycle error.", e);
+                                    if (closeException[0] == null) {
+                                        closeException[0] = e;
+                                    } else {
+                                        closeException[0].addSuppressed(e);
+                                    }
                                 }
-                            }
-                        });
+                            });
+        }
         if (closeException[0] != null) {
             throw closeException[0];
         }

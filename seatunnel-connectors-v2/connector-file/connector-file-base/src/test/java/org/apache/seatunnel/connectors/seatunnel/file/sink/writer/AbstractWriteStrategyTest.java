@@ -28,30 +28,39 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.file.config.CompressFormat;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileBaseSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileFormat;
+import org.apache.seatunnel.connectors.seatunnel.file.config.HadoopConf;
 import org.apache.seatunnel.connectors.seatunnel.file.exception.FileConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.file.hadoop.HadoopFileSystemProxy;
+import org.apache.seatunnel.connectors.seatunnel.file.sink.commit.FileCommitInfo;
 import org.apache.seatunnel.connectors.seatunnel.file.sink.config.FileSinkConfig;
 
+import org.apache.hadoop.fs.CommonConfigurationKeysPublic;
 import org.apache.hadoop.fs.FSDataOutputStream;
 import org.apache.hadoop.fs.Path;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 class AbstractWriteStrategyTest {
 
@@ -366,6 +375,259 @@ class AbstractWriteStrategyTest {
             }
         }
         Assertions.assertEquals(0, closeFinished.getCount());
+    }
+
+    @Test
+    void shouldDiscardUnpreparedStagingFilesAndEmptyDirsOnClose(@TempDir java.nio.file.Path tempDir)
+            throws Exception {
+        java.nio.file.Path tmpRoot = tempDir.resolve("staging");
+        java.nio.file.Path outputRoot = tempDir.resolve("output");
+        Files.createDirectories(tmpRoot);
+        Files.createDirectories(outputRoot);
+
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id"}, new SeaTunnelDataType[] {BasicType.LONG_TYPE});
+        Map<String, Object> configMap = new HashMap<>();
+        configMap.put("tmp_path", tmpRoot.toString());
+        configMap.put("path", outputRoot.toString());
+        configMap.put("file_format_type", FileFormat.TEXT.name());
+        configMap.put("file_name_expression", "mix_${transactionId}_${uuid}");
+        configMap.put("is_enable_transaction", true);
+        configMap.put("batch_size", 2);
+        FileSinkConfig sinkConfig =
+                new FileSinkConfig(
+                        ReadonlyConfig.fromConfig(ConfigFactory.parseMap(configMap)), rowType);
+
+        TextWriteStrategy strategy = new TextWriteStrategy(sinkConfig);
+        strategy.setCatalogTable(CatalogTableUtil.getCatalogTable("test", rowType));
+        strategy.init(new LocalHadoopConf(), JOB_ID, UUID_PREFIX, 0);
+        strategy.beginTransaction(1L);
+
+        // Write enough rows to cross batch_size and open multiple part files in the same
+        // transaction without calling prepareCommit().
+        for (long i = 0; i < 5; i++) {
+            strategy.write(new SeaTunnelRow(new Object[] {i}));
+        }
+
+        Assertions.assertTrue(
+                listRegularFiles(tmpRoot).size() >= 2,
+                "staged part files must exist under tmp_path before close");
+
+        strategy.discardActiveUnpreparedTransaction();
+        strategy.close();
+
+        Assertions.assertEquals(
+                Collections.emptyList(),
+                listRegularFiles(tmpRoot),
+                "uncommitted staging files must be deleted when closing an unprepared writer");
+        Assertions.assertFalse(
+                Files.exists(tmpRoot.resolve(FileBaseSinkOptions.SEATUNNEL).resolve(JOB_ID)),
+                "empty job directory under tmp_path should be cleaned up");
+        Assertions.assertTrue(Files.exists(tmpRoot), "tmp_path root itself must remain intact");
+    }
+
+    @Test
+    void shouldPreserveCheckpointedTransactionWhenClosingUnpreparedNextTransaction(
+            @TempDir java.nio.file.Path tempDir) throws Exception {
+        java.nio.file.Path tmpRoot = tempDir.resolve("staging");
+        java.nio.file.Path outputRoot = tempDir.resolve("output");
+        Files.createDirectories(tmpRoot);
+        Files.createDirectories(outputRoot);
+
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id"}, new SeaTunnelDataType[] {BasicType.LONG_TYPE});
+        FileSinkConfig sinkConfig = newLocalTextSinkConfig(tmpRoot, outputRoot, rowType);
+
+        TextWriteStrategy strategy = new TextWriteStrategy(sinkConfig);
+        strategy.setCatalogTable(CatalogTableUtil.getCatalogTable("test", rowType));
+        strategy.init(new LocalHadoopConf(), JOB_ID, UUID_PREFIX, 0);
+        strategy.beginTransaction(1L);
+
+        strategy.write(new SeaTunnelRow(new Object[] {1L}));
+        Optional<FileCommitInfo> commitInfo = strategy.prepareCommit();
+        Assertions.assertTrue(commitInfo.isPresent());
+        String checkpointedTxDir = commitInfo.get().getTransactionDir();
+        strategy.snapshotState(1L);
+
+        // Now write into transaction 2 (unprepared) and close as on cancellation.
+        strategy.write(new SeaTunnelRow(new Object[] {2L}));
+        String activeTxDir = strategy.transactionDirectory;
+        Assertions.assertNotEquals(checkpointedTxDir, activeTxDir);
+        Assertions.assertFalse(listRegularFiles(java.nio.file.Paths.get(activeTxDir)).isEmpty());
+
+        strategy.discardActiveUnpreparedTransaction();
+        strategy.close();
+
+        Assertions.assertFalse(
+                Files.exists(java.nio.file.Paths.get(activeTxDir)),
+                "active unprepared transaction directory must be discarded on close");
+        Assertions.assertTrue(
+                Files.exists(java.nio.file.Paths.get(checkpointedTxDir)),
+                "checkpointed transaction directory must be preserved");
+        Assertions.assertFalse(
+                listRegularFiles(java.nio.file.Paths.get(checkpointedTxDir)).isEmpty(),
+                "checkpointed transaction files must remain intact for recovery");
+    }
+
+    @Test
+    void shouldPreservePreparedTransactionOnCloseBeforeSnapshot(@TempDir java.nio.file.Path tempDir)
+            throws Exception {
+        java.nio.file.Path tmpRoot = tempDir.resolve("staging");
+        java.nio.file.Path outputRoot = tempDir.resolve("output");
+        Files.createDirectories(tmpRoot);
+        Files.createDirectories(outputRoot);
+
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id"}, new SeaTunnelDataType[] {BasicType.LONG_TYPE});
+        FileSinkConfig sinkConfig = newLocalTextSinkConfig(tmpRoot, outputRoot, rowType);
+
+        TextWriteStrategy strategy = new TextWriteStrategy(sinkConfig);
+        strategy.setCatalogTable(CatalogTableUtil.getCatalogTable("test", rowType));
+        strategy.init(new LocalHadoopConf(), JOB_ID, UUID_PREFIX, 0);
+        strategy.beginTransaction(1L);
+
+        strategy.write(new SeaTunnelRow(new Object[] {42L}));
+        Optional<FileCommitInfo> commitInfo = strategy.prepareCommit();
+        Assertions.assertTrue(commitInfo.isPresent());
+
+        strategy.discardActiveUnpreparedTransaction();
+        strategy.close();
+
+        for (String stagedFile : commitInfo.get().getNeedMoveFiles().keySet()) {
+            Assertions.assertTrue(
+                    Files.exists(java.nio.file.Paths.get(stagedFile)),
+                    "prepared staging file must remain intact on close");
+        }
+    }
+
+    @Test
+    void shouldPreserveSiblingAttemptFilesInSameTransactionDirectoryOnClose(
+            @TempDir java.nio.file.Path tempDir) throws Exception {
+        java.nio.file.Path tmpRoot = tempDir.resolve("staging");
+        java.nio.file.Path outputRoot = tempDir.resolve("output");
+        Files.createDirectories(tmpRoot);
+        Files.createDirectories(outputRoot);
+
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id"}, new SeaTunnelDataType[] {BasicType.LONG_TYPE});
+        FileSinkConfig sinkConfig = newLocalTextSinkConfig(tmpRoot, outputRoot, rowType);
+
+        TextWriteStrategy staleAttempt = new TextWriteStrategy(sinkConfig);
+        staleAttempt.setCatalogTable(CatalogTableUtil.getCatalogTable("test", rowType));
+        staleAttempt.init(new LocalHadoopConf(), JOB_ID, UUID_PREFIX, 0);
+        staleAttempt.beginTransaction(2L);
+        staleAttempt.write(new SeaTunnelRow(new Object[] {100L}));
+
+        TextWriteStrategy liveAttempt = new TextWriteStrategy(sinkConfig);
+        liveAttempt.setCatalogTable(CatalogTableUtil.getCatalogTable("test", rowType));
+        liveAttempt.init(new LocalHadoopConf(), JOB_ID, UUID_PREFIX, 0);
+        liveAttempt.beginTransaction(2L);
+        liveAttempt.write(new SeaTunnelRow(new Object[] {200L}));
+
+        Assertions.assertEquals(
+                staleAttempt.transactionDirectory, liveAttempt.transactionDirectory);
+        String liveFile = liveAttempt.beingWrittenFile.values().iterator().next();
+        String staleFile = staleAttempt.beingWrittenFile.values().iterator().next();
+        Assertions.assertNotEquals(staleFile, liveFile);
+
+        // Stale attempt closes without prepareCommit: only its own file may be removed.
+        staleAttempt.discardActiveUnpreparedTransaction();
+        staleAttempt.close();
+
+        Assertions.assertFalse(
+                Files.exists(java.nio.file.Paths.get(staleFile)),
+                "stale attempt's own uncommitted file must be removed");
+        Assertions.assertTrue(
+                Files.exists(java.nio.file.Paths.get(liveFile)),
+                "live attempt's staged file in the same transaction directory must be preserved");
+
+        Optional<FileCommitInfo> liveCommit = liveAttempt.prepareCommit();
+        Assertions.assertTrue(liveCommit.isPresent());
+        liveAttempt.snapshotState(2L);
+        liveAttempt.close();
+        Assertions.assertTrue(Files.exists(java.nio.file.Paths.get(liveFile)));
+    }
+
+    @Test
+    void shouldCleanNestedPartitionDirsForUnpreparedTransactionOnClose(
+            @TempDir java.nio.file.Path tempDir) throws Exception {
+        java.nio.file.Path tmpRoot = tempDir.resolve("staging");
+        java.nio.file.Path outputRoot = tempDir.resolve("output");
+        Files.createDirectories(tmpRoot);
+        Files.createDirectories(outputRoot);
+
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "p1", "p2"},
+                        new SeaTunnelDataType[] {
+                            BasicType.LONG_TYPE, BasicType.STRING_TYPE, BasicType.STRING_TYPE
+                        });
+        Map<String, Object> configMap = new HashMap<>();
+        configMap.put("tmp_path", tmpRoot.toString());
+        configMap.put("path", outputRoot.toString());
+        configMap.put("file_format_type", FileFormat.TEXT.name());
+        configMap.put("partition_by", Arrays.asList("p1", "p2"));
+        configMap.put("file_name_expression", "part_${transactionId}_${uuid}");
+        configMap.put("is_enable_transaction", true);
+        FileSinkConfig sinkConfig =
+                new FileSinkConfig(
+                        ReadonlyConfig.fromConfig(ConfigFactory.parseMap(configMap)), rowType);
+
+        TextWriteStrategy strategy = new TextWriteStrategy(sinkConfig);
+        strategy.setCatalogTable(CatalogTableUtil.getCatalogTable("test", rowType));
+        strategy.init(new LocalHadoopConf(), JOB_ID, UUID_PREFIX, 0);
+        strategy.beginTransaction(1L);
+        strategy.write(new SeaTunnelRow(new Object[] {1L, "2026", "12"}));
+        Assertions.assertFalse(listRegularFiles(tmpRoot).isEmpty());
+
+        strategy.discardActiveUnpreparedTransaction();
+        strategy.close();
+
+        Assertions.assertEquals(Collections.emptyList(), listRegularFiles(tmpRoot));
+        Assertions.assertFalse(
+                Files.exists(tmpRoot.resolve(FileBaseSinkOptions.SEATUNNEL).resolve(JOB_ID)));
+    }
+
+    private static FileSinkConfig newLocalTextSinkConfig(
+            java.nio.file.Path tmpRoot, java.nio.file.Path outputRoot, SeaTunnelRowType rowType) {
+        Map<String, Object> configMap = new HashMap<>();
+        configMap.put("tmp_path", tmpRoot.toString());
+        configMap.put("path", outputRoot.toString());
+        configMap.put("file_format_type", FileFormat.TEXT.name());
+        configMap.put("file_name_expression", "mix_${transactionId}_${uuid}");
+        configMap.put("is_enable_transaction", true);
+        return new FileSinkConfig(
+                ReadonlyConfig.fromConfig(ConfigFactory.parseMap(configMap)), rowType);
+    }
+
+    private static List<java.nio.file.Path> listRegularFiles(java.nio.file.Path root)
+            throws IOException {
+        if (!Files.exists(root)) {
+            return Collections.emptyList();
+        }
+        try (Stream<java.nio.file.Path> stream = Files.walk(root)) {
+            return stream.filter(Files::isRegularFile).collect(Collectors.toList());
+        }
+    }
+
+    private static class LocalHadoopConf extends HadoopConf {
+        private LocalHadoopConf() {
+            super(CommonConfigurationKeysPublic.FS_DEFAULT_NAME_DEFAULT);
+        }
+
+        @Override
+        public String getFsHdfsImpl() {
+            return "org.apache.hadoop.fs.LocalFileSystem";
+        }
+
+        @Override
+        public String getSchema() {
+            return "file";
+        }
     }
 
     private static TestWriteStrategy newTestWriteStrategy(HadoopFileSystemProxy fs) {

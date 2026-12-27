@@ -73,7 +73,6 @@ import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
 import lombok.SneakyThrows;
 
-import java.io.IOException;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -111,10 +110,9 @@ import java.util.stream.Stream;
 import static com.hazelcast.jet.impl.util.ExceptionUtil.withTryCatch;
 import static com.hazelcast.jet.impl.util.Util.uncheckRun;
 import static java.lang.Thread.currentThread;
-import static java.util.Collections.emptyList;
+import static java.util.Collections.emptyMap;
 import static java.util.concurrent.Executors.newCachedThreadPool;
 import static java.util.stream.Collectors.partitioningBy;
-import static java.util.stream.Collectors.toList;
 import static org.apache.seatunnel.api.common.metrics.MetricTags.JOB_ID;
 import static org.apache.seatunnel.api.common.metrics.MetricTags.PIPELINE_ID;
 import static org.apache.seatunnel.api.common.metrics.MetricTags.TASK_GROUP_ID;
@@ -405,22 +403,19 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         MDCExecutorService mdcExecutorService = MDCTracer.tracing(executorService);
 
         CountDownLatch startedLatch = new CountDownLatch(tasks.size());
-        List<Future<?>> blockingFutures =
-                tasks.stream()
-                        .map(
-                                t ->
-                                        new BlockingWorker(
-                                                new TaskTracker(t, taskGroupExecutionTracker),
-                                                startedLatch))
-                        .map(
-                                r ->
-                                        new NamedTaskWrapper(
-                                                r,
-                                                "BlockingWorker-"
-                                                        + taskGroupExecutionTracker.taskGroup
-                                                                .getTaskGroupLocation()))
-                        .map(mdcExecutorService::submit)
-                        .collect(toList());
+        Map<Long, Future<?>> blockingFutures = new ConcurrentHashMap<>();
+        for (Task t : tasks) {
+            Future<?> future =
+                    mdcExecutorService.submit(
+                            new NamedTaskWrapper(
+                                    new BlockingWorker(
+                                            new TaskTracker(t, taskGroupExecutionTracker),
+                                            startedLatch),
+                                    "BlockingWorker-"
+                                            + taskGroupExecutionTracker.taskGroup
+                                                    .getTaskGroupLocation()));
+            blockingFutures.put(t.getTaskID(), future);
+        }
 
         // Do not return from this method until all workers have started. Otherwise,
         // on cancellation there is a race where the executor might not have started
@@ -1319,13 +1314,18 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 }
                 taskGroupExecutionTracker.exception(e);
             } finally {
-                taskGroupExecutionTracker.taskDone(t);
-                if (result == null || !result.isDone()) {
-                    try {
-                        tracker.task.close();
-                    } catch (IOException e) {
-                        logger.severe("Close task error", e);
+                try {
+                    if (result == null || !result.isDone()) {
+                        taskGroupExecutionTracker.cancelSiblingsIfFailed(t);
+                        taskGroupExecutionTracker.beginTaskClose(t.getTaskID());
+                        try {
+                            tracker.task.close();
+                        } catch (Throwable e) {
+                            logger.severe("Close task error", e);
+                        }
                     }
+                } finally {
+                    taskGroupExecutionTracker.taskDone(t);
                 }
             }
             Thread.currentThread().setContextClassLoader(oldClassLoader);
@@ -1524,7 +1524,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
 
         private final TaskGroup taskGroup;
         final CompletableFuture<TaskExecutionState> future;
-        volatile List<Future<?>> blockingFutures = emptyList();
+        volatile Map<Long, Future<?>> blockingFutures = emptyMap();
+        private final Object cancelInterruptLock = new Object();
+        private final Set<Long> closingTaskIds = ConcurrentHashMap.newKeySet();
 
         private final AtomicInteger completionLatch;
         private final AtomicReference<Throwable> executionException = new AtomicReference<>();
@@ -1569,6 +1571,27 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             executionException.compareAndSet(null, t);
         }
 
+        void beginTaskClose(long taskId) {
+            synchronized (cancelInterruptLock) {
+                closingTaskIds.add(taskId);
+                // Clear any cancellation interrupt before Task#close() runs so teardown I/O
+                // (e.g., closing file streams and deleting uncommitted staging files) is not
+                // aborted by a stale interrupt flag.
+                Thread.interrupted();
+            }
+        }
+
+        void cancelSiblingsIfFailed(Task task) {
+            Throwable ex = executionException.get();
+            if (!isCancel.get() && ex != null) {
+                logger.info(
+                        String.format(
+                                "task %s error with exception: [%s], cancel other task in taskGroup %s.",
+                                task.getTaskID(), ex, taskGroup.getTaskGroupLocation()));
+                cancelAllTask();
+            }
+        }
+
         /**
          * Cancels tasks and background work owned by this tracker, regardless of active generation.
          */
@@ -1601,7 +1624,14 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                 + ExceptionUtils.getMessage(e));
             }
             try {
-                blockingFutures.forEach(f -> f.cancel(true));
+                synchronized (cancelInterruptLock) {
+                    blockingFutures.forEach(
+                            (taskId, f) -> {
+                                if (!closingTaskIds.contains(taskId)) {
+                                    f.cancel(true);
+                                }
+                            });
+                }
                 currRunningTaskFuture.values().forEach(f -> f.cancel(true));
             } catch (CancellationException ignore) {
                 // ignore
@@ -1662,7 +1692,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                             new TaskExecutionState(taskGroupLocation, ExecutionState.FAILED, ex));
                 }
             }
-            if (!isCancel.get() && ex != null) {
+            if (!isCancel.get() && ex != null && !closingTaskIds.contains(task.getTaskID())) {
                 logger.info(
                         String.format(
                                 "task %s error with exception: [%s], cancel other task in taskGroup %s.",

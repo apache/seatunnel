@@ -133,6 +133,20 @@ public class OrcWriteStrategy extends AbstractWriteStrategy<Writer> {
         }
     }
 
+    @Override
+    protected synchronized void closeActiveWriters() {
+        this.beingWrittenWriter.forEach(
+                (k, v) -> {
+                    try {
+                        v.close();
+                    } catch (Exception e) {
+                        log.warn("Close orc writer [{}] failed during abort/close", k, e);
+                    }
+                });
+        this.vectorizedRowBatches.clear();
+        this.beingWrittenWriter.clear();
+    }
+
     private VectorizedRowBatch getOrCreateVectorizedRowBatch(@NonNull String filePath) {
         VectorizedRowBatch vectorizedRowBatch = this.vectorizedRowBatches.get(filePath);
         if (vectorizedRowBatch == null) {

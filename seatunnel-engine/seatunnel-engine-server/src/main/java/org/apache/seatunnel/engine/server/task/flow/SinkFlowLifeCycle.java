@@ -276,10 +276,14 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
     @Override
     public void close() throws IOException {
         super.close();
-        writer.close();
+        if (writer != null) {
+            writer.close();
+        }
         drainCollectedTerminalWriteOutcomes();
         flushDeferredTerminalWriteOutcomes();
-        writerContext.getEventListener().onEvent(new WriterCloseEvent());
+        if (writerContext != null) {
+            writerContext.getEventListener().onEvent(new WriterCloseEvent());
+        }
     }
 
     private void registerCommitter() {

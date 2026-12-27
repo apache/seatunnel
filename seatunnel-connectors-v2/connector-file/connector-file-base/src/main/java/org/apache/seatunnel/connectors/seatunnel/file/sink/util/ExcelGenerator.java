@@ -129,8 +129,23 @@ public class ExcelGenerator {
     }
 
     public void flushAndCloseExcel(OutputStream output) throws IOException {
-        wb.write(output);
-        wb.close();
+        try {
+            wb.write(output);
+        } finally {
+            close();
+        }
+    }
+
+    public void close() {
+        try {
+            wb.close();
+        } catch (IOException ignored) {
+            // ignore close error during cleanup
+        } finally {
+            if (wb instanceof SXSSFWorkbook) {
+                ((SXSSFWorkbook) wb).dispose();
+            }
+        }
     }
 
     private void setCellValue(

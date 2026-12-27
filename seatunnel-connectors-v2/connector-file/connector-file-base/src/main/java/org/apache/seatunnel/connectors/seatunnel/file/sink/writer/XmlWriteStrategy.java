@@ -71,6 +71,11 @@ public class XmlWriteStrategy extends AbstractWriteStrategy<XmlWriter> {
     }
 
     @Override
+    protected synchronized void closeActiveWriters() {
+        this.beingWrittenWriter.clear();
+    }
+
+    @Override
     public XmlWriter getOrCreateOutputStream(String filePath) {
         return beingWrittenWriter.computeIfAbsent(
                 filePath,

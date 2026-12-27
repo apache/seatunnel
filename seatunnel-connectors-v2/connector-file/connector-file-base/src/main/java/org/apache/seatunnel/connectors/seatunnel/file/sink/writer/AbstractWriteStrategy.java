@@ -65,9 +65,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.stream.Collectors;
@@ -113,6 +115,8 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
     protected String transactionDirectory;
     protected LinkedHashMap<String, String> needMoveFiles;
     protected LinkedHashMap<String, String> beingWrittenFile = new LinkedHashMap<>();
+    protected final Set<String> activeTransactionFiles = new LinkedHashSet<>();
+    protected boolean currentTransactionPrepared;
     private LinkedHashMap<String, List<String>> partitionDirAndValuesMap;
     protected SeaTunnelRowType seaTunnelRowType;
     protected TableSchema tableSchema;
@@ -612,7 +616,17 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
                                         e -> new ArrayList<>(e.getValue()),
                                         (e1, e2) -> e1,
                                         LinkedHashMap::new));
+        this.currentTransactionPrepared = true;
         return Optional.of(new FileCommitInfo(commitMap, copyMap, transactionDirectory));
+    }
+
+    /**
+     * Closes and clears any open format-specific writers or streams for the active transaction
+     * without flushing or creating new staging files. Subclasses that maintain open writers MUST
+     * override this method as {@code synchronized} to honor the strategy-instance monitor contract.
+     */
+    protected synchronized void closeActiveWriters() {
+        // Subclasses with open writers override this method.
     }
 
     /** abort prepare commit operation */
@@ -630,6 +644,21 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
      * @param transactionId transaction id
      */
     public synchronized void abortPrepare(String transactionId) {
+        if (transactionId == null) {
+            return;
+        }
+        if (transactionId.equals(this.transactionId)) {
+            closeActiveWriters();
+            beingWrittenFile.clear();
+            if (needMoveFiles != null) {
+                needMoveFiles.clear();
+            }
+            if (partitionDirAndValuesMap != null) {
+                partitionDirAndValuesMap.clear();
+            }
+            activeTransactionFiles.clear();
+            currentTransactionPrepared = false;
+        }
         String transactionDir = getTransactionDir(transactionId);
         try {
             hadoopFileSystemProxy.deleteFile(transactionDir);
@@ -641,6 +670,71 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
                             + transactionId
                             + " error, delete transaction directory failed",
                     e);
+        }
+    }
+
+    /**
+     * Discards staging files created in the active transaction if {@link #prepareCommit()} has not
+     * completed for it. Preserves any prepared or previously checkpointed transactions as well as
+     * files owned by other attempts sharing the same transaction directory.
+     */
+    public synchronized void discardActiveUnpreparedTransaction() {
+        if (currentTransactionPrepared) {
+            return;
+        }
+        closeActiveWriters();
+        Set<String> filesToDelete = new LinkedHashSet<>(activeTransactionFiles);
+        filesToDelete.addAll(beingWrittenFile.values());
+        if (needMoveFiles != null) {
+            filesToDelete.addAll(needMoveFiles.keySet());
+        }
+        beingWrittenFile.clear();
+        if (needMoveFiles != null) {
+            needMoveFiles.clear();
+        }
+        if (partitionDirAndValuesMap != null) {
+            partitionDirAndValuesMap.clear();
+        }
+        activeTransactionFiles.clear();
+
+        if (filesToDelete.isEmpty()
+                || hadoopFileSystemProxy == null
+                || transactionDirectory == null) {
+            return;
+        }
+
+        Path txPath = new Path(transactionDirectory);
+        for (String filePath : filesToDelete) {
+            try {
+                hadoopFileSystemProxy.deleteFile(filePath);
+            } catch (IOException e) {
+                log.warn(
+                        "Failed to delete uncommitted staging file [{}] for transaction [{}] during close",
+                        filePath,
+                        transactionId,
+                        e);
+            }
+            cleanupEmptySubdirectoriesUpTo(new Path(filePath).getParent(), txPath);
+        }
+        cleanupEmptyDirectory(txPath);
+        cleanupTransactionParentDirectories(transactionDirectory);
+    }
+
+    private void cleanupEmptySubdirectoriesUpTo(Path directory, Path transactionPath) {
+        if (directory == null || transactionPath == null) {
+            return;
+        }
+        String txDirPrefix =
+                transactionPath.toString().endsWith(Path.SEPARATOR)
+                        ? transactionPath.toString()
+                        : transactionPath + Path.SEPARATOR;
+        Path current = directory;
+        while (current != null && !current.equals(transactionPath)) {
+            if (!current.toString().startsWith(txDirPrefix)) {
+                break;
+            }
+            cleanupEmptyDirectory(current);
+            current = current.getParent();
         }
     }
 
@@ -677,6 +771,14 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
         this.transactionDirectory = getTransactionDir(this.transactionId);
         this.needMoveFiles = new LinkedHashMap<>();
         this.partitionDirAndValuesMap = new LinkedHashMap<>();
+        this.activeTransactionFiles.clear();
+        this.currentTransactionPrepared = false;
+    }
+
+    protected void recordActiveTransactionFile(String filePath) {
+        if (filePath != null) {
+            activeTransactionFiles.add(filePath);
+        }
     }
 
     private String getTransactionId(Long checkpointId) {
@@ -819,6 +921,7 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
                     };
             String newBeingWrittenFilePath = String.join(File.separator, pathSegments);
             beingWrittenFile.put(beingWrittenFileKey, newBeingWrittenFilePath);
+            recordActiveTransactionFile(newBeingWrittenFilePath);
             if (!noPartition) {
                 partitionDirAndValuesMap.putAll(dataPartitionDirAndValuesMap);
             }
@@ -851,12 +954,16 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
     }
 
     @Override
-    public void close() throws IOException {
+    public synchronized void close() throws IOException {
         try {
-            if (hadoopFileSystemProxy != null) {
-                hadoopFileSystemProxy.close();
+            closeActiveWriters();
+        } finally {
+            try {
+                if (hadoopFileSystemProxy != null) {
+                    hadoopFileSystemProxy.close();
+                }
+            } catch (Exception ignore) {
             }
-        } catch (Exception ignore) {
         }
     }
 }

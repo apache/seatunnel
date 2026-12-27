@@ -64,6 +64,19 @@ public class ExcelWriteStrategy extends AbstractWriteStrategy<ExcelGenerator> {
     }
 
     @Override
+    protected synchronized void closeActiveWriters() {
+        this.beingWrittenWriter.forEach(
+                (k, v) -> {
+                    try {
+                        v.close();
+                    } catch (Exception e) {
+                        log.warn("Close excel generator [{}] failed during abort/close", k, e);
+                    }
+                });
+        beingWrittenWriter.clear();
+    }
+
+    @Override
     public ExcelGenerator getOrCreateOutputStream(@NonNull String filePath) {
         ExcelGenerator excelGenerator = this.beingWrittenWriter.get(filePath);
         if (excelGenerator == null) {
