@@ -47,6 +47,6 @@ public final class ConvexSinkFactory
     public TableSink<SeaTunnelRow, ConvexWriterState, Void, Void> createSink(
             TableSinkFactoryContext context) {
         ConvexSinkOptions options = new ConvexSinkOptions(context.getOptions());
-        return () -> new ConvexSink(options, context.getCatalogTable().getSeaTunnelRowType());
+        return () -> new ConvexSink(options, context.getCatalogTable());
     }
 }

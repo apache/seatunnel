@@ -20,6 +20,7 @@ import org.apache.seatunnel.api.serialization.DefaultSerializer;
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkWriter;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 
@@ -36,12 +37,20 @@ final class ConvexSink implements SeaTunnelSink<SeaTunnelRow, ConvexWriterState,
     private static final long serialVersionUID = 1L;
 
     private final ConvexSinkOptions options;
+    private final CatalogTable catalogTable;
     private final SeaTunnelRowType schema;
 
-    ConvexSink(ConvexSinkOptions options, SeaTunnelRowType schema) {
+    ConvexSink(ConvexSinkOptions options, CatalogTable catalogTable) {
+        this.catalogTable = catalogTable;
         this.options = options;
-        this.schema = schema;
+        this.schema = catalogTable.getSeaTunnelRowType();
         ConvexDocument.validate(schema, options);
+    }
+
+    /** Returns the factory-provided catalog schema used by the writer and sink metrics. */
+    @Override
+    public Optional<CatalogTable> getWriteCatalogTable() {
+        return Optional.ofNullable(catalogTable);
     }
 
     @Override
