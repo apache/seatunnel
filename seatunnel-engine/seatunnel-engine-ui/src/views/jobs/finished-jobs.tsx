@@ -34,14 +34,41 @@ export default defineComponent({
     const pageSize = ref(10)
     const total = ref(0)
 
-    let timer: NodeJS.Timeout
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let fetchVersion = 0
+    let disposed = false
     const fetch = async () => {
-      const res = await JobsService.getFinishedJobs(page.value, pageSize.value)
-      jobs.value = res.data
-      total.value = res.total
-      timer = setTimeout(fetch, 5000)
+      if (disposed) {
+        return
+      }
+      if (timer) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+      const currentVersion = ++fetchVersion
+      try {
+        const res = await JobsService.getFinishedJobs(page.value, pageSize.value)
+        if (disposed || currentVersion !== fetchVersion) {
+          return
+        }
+        jobs.value = res.data || []
+        total.value = res.total || 0
+      } catch {
+        // Keep the existing page data on transient fetch errors and retry on the next tick.
+      } finally {
+        if (!disposed && currentVersion === fetchVersion) {
+          timer = setTimeout(fetch, 5000)
+        }
+      }
     }
-    onUnmounted(() => clearTimeout(timer))
+    onUnmounted(() => {
+      disposed = true
+      fetchVersion++
+      if (timer) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+    })
 
     fetch()
 

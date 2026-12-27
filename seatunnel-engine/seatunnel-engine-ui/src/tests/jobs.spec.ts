@@ -18,7 +18,7 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 // import { createTestingPinia } from '@pinia/testing'
-import { NDrawer, NPopconfirm } from 'naive-ui'
+import { NDataTable, NDrawer, NPopconfirm } from 'naive-ui'
 import { AxiosError } from 'axios'
 import runningJobs from '@/views/jobs/running-jobs'
 import jobOperations from '@/views/jobs/job-operations'
@@ -192,6 +192,141 @@ describe('jobs', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('SeaTunnel_Job')
     wrapper.unmount()
+  })
+  test('Finished Jobs keeps a single polling timer across pagination changes and stops on unmount', async () => {
+    vi.useFakeTimers()
+    try {
+      const getFinishedJobsSpy = vi
+        .spyOn(JobsService, 'getFinishedJobs')
+        .mockImplementation(async (page, pageSize) => ({
+          data: [
+            {
+              jobId: `${page}-${pageSize}`,
+              jobName: `Finished_Job_P${page}_S${pageSize}`,
+              jobStatus: 'FINISHED',
+              errorMsg: '',
+              createTime: '2024-09-17 21:19:41',
+              finishTime: '2024-09-17 21:19:44'
+            }
+          ] as Job[],
+          total: 100
+        }))
+
+      const wrapper = mount(finishedJobs, { global: { plugins: [i18n] } })
+      await flushPromises()
+      expect(getFinishedJobsSpy).toHaveBeenCalledTimes(1)
+      expect(getFinishedJobsSpy).toHaveBeenLastCalledWith(1, 10)
+
+      const getPagination = () =>
+        wrapper.getComponent(NDataTable).props('pagination') as {
+          itemCount?: number
+          onUpdatePage?: (page: number) => void
+          onUpdatePageSize?: (pageSize: number) => void
+        }
+
+      getPagination().onUpdatePage?.(2)
+      await flushPromises()
+      getPagination().onUpdatePage?.(3)
+      await flushPromises()
+      getPagination().onUpdatePageSize?.(20)
+      await flushPromises()
+
+      expect(getFinishedJobsSpy).toHaveBeenCalledTimes(4)
+      expect(getFinishedJobsSpy).toHaveBeenLastCalledWith(1, 20)
+      expect(wrapper.text()).toContain('Finished_Job_P1_S20')
+
+      // Only one polling loop should remain active after multiple pagination updates.
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(getFinishedJobsSpy).toHaveBeenCalledTimes(5)
+      expect(getFinishedJobsSpy).toHaveBeenLastCalledWith(1, 20)
+
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(getFinishedJobsSpy).toHaveBeenCalledTimes(6)
+      expect(getFinishedJobsSpy).toHaveBeenLastCalledWith(1, 20)
+
+      wrapper.unmount()
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(getFinishedJobsSpy).toHaveBeenCalledTimes(6)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  test('Finished Jobs ignores stale responses and does not re-arm polling after unmount', async () => {
+    vi.useFakeTimers()
+    try {
+      const pendingResolvers: Array<(value: JobPage) => void> = []
+      const getFinishedJobsSpy = vi.spyOn(JobsService, 'getFinishedJobs').mockImplementation(
+        () =>
+          new Promise<JobPage>((resolve) => {
+            pendingResolvers.push(resolve)
+          })
+      )
+
+      const wrapper = mount(finishedJobs, { global: { plugins: [i18n] } })
+      expect(getFinishedJobsSpy).toHaveBeenCalledTimes(1)
+      expect(getFinishedJobsSpy).toHaveBeenLastCalledWith(1, 10)
+
+      const getPagination = () =>
+        wrapper.getComponent(NDataTable).props('pagination') as {
+          itemCount?: number
+          onUpdatePage?: (page: number) => void
+        }
+      getPagination().onUpdatePage?.(2)
+      expect(getFinishedJobsSpy).toHaveBeenCalledTimes(2)
+      expect(getFinishedJobsSpy).toHaveBeenLastCalledWith(2, 10)
+
+      // Resolve page 2 before the earlier page 1 request settles.
+      pendingResolvers[1]({
+        data: [
+          {
+            jobId: '2',
+            jobName: 'Finished_Job_Page_2',
+            jobStatus: 'FINISHED',
+            errorMsg: '',
+            createTime: '2024-09-17 21:19:41',
+            finishTime: '2024-09-17 21:19:44'
+          }
+        ] as Job[],
+        total: 25
+      })
+      await flushPromises()
+      expect(wrapper.text()).toContain('Finished_Job_Page_2')
+
+      // The slower page 1 response must neither overwrite page 2 data nor schedule another timer.
+      pendingResolvers[0]({
+        data: [
+          {
+            jobId: '1',
+            jobName: 'Finished_Job_Page_1',
+            jobStatus: 'FINISHED',
+            errorMsg: '',
+            createTime: '2024-09-17 21:19:41',
+            finishTime: '2024-09-17 21:19:44'
+          }
+        ] as Job[],
+        total: 10
+      })
+      await flushPromises()
+      expect(wrapper.text()).toContain('Finished_Job_Page_2')
+      expect(wrapper.text()).not.toContain('Finished_Job_Page_1')
+      expect(getPagination().itemCount).toBe(25)
+
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(getFinishedJobsSpy).toHaveBeenCalledTimes(3)
+      expect(getFinishedJobsSpy).toHaveBeenLastCalledWith(2, 10)
+
+      // Unmount while the third request is still in flight, then let it resolve.
+      wrapper.unmount()
+      pendingResolvers[2]({
+        data: [],
+        total: 0
+      })
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(getFinishedJobsSpy).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
   })
   test('Job Operations opens on demand and keeps the draft when closed', async () => {
     const wrapper = mount(jobOperations, {
