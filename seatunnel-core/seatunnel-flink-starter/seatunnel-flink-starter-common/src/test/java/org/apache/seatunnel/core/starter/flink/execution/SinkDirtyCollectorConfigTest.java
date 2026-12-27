@@ -23,6 +23,7 @@ import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.sink.DirtyRecordCollector;
+import org.apache.seatunnel.api.sink.DirtyRecordCollectorProvider;
 import org.apache.seatunnel.api.sink.NoOpDirtyRecordCollector;
 import org.apache.seatunnel.api.sink.SaveModeHandler;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
@@ -55,6 +56,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Guards the real Flink starter's explicit dirty-config fail-fast and absent-config behavior.
@@ -207,6 +209,124 @@ public class SinkDirtyCollectorConfigTest {
                                 "Default/no-op planning must still execute save mode");
                     }
                 });
+    }
+
+    @Test
+    void successfulSingleTablePlanningClosesPlanningCollector() throws Exception {
+        CloseCountingProvider.CLOSE_COUNT.set(0);
+        Path service = temporaryDirectory.resolve("META-INF/services/" + Factory.class.getName());
+        Files.createDirectories(service.getParent());
+        Files.write(
+                service,
+                Arrays.asList(
+                        SingleTableSinkFactory.class.getName(),
+                        CloseCountingProvider.class.getName()),
+                StandardCharsets.UTF_8);
+        ClassLoader previous = Thread.currentThread().getContextClassLoader();
+        try (URLClassLoader loader =
+                new URLClassLoader(new URL[] {temporaryDirectory.toUri().toURL()}, previous)) {
+            Thread.currentThread().setContextClassLoader(loader);
+            AbstractSinkExecuteProcessor processor =
+                    new AbstractSinkExecuteProcessor(
+                            new ArrayList<>(),
+                            ConfigFactory.parseString("dirty.collector { type = close_counting }"),
+                            Collections.singletonList(
+                                    ConfigFactory.parseString("plugin_name=SingleTableTestSink")),
+                            new JobContext()) {
+                        @Override
+                        protected List<Optional<? extends Factory>> initializePlugins(
+                                List<URL> jarPaths, List<? extends Config> pluginConfigs) {
+                            return Collections.singletonList(
+                                    Optional.of(new SingleTableSinkFactory()));
+                        }
+
+                        @Override
+                        protected DataStreamSink<SeaTunnelRow> createVersionSpecificDataStreamSink(
+                                DataStreamTableInfo stream,
+                                SeaTunnelSink sink,
+                                int parallelism,
+                                Config sinkConfig) {
+                            return null;
+                        }
+
+                        @Override
+                        protected DataStreamSink<SeaTunnelRow> createVersionSpecificDataStreamSink(
+                                DataStreamTableInfo stream,
+                                SeaTunnelSink sink,
+                                int parallelism,
+                                Config sinkConfig,
+                                DirtyRecordCollector dirtyCollector) {
+                            return null;
+                        }
+                    };
+            processor.execute(
+                    Collections.singletonList(
+                            new DataStreamTableInfo(
+                                    null,
+                                    Collections.singletonList(catalogTable("single")),
+                                    "input")));
+            Assertions.assertEquals(1, CloseCountingProvider.CLOSE_COUNT.get());
+        } finally {
+            Thread.currentThread().setContextClassLoader(previous);
+        }
+    }
+
+    public static final class CloseCountingProvider implements DirtyRecordCollectorProvider {
+        private static final AtomicInteger CLOSE_COUNT = new AtomicInteger();
+
+        @Override
+        public String getType() {
+            return "close_counting";
+        }
+
+        @Override
+        public DirtyRecordCollector createCollector() {
+            return new DirtyRecordCollector() {
+                @Override
+                public void collect(
+                        int subTaskIndex,
+                        Object dirtyRecord,
+                        Throwable exception,
+                        String errorMessage,
+                        CatalogTable catalogTable) {}
+
+                @Override
+                public void close() {
+                    CLOSE_COUNT.incrementAndGet();
+                }
+            };
+        }
+    }
+
+    public static final class SingleTableSinkFactory
+            implements TableSinkFactory<SeaTunnelRow, Void, Void, Void> {
+        @Override
+        public String factoryIdentifier() {
+            return "SingleTableTestSink";
+        }
+
+        @Override
+        public OptionRule optionRule() {
+            return OptionRule.builder().build();
+        }
+
+        @Override
+        public TableSink<SeaTunnelRow, Void, Void, Void> createSink(
+                TableSinkFactoryContext context) {
+            return () ->
+                    new SeaTunnelSink<SeaTunnelRow, Void, Void, Void>() {
+                        @Override
+                        public SinkWriter<SeaTunnelRow, Void, Void> createWriter(
+                                SinkWriter.Context context) {
+                            throw new UnsupportedOperationException();
+                        }
+
+                        @Override
+                        public String getPluginName() {
+                            return "SingleTableTestSink";
+                        }
+                    };
+        }
     }
 
     /**
