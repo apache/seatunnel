@@ -40,6 +40,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.Map;
 
 @Slf4j
@@ -54,7 +55,7 @@ public class JsonReadStrategy extends AbstractReadStrategy {
         if (pluginConfig.hasPath(FileBaseSourceOptions.COMPRESS_CODEC.key())) {
             String compressCodec =
                     pluginConfig.getString(FileBaseSourceOptions.COMPRESS_CODEC.key());
-            compressFormat = CompressFormat.valueOf(compressCodec.toUpperCase());
+            compressFormat = CompressFormat.valueOf(compressCodec.toUpperCase(Locale.ROOT));
         }
         encoding =
                 ReadonlyConfig.fromConfig(pluginConfig)

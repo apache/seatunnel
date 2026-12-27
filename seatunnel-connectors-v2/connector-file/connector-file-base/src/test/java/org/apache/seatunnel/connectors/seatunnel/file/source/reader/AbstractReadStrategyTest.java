@@ -26,6 +26,7 @@ import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileBaseSourceOptions;
+import org.apache.seatunnel.connectors.seatunnel.file.config.FileFormat;
 import org.apache.seatunnel.connectors.seatunnel.file.hadoop.HadoopFileSystemProxy;
 import org.apache.seatunnel.connectors.seatunnel.file.source.split.FileSourceSplit;
 import org.apache.seatunnel.connectors.seatunnel.file.util.LocalFileSystemConf;
@@ -47,6 +48,10 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import lombok.extern.slf4j.Slf4j;
@@ -57,11 +62,15 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.FS_DEFAULT_NAME_DEFAULT;
 
@@ -82,6 +91,82 @@ public class AbstractReadStrategyTest {
 
         Mockito.verify(targetProxy).close();
         Mockito.verify(sourceProxy).close();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"en-US", "tr-TR"})
+    void testReadZipArchiveIndependentOfDefaultLocale(String languageTag, @TempDir File tempDir)
+            throws Exception {
+        File zipFile = new File(tempDir, "names.zip");
+        try (ZipOutputStream zipOutputStream =
+                new ZipOutputStream(Files.newOutputStream(zipFile.toPath()))) {
+            zipOutputStream.putNextEntry(new ZipEntry("names.txt"));
+            zipOutputStream.write("alice\n".getBytes(StandardCharsets.UTF_8));
+            zipOutputStream.closeEntry();
+        }
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"name"}, new SeaTunnelDataType[] {BasicType.STRING_TYPE});
+        Map<String, Object> config = new HashMap<>();
+        config.put(FileBaseSourceOptions.ARCHIVE_COMPRESS_CODEC.key(), "zip");
+        TempCollector collector = new TempCollector();
+
+        Locale previous = Locale.getDefault();
+        try (TextReadStrategy strategy = new TextReadStrategy()) {
+            Locale.setDefault(Locale.forLanguageTag(languageTag));
+            strategy.setPluginConfig(ConfigFactory.parseMap(config));
+            strategy.init(new LocalFileSystemConf.LocalConf(FS_DEFAULT_NAME_DEFAULT));
+            strategy.setCatalogTable(CatalogTableUtil.getCatalogTable("test", rowType));
+            strategy.read(zipFile.toURI().toString(), "test", collector);
+        } finally {
+            Locale.setDefault(previous);
+        }
+
+        Assertions.assertEquals(1, collector.getRows().size());
+        Assertions.assertEquals("alice", collector.getRows().get(0).getField(0));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"en-US", "tr-TR"})
+    void testUpdateModeAcceptsBinaryIndependentOfDefaultLocale(String languageTag)
+            throws Exception {
+        Map<String, Object> config = new HashMap<>();
+        config.put(FileBaseSourceOptions.FILE_FORMAT_TYPE.key(), "binary");
+        config.put(FileBaseSourceOptions.SYNC_MODE.key(), "update");
+        config.put(FileBaseSourceOptions.TARGET_PATH.key(), "/tmp/target");
+
+        Locale previous = Locale.getDefault();
+        try (BinaryReadStrategy strategy = new BinaryReadStrategy()) {
+            Locale.setDefault(Locale.forLanguageTag(languageTag));
+            Assertions.assertDoesNotThrow(
+                    () -> strategy.setPluginConfig(ConfigFactory.parseMap(config)));
+        } finally {
+            Locale.setDefault(previous);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"en-US,TEXT", "tr-TR,TEXT", "en-US,CSV", "tr-TR,CSV", "en-US,JSON", "tr-TR,JSON"})
+    void testCompressCodecIndependentOfDefaultLocale(String languageTag, FileFormat fileFormat)
+            throws Exception {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"name"}, new SeaTunnelDataType[] {BasicType.STRING_TYPE});
+        Map<String, Object> config = new HashMap<>();
+        config.put(FileBaseSourceOptions.COMPRESS_CODEC.key(), "gzip");
+
+        Locale previous = Locale.getDefault();
+        try (ReadStrategy strategy = fileFormat.getReadStrategy()) {
+            Locale.setDefault(Locale.forLanguageTag(languageTag));
+            strategy.setPluginConfig(ConfigFactory.parseMap(config));
+            Assertions.assertDoesNotThrow(
+                    () -> {
+                        strategy.init(new LocalFileSystemConf.LocalConf(FS_DEFAULT_NAME_DEFAULT));
+                        strategy.setCatalogTable(CatalogTableUtil.getCatalogTable("test", rowType));
+                    });
+        } finally {
+            Locale.setDefault(previous);
+        }
     }
 
     @Test
