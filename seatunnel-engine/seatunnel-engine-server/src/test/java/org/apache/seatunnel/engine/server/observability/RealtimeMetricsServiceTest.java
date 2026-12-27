@@ -313,20 +313,10 @@ public class RealtimeMetricsServiceTest {
                         "exec-1",
                         MetricNames.SINK_RECORDS_IN + "#7",
                         100L);
-        RawJobMetrics missingExecutionId =
-                rawMetric(
-                        "member-a", "1/1/1", "10", null, MetricNames.SINK_RECORDS_IN + "#7", 100L);
         RawJobMetrics valid =
                 vertexSample("member-a", "1/1/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 50L);
 
-        poll(
-                store,
-                baseMs,
-                missingMember,
-                missingLocation,
-                missingTaskId,
-                missingExecutionId,
-                valid);
+        poll(store, baseMs, missingMember, missingLocation, missingTaskId, valid);
         Assertions.assertEquals(1, totalTrackedSubtasks(store));
         Assertions.assertEquals(0L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
 
@@ -336,10 +326,86 @@ public class RealtimeMetricsServiceTest {
                 missingMember,
                 missingLocation,
                 missingTaskId,
-                missingExecutionId,
                 vertexSample("member-a", "1/1/1", 10L, MetricNames.SINK_RECORDS_IN, 7L, 75L));
         Assertions.assertEquals(25L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
         Assertions.assertEquals(1, totalTrackedSubtasks(store));
+    }
+
+    @Test
+    public void testMixedWorkerSnapshotAcceptsLegacyWorkerWithoutExecutionIdAndResetsOnUpgrade()
+            throws Exception {
+        Object store = newJobStore(5000L, 3);
+        long baseMs = alignedStart();
+
+        // Mixed-version snapshot: worker A (older version) omits executionId while worker B emits
+        // MetricTags.EXECUTION_ID. Both subtasks must be tracked rather than dropping worker A.
+        poll(
+                store,
+                baseMs,
+                rawMetric(
+                        "member-legacy",
+                        "1/1/1",
+                        "10",
+                        null,
+                        MetricNames.SINK_RECORDS_IN + "#7",
+                        100L),
+                vertexSample(
+                        "member-upgraded",
+                        "1/1/2",
+                        20L,
+                        "exec-1",
+                        MetricNames.SINK_RECORDS_IN,
+                        7L,
+                        200L));
+        Assertions.assertEquals(2, totalTrackedSubtasks(store));
+        Assertions.assertEquals(0L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
+
+        // Second poll adds deltas from both legacy (+25) and upgraded (+30) workers.
+        poll(
+                store,
+                baseMs + 5000L,
+                rawMetric(
+                        "member-legacy",
+                        "1/1/1",
+                        "10",
+                        null,
+                        MetricNames.SINK_RECORDS_IN + "#7",
+                        125L),
+                vertexSample(
+                        "member-upgraded",
+                        "1/1/2",
+                        20L,
+                        "exec-1",
+                        MetricNames.SINK_RECORDS_IN,
+                        7L,
+                        230L));
+        Assertions.assertEquals(55L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
+        Assertions.assertEquals(2, totalTrackedSubtasks(store));
+
+        // Once the legacy slot restarts on an upgraded worker and emits executionId="exec-2", its
+        // baseline resets cleanly (0 delta from member-legacy even at higher count 500), while
+        // member-upgraded contributes its +10 increment.
+        poll(
+                store,
+                baseMs + 10_000L,
+                vertexSample(
+                        "member-legacy",
+                        "1/1/1",
+                        10L,
+                        "exec-2",
+                        MetricNames.SINK_RECORDS_IN,
+                        7L,
+                        500L),
+                vertexSample(
+                        "member-upgraded",
+                        "1/1/2",
+                        20L,
+                        "exec-1",
+                        MetricNames.SINK_RECORDS_IN,
+                        7L,
+                        240L));
+        Assertions.assertEquals(10L, latestVertexBucketLong(store, 7L, "sinkRecordsIn"));
+        Assertions.assertEquals(2, totalTrackedSubtasks(store));
     }
 
     @Test

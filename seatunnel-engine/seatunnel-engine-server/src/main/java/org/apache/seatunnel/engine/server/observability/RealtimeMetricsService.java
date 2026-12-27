@@ -926,6 +926,12 @@ public class RealtimeMetricsService {
         }
     }
 
+    /**
+     * Stable logical identity of a reporting subtask within a job: worker {@code member}, {@code
+     * taskGroupLocation}, and {@code taskID}. Kept separate from {@code executionId} so a new
+     * execution attempt reusing the same worker slot replaces the previous attempt's baseline in
+     * place instead of leaving orphan baseline entries until retention expiry.
+     */
     private static final class SubtaskKey {
         private final String member;
         private final String taskGroupLocation;
@@ -957,8 +963,15 @@ public class RealtimeMetricsService {
         }
     }
 
+    /**
+     * Cumulative counter sample collected for one subtask during a poll. Carries {@code
+     * executionId} alongside {@code value} so samples from different task attempts on the same
+     * {@link SubtaskKey} are never summed together and trigger a baseline reset on attempt change.
+     */
     private static final class SubtaskSample {
+        /** Execution attempt identifier (`MetricTags.EXECUTION_ID` or legacy fallback). */
         private final String executionId;
+        /** Cumulative counter reading reported for that execution attempt. */
         private final long value;
 
         private SubtaskSample(String executionId, long value) {
@@ -967,9 +980,18 @@ public class RealtimeMetricsService {
         }
     }
 
+    /**
+     * Last observed baseline for a {@link SubtaskKey}. Pairing {@code executionId} with {@code
+     * value} ensures the first sample of any new subtask or replacement attempt establishes a fresh
+     * baseline with {@code 0} emitted delta rather than claiming prior lifetime counts; {@code
+     * lastSeenMs} bounds baseline retention to {@code retentionMinutes}.
+     */
     private static final class SubtaskBaseline {
+        /** Execution attempt identifier owning the stored {@code value} baseline. */
         private String executionId;
+        /** Cumulative counter reading from the previous poll of this execution attempt. */
         private long value;
+        /** Epoch timestamp (ms) when this subtask was last sampled, used for baseline expiry. */
         private long lastSeenMs;
 
         private SubtaskBaseline(String executionId, long value, long lastSeenMs) {
@@ -1106,17 +1128,25 @@ public class RealtimeMetricsService {
             return new MetricId(jobId, base, id);
         }
 
+        /**
+         * Sentinel executionId used when an older worker reports a vertex counter with {@code
+         * member}, {@code taskGroupLocation}, and {@code taskID} but omits {@link
+         * MetricTags#EXECUTION_ID}. Preserves per-subtask delta reporting during rolling upgrades
+         * and cleanly resets the baseline (`0` delta) once the worker emits real execution IDs.
+         */
+        private static final String LEGACY_EXECUTION_ID = "<legacy-worker>";
+
         private static TaggedSubtask parseTaggedSubtask(MetricDescriptor descriptor) {
             String member = trimToNull(descriptor.tagValue(MetricTags.MEMBER));
             String taskGroupLocation =
                     trimToNull(descriptor.tagValue(MetricTags.TASK_GROUP_LOCATION));
             String taskId = trimToNull(descriptor.tagValue(MetricTags.TASK_ID));
-            String executionId = trimToNull(descriptor.tagValue(MetricTags.EXECUTION_ID));
-            if (member == null
-                    || taskGroupLocation == null
-                    || taskId == null
-                    || executionId == null) {
+            if (member == null || taskGroupLocation == null || taskId == null) {
                 return null;
+            }
+            String executionId = trimToNull(descriptor.tagValue(MetricTags.EXECUTION_ID));
+            if (executionId == null) {
+                executionId = LEGACY_EXECUTION_ID;
             }
             return new TaggedSubtask(
                     new SubtaskKey(member, taskGroupLocation, taskId), executionId);

@@ -490,6 +490,12 @@ Sink 侧通常已经有“Sink 前队列”作为天然观测点，因此：
 
 `queueFillRatio = queueSizeSum / queueCapacitySum`
 
+5. **Subtask 维度顶点基线与 `executionId` 重置**：
+
+- 顶点累计计数器（如 `sourceReadNs`、`transformRecordsIn/Out`、`sinkRecordsIn` 及耗时指标）按上报 subtask 标识 `(member, taskGroupLocation, taskID)` 并结合执行实例标签 `executionId`（由 `TaskExecutionService.provideDynamicMetrics()` 通过 `MetricTags.EXECUTION_ID` 上报）分别维护基线。
+- 任意 subtask 的首次采样，或同一位置发生恢复/重调度导致 `executionId` 变化时，会重置基线并贡献 `0` 增量，避免继承旧执行实例的累计计数。
+- **混合版本升级兼容边界**：在滚动升级期间，若新版本 Master 采集到未携带 `executionId` 的旧版本 Worker 样本（仅包含 `member`、`taskGroupLocation`、`taskID`），聚合器会回退到统一的兼容标识继续按 subtask 累计；但同一槽位替换后若新实例首值更高，需等待 Worker 升级并上报 `executionId` 才能准确识别为新尝试并清零首采增量。
+
 ---
 
 ## 9. REST API（当前实现）
@@ -611,6 +617,7 @@ Sink 侧通常已经有“Sink 前队列”作为天然观测点，因此：
 3. **capacity 使用 Counter 表达**：当前实现用 counter 固定为 capacity 值，避免引入新的 Gauge 类型；UI 侧需要按“常量”理解该指标。
 4. **bpRatio 是估算**：分母使用 measurement 数作为 subtask 数的近似，重启/扩缩容时会波动。
 5. **只有 Master 侧聚合并提供 REST**：Worker 节点上不会维护时序 store；非 master 节点访问会返回 404/不可用。
+6. **同槽位任务替换的增量重置边界**：需 Worker 上报 `executionId`（`MetricTags.EXECUTION_ID`）；混合版本下未升级的旧 Worker 会回退至 `(member, taskGroupLocation, taskID)` 口径统计，待 Worker 升级后即可完整生效。
 
 ---
 
