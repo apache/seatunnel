@@ -338,21 +338,46 @@ MAVEN_OPTS="$(concat_lines "$MAVEN_PROJECTBASEDIR/.mvn/jvm.config") $MAVEN_OPTS"
 centralDistUrl="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.8.4/apache-maven-3.8.4-bin.zip"
 mirrorDistUrl="https://maven-central.storage-download.googleapis.com/maven2/org/apache/maven/apache-maven/3.8.4/apache-maven-3.8.4-bin.zip"
 distZipSha256="ccd67d1ee4fd79339c9b6f95d1e5e1e0e0209a8c1b095d9291e009afa0a492a5"
-distUrl=""; distSha256=""; skipDist=false
+distUrl=""; distSha256=""; distCount=0; skipDist=false
 [ -z "$MVNW_REPOURL" ] && [ -z "$MVNW_USERNAME" ] && [ -z "$MVNW_PASSWORD" ] || skipDist=true
 case "${MAVEN_WRAPPER_ALWAYS_DOWNLOAD:-}" in [tT][rR][uU][eE]) skipDist=true ;; esac
 case " $MAVEN_OPTS $MAVEN_DEBUG_OPTS $MAVEN_CONFIG $* " in *" -Dmaven.user.home="*) skipDist=true ;; esac
 if [ "$skipDist" = false ] && [ -r "$BASE_DIR/.mvn/wrapper/maven-wrapper.properties" ]; then
     cr=`printf '\r'`
-    while IFS="=" read -r key value || [ -n "$key" ]; do
-        key=`printf '%s' "$key" | tr -d ' \t\r'`; value=${value%"$cr"}
-        value=${value#"${value%%[! 	]*}"}
-        case "$key" in
-            distributionUrl) distUrl="$value" ;;
-            distributionBase|zipStoreBase) [ "$value" = "MAVEN_USER_HOME" ] || skipDist=true ;;
-            distributionPath|zipStorePath) [ "$value" = "wrapper/dists" ] || skipDist=true ;;
-            alwaysDownload) case "$value" in [tT][rR][uU][eE]) skipDist=true ;; esac ;;
-            distributionSha256Sum) distSha256="$value" ;;
+    tab=`printf '\t'`
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%"$cr"}
+        line=${line#"${line%%[! $tab]*}"}
+        case "$line" in ""|\#*|\!*) continue ;; esac
+        case "$line" in *\\) skipDist=true ;; esac
+        rawKey=${line%%[=:$tab ]*}
+        rest=${line#"$rawKey"}
+        rest=${rest#"${rest%%[! $tab]*}"}
+        case "$rawKey" in
+            distributionUrl|distributionBase|zipStoreBase|distributionPath|zipStorePath|alwaysDownload|distributionSha256Sum)
+                case "$rest" in
+                    =*)
+                        value=${rest#=}
+                        value=${value#"${value%%[! $tab]*}"}
+                        ;;
+                    *)
+                        # Colon/whitespace separator (or bare key) is valid Java properties syntax; skip pre-fetch.
+                        skipDist=true
+                        continue
+                        ;;
+                esac
+                case "$rawKey" in
+                    distributionUrl)
+                        distCount=$((distCount + 1))
+                        distUrl="$value"
+                        [ "$distCount" -le 1 ] || skipDist=true
+                        ;;
+                    distributionBase|zipStoreBase) [ "$value" = "MAVEN_USER_HOME" ] || skipDist=true ;;
+                    distributionPath|zipStorePath) [ "$value" = "wrapper/dists" ] || skipDist=true ;;
+                    alwaysDownload) case "$value" in [tT][rR][uU][eE]) skipDist=true ;; esac ;;
+                    distributionSha256Sum) distSha256="$value" ;;
+                esac
+                ;;
         esac
     done < "$BASE_DIR/.mvn/wrapper/maven-wrapper.properties"
 fi
