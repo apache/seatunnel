@@ -144,7 +144,7 @@ public final class DolibarrPeer {
                 return;
             }
             append(name, ".requests", index + " " + step.path("target").asText());
-            append(name, ".times", Long.toString(System.currentTimeMillis()));
+            append(name, ".times", Long.toString(TimeUnit.NANOSECONDS.toMillis(System.nanoTime())));
             if (step.path("mode").asText().equals("disconnect")) {
                 exchange.close();
                 return;
@@ -221,28 +221,36 @@ public final class DolibarrPeer {
         try (OutputStream output = exchange.getResponseBody()) {
             output.write(body.length == 0 ? '{' : body[0]);
             output.flush();
-            append(name, ".started", Long.toString(System.currentTimeMillis()));
+            append(
+                    name,
+                    ".started",
+                    Long.toString(TimeUnit.NANOSECONDS.toMillis(System.nanoTime())));
             if (partial) {
                 if (release(name)) {
                     output.write(body, 1, body.length - 1);
                 }
             } else {
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
-                while (System.nanoTime() - deadline < 0) {
+                long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(4);
+                while (System.nanoTime() - deadline < 0
+                        && !Files.exists(directory.resolve(name + ".release"))
+                        && !Files.exists(directory.resolve("stop"))) {
                     output.write(' ');
                     output.flush();
                     Thread.sleep(50L);
                 }
             }
         } catch (IOException closed) {
-            append(name, ".disconnect", Long.toString(System.currentTimeMillis()));
+            append(
+                    name,
+                    ".disconnect",
+                    Long.toString(TimeUnit.NANOSECONDS.toMillis(System.nanoTime())));
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         }
     }
 
     private boolean release(String name) {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
+        long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(4);
         try {
             while (!Files.exists(directory.resolve(name + ".release"))) {
                 if (Files.exists(directory.resolve("stop")) || System.nanoTime() - deadline >= 0) {

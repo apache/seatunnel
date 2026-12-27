@@ -578,6 +578,8 @@ class DolibarrIT extends TestSuiteBase {
                 .until(() -> engine.exists(deadline.name + ".disconnect"));
 
         Settings cancel = new Settings("cancel", "products");
+        cancel.request = 180000;
+        cancel.operation = 210000;
         program(cancel.name, List.of(get(products(0, 100), "[]").put("mode", "trickle")));
         String id = jobId();
         Future<Container.ExecResult> running =
@@ -594,9 +596,13 @@ class DolibarrIT extends TestSuiteBase {
             consumed(cancel.name, 1);
             assertRows(cancel.name, List.of());
         } finally {
-            if (!running.isDone()) {
-                engine.cancelJob(id);
-                running.cancel(true);
+            try {
+                engine.touch(cancel.name + ".release");
+            } finally {
+                if (!running.isDone()) {
+                    engine.cancelJob(id);
+                    running.cancel(true);
+                }
             }
         }
     }
@@ -810,6 +816,9 @@ class DolibarrIT extends TestSuiteBase {
     }
 
     private String saveBlocked(Settings s, List<ObjectNode> steps) throws Exception {
+        // Keep the partial response live across checkpoint observation and the savepoint CLI.
+        s.request = 180000;
+        s.operation = 210000;
         program(s.name, steps);
         String id = jobId();
         Future<Container.ExecResult> running =
@@ -1108,7 +1117,9 @@ class DolibarrIT extends TestSuiteBase {
                     PEER
                             + "/classes:"
                             + PEER
-                            + "/libs/*:/tmp/seatunnel/lib/*:/tmp/seatunnel/connectors/*",
+                            + "/libs/*:/tmp/seatunnel/lib/*:"
+                            + SEATUNNEL_HOME
+                            + "starter/seatunnel-starter.jar:/tmp/seatunnel/connectors/*",
                     DolibarrRecoveryProbe.class.getName(),
                     PEER + "/trusted.pem",
                     mode);
