@@ -50,6 +50,9 @@ export default defineComponent({
           <span class="text-2xl font-bold">{data.value.runningJobs}</span>
           <div class="border border-b-0 mt-3" />
           <NSpace class="mt-3" size={16}>
+            <span>
+              {t('common.pendingJobs')}: {data.value.pendingJobs ?? '—'}
+            </span>
             <span>Cancelled: {data.value.cancelledJobs}</span>
             <span>Failed: {data.value.failedJobs}</span>
             <span>Finished: {data.value.finishedJobs}</span>

@@ -89,10 +89,10 @@ public class TDengineSourceSplitEnumerator
                 addPendingSplit(newSplits);
                 shouldEnumerate = false;
             }
-
-            assignSplit(readers);
         }
 
+        // A retry or restore can have pending splits even after discovery has finished.
+        assignSplit(readers);
         log.info("No more splits to assign." + " Sending NoMoreSplitsEvent to reader {}.", readers);
         readers.forEach(context::signalNoMoreSplits);
     }
@@ -196,6 +196,7 @@ public class TDengineSourceSplitEnumerator
                             reader,
                             e);
                     pendingSplits.put(reader, assignmentForReader);
+                    throw e;
                 }
             }
         }
