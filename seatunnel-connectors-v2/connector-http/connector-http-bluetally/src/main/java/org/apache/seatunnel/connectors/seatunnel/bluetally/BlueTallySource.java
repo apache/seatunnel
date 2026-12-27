@@ -55,7 +55,7 @@ public final class BlueTallySource
                                 PhysicalColumn.of(
                                         "tenant_id",
                                         BasicType.INT_TYPE,
-                                        null,
+                                        (Long) null,
                                         true,
                                         null,
                                         "Configured tenant ID when present"))
@@ -72,7 +72,8 @@ public final class BlueTallySource
     }
 
     private static PhysicalColumn text(String name, String description) {
-        return PhysicalColumn.of(name, BasicType.STRING_TYPE, null, false, null, description);
+        return PhysicalColumn.of(
+                name, BasicType.STRING_TYPE, (Long) null, false, null, description);
     }
 
     @Override
