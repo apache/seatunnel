@@ -1,4 +1,4 @@
-import ChangeLog from '../changelog/connector-iotdb.md';
+import ChangeLog from '../changelog/connector-iotdb-v2.md';
 
 # IoTDBv2
 
@@ -17,7 +17,7 @@ Used to read data from IoTDB 2.x. The connector name in job configuration is `Io
 ## Key features
 
 - [x] [batch](../../introduction/concepts/connector-v2-features.md)
-- [x] [stream](../../introduction/concepts/connector-v2-features.md)
+- [ ] [stream](../../introduction/concepts/connector-v2-features.md)
 - [x] [exactly-once](../../introduction/concepts/connector-v2-features.md)
 - [x] [column projection](../../introduction/concepts/connector-v2-features.md)
     > IoTDB allows column projection using SQL query.
@@ -65,35 +65,37 @@ Used to read data from IoTDB 2.x. The connector name in job configuration is `Io
 | num_partitions             | Integer | No       | -             | The number of partitions used to split the time range.                                                            |
 | default_thrift_buffer_size | Integer | No       | -             | The default Thrift buffer size used by the IoTDB client.                                                          |
 | max_thrift_frame_size      | Integer | No       | -             | The thrift max frame size                                                                                         |
+| zone_id                    | String  | No       | -             | `java.time.ZoneId` for timestamp conversion and the IoTDB client, for example `Asia/Shanghai`.                     |
 | enable_cache_leader        | Boolean | No       | -             | Whether to enable leader cache in the IoTDB client.                                                               |
 | common-options             |         | no       | -             | Source plugin common parameters, please refer to [Source Common Options](../common-options/source-common-options.md) for details |
 
+When a tree-model time column, a table-model TIME column, or a table-model TIMESTAMP FIELD column is mapped to SeaTunnel `TIMESTAMP` (`LocalDateTime`), `zone_id` controls how epoch milliseconds are converted to local date and time. For example, with `zone_id = "Asia/Shanghai"`, epoch millisecond `0` is read as `1970-01-01T08:00:00`. The same option configures the IoTDB client session in both SQL dialects. If it is omitted, timestamp conversion remains in UTC and the client keeps its existing default time zone. Mapping a timestamp column to `BIGINT` returns the original epoch milliseconds without conversion.
+
+`LocalDateTime` cannot distinguish the two occurrences of a local time during a daylight-saving overlap. The source rejects timestamps that would produce such an ambiguous value instead of discarding their original offset. This applies to all three timestamp column categories above. For example, in `America/New_York`, both `2024-11-03T05:30:00Z` and `2024-11-03T06:30:00Z` correspond to `2024-11-03T01:30:00`.
+
+For IoTDBv2 source-to-sink jobs using `TIMESTAMP`, configure the same `zone_id` on both sides for consistent conversion of unambiguous local times. To preserve every instant across daylight-saving transitions, map tree-model time or table-model TIME keys to `BIGINT` and keep them as epoch-millisecond keys in the sink, or use `zone_id = "UTC"` on both sides. To preserve table-model TIMESTAMP FIELD values and their target type, use UTC on both sides; mapping these fields to `BIGINT` changes their SeaTunnel type and does not write them back as TIMESTAMP FIELD columns. Using the same regional zone alone does not make overlap times reversible.
+
 You can use the time column to split a source query into multiple partitions. To enable this, set `lower_bound`, `upper_bound`, and `num_partitions` together.
 
-#### num_partitions [int]
+If split assignment fails, the source reports the failure to the engine. The engine's retry policy determines whether the job retries or fails.
 
-the number of partitions
+### num_partitions [int]
+
+The requested number of time partitions.
+
+With root-level partition options, the connector throws `IotdbConnectorException` if `num_partitions <= 0` or `lower_bound > upper_bound`.
+
+Both bounds are inclusive. Equal bounds produce one partition. Otherwise, the connector creates `min(num_partitions, upper_bound - lower_bound)` adjacent partitions. Their widths differ by at most one timestamp.
+
+For example, `lower_bound = 1`, `upper_bound = 8`, and `num_partitions = 3` produce `[1, 4)`, `[4, 7)`, and `[7, 9)`.
 
 ### upper_bound [long]
 
-the upper bound of the time range
+The last timestamp included in the query.
 
 ### lower_bound [long]
 
-the lower bound of the time range
-
-```
-     split the time range into numPartitions parts
-     if numPartitions = 1, the whole time range will be used
-     if numPartitions < (upper_bound - lower_bound), will use (upper_bound - lower_bound) as numPartitions
-     
-     eg: lower_bound = 1, upper_bound = 10, numPartitions = 2
-     sql = "select * from test where age > 0 and age < 10"
-     
-     split result:
-     split 1: select * from test  where (time >= 1 and time < 6)  and (  age > 0 and age < 10 )
-     split 2: select * from test  where (time >= 6 and time < 11) and (  age > 0 and age < 10 )
-```
+The first timestamp included in the query.
 
 ## Examples
 

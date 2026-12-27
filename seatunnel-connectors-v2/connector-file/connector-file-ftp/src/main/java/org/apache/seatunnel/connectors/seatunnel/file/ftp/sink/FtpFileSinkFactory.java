@@ -18,6 +18,7 @@
 package org.apache.seatunnel.connectors.seatunnel.file.ftp.sink;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.configuration.util.Conditions;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.options.SinkConnectorCommonOptions;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
@@ -71,7 +72,8 @@ public class FtpFileSinkFactory extends BaseMultipleTableFileSinkFactory {
                         FileFormat.CSV,
                         FileBaseSinkOptions.ROW_DELIMITER,
                         FileBaseSinkOptions.TXT_COMPRESS,
-                        FileBaseSinkOptions.ENABLE_HEADER_WRITE)
+                        FileBaseSinkOptions.ENABLE_HEADER_WRITE,
+                        FileBaseSinkOptions.CSV_STRING_QUOTE_MODE)
                 .conditional(
                         FileBaseSinkOptions.FILE_FORMAT_TYPE,
                         FileFormat.JSON,
@@ -93,6 +95,18 @@ public class FtpFileSinkFactory extends BaseMultipleTableFileSinkFactory {
                         FileBaseSinkOptions.XML_USE_ATTR_FORMAT,
                         FileBaseSinkOptions.XML_ROOT_TAG,
                         FileBaseSinkOptions.XML_ROW_TAG)
+                .conditional(
+                        FileBaseSinkOptions.FILE_FORMAT_TYPE,
+                        Arrays.asList(
+                                FileFormat.CANAL_JSON,
+                                FileFormat.DEBEZIUM_JSON,
+                                FileFormat.MAXWELL_JSON),
+                        FileBaseSinkOptions.MERGE_UPDATE_EVENT)
+                .optional(
+                        FileBaseSinkOptions.SHEET_NAME,
+                        FileBaseSinkOptions.SHEET_MAX_ROWS,
+                        FileBaseSinkOptions.MAX_ROWS_IN_MEMORY)
+                .optional(FileBaseSinkOptions.SCHEMA_EVOLUTION_ENABLED)
                 .optional(FileBaseSinkOptions.CUSTOM_FILENAME)
                 .conditional(
                         FileBaseSinkOptions.CUSTOM_FILENAME,
@@ -123,6 +137,11 @@ public class FtpFileSinkFactory extends BaseMultipleTableFileSinkFactory {
                 .optional(FileBaseSinkOptions.FILENAME_EXTENSION)
                 .optional(FtpFileSourceOptions.FTP_REMOTE_VERIFICATION_ENABLED)
                 .optional(FtpFileSourceOptions.FTP_CONTROL_ENCODING)
+                .optional(
+                        FtpFileSourceOptions.FTP_CONTROL_TIMEOUT,
+                        // A negative value reaches Socket.setSoTimeout, which throws an
+                        // IllegalArgumentException that does not name the offending option.
+                        Conditions.greaterOrEqual(FtpFileSourceOptions.FTP_CONTROL_TIMEOUT, 0))
                 .build();
     }
 

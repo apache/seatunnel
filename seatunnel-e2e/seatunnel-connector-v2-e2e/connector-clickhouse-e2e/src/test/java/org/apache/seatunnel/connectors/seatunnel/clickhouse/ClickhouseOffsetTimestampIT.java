@@ -22,6 +22,7 @@ import org.apache.seatunnel.api.sink.SaveModeHandler;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.factory.TableSinkFactoryContext;
@@ -61,6 +62,102 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 class ClickhouseOffsetTimestampIT {
+
+    @Test
+    void createsAndWritesUtcOffsetTimestampColumns() throws Exception {
+        try (ClickHouseContainer database =
+                new ClickHouseContainer("clickhouse/clickhouse-server:23.3.13.6")) {
+            database.start();
+            String tableName = "auto_created_offset_timestamps";
+            Map<String, Object> options = new HashMap<>();
+            options.put("host", database.getHost() + ":" + database.getMappedPort(8123));
+            options.put("database", "default");
+            options.put("table", tableName);
+            options.put("username", database.getUsername());
+            options.put("password", database.getPassword());
+
+            TableSchema schema =
+                    TableSchema.builder()
+                            .primaryKey(PrimaryKey.of("id", Collections.singletonList("id")))
+                            .column(
+                                    PhysicalColumn.of(
+                                            "id", BasicType.INT_TYPE, 0L, false, null, null))
+                            .column(
+                                    PhysicalColumn.of(
+                                            "nanos",
+                                            LocalTimeType.OFFSET_DATE_TIME_TYPE,
+                                            0L,
+                                            false,
+                                            null,
+                                            null))
+                            .column(
+                                    PhysicalColumn.of(
+                                            "micros",
+                                            LocalTimeType.OFFSET_DATE_TIME_TYPE,
+                                            0L,
+                                            6,
+                                            true,
+                                            null,
+                                            null))
+                            .build();
+            CatalogTable table =
+                    CatalogTable.of(
+                            TableIdentifier.of("clickhouse", "default", tableName),
+                            schema,
+                            Collections.emptyMap(),
+                            Collections.emptyList(),
+                            null);
+            ClickhouseSink sink =
+                    (ClickhouseSink)
+                            new ClickhouseSinkFactory()
+                                    .createSink(
+                                            new TableSinkFactoryContext(
+                                                    table,
+                                                    ReadonlyConfig.fromMap(options),
+                                                    getClass().getClassLoader()))
+                                    .createSink();
+            try (SaveModeHandler saveMode = sink.getSaveModeHandler().get()) {
+                saveMode.open();
+                saveMode.handleSaveMode();
+            }
+
+            OffsetDateTime earlier = OffsetDateTime.parse("2026-11-01T01:30:00.123456789-04:00");
+            OffsetDateTime later = OffsetDateTime.parse("2026-11-01T01:30:00.123456789-05:00");
+            ClickhouseSinkWriter writer = sink.createWriter(mock(SinkWriter.Context.class));
+            try {
+                writer.write(new SeaTunnelRow(new Object[] {1, earlier, earlier}));
+                writer.write(new SeaTunnelRow(new Object[] {2, later, null}));
+                writer.prepareCommit();
+            } finally {
+                writer.close();
+            }
+
+            try (Connection connection =
+                            DriverManager.getConnection(
+                                    database.getJdbcUrl(),
+                                    database.getUsername(),
+                                    database.getPassword());
+                    Statement statement = connection.createStatement();
+                    ResultSet rows =
+                            statement.executeQuery(
+                                    "SELECT id, toTypeName(nanos), toTypeName(micros), toUnixTimestamp64Nano(nanos), toUnixTimestamp64Micro(micros) FROM "
+                                            + tableName
+                                            + " ORDER BY id")) {
+                assertTrue(rows.next());
+                assertEquals(1, rows.getInt(1));
+                assertEquals("DateTime64(9, 'UTC')", rows.getString(2));
+                assertEquals("Nullable(DateTime64(6, 'UTC'))", rows.getString(3));
+                assertEquals(1_793_511_000_123_456_789L, rows.getLong(4));
+                assertEquals(1_793_511_000_123_456L, rows.getLong(5));
+                assertTrue(rows.next());
+                assertEquals(2, rows.getInt(1));
+                assertEquals(1_793_514_600_123_456_789L, rows.getLong(4));
+                rows.getLong(5);
+                assertTrue(rows.wasNull());
+                assertFalse(rows.next());
+            }
+        }
+    }
 
     @Test
     void writesOffsetTimestampsToExistingTable() throws Exception {
