@@ -41,6 +41,9 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TestTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
+import org.apache.seatunnel.engine.server.task.operation.CancelTaskOperation;
+import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupIsExecutingOperation;
+import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -51,9 +54,12 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import com.hazelcast.flakeidgen.FlakeIdGenerator;
+import com.hazelcast.internal.nio.BufferObjectDataOutput;
 import com.hazelcast.internal.serialization.Data;
+import com.hazelcast.internal.serialization.InternalSerializationService;
 import lombok.NonNull;
 
+import java.io.EOFException;
 import java.io.File;
 import java.io.IOException;
 import java.net.URL;
@@ -268,6 +274,92 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         await().atMost(sleepTime + 10000, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> assertEquals(CANCELED, completableFuture.get().getExecutionState()));
+    }
+
+    @Test
+    public void testCancelOnlyTargetsTheExecutionObservedBeforeDispatch() throws Exception {
+        TaskExecutionService service = server.getTaskExecutionService();
+        TaskGroupLocation location = newTaskGroupLocation();
+        TaskGroupContext first = installTestContext(service, location);
+        ConcurrentMap<TaskGroupContext, CompletableFuture<Void>> cancellations =
+                getField(service, "cancellationFutures");
+        Data delayedCancel;
+        try {
+            CheckTaskGroupIsExecutingOperation probe =
+                    new CheckTaskGroupIsExecutingOperation(location, true);
+            probe.setService(server);
+            probe.run();
+            assertEquals(first.getExecutionId(), probe.getResponse());
+            delayedCancel =
+                    nodeEngine
+                            .getSerializationService()
+                            .toData(new CancelTaskOperation(location, (Long) probe.getResponse()));
+        } finally {
+            removeTestContext(service, location, first);
+        }
+
+        TaskGroupContext replacement = installTestContext(service, location);
+        CompletableFuture<Void> cancellation = new CompletableFuture<>();
+        cancellations.put(replacement, cancellation);
+        try {
+            CancelTaskOperation stale =
+                    nodeEngine.getSerializationService().toObject(delayedCancel);
+            stale.setService(server);
+            stale.run();
+            Assertions.assertFalse(cancellation.isDone());
+
+            service.cancelTaskGroup(location, replacement.getExecutionId());
+            assertTrue(cancellation.isCancelled());
+        } finally {
+            cancellations.remove(replacement);
+            removeTestContext(service, location, replacement);
+        }
+    }
+
+    @Test
+    public void testLegacyTaskGroupProbeAndCancel() throws Exception {
+        TaskExecutionService service = server.getTaskExecutionService();
+        TaskGroupLocation location = newTaskGroupLocation();
+        InternalSerializationService serialization =
+                (InternalSerializationService) nodeEngine.getSerializationService();
+        // Both legacy operations ended immediately after the tracing header and location.
+        BufferObjectDataOutput out = serialization.createObjectDataOutput();
+        new TracingOperation() {
+            @Override
+            public void runInternal() {}
+        }.writeData(out);
+        out.writeObject(location);
+        byte[] request = out.toByteArray();
+
+        // Once the flag is present, a truncated ID must never become a location-only cancel.
+        out.writeBoolean(true);
+        Assertions.assertThrows(
+                EOFException.class,
+                () ->
+                        new CancelTaskOperation()
+                                .readData(serialization.createObjectDataInput(out.toByteArray())));
+
+        TaskGroupContext context = installTestContext(service, location);
+        ConcurrentMap<TaskGroupContext, CompletableFuture<Void>> cancellations =
+                getField(service, "cancellationFutures");
+        CompletableFuture<Void> cancellation = new CompletableFuture<>();
+        cancellations.put(context, cancellation);
+        try {
+            CheckTaskGroupIsExecutingOperation probe = new CheckTaskGroupIsExecutingOperation();
+            probe.readData(serialization.createObjectDataInput(request));
+            probe.setService(server);
+            probe.run();
+            assertEquals(Boolean.TRUE, probe.getResponse());
+
+            CancelTaskOperation cancel = new CancelTaskOperation();
+            cancel.readData(serialization.createObjectDataInput(request));
+            cancel.setService(server);
+            cancel.run();
+            assertTrue(cancellation.isCancelled());
+        } finally {
+            cancellations.remove(context);
+            removeTestContext(service, location, context);
+        }
     }
 
     @Test

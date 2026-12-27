@@ -32,6 +32,7 @@ import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
+import org.apache.seatunnel.engine.server.task.operation.CancelTaskOperation;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
@@ -53,6 +54,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 /**
@@ -94,8 +96,8 @@ import java.util.stream.Collectors;
  *       restored writer receives a non-empty checkpoint state that was snapshotted before the
  *       failure, so the pipeline really resumed from a checkpoint instead of being redeployed from
  *       scratch;
- *   <li>the restored pipeline re-acquires both slots, keeps consuming rows, and the worker never
- *       reports more assigned slots than the pool has;
+ *   <li>the restored pipeline re-acquires both slots and keeps checkpointing even if the worker
+ *       receives the original cancellation again;
  *   <li>cancelling the job releases every slot so the pool is completely free again.
  * </ol>
  */
@@ -141,9 +143,19 @@ public class SaturatedSlotPoolRestoreIT {
 
             SeaTunnelConfig masterConfig = getSeaTunnelConfig(testClusterName);
             masterNode = SeaTunnelServerStarter.createMasterHazelcastInstance(masterConfig);
-            workerNode =
-                    SeaTunnelServerStarter.createWorkerHazelcastInstance(
-                            getSeaTunnelConfig(testClusterName));
+            AtomicReference<CancelTaskOperation> originalCancel = new AtomicReference<>();
+            SeaTunnelConfig workerConfig = getSeaTunnelConfig(testClusterName);
+            workerConfig
+                    .getHazelcastConfig()
+                    .setManagedContext(
+                            object -> {
+                                if (object instanceof CancelTaskOperation) {
+                                    originalCancel.compareAndSet(
+                                            null, (CancelTaskOperation) object);
+                                }
+                                return object;
+                            });
+            workerNode = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerConfig);
             awaitClusterSize(masterNode, 2);
             awaitWorkersRegistered(masterNode, 1);
 
@@ -229,6 +241,13 @@ public class SaturatedSlotPoolRestoreIT {
 
             // The restored pipeline is alive: it keeps writing rows beyond the restored state.
             awaitRowsBeyond(recorder, restoredRowCount + 20);
+
+            // Replay the exact operation delivered to the worker when the writer failed. The
+            // replacement enumerator must survive and participate in subsequent checkpoints.
+            Assertions.assertNotNull(originalCancel.get());
+            originalCancel.get().runInternal();
+            awaitSnapshotCount(recorder, recorder.snapshots().size() + 2);
+            Assertions.assertEquals(1, pipelineRestoreNum(masterNode, jobId));
 
             sampler.stop();
             sampler.assertNoAnomalies();
@@ -358,7 +377,7 @@ public class SaturatedSlotPoolRestoreIT {
                                         recorder.snapshots().size() >= expectedSnapshots,
                                         "The pipeline must checkpoint at least "
                                                 + expectedSnapshots
-                                                + " times before the failure, but snapshots were "
+                                                + " times, but snapshots were "
                                                 + recorder.snapshots()));
     }
 

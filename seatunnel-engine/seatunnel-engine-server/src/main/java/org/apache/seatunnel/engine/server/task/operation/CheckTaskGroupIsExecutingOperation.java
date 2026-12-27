@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.task.operation;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
@@ -26,27 +27,36 @@ import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
+import java.io.EOFException;
 import java.io.IOException;
 
 public class CheckTaskGroupIsExecutingOperation extends TracingOperation
         implements IdentifiedDataSerializable {
 
     private TaskGroupLocation taskGroupLocation;
-    private Boolean response;
+    private boolean includeExecutionId;
+    private Object response;
 
     public CheckTaskGroupIsExecutingOperation() {}
 
     public CheckTaskGroupIsExecutingOperation(TaskGroupLocation taskGroupLocation) {
+        this(taskGroupLocation, false);
+    }
+
+    /** Only callers that opt in can receive an execution ID instead of Boolean.TRUE. */
+    public CheckTaskGroupIsExecutingOperation(
+            TaskGroupLocation taskGroupLocation, boolean includeExecutionId) {
         this.taskGroupLocation = taskGroupLocation;
+        this.includeExecutionId = includeExecutionId;
     }
 
     @Override
     public void runInternal() {
         SeaTunnelServer server = getService();
         try {
-            response =
-                    server.getTaskExecutionService().getActiveExecutionContext(taskGroupLocation)
-                            != null;
+            TaskGroupContext context =
+                    server.getTaskExecutionService().getActiveExecutionContext(taskGroupLocation);
+            response = includeExecutionId ? context.getExecutionId() : Boolean.TRUE;
         } catch (TaskGroupContextNotFoundException e) {
             response = false;
         }
@@ -56,12 +66,19 @@ public class CheckTaskGroupIsExecutingOperation extends TracingOperation
     protected void writeInternal(ObjectDataOutput out) throws IOException {
         super.writeInternal(out);
         out.writeObject(taskGroupLocation);
+        out.writeBoolean(includeExecutionId);
     }
 
     @Override
     protected void readInternal(ObjectDataInput in) throws IOException {
         super.readInternal(in);
         taskGroupLocation = in.readObject();
+        try {
+            includeExecutionId = in.readBoolean();
+        } catch (EOFException legacyRequest) {
+            // Older masters send only the location and expect a Boolean response.
+            includeExecutionId = false;
+        }
     }
 
     @Override
