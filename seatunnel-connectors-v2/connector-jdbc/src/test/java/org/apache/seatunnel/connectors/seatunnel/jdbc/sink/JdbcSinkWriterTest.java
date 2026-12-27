@@ -56,14 +56,13 @@ import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Savepoint;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Logger;
 
+import static java.util.Collections.singletonMap;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
@@ -263,13 +262,11 @@ class JdbcSinkWriterTest {
     void testApplyConnectionValidationHonorsPropertiesConnectionTestQuery() {
         for (String key : new String[] {"connection-test-query", "connectionTestQuery"}) {
             HikariDataSource dataSource = new HikariDataSource();
-            Map<String, String> properties = new HashMap<>();
-            properties.put(key, "SELECT 42");
             JdbcConnectionConfig jdbcConnectionConfig =
                     JdbcConnectionConfig.builder()
                             .driverName("org.postgresql.Driver")
                             .url("jdbc:postgresql://localhost:5432/test")
-                            .properties(properties)
+                            .properties(singletonMap(key, "SELECT 42"))
                             .build();
 
             JdbcSinkWriter.applyConnectionValidation(dataSource, jdbcConnectionConfig);
