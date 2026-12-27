@@ -1554,21 +1554,33 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 }
                 taskGroupExecutionTracker.exception(e);
             } finally {
-                // Interrupt sibling tasks in this group promptly on failure, then finish local
-                // fallback close() before taskDone() reports terminal status so a sibling keeping
-                // the child JVM alive cannot allow an old sink close() to race with a replacement.
-                if (!taskGroupExecutionTracker.isCancel.get()
-                        && taskGroupExecutionTracker.executionCompletedExceptionally()) {
-                    taskGroupExecutionTracker.cancelAllTask();
-                }
-                if (result == null || !result.isDone()) {
-                    try {
-                        tracker.task.close();
-                    } catch (Throwable e) {
-                        logger.severe("Close task error", e);
+                if (runner != null) {
+                    // Interrupt sibling tasks in this group promptly on failure, then finish local
+                    // fallback close() before taskDone() reports terminal status so a sibling
+                    // keeping the child JVM alive cannot allow an old sink close() to race with a
+                    // replacement.
+                    if (!taskGroupExecutionTracker.isCancel.get()
+                            && taskGroupExecutionTracker.executionCompletedExceptionally()) {
+                        taskGroupExecutionTracker.cancelAllTask();
+                    }
+                    if (result == null || !result.isDone()) {
+                        try {
+                            tracker.task.close();
+                        } catch (Throwable e) {
+                            logger.severe("Close task error", e);
+                        }
+                    }
+                    taskGroupExecutionTracker.taskDone(t);
+                } else {
+                    taskGroupExecutionTracker.taskDone(t);
+                    if (result == null || !result.isDone()) {
+                        try {
+                            tracker.task.close();
+                        } catch (Throwable e) {
+                            logger.severe("Close task error", e);
+                        }
                     }
                 }
-                taskGroupExecutionTracker.taskDone(t);
             }
             Thread.currentThread().setContextClassLoader(oldClassLoader);
         }
