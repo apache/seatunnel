@@ -719,8 +719,11 @@ The master records the execution ID in the running job state before dispatch and
 when rebuilding the plan. Replaying an in-flight deployment after takeover uses the same ID.
 The worker retries terminal reports while the restored job waits for scheduling.
 A legacy task with no saved ID can still report its terminal state.
-Enumerators sharing a job JVM have a combined limit of 16 in-flight reader barrier sends
-to leave handlers available for other callbacks. Checkpoint restore, completion and end notifications
+Each end of the worker–job JVM channel allows up to 16 reader barriers and 8 split requests
+in flight at a time. A reader waits for a permit before sending another request. The enumerator
+can still assign splits and exchange events while these requests are pending. These limits also
+apply when the worker forwards calls from a thread-mode peer to a job JVM.
+Checkpoint restore, completion and end notifications
 use a separate bounded queue with up to 16 concurrent handlers per child.
 An unconfirmed cleanup keeps the local reservation. Blocking tasks complete fallback `close()`
 before reporting terminal status, so a non-last group cannot leave an old sink `close()` racing

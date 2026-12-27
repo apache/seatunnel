@@ -59,7 +59,6 @@ import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskDeployState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
-import org.apache.seatunnel.engine.server.execution.TaskGateway;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -76,6 +75,7 @@ import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
+import org.apache.seatunnel.engine.server.task.context.SeaTunnelSplitEnumeratorContext;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupAddressOperation;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 import org.apache.seatunnel.engine.server.task.operation.checkpoint.BarrierFlowOperation;
@@ -91,6 +91,7 @@ import org.apache.seatunnel.engine.server.task.operation.source.SourceEnumerator
 import org.apache.seatunnel.engine.server.task.operation.source.SourceNoMoreElementOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.SourceReaderEventOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.SourceRegisterOperation;
+import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import org.junit.jupiter.api.Test;
@@ -111,6 +112,7 @@ import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.DataSerializable;
 import com.hazelcast.spi.impl.operationservice.Operation;
+import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import com.sun.management.OperatingSystemMXBean;
 import oshi.hardware.GlobalMemory;
 
@@ -2276,6 +2278,62 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         }
     }
 
+    @Test
+    @Timeout(15)
+    void threadEnumeratorDispatchesAllReadersBeforeWaitingAndDoesNotWaitForFinalNotify()
+            throws Exception {
+        TaskLocation location = new TaskLocation(new TaskGroupLocation(75003L, 1, 1L), 1L, 0);
+        SourceSplitEnumeratorTask<?> task = new SourceSplitEnumeratorTask<>(75003L, location, null);
+        TaskExecutionContext local = Mockito.mock(TaskExecutionContext.class);
+        task.setTaskExecutionContext(local);
+        Map<TaskLocation, Address> readers = new LinkedHashMap<>();
+        Address remote = new Address("127.0.0.1", 5801);
+        for (int i = 0; i < 33; i++) {
+            readers.put(
+                    new TaskLocation(new TaskGroupLocation(75003L, 1, 10L + i), 10L + i, i),
+                    remote);
+        }
+        ReflectionUtils.setField(
+                task, SourceSplitEnumeratorTask.class, "taskMemberMapping", readers);
+        ReflectionUtils.setField(
+                task,
+                SourceSplitEnumeratorTask.class,
+                "enumeratorContext",
+                Mockito.mock(SeaTunnelSplitEnumeratorContext.class));
+        InvocationFuture<Object> delivery = Mockito.mock(InvocationFuture.class);
+        AtomicInteger sent = new AtomicInteger();
+        Mockito.when(
+                        local.sendToMember(
+                                Mockito.any(BarrierFlowOperation.class), Mockito.eq(remote)))
+                .thenAnswer(
+                        call -> {
+                            sent.incrementAndGet();
+                            return delivery;
+                        });
+        Mockito.when(delivery.toCompletableFuture())
+                .thenAnswer(
+                        call -> {
+                            assertEquals(readers.size(), sent.get());
+                            return delivery;
+                        });
+        task.triggerBarrier(Mockito.mock(Barrier.class));
+        Mockito.verify(delivery, Mockito.times(readers.size())).toCompletableFuture();
+
+        InvocationFuture<Object> notification = Mockito.mock(InvocationFuture.class);
+        Mockito.when(local.sendToMaster(Mockito.any(LastCheckpointNotifyOperation.class)))
+                .thenReturn(notification);
+        ReflectionUtils.setField(
+                task, SourceSplitEnumeratorTask.class, "currState", SeaTunnelTaskState.RUNNING);
+        ReflectionUtils.setField(task, AbstractTask.class, "prepareCloseStatus", true);
+        task.call();
+        Mockito.verify(local).sendToMaster(Mockito.any(LastCheckpointNotifyOperation.class));
+        Mockito.verifyNoInteractions(notification);
+        assertEquals(
+                SeaTunnelTaskState.PREPARE_CLOSE,
+                ReflectionUtils.getField(task, SourceSplitEnumeratorTask.class, "currState")
+                        .orElse(null));
+    }
+
     /**
      * F5: (a) Two enumerators each send 33 barriers over the same 32-thread channel while unrelated
      * calls can still run. (b) Under worker-side pool saturation, LastCheckpointNotifyOperation
@@ -2325,21 +2383,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                     });
             child.start((command, data) -> null);
 
-            TaskGateway gateway =
-                    new TaskGateway() {
-                        @Override
-                        public <E> CompletableFuture<E> sendToMaster(Operation op) {
-                            return child.request("master", op);
-                        }
-
-                        @Override
-                        public <E> CompletableFuture<E> sendToMember(
-                                Operation op, Address address) {
-                            return child.request("member", op, address);
-                        }
-                    };
             TaskExecutionService childService = Mockito.mock(TaskExecutionService.class);
-            Mockito.when(childService.getWorkerGateway()).thenReturn(gateway);
+            Mockito.when(childService.getWorkerGateway()).thenReturn(child);
 
             SourceSplitEnumeratorTask<?> enumerator =
                     new SourceSplitEnumeratorTask<>(
@@ -2448,21 +2493,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             }
             assertTrue(saturated.await(10, TimeUnit.SECONDS));
 
-            TaskGateway gateway =
-                    new TaskGateway() {
-                        @Override
-                        public <E> CompletableFuture<E> sendToMaster(Operation op) {
-                            return child.request("master", op);
-                        }
-
-                        @Override
-                        public <E> CompletableFuture<E> sendToMember(
-                                Operation op, Address address) {
-                            return child.request("member", op, address);
-                        }
-                    };
             TaskExecutionService childService = Mockito.mock(TaskExecutionService.class);
-            Mockito.when(childService.getWorkerGateway()).thenReturn(gateway);
+            Mockito.when(childService.getWorkerGateway()).thenReturn(child);
 
             SourceSplitEnumeratorTask<?> enumerator =
                     new SourceSplitEnumeratorTask<>(

@@ -20,9 +20,11 @@ package org.apache.seatunnel.engine.e2e;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.serialization.DefaultSerializer;
 import org.apache.seatunnel.api.serialization.Serializer;
+import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.source.SourceSplit;
+import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.api.table.connector.TableSource;
 import org.apache.seatunnel.api.table.factory.Factory;
 import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
@@ -34,6 +36,8 @@ import org.apache.seatunnel.connectors.seatunnel.fake.source.FakeSource;
 import org.apache.seatunnel.connectors.seatunnel.fake.source.FakeSourceFactory;
 import org.apache.seatunnel.connectors.seatunnel.fake.source.FakeSourceReader;
 import org.apache.seatunnel.connectors.seatunnel.fake.source.FakeSourceSplit;
+import org.apache.seatunnel.connectors.seatunnel.fake.source.FakeSourceSplitEnumerator;
+import org.apache.seatunnel.connectors.seatunnel.fake.state.FakeSourceState;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
@@ -73,11 +77,13 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * E2E regression guard for the checkpoint/lifecycle isolation between two jobs of the same Zeta
@@ -132,6 +138,8 @@ public class JobCheckpointIsolationIT {
     private static final Path FAULTY_PROBE = PROBE_DIR.resolve("faulty.events");
     private static final Path NEIGHBOUR_PROBE = PROBE_DIR.resolve("neighbour.events");
     private static final Path ARM_MARKER = PROBE_DIR.resolve("arm-faulty-checkpoint");
+    private static final Path SPLIT_REQUESTS = PROBE_DIR.resolve("split-requests.events");
+    private static final int CONCURRENT_READERS = 32;
 
     private static final long JOB_STATE_TIMEOUT_SECONDS = 120L;
 
@@ -298,6 +306,92 @@ public class JobCheckpointIsolationIT {
     @Test
     public void largeReaderSplitRestoresInThreadMode() throws Exception {
         verifyWorkerLoss(0, LargeState.READER);
+    }
+
+    /** The assignment RPC must finish before its enclosing split request can return. */
+    @Test
+    public void concurrentSplitRequestsLeaveRoomForAssignments() throws Exception {
+        prepareProbeDirectory();
+        Files.createFile(SPLIT_REQUESTS);
+        String source =
+                Files.readString(
+                                Paths.get(
+                                        TestUtils.getResource(
+                                                "checkpoint-isolation/worker_loss.conf")))
+                        .replace("FakeSource {", "LargeSplitProbe {")
+                        .replace("parallelism = 1", "parallelism = " + CONCURRENT_READERS)
+                        .replace("job.retry.times = 3", "job.retry.times = 0")
+                        .replace("checkpoint.interval = 1000", "checkpoint.interval = 5000");
+        Path conf = Files.writeString(PROBE_DIR.resolve("split-requests.conf"), source);
+        String cluster = "SplitRequests-" + UUID.randomUUID();
+        SeaTunnelConfig config = getSeaTunnelConfig(cluster);
+        SeaTunnelConfig workerConfig = getSeaTunnelConfig(cluster);
+        workerConfig.getEngineConfig().setJobProcessLimit(1);
+        workerConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(CONCURRENT_READERS + 2);
+        HazelcastInstanceImpl master = SeaTunnelServerStarter.createMasterHazelcastInstance(config);
+        HazelcastInstanceImpl worker = null;
+        SeaTunnelClient client = null;
+        ClientJobProxy job = null;
+        try {
+            worker = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerConfig);
+            awaitClusterSize(master, 2);
+            Common.setDeployMode(DeployMode.CLUSTER);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(cluster));
+            client = new SeaTunnelClient(clientConfig);
+            job = submit(client, conf, "split-requests", config);
+            ClientJobProxy running = job;
+            SeaTunnelServer server =
+                    master.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+            Awaitility.await()
+                    .atMost(JOB_STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .until(
+                            () -> {
+                                if (running.getJobStatus().isEndState()) {
+                                    return true;
+                                }
+                                if (count(events(SPLIT_REQUESTS), "RETURNED")
+                                        != CONCURRENT_READERS) {
+                                    return false;
+                                }
+                                List<Event> snapshots = events(NEIGHBOUR_PROBE);
+                                return server.getCheckpointService()
+                                        .getLatestCheckpoint(Long.toString(running.getJobId()))
+                                        .stream()
+                                        .anyMatch(
+                                                cp ->
+                                                        allReadersCheckpointed(
+                                                                snapshots, cp.getCheckpointId()));
+                            });
+            List<Event> observed = events(SPLIT_REQUESTS);
+            Assertions.assertEquals(JobStatus.RUNNING, job.getJobStatus(), observed.toString());
+            Assertions.assertEquals(
+                    IntStream.range(0, CONCURRENT_READERS).boxed().collect(Collectors.toList()),
+                    observed.stream()
+                            .filter(e -> e.is("RETURNED"))
+                            .map(e -> Integer.parseInt(e.getDetail()))
+                            .sorted()
+                            .collect(Collectors.toList()));
+            job.cancelJob();
+            awaitJobStatus(job, JobStatus.CANCELED);
+        } finally {
+            cancelQuietly(job);
+            if (client != null) {
+                client.close();
+            }
+            if (worker != null) {
+                worker.shutdown();
+            }
+            master.shutdown();
+        }
+    }
+
+    private static boolean allReadersCheckpointed(List<Event> snapshots, long checkpointId) {
+        return snapshots.stream()
+                        .filter(e -> e.is(CheckpointIsolationProbeLog.SNAPSHOT))
+                        .filter(e -> e.getCheckpointId() == checkpointId && probeRows(e) == 1)
+                        .count()
+                == CONCURRENT_READERS;
     }
 
     private enum LargeState {
@@ -474,9 +568,81 @@ public class JobCheckpointIsolationIT {
         }
 
         @Override
+        public SourceSplitEnumerator<FakeSourceSplit, FakeSourceState> createEnumerator(
+                SourceSplitEnumerator.Context<FakeSourceSplit> context) {
+            if (!Files.exists(SPLIT_REQUESTS)) {
+                return super.createEnumerator(context);
+            }
+            String table = getProducedCatalogTables().get(0).getTableId().toTablePath().toString();
+            return new FakeSourceSplitEnumerator(context, config, Set.of()) {
+                private boolean first = true;
+
+                @Override
+                public void run() {
+                    // Serve only requests from pollNext, with no unsolicited initial splits.
+                }
+
+                @Override
+                public synchronized void handleSplitRequest(int reader) {
+                    if (first) {
+                        first = false;
+                        // Simulate slow table chunk discovery. Count readers BEFORE IPC admission,
+                        // so a bounded request window can still make progress.
+                        awaitEventCount(SPLIT_REQUESTS, "REQUESTING", CONCURRENT_READERS);
+                        try {
+                            Thread.sleep(1000);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException(interrupted);
+                        }
+                    }
+                    context.assignSplit(reader, new FakeSourceSplit(table, reader, 1));
+                }
+            };
+        }
+
+        @Override
         public SourceReader<SeaTunnelRow, FakeSourceSplit> createReader(
-                SourceReader.Context context) {
-            return new FakeSourceReader(context, config, "large-split") {
+                SourceReader.Context readerContext) {
+            if (Files.exists(SPLIT_REQUESTS)) {
+                return new FakeSourceReader(readerContext, config, "split-requests") {
+                    private boolean requested;
+                    private volatile boolean assigned;
+
+                    @Override
+                    public void pollNext(Collector<SeaTunnelRow> output)
+                            throws InterruptedException {
+                        if (!requested) {
+                            requested = true;
+                            String index = Integer.toString(readerContext.getIndexOfSubtask());
+                            CheckpointIsolationProbeLog.append(
+                                    SPLIT_REQUESTS, "REQUESTING", -1, index);
+                            readerContext.sendSplitRequest();
+                            if (!assigned) {
+                                throw new IllegalStateException(
+                                        "Missing nested assignment for " + index);
+                            }
+                            CheckpointIsolationProbeLog.append(
+                                    SPLIT_REQUESTS, "RETURNED", -1, index);
+                            super.pollNext(output);
+                        }
+                    }
+
+                    @Override
+                    public void addSplits(List<FakeSourceSplit> splits) {
+                        if (assigned
+                                || splits.size() != 1
+                                || splits.get(0).getSplitId()
+                                        != readerContext.getIndexOfSubtask()) {
+                            throw new IllegalStateException(
+                                    "Unexpected split assignment " + splits);
+                        }
+                        super.addSplits(splits);
+                        assigned = true;
+                    }
+                };
+            }
+            return new FakeSourceReader(readerContext, config, "large-split") {
                 @Override
                 public List<FakeSourceSplit> snapshotState(long checkpointId) throws Exception {
                     List<FakeSourceSplit> splits = super.snapshotState(checkpointId);

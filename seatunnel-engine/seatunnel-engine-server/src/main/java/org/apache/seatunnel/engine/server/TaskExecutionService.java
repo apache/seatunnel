@@ -369,7 +369,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
 
     /** Returns the worker RPC endpoint only when this service runs inside a job JVM. */
     public TaskGateway getWorkerGateway() {
-        return runner;
+        return runner == null ? null : runner.channel;
     }
 
     /** Restore the previous metrics snapshot through the owning worker. */

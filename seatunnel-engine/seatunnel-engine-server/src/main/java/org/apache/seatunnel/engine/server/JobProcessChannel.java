@@ -19,13 +19,21 @@ package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.common.utils.function.SupplierWithException;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.exception.JobProcessBusyException;
+import org.apache.seatunnel.engine.server.execution.TaskGateway;
+import org.apache.seatunnel.engine.server.task.operation.checkpoint.BarrierFlowOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.AssignSplitOperation;
+import org.apache.seatunnel.engine.server.task.operation.source.LastCheckpointNotifyOperation;
+import org.apache.seatunnel.engine.server.task.operation.source.RequestSplitOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.RestoredSplitOperation;
 
+import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.internal.serialization.impl.ObjectDataOutputStream;
 import com.hazelcast.nio.ObjectDataInput;
+import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -37,6 +45,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
@@ -53,7 +62,7 @@ import java.util.function.IntPredicate;
  * Bidirectional RPC with independent request IDs in each direction. Only the owning worker holds
  * the write end of the child's input pipe.
  */
-final class JobProcessChannel implements AutoCloseable {
+final class JobProcessChannel implements TaskGateway, AutoCloseable {
     static final int MAX_FRAME = 64 * 1024 * 1024;
     static final int MAX_ORDINARY_BYTES = 32 * 1024 * 1024;
     static final int MAX_CHECKPOINT_BYTES = MAX_FRAME;
@@ -71,6 +80,11 @@ final class JobProcessChannel implements AutoCloseable {
     private static final String RESPONSE = "response";
     private static final String FAILURE = "failure";
     private static final String BUSY = "busy";
+
+    // Each end of the pipe bounds its own fan-out. Even when both windows are full,
+    // eight of the 32 handlers remain available for nested assignments and events.
+    private final Semaphore splitRequests = new Semaphore(8, true);
+    private final Semaphore barriers = new Semaphore(16, true);
 
     private enum TrafficClass {
         ORDINARY,
@@ -183,6 +197,72 @@ final class JobProcessChannel implements AutoCloseable {
 
     void start(Handler handler) {
         daemon(() -> readLoop(handler), "job-ipc-reader").start();
+    }
+
+    @Override
+    public <E> CompletableFuture<E> sendToMaster(Operation op) {
+        if (op instanceof TaskAcknowledgeOperation
+                || op instanceof CheckpointErrorReportOperation) {
+            return request(CHECKPOINT_MASTER, op);
+        }
+        if (!(op instanceof LastCheckpointNotifyOperation)) {
+            return request("master", op);
+        }
+        // A child must confirm delivery before entering PREPARE_CLOSE. Only a BUSY reply
+        // guarantees the handler never started. Timeouts and application errors cannot be retried.
+        for (int attempt = 0; ; attempt++) {
+            CompletableFuture<E> reply = request("master", op);
+            try {
+                reply.join();
+                return reply;
+            } catch (CompletionException failure) {
+                if (!(failure.getCause() instanceof JobProcessBusyException) || attempt >= 3) {
+                    throw failure;
+                }
+                try {
+                    Thread.sleep(50L * (attempt + 1));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new CompletionException(interrupted);
+                }
+            }
+        }
+    }
+
+    @Override
+    public <E> CompletableFuture<E> sendToMember(Operation op, Address address) {
+        return sendTask("member", op, address);
+    }
+
+    // The worker also forwards operations from remote members, including thread-mode senders.
+    <E> CompletableFuture<E> invoke(Operation op, Address caller) {
+        return sendTask("invoke", op, caller);
+    }
+
+    private <E> CompletableFuture<E> sendTask(String command, Operation op, Address address) {
+        Semaphore window;
+        if (op instanceof RequestSplitOperation) {
+            window = splitRequests;
+        } else if (op.getClass() == BarrierFlowOperation.class) {
+            // SinkPrepareCommitOperation extends BarrierFlowOperation but is a nested callback.
+            window = barriers;
+        } else {
+            return request(command, op, address);
+        }
+        try {
+            window.acquire();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new CompletionException(e);
+        }
+        try {
+            CompletableFuture<E> reply = request(command, op, address);
+            reply.whenComplete((result, error) -> window.release());
+            return reply;
+        } catch (RuntimeException | Error failure) {
+            window.release();
+            throw failure;
+        }
     }
 
     private ThreadPoolExecutor handlersFor(String command) {

@@ -20,21 +20,15 @@ package org.apache.seatunnel.engine.server;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
-import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
-import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
-import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
-import org.apache.seatunnel.engine.server.execution.TaskGateway;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskServices;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 
-import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
 import com.hazelcast.nio.ObjectDataInput;
-import com.hazelcast.spi.impl.operationservice.Operation;
 import com.hazelcast.spi.impl.operationservice.OperationAccessor;
 
 import java.io.DataInputStream;
@@ -49,7 +43,7 @@ import java.util.concurrent.CountDownLatch;
  * Runs one job's task groups without starting a Hazelcast member. Only the parent invokes cluster
  * operations. The child's serialization service discovers the existing serializer hooks.
  */
-final class JobProcessRunner implements TaskGateway, CounterStateStore<String> {
+final class JobProcessRunner implements CounterStateStore<String> {
     final JobProcessChannel channel;
     private final long jobId;
     private final String leaf;
@@ -137,21 +131,6 @@ final class JobProcessRunner implements TaskGateway, CounterStateStore<String> {
         runtime.channel.start(runtime::handle);
         runtime.tasks.start();
         new CountDownLatch(1).await();
-    }
-
-    @Override
-    public <E> CompletableFuture<E> sendToMaster(Operation op) {
-        String command =
-                op instanceof TaskAcknowledgeOperation
-                                || op instanceof CheckpointErrorReportOperation
-                        ? JobProcessChannel.CHECKPOINT_MASTER
-                        : "master";
-        return channel.request(command, op);
-    }
-
-    @Override
-    public <E> CompletableFuture<E> sendToMember(Operation op, Address address) {
-        return channel.request("member", op, address);
     }
 
     @Override
