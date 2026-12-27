@@ -111,7 +111,7 @@ Whether to enable stable row IDs when writing Lance data. The connector reads th
 
 ### lance.write.storage.options
 
-Passes extra storage parameters to Lance as key-value pairs.
+Passes extra storage parameters to Lance as key-value pairs. These options are applied to every dataset operation the connector performs (opening, creating, and writing fragments), so dataset paths on object storage (e.g. `s3://`) authenticate with the configured credentials instead of falling back to ambient `AWS_*` environment variables. The Lance catalog consumes this option as well, using it both to connect its directory namespace and to read dataset schemas.
 
 Example:
 
@@ -130,7 +130,7 @@ replica becomes a bottleneck. See [Sink Common Options](../common-options/sink-c
 
 ## Data Type Mapping
 
-Lance uses the Apache Arrow type system. The sink creates the Lance schema from the incoming SeaTunnel schema. The current mapping narrows every integer SeaTunnel type (`TINYINT`, `SMALLINT`, `INT`, `BIGINT`) to Arrow `int32`, so `BIGINT` values outside the signed 32-bit range are truncated.
+Lance uses the Apache Arrow type system. The sink creates the Lance schema from the incoming SeaTunnel schema. `TINYINT`, `SMALLINT` and `INT` are written as Arrow `int32`, and `BIGINT` as Arrow `int64`. When the dataset already exists, the sink writes to its existing column types, so a `BIGINT` column that an earlier version created as `int32` still truncates values outside the signed 32-bit range.
 
 | SeaTunnel Data Type | Lance / Arrow Data Type |
 |---------------------|-------------------------|
@@ -138,8 +138,8 @@ Lance uses the Apache Arrow type system. The sink creates the Lance schema from 
 | TINYINT             | int32                   |
 | SMALLINT            | int32                   |
 | INT                 | int32                   |
-| BIGINT              | int32 (values outside the signed 32-bit range are truncated) |
-| FLOAT               | float32                 |
+| BIGINT              | int64                   |
+| FLOAT               | float64 (values are widened to double)          |
 | DOUBLE              | float64                 |
 | DECIMAL             | decimal128              |
 | NULL                | null                    |

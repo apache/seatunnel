@@ -34,11 +34,14 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedDeque;
 
 /**
@@ -72,10 +75,26 @@ public class BigtableSourceReader implements SourceReader<SeaTunnelRow, Bigtable
     private final Object stateLock = new Object();
 
     /**
-     * Set of field names that map to the Bigtable row key. Populated from {@code rowkey_column}
-     * config; falls back to the literal field name {@value ROW_KEY_FIELD} when not configured.
+     * Flags for the fields that are populated from the Bigtable row key. Resolved once from {@code
+     * rowkey_column} config, falling back to the literal field name {@value ROW_KEY_FIELD} when not
+     * configured.
      */
-    private final java.util.Set<String> rowKeyFieldNames;
+    private final boolean[] rowKeyFieldFlags;
+
+    /**
+     * Declared row-type field indexes grouped by column family and qualifier, resolved once from
+     * the field names. A {@code family:qualifier} field name may be declared more than once, so
+     * every field index fed by a cell is kept.
+     */
+    private final Map<String, Map<ByteString, int[]>> cellFieldsByFamily;
+    /**
+     * Fields whose configured qualifier contains the Unicode replacement character, keyed by the
+     * qualifier decoded the way the previous string concatenation decoded it. A Bigtable qualifier
+     * is arbitrary bytes, so a configured name that only matched a non-UTF-8 qualifier through
+     * replacement decoding must keep working; exact byte matches are preferred for every other
+     * name.
+     */
+    private final Map<String, Map<String, int[]>> legacyQualifierFieldsByFamily;
 
     public BigtableSourceReader(
             BigtableParameters parameters, Context context, SeaTunnelRowType rowType) {
@@ -92,10 +111,62 @@ public class BigtableSourceReader implements SourceReader<SeaTunnelRow, Bigtable
         this.rowType = rowType;
         this.bigtableClient = bigtableClient;
         this.deserializationFormat = new BigtableDeserializationFormat();
+
+        Set<String> rowKeyFieldNames;
         if (parameters.getRowkeyColumns() != null && !parameters.getRowkeyColumns().isEmpty()) {
-            this.rowKeyFieldNames = new java.util.HashSet<>(parameters.getRowkeyColumns());
+            rowKeyFieldNames = new HashSet<>(parameters.getRowkeyColumns());
         } else {
-            this.rowKeyFieldNames = java.util.Collections.singleton(ROW_KEY_FIELD);
+            rowKeyFieldNames = Collections.singleton(ROW_KEY_FIELD);
+        }
+
+        String[] fieldNames = rowType.getFieldNames();
+        this.rowKeyFieldFlags = new boolean[fieldNames.length];
+        Map<String, Map<String, List<Integer>>> fieldsByCell = new HashMap<>();
+        for (int i = 0; i < fieldNames.length; i++) {
+            String fieldName = fieldNames[i];
+            if (rowKeyFieldNames.contains(fieldName)) {
+                rowKeyFieldFlags[i] = true;
+                continue;
+            }
+            int separator = fieldName.indexOf(':');
+            if (separator < 0) {
+                // Not a column reference, so the field stays null for every row.
+                continue;
+            }
+            fieldsByCell
+                    .computeIfAbsent(
+                            fieldName.substring(0, separator), familyName -> new HashMap<>())
+                    .computeIfAbsent(
+                            fieldName.substring(separator + 1), qualifier -> new ArrayList<>())
+                    .add(i);
+        }
+        this.cellFieldsByFamily = new HashMap<>(fieldsByCell.size());
+        this.legacyQualifierFieldsByFamily = new HashMap<>();
+        for (Map.Entry<String, Map<String, List<Integer>>> family : fieldsByCell.entrySet()) {
+            Map<ByteString, int[]> qualifierFields = new HashMap<>(family.getValue().size());
+            Map<String, int[]> legacyQualifierFields = new HashMap<>();
+            for (Map.Entry<String, List<Integer>> qualifier : family.getValue().entrySet()) {
+                String configuredName = qualifier.getKey();
+                ByteString exactQualifier = ByteString.copyFromUtf8(configuredName);
+                if (!exactQualifier.toStringUtf8().equals(configuredName)) {
+                    // An unpaired surrogate has no UTF-8 encoding, so the encoded bytes describe a
+                    // different name. The previous decoded-name comparison could never match such
+                    // a name either, so keep the missing-cell behavior instead of aliasing a real
+                    // cell that holds the substituted replacement bytes.
+                    continue;
+                }
+                int[] indexes = qualifier.getValue().stream().mapToInt(Integer::intValue).toArray();
+                qualifierFields.put(exactQualifier, indexes);
+                if (configuredName.indexOf('\uFFFD') >= 0) {
+                    // The configured name relies on replacement decoding, so record it under the
+                    // decoded form it used to be compared with.
+                    legacyQualifierFields.put(configuredName, indexes);
+                }
+            }
+            this.cellFieldsByFamily.put(family.getKey(), qualifierFields);
+            if (!legacyQualifierFields.isEmpty()) {
+                this.legacyQualifierFieldsByFamily.put(family.getKey(), legacyQualifierFields);
+            }
         }
     }
 
@@ -229,24 +300,54 @@ public class BigtableSourceReader implements SourceReader<SeaTunnelRow, Bigtable
      * </ul>
      */
     private SeaTunnelRow convertRow(Row bigtableRow) {
-        // Build a flat lookup: "family:qualifier" -> latest cell value
-        Map<String, ByteString> cellMap = new HashMap<>();
-        for (RowCell cell : bigtableRow.getCells()) {
-            String key = cell.getFamily() + ":" + cell.getQualifier().toStringUtf8();
-            cellMap.putIfAbsent(key, cell.getValue()); // first cell = latest (sorted desc by ts)
-        }
-
         String[] fieldNames = rowType.getFieldNames();
         ByteString[] rawCells = new ByteString[fieldNames.length];
+        // Cells are ordered by timestamp descending, so the first cell of a column is the latest
+        // one and later versions of the same column are ignored.
+        for (RowCell cell : bigtableRow.getCells()) {
+            Map<ByteString, int[]> qualifierFields = cellFieldsByFamily.get(cell.getFamily());
+            if (qualifierFields == null) {
+                continue;
+            }
+            int[] fieldIndexes = qualifierFields.get(cell.getQualifier());
+            if (fieldIndexes == null) {
+                fieldIndexes = legacyFieldIndexes(cell);
+                if (fieldIndexes == null) {
+                    continue;
+                }
+            }
+            ByteString value = cell.getValue();
+            for (int fieldIndex : fieldIndexes) {
+                if (rawCells[fieldIndex] == null) {
+                    rawCells[fieldIndex] = value;
+                }
+            }
+        }
+
+        ByteString rowKey = null;
         for (int i = 0; i < fieldNames.length; i++) {
-            String fieldName = fieldNames[i];
-            if (rowKeyFieldNames.contains(fieldName)) {
-                rawCells[i] = bigtableRow.getKey();
-            } else {
-                rawCells[i] = cellMap.get(fieldName);
+            if (rowKeyFieldFlags[i]) {
+                if (rowKey == null) {
+                    rowKey = bigtableRow.getKey();
+                }
+                rawCells[i] = rowKey;
             }
         }
         return deserializationFormat.deserialize(rawCells, rowType);
+    }
+
+    /**
+     * Returns the fields of a configured replacement-character qualifier that matches the cell only
+     * after decoding the raw bytes with replacement, or {@code null} when no configured name relies
+     * on that legacy comparison. The exact byte lookup runs first, so ordinary qualifiers never
+     * reach this path.
+     */
+    private int[] legacyFieldIndexes(RowCell cell) {
+        Map<String, int[]> legacyQualifiers = legacyQualifierFieldsByFamily.get(cell.getFamily());
+        if (legacyQualifiers == null) {
+            return null;
+        }
+        return legacyQualifiers.get(cell.getQualifier().toStringUtf8());
     }
 
     @Override
