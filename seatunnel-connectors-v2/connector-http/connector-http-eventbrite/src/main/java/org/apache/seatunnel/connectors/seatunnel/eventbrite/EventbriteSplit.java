@@ -44,6 +44,12 @@ final class EventbriteSplit implements SourceSplit {
         this.end = end;
     }
 
+    /** One split owns the full traversal, including every page restored from a checkpoint. */
+    @Override
+    public String splitId() {
+        return "eventbrite";
+    }
+
     int parentCount(EventbriteConfig config) {
         int level = config.scanResources.get(resourceIndex).level;
         return level == 0 ? 1 : level == 1 ? organizations.size() : events.size();

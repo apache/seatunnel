@@ -93,6 +93,7 @@ public final class EventbriteRecoveryProbe {
             assigned.events.add("bad/event");
             assigned.seen.add("bad");
             EventbriteSplit early = reader.snapshotState(0).get(0);
+            require(assigned.splitId().equals(early.splitId()), "snapshot retains the split ID");
             early.row = 31;
             early.organizations.add("bad");
             early.events.add("bad/event");
