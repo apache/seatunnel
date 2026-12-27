@@ -29,6 +29,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -44,11 +45,17 @@ public class CompileDescriptor {
     public static Descriptors.Descriptor compileDescriptorTempFile(
             String protoContent, String messageName)
             throws IOException, InterruptedException, Descriptors.DescriptorValidationException {
+        return compileDescriptorTempFile(protoContent, messageName, null);
+    }
+
+    static Descriptors.Descriptor compileDescriptorTempFile(
+            String protoContent, String messageName, Path tempParentDir)
+            throws IOException, InterruptedException, Descriptors.DescriptorValidationException {
         // Because Protobuf can only be dynamically parsed through the descriptor file, the file
         // needs to be compiled and generated. The following method is used here to solve the
         // problem: generate a temporary directory and compile .proto into a descriptor temporary
         // file. The temporary directory and files are deleted after each compilation.
-        File tmpDir = createTempDirectory();
+        File tmpDir = createTempDirectory(tempParentDir);
         try {
             File protoFile = createProtoFile(tmpDir, protoContent);
             String targetDescPath = compileProtoToDescriptor(tmpDir, protoFile);
@@ -76,11 +83,12 @@ public class CompileDescriptor {
         }
     }
 
-    private static File createTempDirectory() throws IOException {
-        File tmpDir = File.createTempFile("tmp_protobuf_", "_proto");
-        tmpDir.delete();
-        tmpDir.mkdirs();
-        return tmpDir;
+    private static File createTempDirectory(Path tempParentDir) throws IOException {
+        Path tmpDir =
+                tempParentDir == null
+                        ? Files.createTempDirectory("tmp_protobuf_")
+                        : Files.createTempDirectory(tempParentDir, "tmp_protobuf_");
+        return tmpDir.toFile();
     }
 
     private static File createProtoFile(File tmpDir, String protoContent) throws IOException {
