@@ -72,6 +72,8 @@ Both forms are the same 16-byte key. The example key is all zero bytes and is on
 
 Any other value fails when the transform processes its first record with a `mode only support encrypt or decrypt` error. The transform does one direction only; to encrypt and then restore values, chain two Encrypt transforms as shown in the round-trip example below.
 
+In `decrypt` mode, a field value that is not valid Base64 fails the job with a SeaTunnel illegal-argument error. The diagnostic reports the affected field generically and does not include the raw value, so it is safe to share in logs.
+
 ### max_field_length [Integer]
 
 The maximum length of a configured field value, measured on the value that enters the transform: the plaintext in `encrypt` mode, the Base64 ciphertext in `decrypt` mode. The length is counted in UTF-16 code units — the Java `String` length — not in bytes; the same text can encode to a different number of bytes, so do not size this limit from a byte budget. The default is `10485760` UTF-16 code units. The value must be greater than `0`, which is validated at job submission on every rule where the option is set: the single-table rule, each `table_transform` entry, and the transform-level fallback when it is configured.
