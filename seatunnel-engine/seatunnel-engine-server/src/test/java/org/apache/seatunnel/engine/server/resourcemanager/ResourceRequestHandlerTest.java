@@ -19,19 +19,26 @@ package org.apache.seatunnel.engine.server.resourcemanager;
 
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerProfileOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 
 import org.junit.jupiter.api.Test;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.cluster.impl.MemberImpl;
+import com.hazelcast.internal.services.MembershipServiceEvent;
+import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.util.ArrayList;
@@ -42,19 +49,26 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class ResourceRequestHandlerTest {
 
@@ -551,6 +565,83 @@ class ResourceRequestHandlerTest {
         assertEquals(Collections.singletonList(onlySlot), request.get(10, TimeUnit.SECONDS));
         assertEquals(0, resourceManager.fixedSlotReservationCount());
         assertFalse(resourceManager.isFixedSlotReserved(workerAddress, onlySlot.getSlotID()));
+    }
+
+    @Test
+    void liveRefreshFromRetiredMemberIsNotPublishedOrReturnedForItsReplacement() throws Exception {
+        Address workerAddress = new Address("localhost", 5801);
+        EngineConfig config = new EngineConfig();
+        config.getSlotServiceConfig().setAllocateStrategy(AllocateStrategy.SYSTEM_LOAD);
+        UUID retiredMemberUuid = UUID.randomUUID();
+        UUID replacementMemberUuid = UUID.randomUUID();
+        MemberImpl retiredMember = memberWithUuid(retiredMemberUuid);
+        MemberImpl replacementMember = memberWithUuid(replacementMemberUuid);
+        NodeEngine nodeEngine = mock(NodeEngine.class, RETURNS_DEEP_STUBS);
+        when(nodeEngine.getClusterService().getMember(workerAddress)).thenReturn(retiredMember);
+        AtomicBoolean refreshInFlight = new AtomicBoolean(false);
+        AtomicReference<Runnable> inFlightHook = new AtomicReference<>();
+        WorkerProfile staleReply = worker(workerAddress);
+        WorkerProfile replacement = worker(workerAddress);
+        AbstractResourceManager resourceManager =
+                new AbstractResourceManager(nodeEngine, config) {
+                    @Override
+                    @SuppressWarnings("unchecked")
+                    protected <E> CompletableFuture<E> sendToMember(
+                            Operation operation, Address address) {
+                        if (operation instanceof SyncWorkerProfileOperation
+                                && refreshInFlight.compareAndSet(false, true)
+                                && inFlightHook.get() != null) {
+                            inFlightHook.get().run();
+                        }
+                        if (operation instanceof SyncWorkerProfileOperation) {
+                            return CompletableFuture.completedFuture((E) staleReply);
+                        }
+                        return CompletableFuture.completedFuture(null);
+                    }
+                };
+        try {
+            SystemLoadStrategy strategy =
+                    (SystemLoadStrategy) resourceManager.getSlotAllocationStrategy();
+            resourceManager.getRegisterWorker().put(workerAddress, worker(workerAddress));
+            strategy.updateWorkerLoad(workerAddress, new SystemLoadInfo(0.1, 0.1));
+            inFlightHook.set(
+                    () -> {
+                        // The retired member's reply arrives after it left and a replacement
+                        // registered at the same address.
+                        MembershipServiceEvent removal =
+                                mock(MembershipServiceEvent.class, RETURNS_DEEP_STUBS);
+                        when(removal.getMember().getAddress()).thenReturn(workerAddress);
+                        when(nodeEngine.getClusterService().getMember(workerAddress))
+                                .thenReturn(replacementMember);
+                        resourceManager.memberRemoved(removal);
+                        resourceManager.getRegisterWorker().put(workerAddress, replacement);
+                    });
+
+            WorkerProfile synced = resourceManager.syncLiveWorkerProfile(workerAddress);
+
+            assertNull(synced, "a live refresh answered by a retired member must not be returned");
+            assertSame(
+                    replacement,
+                    resourceManager.getRegisterWorker().get(workerAddress),
+                    "the retired member's stale profile must not overwrite the replacement");
+            assertFalse(
+                    strategy.hasLoadInfo(workerAddress),
+                    "the retired member's reply must not publish a load sample for the address");
+        } finally {
+            resourceManager.close();
+        }
+    }
+
+    private static MemberImpl memberWithUuid(UUID memberUuid) {
+        MemberImpl member = mock(MemberImpl.class);
+        when(member.getUuid()).thenReturn(memberUuid);
+        return member;
+    }
+
+    private WorkerProfile worker(Address address) {
+        WorkerProfile worker = mock(WorkerProfile.class);
+        when(worker.getAddress()).thenReturn(address);
+        return worker;
     }
 
     @Test

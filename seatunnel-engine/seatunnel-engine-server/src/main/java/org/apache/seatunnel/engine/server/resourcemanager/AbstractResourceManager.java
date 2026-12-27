@@ -208,15 +208,29 @@ public abstract class AbstractResourceManager implements ResourceManager {
         if (worker == null || nodeEngine == null) {
             return null;
         }
-        if (nodeEngine.getClusterService().getMember(worker) == null) {
+        Member member = nodeEngine.getClusterService().getMember(worker);
+        if (member == null) {
             return null;
         }
+        // Bind the refresh to the member lifetime it started against: the reply can arrive after
+        // that member left and a replacement registered at the same address, and neither the
+        // stale profile nor its load sample may be published to or returned for the replacement.
+        UUID expectedMemberUuid = member.getUuid();
         try {
             WorkerProfile profile =
                     (WorkerProfile) sendToMember(new SyncWorkerProfileOperation(), worker).join();
-            if (profile != null) {
-                heartbeat(profile);
+            if (profile == null) {
+                return null;
             }
+            if (isHeartbeatFromRetiredMember(worker, expectedMemberUuid)) {
+                log.warn(
+                        "Discard the live worker profile from {} because the member {} that"
+                                + " answered is no longer the cluster member at that address",
+                        worker,
+                        expectedMemberUuid);
+                return null;
+            }
+            heartbeat(profile, expectedMemberUuid);
             return profile;
         } catch (Exception e) {
             log.warn("Failed to sync live worker profile from {}: {}", worker, e.getMessage());
