@@ -18,6 +18,7 @@
 package org.apache.seatunnel.connectors.seatunnel.paimon.source.enumerator;
 
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.connectors.seatunnel.paimon.source.PaimonSourceSplit;
 import org.apache.seatunnel.connectors.seatunnel.paimon.source.PaimonSourceState;
 
@@ -27,7 +28,10 @@ import org.apache.paimon.table.source.StreamTableScan;
 import org.apache.paimon.table.source.TableScan;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -43,14 +47,131 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class PaimonStreamSourceSplitEnumeratorTest {
+
+    @Test
+    void returnedSplitStaysPendingOnceAcrossFailedRequests() throws Exception {
+        SourceSplitEnumerator.Context<PaimonSourceSplit> context = context();
+        when(context.registeredReaders()).thenReturn(Collections.singleton(0));
+        PaimonSourceSplit split = new PaimonSourceSplit("0", "db.table_a", mock(Split.class));
+        IllegalStateException failure = new IllegalStateException("Assignment failed");
+        doThrow(failure)
+                .doThrow(failure)
+                .doNothing()
+                .when(context)
+                .assignSplit(anyInt(), anyList());
+
+        try (PaimonStreamSourceSplitEnumerator enumerator =
+                new PaimonStreamSourceSplitEnumerator(
+                        context, new LinkedList<>(), null, Collections.emptyMap(), 1)) {
+            enumerator.registerReader(0);
+            assertSame(
+                    failure,
+                    assertThrows(
+                            IllegalStateException.class,
+                            () -> enumerator.addSplitsBack(Collections.singletonList(split), 0)));
+            assertSame(
+                    failure,
+                    assertThrows(
+                            IllegalStateException.class, () -> enumerator.handleSplitRequest(0)));
+            assertEquals(
+                    Collections.singletonList(split),
+                    enumerator.snapshotState(1L).getAssignedSplits());
+
+            enumerator.handleSplitRequest(0);
+            verify(context, times(3)).assignSplit(0, Collections.singletonList(split));
+            assertEquals(0, enumerator.currentUnassignedSplitSize());
+            verify(context, never()).signalNoMoreSplits(anyInt());
+        }
+    }
+
+    @Test
+    void nextRequestReportsAsyncScanFailure() throws Exception {
+        SourceSplitEnumerator.Context<PaimonSourceSplit> context = context();
+        StreamTableScan scan = newStreamScan(10L);
+        IllegalStateException failure = new IllegalStateException("Scan failed");
+        CountDownLatch attempted = new CountDownLatch(1);
+        when(scan.plan())
+                .thenAnswer(
+                        invocation -> {
+                            attempted.countDown();
+                            throw failure;
+                        });
+
+        try (PaimonStreamSourceSplitEnumerator enumerator =
+                new PaimonStreamSourceSplitEnumerator(
+                        context, new LinkedList<>(), null, readBuilders(scan), 1)) {
+            enumerator.run();
+            assertTrue(attempted.await(10, TimeUnit.SECONDS));
+            assertTrue(enumerator.snapshotState(1L).getAssignedSplits().isEmpty());
+            SeaTunnelException reported =
+                    assertThrows(SeaTunnelException.class, () -> enumerator.handleSplitRequest(0));
+            assertSame(failure, reported.getCause());
+            verify(context, never()).assignSplit(anyInt(), anyList());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void nextRequestReportsAsyncAssignmentFailureBeforeRetry(boolean initialScan) throws Exception {
+        SourceSplitEnumerator.Context<PaimonSourceSplit> context = context();
+        when(context.registeredReaders()).thenReturn(Collections.singleton(0));
+        StreamTableScan scan = newStreamScan(10L);
+        Split split = mock(Split.class);
+        when(scan.plan())
+                .thenReturn(() -> Collections.singletonList(split), Collections::emptyList);
+        CountDownLatch attempted = new CountDownLatch(1);
+        Exception failure =
+                initialScan
+                        ? new IOException("Serialization failed")
+                        : new IllegalStateException("Async assignment failed");
+        doAnswer(
+                        invocation -> {
+                            attempted.countDown();
+                            throw failure;
+                        })
+                .doNothing()
+                .when(context)
+                .assignSplit(anyInt(), anyList());
+
+        try (PaimonStreamSourceSplitEnumerator enumerator =
+                new PaimonStreamSourceSplitEnumerator(
+                        context, new LinkedList<>(), null, readBuilders(scan), 1)) {
+            enumerator.registerReader(0);
+            if (initialScan) {
+                enumerator.run();
+            } else {
+                enumerator.handleSplitRequest(0);
+            }
+            assertTrue(attempted.await(10, TimeUnit.SECONDS));
+            RuntimeException reported =
+                    assertThrows(RuntimeException.class, () -> enumerator.handleSplitRequest(0));
+            assertSame(failure, initialScan ? reported.getCause() : reported);
+            PaimonSourceState state = enumerator.snapshotState(1L);
+            assertEquals(10L, state.getCurrentSnapshotId());
+            assertEquals(1, state.getAssignedSplits().size());
+            PaimonSourceSplit pending = state.getAssignedSplits().getFirst();
+            assertSame(split, pending.getSplit());
+
+            enumerator.handleSplitRequest(0);
+            verify(context, times(2)).assignSplit(0, Collections.singletonList(pending));
+            assertEquals(0, enumerator.currentUnassignedSplitSize());
+            verify(context, never()).signalNoMoreSplits(anyInt());
+        }
+    }
 
     @Test
     void shouldKeepIndependentSnapshotIdForEachTableWhenRestore() throws Exception {

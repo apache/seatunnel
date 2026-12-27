@@ -112,6 +112,9 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
     private static final String CASSANDRA_JOB_CONFIG = "/cassandra_to_cassandra.conf";
     private static final String CASSANDRA_MULTI_TABLE_JOB_CONFIG =
             "/cassandra_multitable_source.conf";
+    private static final String NULL_PRIMARY_KEY_JOB_CONFIG =
+            "/fake_null_primary_key_to_cassandra.conf";
+    private static final String OVERSIZED_ROW_JOB_CONFIG = "/fake_oversized_row_to_cassandra.conf";
     private static final String CASSANDRA_DRIVER_CONFIG = "/application.conf";
     private static final String DATACENTER = "datacenter1";
     private static final String KEYSPACE = "test";
@@ -121,9 +124,16 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
     private static final String MT_SOURCE_TABLE_A = "mt_source_a";
     private static final String MT_SOURCE_TABLE_B = "mt_source_b";
     private static final String MT_SINK_TABLE = "mt_sink_table";
+
+    private static final String REORDER_SOURCE_TABLE = "reorder_source";
+
+    private static final String REORDER_SINK_TABLE = "reorder_sink";
+
+    private static final String REORDER_JOB_CONFIG = "/cassandra_reordered_fields.conf";
     private static final String MT_INSERT_A = "mt_insert_a";
     private static final String MT_INSERT_B = "mt_insert_b";
     private static final int MT_ROWS_PER_TABLE = 5;
+    private static final long NULL_CELLS_ROW_ID = -1L;
     private static final Pair<SeaTunnelRowType, List<SeaTunnelRow>> TEST_DATASET =
             generateTestDataSet();
     private Config config;
@@ -375,12 +385,98 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
 
     @TestTemplate
     public void testCassandra(TestContainer container) throws Exception {
+        // The job must clear these values: a NULL cell is written as NULL, not left unset
+        session.execute(
+                SimpleStatement.builder(
+                                String.format(
+                                        "insert into %s (id, c_text, c_int, c_list_int)"
+                                                + " values (%d, 'old value', 7, [1, 2])",
+                                        SINK_TABLE, NULL_CELLS_ROW_ID))
+                        .setKeyspace(KEYSPACE)
+                        .build());
         Container.ExecResult execResult = container.executeJob(CASSANDRA_JOB_CONFIG);
         Assertions.assertEquals(0, execResult.getExitCode());
         Assertions.assertNotNull(getRow());
+        assertNullCellsStayNull();
         compareResult();
         clearSinkTable();
         Assertions.assertNull(getRow());
+    }
+
+    /**
+     * The configured sink field order differs from the input row order, so every value has to be
+     * bound through the cached row position. A writer that reused the configured order would bind
+     * the id into the int column and the values would not match the named assertions below.
+     */
+    @TestTemplate
+    public void testCassandraBindsFieldsByRowPositionWhenTheOrderDiffers(TestContainer container)
+            throws Exception {
+        session.execute(
+                SimpleStatement.builder(
+                                "insert into reorder_source (id, c_text, c_int)"
+                                        + " values (1001, 'kept', 42)")
+                        .setKeyspace(KEYSPACE)
+                        .build());
+        try {
+            Container.ExecResult execResult = container.executeJob(REORDER_JOB_CONFIG);
+            Assertions.assertEquals(0, execResult.getExitCode());
+            Row row =
+                    session.execute(
+                                    SimpleStatement.builder(
+                                                    "select c_int, c_text, id from reorder_sink"
+                                                            + " where id = 1001")
+                                            .setKeyspace(KEYSPACE)
+                                            .build())
+                            .one();
+            Assertions.assertNotNull(row, "the sink row must exist");
+            Assertions.assertEquals(42, row.getInt("c_int"));
+            Assertions.assertEquals("kept", row.getString("c_text"));
+            Assertions.assertEquals(1001L, row.getLong("id"));
+        } finally {
+            session.execute(
+                    SimpleStatement.builder("delete from reorder_source where id = 1001")
+                            .setKeyspace(KEYSPACE)
+                            .build());
+            session.execute(
+                    SimpleStatement.builder("delete from reorder_sink where id = 1001")
+                            .setKeyspace(KEYSPACE)
+                            .build());
+        }
+    }
+
+    @TestTemplate
+    public void testNullPrimaryKeyFailsTheJob(TestContainer container) throws Exception {
+        Container.ExecResult execResult = container.executeJob(NULL_PRIMARY_KEY_JOB_CONFIG);
+        Assertions.assertNotEquals(0, execResult.getExitCode());
+        Assertions.assertTrue(
+                (execResult.getStdout() + execResult.getStderr())
+                        .contains("Primary key column id of table sink_table is NULL"));
+        Assertions.assertNull(getRow());
+    }
+
+    /**
+     * The server rejects the only row, which is larger than its mutation limit. The job has to fail
+     * with either write mode and the default restarts: an asynchronous write used to be only
+     * logged, and a synchronous batch used to be sent only after the final checkpoint, so the
+     * restored job finished without the row (#13286).
+     */
+    @TestTemplate
+    public void testRejectedRowFailsTheJob(TestContainer container) throws Exception {
+        Map<Boolean, String> expectedErrors = new HashMap<>();
+        expectedErrors.put(true, "1 of 1 writes to table sink_table failed");
+        expectedErrors.put(false, "Cannot write a row to table sink_table");
+        for (Map.Entry<Boolean, String> expected : expectedErrors.entrySet()) {
+            Container.ExecResult execResult =
+                    container.executeJob(
+                            OVERSIZED_ROW_JOB_CONFIG,
+                            Collections.singletonList("async_write=" + expected.getKey()));
+            String output = execResult.getStdout() + execResult.getStderr();
+            Assertions.assertNotEquals(
+                    0, execResult.getExitCode(), "async_write = " + expected.getKey());
+            Assertions.assertTrue(
+                    output.contains(expected.getValue()), "async_write = " + expected.getKey());
+            Assertions.assertNull(getRow());
+        }
     }
 
     @TestTemplate
@@ -422,6 +518,7 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
         this.batchInsertData();
         this.initializeMTTables();
         this.batchInsertMTData();
+        this.initializeReorderTables();
     }
 
     private void initializeCassandraTable() {
@@ -502,8 +599,34 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
             }
             session.execute(batchStatement);
             batchStatement.clear();
+            // Every column of this row except the key is NULL.
+            session.execute(
+                    SimpleStatement.builder(
+                                    String.format(
+                                            "insert into %s (id) values (%d)",
+                                            SOURCE_TABLE, NULL_CELLS_ROW_ID))
+                            .setKeyspace(KEYSPACE)
+                            .build());
         } catch (Exception e) {
             throw new RuntimeException("Batch insert data failed!", e);
+        }
+    }
+
+    private void assertNullCellsStayNull() {
+        Row row =
+                session.execute(
+                                SimpleStatement.builder(
+                                                String.format(
+                                                        "select * from %s where id = %d",
+                                                        SINK_TABLE, NULL_CELLS_ROW_ID))
+                                        .setKeyspace(KEYSPACE)
+                                        .build())
+                        .one();
+        Assertions.assertNotNull(row, "The sink table has no row with id " + NULL_CELLS_ROW_ID);
+        for (String column : TEST_DATASET.getKey().getFieldNames()) {
+            if (!"id".equals(column)) {
+                Assertions.assertTrue(row.isNull(column), column);
+            }
         }
     }
 
@@ -524,29 +647,29 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
         Iterator<Row> sourceIterator = sourceResultSet.iterator();
         Iterator<Row> sinkIterator = sinkResultSet.iterator();
         while (sourceIterator.hasNext()) {
-            if (sinkIterator.hasNext()) {
-                Row sourceNext = sourceIterator.next();
-                Row sinkNext = sinkIterator.next();
-                for (String column : columnList) {
-                    Object source = sourceNext.getObject(column);
-                    Object sink = sinkNext.getObject(column);
-                    if (!Objects.deepEquals(source, sink)) {
-                        InputStream sourceAsciiStream =
-                                sourceNext.get(column, ByteArrayInputStream.class);
-                        InputStream sinkAsciiStream =
-                                sinkNext.get(column, ByteArrayInputStream.class);
-                        Assertions.assertNotNull(sourceAsciiStream);
-                        Assertions.assertNotNull(sinkAsciiStream);
-                        String sourceValue =
-                                IOUtils.toString(sourceAsciiStream, StandardCharsets.UTF_8);
-                        String sinkValue =
-                                IOUtils.toString(sinkAsciiStream, StandardCharsets.UTF_8);
-                        Assertions.assertEquals(sourceValue, sinkValue);
-                    }
-                    Assertions.assertTrue(true);
+            Row sourceNext = sourceIterator.next();
+            Assertions.assertTrue(
+                    sinkIterator.hasNext(),
+                    "The sink table has no row for source row id " + sourceNext.getLong("id"));
+            Row sinkNext = sinkIterator.next();
+            for (String column : columnList) {
+                Object source = sourceNext.getObject(column);
+                Object sink = sinkNext.getObject(column);
+                if (!Objects.deepEquals(source, sink)) {
+                    InputStream sourceAsciiStream =
+                            sourceNext.get(column, ByteArrayInputStream.class);
+                    InputStream sinkAsciiStream = sinkNext.get(column, ByteArrayInputStream.class);
+                    Assertions.assertNotNull(sourceAsciiStream);
+                    Assertions.assertNotNull(sinkAsciiStream);
+                    String sourceValue =
+                            IOUtils.toString(sourceAsciiStream, StandardCharsets.UTF_8);
+                    String sinkValue = IOUtils.toString(sinkAsciiStream, StandardCharsets.UTF_8);
+                    Assertions.assertEquals(sourceValue, sinkValue);
                 }
             }
         }
+        Assertions.assertFalse(
+                sinkIterator.hasNext(), "The sink table has more rows than the source table");
     }
 
     private void createKeyspace() {
@@ -675,6 +798,23 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
         }
     }
 
+    private void initializeReorderTables() {
+        try {
+            session.execute(
+                    SimpleStatement.builder(config.getString("reorder_source"))
+                            .setKeyspace(KEYSPACE)
+                            .setTimeout(Duration.ofSeconds(10))
+                            .build());
+            session.execute(
+                    SimpleStatement.builder(config.getString("reorder_sink"))
+                            .setKeyspace(KEYSPACE)
+                            .setTimeout(Duration.ofSeconds(10))
+                            .build());
+        } catch (Exception e) {
+            throw new RuntimeException("Initializing the reordered-field tables failed!", e);
+        }
+    }
+
     private void initializeMTTables() {
         try {
             session.execute(
@@ -763,7 +903,9 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
                 && config.hasPath(MT_SOURCE_TABLE_B)
                 && config.hasPath(MT_SINK_TABLE)
                 && config.hasPath(MT_INSERT_A)
-                && config.hasPath(MT_INSERT_B);
+                && config.hasPath(MT_INSERT_B)
+                && config.hasPath("reorder_source")
+                && config.hasPath("reorder_sink");
         this.config = config;
     }
 

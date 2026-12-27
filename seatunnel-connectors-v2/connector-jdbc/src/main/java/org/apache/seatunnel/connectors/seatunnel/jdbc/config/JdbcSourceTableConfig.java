@@ -111,7 +111,7 @@ public class JdbcSourceTableConfig implements Serializable {
                             .map(JdbcSourceTableConfig::getTablePath)
                             .collect(Collectors.toList());
             Set<String> tableIdSet = new HashSet<>(tableIds);
-            if (tableIdSet.size() < tableList.size() - 1) {
+            if (tableIdSet.size() < tableList.size()) {
                 throw new IllegalArgumentException(
                         "Please configure unique `table_path`, not allow null/duplicate table path: "
                                 + tableIds);

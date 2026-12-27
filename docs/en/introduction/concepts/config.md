@@ -86,7 +86,7 @@ For the full parameter list, engine-specific prefixes, and more examples, see [J
 
 `source` defines where SeaTunnel reads data from. You can declare multiple sources in one job. Each connector has its own parameters, plus common wiring fields such as `plugin_output`, which names the dataset produced by that source.
 
-See the full list in [Source Connectors](../../connectors/source).
+See the full list in [Source Connectors](../../connectors/source-overview.md).
 
 ### transform
 
@@ -124,13 +124,13 @@ sink {
 }
 ```
 
-Like source connectors, each transform has its own parameters. See [Transforms](../../transforms).
+Like source connectors, each transform has its own parameters. See [Transforms](../../transforms/overview.md).
 
 ### sink
 
 `sink` defines where the processed data is written. Sink connectors are similar to source connectors, but they focus on write behavior, destination schema, commit mode, and delivery guarantees.
 
-See [Supported Sinks](../../connectors/sink).
+See [Supported Sinks](../../connectors/sink-overview.md).
 
 ### How `plugin_output` And `plugin_input` Work
 
@@ -205,6 +205,70 @@ Before writing the config file, please make sure that the name of the config fil
 }
 
 ```
+
+## Supported Formats And Custom Adapters
+
+SeaTunnel selects the parser from the config file extension:
+
+| Extension | Format | Provided by |
+|---|---|---|
+| `.conf`, or any extension that is not listed below | HOCON | built in, the default format |
+| `.json` | JSON | built in, parsed in JSON mode |
+| `.sql` | SQL | the `seatunnel-config-sql` adapter |
+
+All of them are submitted with the same command:
+
+```shell
+bin/seatunnel.sh --config job.conf -e local
+bin/seatunnel.sh --config job.json -e local
+bin/seatunnel.sh --config job.sql -e local
+```
+
+The lookup is implemented by the `ConfigAdapter` SPI, so a new format does not require a change in
+SeaTunnel itself: you can ship an adapter for it.
+
+### Writing Your Own Adapter
+
+1. Implement `org.apache.seatunnel.api.configuration.ConfigAdapter`:
+
+```java
+public class YamlConfigAdapter implements ConfigAdapter {
+
+    @Override
+    public String[] extensionIdentifiers() {
+        return new String[] {"yaml", "yml"};
+    }
+
+    @Override
+    public Map<String, Object> loadConfig(Path configFilePath) {
+        // Parse the file and return a nested map that mirrors the document.
+    }
+}
+```
+
+2. Register the implementation for `ServiceLoader`. The adapters shipped with SeaTunnel use
+   `@AutoService(ConfigAdapter.class)`; without that annotation, add the fully qualified class name
+   to `META-INF/services/org.apache.seatunnel.api.configuration.ConfigAdapter`.
+3. Put the jar into the `lib` directory of the SeaTunnel distribution, then submit the job with the
+   extension it declares: `bin/seatunnel.sh --config job.yaml -e local`.
+
+Keep these rules in mind:
+
+- The extension is the contract. A `.conf` file always goes to the HOCON parser, so a custom format
+  needs its own extension.
+- `loadConfig` returns a nested map that is converted to the same internal representation as HOCON.
+  Connector sections must therefore be arrays whose entries carry `plugin_name`, for example
+  `"source": [{"plugin_name": "FakeSource"}]`; the `source { FakeSource { ... } }` block style is a
+  HOCON-only shortcut.
+- Dotted keys such as `job.mode` are treated as paths, while keys that are not valid paths, for
+  example a schema field named `^t_nova_.*$`, are kept as literal keys.
+- `seatunnel-config-sql` is a complete reference implementation of the SPI.
+
+:::tip
+`ConfigBuilder` logs the adapter it selected, for example `With config adapter spi
+org.apache.seatunnel.config.sql.SqlConfigAdapter`. That log line is the quickest way to confirm that
+your jar is on the classpath and that the extension was matched.
+:::
 
 ## Config Variable Substitution
 
@@ -345,6 +409,6 @@ sink {
 
 ## What's More
 
-- Start writing your own config file now, choose the [connector](../../connectors/source) you want to use, and configure it according to the connector documentation.
+- Start writing your own config file now, choose the [connector](../../connectors/source-overview.md) you want to use, and configure it according to the connector documentation.
 - See [JobEnvConfig](../configuration/JobEnvConfig.md) when you need engine-specific settings.
 - See [HOCON](https://github.com/lightbend/config/blob/main/HOCON.md) if you want the full syntax details.

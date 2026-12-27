@@ -42,6 +42,7 @@ import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.data.IcebergGenerics;
 import org.apache.iceberg.data.Record;
+import org.apache.iceberg.expressions.Expressions;
 import org.apache.iceberg.io.CloseableIterable;
 
 import org.junit.jupiter.api.Assertions;
@@ -58,6 +59,7 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -76,12 +78,19 @@ import static org.awaitility.Awaitility.given;
 public class IcebergSinkIT extends TestSuiteBase {
 
     private static final String CATALOG_DIR = "/tmp/seatunnel_mnt/iceberg/hadoop-sink/";
+    private static final String OVERWRITE_TABLE = "iceberg_overwrite";
+    private static final String OVERWRITE_JOB = "/iceberg/fake_to_iceberg_overwrite.conf";
+    private static final String CHECKPOINT_OVERWRITE_JOB =
+            "/iceberg/fake_to_iceberg_overwrite_with_checkpoint.conf";
+    private static final String KEEP_SCHEMA = "schema_mode=CREATE_SCHEMA_WHEN_NOT_EXIST";
     private static final String V3_TABLE = "iceberg_v3_table";
     private static final String V3_COPY_TABLE = "iceberg_v3_copy";
     private static final String V3_UPSERT_TABLE = "iceberg_v3_upsert";
     private static final String V4_TABLE = "iceberg_v4_table";
     private static final String FLUSH_UPSERT_TABLE = "iceberg_flush_upsert_table";
     private static final String FLUSH_CDC_TABLE = "iceberg_flush_cdc_table";
+    private static final String SAVE_MODE_CUSTOM_TABLE = "iceberg_save_mode_custom_table";
+    private static final String SAVE_MODE_DROP_TABLE = "iceberg_save_mode_drop_table";
 
     @TestContainerExtension
     protected final ContainerExtendedFactory extendedFactory =
@@ -126,6 +135,123 @@ public class IcebergSinkIT extends TestSuiteBase {
         Container.ExecResult textWriteResult =
                 container.executeJob("/iceberg/fake_to_orc_iceberg.conf");
         Assertions.assertEquals(0, textWriteResult.getExitCode());
+    }
+
+    @TestTemplate
+    public void testAtomicOverwriteE2e(TestContainer container)
+            throws IOException, InterruptedException {
+        resetTableDirectory(container, OVERWRITE_TABLE);
+        Snapshot previous = seedOverwriteTable(container);
+
+        Container.ExecResult replacement =
+                container.executeJob(
+                        OVERWRITE_JOB,
+                        Arrays.asList(
+                                "row_id=2",
+                                "row_kind=INSERT",
+                                "row_count=1",
+                                "overwrite=true",
+                                KEEP_SCHEMA));
+        Assertions.assertEquals(0, replacement.getExitCode(), replacement.getStderr());
+
+        Table table = loadIcebergTableObject(OVERWRITE_TABLE);
+        Assertions.assertEquals(
+                previous.snapshotId(), table.currentSnapshot().parentId().longValue());
+        List<Long> ids = new ArrayList<>();
+        try (CloseableIterable<Record> records = IcebergGenerics.read(table).build()) {
+            for (Record record : records) {
+                ids.add((Long) record.getField("id"));
+            }
+        }
+        Assertions.assertEquals(Arrays.asList(2L), ids);
+        long published = table.currentSnapshot().snapshotId();
+
+        Container.ExecResult empty =
+                container.executeJob(
+                        OVERWRITE_JOB,
+                        Arrays.asList(
+                                "row_id=2",
+                                "row_kind=INSERT",
+                                "row_count=0",
+                                "overwrite=true",
+                                KEEP_SCHEMA));
+        Assertions.assertEquals(0, empty.getExitCode(), empty.getStderr());
+        // The expected snapshot is captured before the empty job: the after-state comes from a
+        // fresh table load, so an unintended empty commit cannot compare a snapshot to itself.
+        assertOverwriteSnapshot(published);
+    }
+
+    @TestTemplate
+    public void testOverwriteRejectsUnsafeJobsE2e(TestContainer container)
+            throws IOException, InterruptedException {
+        resetTableDirectory(container, OVERWRITE_TABLE);
+        Snapshot previous = seedOverwriteTable(container);
+
+        assertOverwriteJobRejected(
+                container.executeJob(
+                        CHECKPOINT_OVERWRITE_JOB,
+                        Arrays.asList(
+                                "row_id=2",
+                                "row_kind=INSERT",
+                                "row_count=1",
+                                "overwrite=true",
+                                KEEP_SCHEMA)),
+                "without periodic checkpoints",
+                previous);
+        assertOverwriteJobRejected(
+                container.executeJob(
+                        OVERWRITE_JOB,
+                        Arrays.asList(
+                                "row_id=2",
+                                "row_kind=INSERT",
+                                "row_count=1",
+                                "overwrite=true",
+                                "schema_mode=RECREATE_SCHEMA")),
+                "schema_save_mode = RECREATE_SCHEMA",
+                previous);
+        assertOverwriteJobRejected(
+                container.executeJob(
+                        OVERWRITE_JOB,
+                        Arrays.asList(
+                                "row_id=1",
+                                "row_kind=DELETE",
+                                "row_count=1",
+                                "overwrite=true",
+                                KEEP_SCHEMA)),
+                "only supports INSERT rows",
+                previous);
+    }
+
+    private Snapshot seedOverwriteTable(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult initial =
+                container.executeJob(
+                        OVERWRITE_JOB,
+                        Arrays.asList(
+                                "row_id=1",
+                                "row_kind=INSERT",
+                                "row_count=1",
+                                "overwrite=false",
+                                KEEP_SCHEMA));
+        Assertions.assertEquals(0, initial.getExitCode(), initial.getStderr());
+        Snapshot snapshot = loadIcebergTableObject(OVERWRITE_TABLE).currentSnapshot();
+        Assertions.assertNotNull(snapshot, initial.getStdout());
+        return snapshot;
+    }
+
+    private void assertOverwriteJobRejected(
+            Container.ExecResult result, String expectedMessage, Snapshot previous)
+            throws IOException {
+        String output = result.getStdout() + result.getStderr();
+        Assertions.assertNotEquals(0, result.getExitCode(), output);
+        Assertions.assertTrue(output.contains(expectedMessage), output);
+        assertOverwriteSnapshot(previous.snapshotId());
+    }
+
+    private void assertOverwriteSnapshot(long expectedSnapshotId) throws IOException {
+        Assertions.assertEquals(
+                expectedSnapshotId,
+                loadIcebergTableObject(OVERWRITE_TABLE).currentSnapshot().snapshotId());
     }
 
     @TestTemplate
@@ -261,6 +387,61 @@ public class IcebergSinkIT extends TestSuiteBase {
         assertFlushRowSizeJob(
                 container, "/iceberg/fake_to_iceberg_flush_row_size_cdc.conf", FLUSH_CDC_TABLE);
         Assertions.assertFalse(loadIcebergTableObject(FLUSH_CDC_TABLE).spec().isUnpartitioned());
+    }
+
+    /**
+     * CUSTOM_PROCESSING reruns one partition idempotently: the custom_sql deletes only partition
+     * 'A' before the job rewrites it, while partition 'B' stays untouched.
+     */
+    @TestTemplate
+    public void testDataSaveModeCustomProcessingRewritePartition(TestContainer container)
+            throws IOException, InterruptedException {
+        resetTableDirectory(container, SAVE_MODE_CUSTOM_TABLE);
+
+        // Seed partition 'A' with 10 rows and partition 'B' with 20 rows (APPEND_DATA).
+        Container.ExecResult seedA =
+                container.executeJob("/iceberg/fake_to_iceberg_save_mode_partition_a.conf");
+        Assertions.assertEquals(0, seedA.getExitCode(), seedA.getStderr());
+        Container.ExecResult seedB =
+                container.executeJob("/iceberg/fake_to_iceberg_save_mode_partition_b.conf");
+        Assertions.assertEquals(0, seedB.getExitCode(), seedB.getStderr());
+        Table table = loadIcebergTableObject(SAVE_MODE_CUSTOM_TABLE);
+        Assertions.assertEquals(10, countRows(table, "dt", "A"));
+        Assertions.assertEquals(20, countRows(table, "dt", "B"));
+
+        // CUSTOM_PROCESSING deletes only partition 'A' through custom_sql, then the job rewrites
+        // it with 5 rows.
+        Container.ExecResult rewrite =
+                container.executeJob("/iceberg/fake_to_iceberg_save_mode_custom_processing.conf");
+        Assertions.assertEquals(0, rewrite.getExitCode(), rewrite.getStderr());
+
+        table = loadIcebergTableObject(SAVE_MODE_CUSTOM_TABLE);
+        Assertions.assertEquals(5, countRows(table, "dt", "A"), "partition 'A' must be rewritten");
+        Assertions.assertEquals(20, countRows(table, "dt", "B"), "partition 'B' must be untouched");
+        Assertions.assertEquals(25, countRows(table));
+    }
+
+    /** DROP_DATA truncates the whole table before the new batch is written. */
+    @TestTemplate
+    public void testDataSaveModeDropDataRewritesWholeTable(TestContainer container)
+            throws IOException, InterruptedException {
+        resetTableDirectory(container, SAVE_MODE_DROP_TABLE);
+
+        Container.ExecResult seed =
+                container.executeJob("/iceberg/fake_to_iceberg_save_mode_drop_seed.conf");
+        Assertions.assertEquals(0, seed.getExitCode(), seed.getStderr());
+        Table table = loadIcebergTableObject(SAVE_MODE_DROP_TABLE);
+        Assertions.assertEquals(10, countRows(table));
+
+        Container.ExecResult rewrite =
+                container.executeJob("/iceberg/fake_to_iceberg_save_mode_drop_data.conf");
+        Assertions.assertEquals(0, rewrite.getExitCode(), rewrite.getStderr());
+
+        table = loadIcebergTableObject(SAVE_MODE_DROP_TABLE);
+        Assertions.assertEquals(7, countRows(table));
+        Assertions.assertEquals(7, countRows(table, "dt", "X"));
+        Assertions.assertEquals(
+                0, countRows(table, "dt", "A"), "DROP_DATA must remove the previous rows");
     }
 
     private void assertFlushRowSizeJob(TestContainer container, String conf, String tableName)
@@ -406,6 +587,30 @@ public class IcebergSinkIT extends TestSuiteBase {
                                 sourceFieldName.equals(
                                                 table.schema().findField(field.sourceId()).name())
                                         && transform.equals(field.transform().toString()));
+    }
+
+    private int countRows(Table table) throws IOException {
+        int count = 0;
+        try (CloseableIterable<Record> records = IcebergGenerics.read(table).build()) {
+            for (Record record : records) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private int countRows(Table table, String partitionColumn, String partitionValue)
+            throws IOException {
+        int count = 0;
+        try (CloseableIterable<Record> records =
+                IcebergGenerics.read(table)
+                        .where(Expressions.equal(partitionColumn, partitionValue))
+                        .build()) {
+            for (Record record : records) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private Table loadIcebergTableObject() throws IOException {

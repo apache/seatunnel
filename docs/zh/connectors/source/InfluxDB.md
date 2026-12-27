@@ -16,6 +16,10 @@ import ChangeLog from '../changelog/connector-influxdb.md';
 让多个并行任务分别读取不同范围的数据。
 使用 `tables_configs` 可以在一个 source 中读取多个查询、数据库以及不同的输出 schema。
 
+如果分片分配失败，数据源会保留待分配的分片，在发送读取结束通知前将异常上报给引擎。
+引擎会根据重试策略决定重试或将作业标记为失败。恢复时，如果读取器退回的分片仍在该读取器的
+待分配列表中，数据源会按分片 ID 去重，只分配一次。
+
 ## 关键特性
 
 - [x] [批处理](../../introduction/concepts/connector-v2-features.md)
@@ -168,10 +172,6 @@ split 2: select * from test where ($split_column >= 6 and $split_column < 11) an
 
 `tables_configs` 多表模式：在表条目中设置 `where` 会在构建阶段直接抛出 `OptionValidationException`
 （`InfluxDBSourceFactory` 会拒绝该配置）；该切分解析器对 `where` 关键字不区分大小写。
-
-`tables_configs` 多表模式：在表条目中配置 `where` 会在构建阶段直接抛出
-`OptionValidationException`（`InfluxDBSourceFactory` 会拒绝该配置）；该模式下的切分解析器对
-`where` 关键字不区分大小写。
 
 该参数保留在参数列表中，只是因为校验规则（`InfluxDBSourceFactory.optionRule()`）为了向后兼容仍然
 引用了它；运行时的切分查询生成器不会读取该参数。
