@@ -127,6 +127,12 @@ public class SmbFileSystem extends FileSystem implements StreamingFileSystem {
         return uri;
     }
 
+    /**
+     * Opens a new SMB connection, authenticates a session, and connects the configured share.
+     * Ownership of {@code connection}, {@code session}, and {@code diskShare} transfers to the
+     * returned {@link SmbConnection} on success; on any failure before return, already-acquired
+     * resources are closed in reverse order.
+     */
     SmbConnection openConnection() throws IOException {
         Connection connection = null;
         Session session = null;
