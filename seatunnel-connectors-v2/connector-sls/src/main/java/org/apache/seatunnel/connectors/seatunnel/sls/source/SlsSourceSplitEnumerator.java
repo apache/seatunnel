@@ -18,7 +18,6 @@
 package org.apache.seatunnel.connectors.seatunnel.sls.source;
 
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
-import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.connectors.seatunnel.sls.config.StartMode;
 import org.apache.seatunnel.connectors.seatunnel.sls.state.SlsSourceState;
 
@@ -38,6 +37,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -154,7 +154,7 @@ public class SlsSourceSplitEnumerator
     public void registerReader(int subtaskId) {
         synchronized (lock) {
             if (!pendingSplit.isEmpty()) {
-                assignSplit();
+                assignSplit(context.registeredReaders());
             }
         }
     }
@@ -165,7 +165,17 @@ public class SlsSourceSplitEnumerator
     private void discoverySplits() throws LogException {
         synchronized (lock) {
             fetchPendingShardSplit();
-            assignSplit();
+            Set<Integer> readers = context.registeredReaders();
+            assignSplit(readers);
+            if (discoveryIntervalMillis <= 0) {
+                // Only discovery can determine that a registered reader has no shards.
+                Set<Integer> idleReaders = new HashSet<>(readers);
+                int parallelism = context.currentParallelism();
+                for (int shardId : assignedSplit.keySet()) {
+                    idleReaders.remove(getSplitOwner(shardId, parallelism));
+                }
+                idleReaders.forEach(context::signalNoMoreSplits);
+            }
         }
     }
 
@@ -269,34 +279,28 @@ public class SlsSourceSplitEnumerator
     }
 
     // Both discovery and reader registration hold lock while assigning splits.
-    private void assignSplit() {
-        Map<Integer, List<SlsSourceSplit>> readySplit = new HashMap<>(Common.COLLECTION_SIZE);
-        // init task from Parallelism
-        for (int taskID = 0; taskID < context.currentParallelism(); taskID++) {
-            readySplit.computeIfAbsent(taskID, id -> new ArrayList<>());
+    private void assignSplit(Set<Integer> registeredReaders) {
+        int parallelism = context.currentParallelism();
+        Map<Integer, List<SlsSourceSplit>> readySplit = new HashMap<>();
+        for (SlsSourceSplit split : pendingSplit.values()) {
+            int owner = getSplitOwner(split.getShardId(), parallelism);
+            if (registeredReaders.contains(owner)) {
+                readySplit.computeIfAbsent(owner, id -> new ArrayList<>()).add(split);
+            }
         }
-        // Determine if split has been assigned
-        pendingSplit.forEach(
-                (key, value) -> {
-                    if (!assignedSplit.containsKey(key)) {
-                        readySplit
-                                .get(
-                                        getSplitOwner(
-                                                value.getShardId(), context.currentParallelism()))
-                                .add(value);
-                    }
-                });
-        // assigned split
+
         readySplit.forEach(
-                (id, split) -> {
-                    context.assignSplit(id, split);
+                (owner, splits) -> {
+                    context.assignSplit(owner, splits);
+                    // A later delivery may fail. Do not replay this batch on retry.
+                    for (SlsSourceSplit split : splits) {
+                        pendingSplit.remove(split.getShardId());
+                        assignedSplit.put(split.getShardId(), split);
+                    }
                     if (discoveryIntervalMillis <= 0) {
-                        context.signalNoMoreSplits(id);
+                        context.signalNoMoreSplits(owner);
                     }
                 });
-        // record assigned split
-        assignedSplit.putAll(pendingSplit);
-        pendingSplit.clear();
     }
 
     private static int getSplitOwner(int shardId, int numReaders) {
