@@ -1578,6 +1578,78 @@ UUID 校验只针对响应请求的节点。如果 REST 地址是一个前置多
 
 ------------------------------------------------------------------------------------------
 
+### 排空 Worker
+
+<details><summary><code>POST</code><code><b>/drain-worker</b></code><code>停止向某个 worker 分配新的 slot，并把其上运行的 pipeline 迁移到其他 worker</code><code>(返回正在迁移的 pipeline)</code></summary>
+
+在停止 worker 之前使用，例如滚动升级时。请求可以发送到任意节点，由当前的 active master 执行。
+
+- 处于排空状态的 worker 不再获得新的 slot，直到结束排空或该 worker 重启。
+- 在该 worker 上有任务的每个运行中 pipeline 会先做一次 checkpoint，然后从该 checkpoint 在其他 worker 上恢复。这次恢复不计入 `job.retry.times`。
+- 当集群中存在多个 SeaTunnel 版本的 worker 时，新的 slot 只分配给与 master 版本相同的 worker。如果没有这样的 worker，则使用所有未处于排空状态的 worker。
+- 恢复在后台进行。当 `/resource/workers` 显示该 worker 没有已分配的 slot 时，排空完成。
+- 无法安全迁移的 pipeline 会留在原处，并在响应中给出原因。排除原因后重新发送请求即可。
+- master 和该 worker 都必须运行包含此接口的版本。
+
+#### 认证
+
+`/drain-worker` 仅在 Jetty HTTP 监听器上提供，并使用其配置的 Basic Auth 和 TLS 设置，与其他 REST V2 接口相同。
+
+#### 请求体
+
+| 字段         | 是否必填 | 类型      | 说明                                                   |
+|------------|------|---------|------------------------------------------------------|
+| `worker`   | 是    | string  | worker 的 `host:port`，与 `/resource/workers` 中显示的一致。    |
+| `draining` | 否    | boolean | `true`（默认）开始排空。`false` 结束排空，已迁移的 pipeline 不会迁回。     |
+
+```json
+{
+  "worker": "192.168.1.12:5802"
+}
+```
+
+#### 响应
+
+```json
+{
+  "worker": "192.168.1.12:5802",
+  "draining": true,
+  "pipelines": [
+    {
+      "jobId": "1798343609229",
+      "pipelineId": 1,
+      "action": "RESTORE_STARTED"
+    },
+    {
+      "jobId": "1798343609311",
+      "pipelineId": 1,
+      "action": "SKIPPED",
+      "reason": "The other workers do not have 3 free slots."
+    }
+  ]
+}
+```
+
+| `action`          | 含义                                                                                  |
+|-------------------|-------------------------------------------------------------------------------------|
+| `RESTORE_STARTED` | 已请求 checkpoint，完成后 pipeline 会在其他 worker 上恢复。如果该 checkpoint 失败或超时，处理方式与其他失败的 checkpoint 相同：pipeline 会被恢复，且这次恢复会被计数。 |
+| `SKIPPED`         | pipeline 留在该 worker 上。`reason` 为以下之一：pipeline 不是 `RUNNING` 状态、作业正在取消、作业未开启 checkpoint、其他 worker 没有足够的空闲 slot。 |
+
+#### 请求参数异常
+
+以下错误均以 HTTP `400` 返回。
+
+| 场景                        | `message`                                                                |
+|---------------------------|--------------------------------------------------------------------------|
+| 缺少 `worker`，或它不是字符串       | `IllegalArgumentException: "worker" must be the host:port of a worker.`  |
+| `draining` 不是布尔值          | `IllegalArgumentException: "draining" must be true or false.`            |
+| 集群中没有该地址的成员               | `IllegalArgumentException: No member of this cluster has that address.`  |
+| 该成员不是 worker，例如 master 节点 | `IllegalArgumentException: No worker is registered at [host]:port`       |
+
+</details>
+
+------------------------------------------------------------------------------------------
+
 ### 获取所有节点日志内容
 
 <details>

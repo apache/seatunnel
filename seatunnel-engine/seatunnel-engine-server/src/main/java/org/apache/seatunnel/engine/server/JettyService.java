@@ -35,6 +35,7 @@ import org.apache.seatunnel.engine.server.rest.servlet.AllNodeLogServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.CheckpointHistoryServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.CheckpointOverviewServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.CurrentNodeLogServlet;
+import org.apache.seatunnel.engine.server.rest.servlet.DrainWorkerServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.EncryptConfigServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.FinishedJobsServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.HttpServiceStatusServlet;
@@ -73,6 +74,7 @@ import java.util.EnumSet;
 
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_CHECKPOINT_HISTORY;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_CHECKPOINT_OVERVIEW;
+import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_DRAIN_WORKER;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_ENCRYPT_CONFIG;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_FINISHED_JOBS;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_GET_ALL_LOG_NAME;
@@ -240,6 +242,8 @@ public class JettyService {
         ServletHolder updateLocalMemberTagsHandler =
                 new ServletHolder(new UpdateLocalMemberTagsServlet(nodeEngine));
 
+        ServletHolder drainWorkerHolder = new ServletHolder(new DrainWorkerServlet(nodeEngine));
+
         ServletHolder runningThreadsHolder =
                 new ServletHolder(new RunningThreadsServlet(nodeEngine));
 
@@ -290,6 +294,8 @@ public class JettyService {
         context.addServlet(updateTagsHandler, convertUrlToPath(REST_URL_UPDATE_TAGS));
         context.addServlet(
                 updateLocalMemberTagsHandler, convertUrlToPath(REST_URL_UPDATE_LOCAL_MEMBER_TAGS));
+
+        context.addServlet(drainWorkerHolder, convertUrlToPath(REST_URL_DRAIN_WORKER));
 
         context.addServlet(runningThreadsHolder, convertUrlToPath(REST_URL_RUNNING_THREADS));
 

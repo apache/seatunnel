@@ -20,12 +20,14 @@ package org.apache.seatunnel.engine.server.resourcemanager;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.MemberVersionCheck;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ReleaseSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ResetResourceOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SetWorkerDrainingOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerProfileOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
@@ -43,12 +45,16 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
@@ -279,9 +285,66 @@ public abstract class AbstractResourceManager implements ResourceManager {
             log.error("No matched worker with tag filter {}.", tagFilter);
             throw new NoEnoughResourceException();
         }
+        if (WorkerPlacement.eligible(matchedWorker, masterVersion()).isEmpty()) {
+            log.error("All workers matched by tag filter {} are draining.", tagFilter);
+            throw new NoEnoughResourceException();
+        }
         return new ResourceRequestHandler(
                         jobId, resourceProfile, matchedWorker, this, slotAllocationStrategy)
                 .request(tagFilter);
+    }
+
+    private static final long SET_DRAINING_TIMEOUT_SECONDS = 30;
+
+    /** SeaTunnel version this master reports, or null if it reports none. */
+    String masterVersion() {
+        if (nodeEngine == null || nodeEngine.getLocalMember() == null) {
+            return null;
+        }
+        return nodeEngine.getLocalMember().getAttribute(MemberVersionCheck.VERSION_ATTRIBUTE);
+    }
+
+    @Override
+    public WorkerProfile setWorkerDraining(Address worker, boolean draining) {
+        if (!registerWorker.containsKey(worker)) {
+            throw new IllegalArgumentException("No worker is registered at " + worker);
+        }
+        WorkerProfile profile;
+        try {
+            profile =
+                    this.<WorkerProfile>sendToMember(
+                                    new SetWorkerDrainingOperation(draining), worker)
+                            .get(SET_DRAINING_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while waiting for worker " + worker, e);
+        } catch (ExecutionException | TimeoutException e) {
+            throw new IllegalStateException(
+                    "Worker " + worker + " did not confirm the change: " + e, e);
+        }
+        // Not put: a worker that left meanwhile must not come back into the registry.
+        registerWorker.replace(worker, profile);
+        return profile;
+    }
+
+    /**
+     * Whether {@code needed} slots can be placed now on the workers that accept new slots, if the
+     * slots in {@code released} are given back first. Workers with dynamic slots are taken to have
+     * room. This reads the latest reported profiles and reserves nothing.
+     */
+    public boolean hasRoomFor(
+            int needed, Map<String, String> tagFilter, Collection<SlotProfile> released) {
+        Map<Address, WorkerProfile> eligible =
+                WorkerPlacement.eligible(filterWorkerByTag(tagFilter), masterVersion());
+        long free = 0;
+        for (WorkerProfile worker : eligible.values()) {
+            if (worker.isDynamicSlot()) {
+                return true;
+            }
+            free += worker.getUnassignedSlots() == null ? 0 : worker.getUnassignedSlots().length;
+        }
+        free += released.stream().filter(slot -> eligible.containsKey(slot.getWorker())).count();
+        return free >= needed;
     }
 
     protected boolean supportDynamicWorker() {

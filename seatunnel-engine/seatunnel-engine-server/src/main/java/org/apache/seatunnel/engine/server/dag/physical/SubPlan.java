@@ -32,6 +32,7 @@ import org.apache.seatunnel.engine.core.job.PipelineExecutionState;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
+import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -49,6 +50,7 @@ import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -127,6 +129,14 @@ public class SubPlan {
     private AtomicInteger pipelineRestoreNum;
 
     private final Object restoreLock = new Object();
+
+    /**
+     * Set when the running pipeline is stopped on purpose to move it to other workers. The restore
+     * that follows is not counted against {@code job.retry.times}.
+     */
+    private volatile boolean plannedRestore;
+
+    private final AtomicBoolean plannedRestoreStarting = new AtomicBoolean();
 
     private volatile PipelineStatus currPipelineStatus;
 
@@ -366,7 +376,7 @@ public class SubPlan {
     }
 
     private boolean checkNeedRestore(PipelineStatus pipelineStatus) {
-        return canRestorePipeline()
+        return (canRestorePipeline() || (plannedRestore && jobMaster.isNeedRestore()))
                 && !PipelineStatus.FINISHED.equals(pipelineStatus)
                 && !MultiTableFailureHelper.isIsolatedFailure(errorByPhysicalVertex.get());
     }
@@ -500,6 +510,66 @@ public class SubPlan {
         }
     }
 
+    /**
+     * Takes a checkpoint, then stops the running pipeline so that it is restored on the workers
+     * that accept new slots. The restore is not counted against {@code job.retry.times}.
+     *
+     * <p>Blocks until the checkpoint is completed. Nothing is stopped if the checkpoint fails or
+     * the pipeline is no longer running afterwards.
+     *
+     * @param reason why the pipeline is moved, for the log
+     * @return true if the pipeline was stopped for a planned restore
+     */
+    public boolean plannedRestore(String reason) {
+        if (!plannedRestoreStarting.compareAndSet(false, true)) {
+            return false;
+        }
+        try {
+            if (!PipelineStatus.RUNNING.equals(getPipelineState())
+                    || !jobMaster.isNeedRestore()
+                    || jobMaster.getCheckpointManager() == null) {
+                return false;
+            }
+            CompletedCheckpoint checkpoint =
+                    jobMaster
+                            .getCheckpointManager()
+                            .getCheckpointCoordinator(pipelineId)
+                            .checkpointNow();
+            synchronized (this) {
+                if (!PipelineStatus.RUNNING.equals(getPipelineState())
+                        || !jobMaster.isNeedRestore()) {
+                    return false;
+                }
+                log.info(
+                        "Planned restore of pipeline {} from checkpoint {}: {}",
+                        pipelineFullName,
+                        checkpoint.getCheckpointId(),
+                        reason);
+                cancelCheckpointCoordinator();
+                plannedRestore = true;
+                updatePipelineState(PipelineStatus.CANCELING);
+                if (PipelineStatus.RUNNING.equals(getPipelineState())) {
+                    // Not stopped, so a later failure must count as one.
+                    plannedRestore = false;
+                    return false;
+                }
+            }
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (Exception e) {
+            log.warn(
+                    "Pipeline {} is not restored as planned ({}): {}",
+                    pipelineFullName,
+                    reason,
+                    ExceptionUtils.getMessage(e));
+            return false;
+        } finally {
+            plannedRestoreStarting.set(false);
+        }
+    }
+
     public void forceStopPipeline() {
         jobMaster.neverNeedRestore();
         coordinatorVertexList.forEach(PhysicalVertex::forceStop);
@@ -521,6 +591,7 @@ public class SubPlan {
         // The restored run starts from a clean slate: a cancel request from the previous
         // run must not leak into it (#12353).
         cancelRequested = false;
+        plannedRestore = false;
 
         coordinatorVertexList.forEach(PhysicalVertex::reset);
 
@@ -609,14 +680,22 @@ public class SubPlan {
     private boolean prepareRestorePipeline() {
         synchronized (restoreLock) {
             try {
-                pipelineRestoreNum.getAndIncrement();
-                // Record why this run ended before anything clears it: reset() runs just below
-                // and initStateFuture() replaces errorByPhysicalVertex outright.
-                retainRestoreCause(pipelineRestoreNum.get(), errorByPhysicalVertex.get());
-                log.info(
-                        String.format(
-                                "Restore time %s, pipeline %s",
-                                pipelineRestoreNum + "", pipelineFullName));
+                if (plannedRestore) {
+                    plannedRestore = false;
+                    log.info(
+                            "Planned restore of pipeline {}, restore count stays at {}",
+                            pipelineFullName,
+                            pipelineRestoreNum);
+                } else {
+                    pipelineRestoreNum.getAndIncrement();
+                    // Record why this run ended before anything clears it: reset() runs just
+                    // below and initStateFuture() replaces errorByPhysicalVertex outright.
+                    retainRestoreCause(pipelineRestoreNum.get(), errorByPhysicalVertex.get());
+                    log.info(
+                            String.format(
+                                    "Restore time %s, pipeline %s",
+                                    pipelineRestoreNum + "", pipelineFullName));
+                }
                 jobMaster.clearPipelineMetricsForRestore(getPipelineLocation());
                 reset();
                 jobMaster.getCheckpointManager().reportedPipelineRunning(pipelineId, false);

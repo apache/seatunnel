@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.resourcemanager.WorkerPlacement;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.WorkerHeartbeatOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
@@ -42,6 +43,8 @@ import oshi.hardware.HardwareAbstractionLayer;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryMXBean;
 import java.lang.management.MemoryUsage;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -70,6 +73,7 @@ public class DefaultSlotService implements SlotService {
     private ScheduledExecutorService scheduledExecutorService;
     private final SlotServiceConfig config;
     private volatile boolean initStatus;
+    private volatile boolean draining;
     private final IdGenerator idGenerator;
     private final TaskExecutionService taskExecutionService;
     private ConcurrentMap<Integer, SlotContext> contexts;
@@ -171,7 +175,7 @@ public class DefaultSlotService implements SlotService {
     public synchronized SlotAndWorkerProfile requestSlot(
             long jobId, ResourceProfile resourceProfile) {
         initStatus = false;
-        SlotProfile profile = selectBestMatchSlot(resourceProfile);
+        SlotProfile profile = draining ? null : selectBestMatchSlot(resourceProfile);
         if (profile != null) {
             // A fixed slot can return to the same job after release, so every assignment needs a
             // new identity instead of reusing the worker-service sequence.
@@ -309,9 +313,31 @@ public class DefaultSlotService implements SlotService {
         workerProfile.setAssignedSlots(assignedSlots.values().toArray(new SlotProfile[0]));
         workerProfile.setUnassignedSlots(unassignedSlots.values().toArray(new SlotProfile[0]));
         workerProfile.setUnassignedResource(unassignedResource.get());
-        workerProfile.setAttributes(nodeEngine.getLocalMember().getAttributes());
+        // Only the flag of this service decides whether the profile says draining. A tag of
+        // that name is dropped, so a tag update can neither start nor hide a drain.
+        Map<String, String> memberAttributes = nodeEngine.getLocalMember().getAttributes();
+        Map<String, String> attributes =
+                memberAttributes == null ? new HashMap<>() : new HashMap<>(memberAttributes);
+        attributes.remove(WorkerPlacement.DRAINING_ATTRIBUTE);
+        if (draining) {
+            attributes.put(WorkerPlacement.DRAINING_ATTRIBUTE, "true");
+        }
+        workerProfile.setAttributes(attributes);
         workerProfile.setDynamicSlot(config.isDynamicSlot());
         return workerProfile;
+    }
+
+    @Override
+    public void setDraining(boolean draining) {
+        if (this.draining != draining) {
+            LOGGER.info(draining ? "This worker is draining." : "This worker stopped draining.");
+        }
+        this.draining = draining;
+    }
+
+    @Override
+    public boolean isDraining() {
+        return draining;
     }
 
     private ResourceProfile getNodeResource() {

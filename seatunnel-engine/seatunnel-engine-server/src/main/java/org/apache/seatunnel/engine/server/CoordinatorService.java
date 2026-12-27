@@ -76,6 +76,7 @@ import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
+import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
@@ -91,6 +92,8 @@ import org.apache.seatunnel.engine.server.utils.PeekBlockingQueue;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.config.Config;
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
+import com.hazelcast.internal.json.JsonArray;
+import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.services.MembershipServiceEvent;
 import com.hazelcast.logging.ILogger;
@@ -122,6 +125,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
@@ -2146,6 +2150,118 @@ public class CoordinatorService {
     /** return true if this node is a master node and the coordinator service init finished. */
     public boolean isCoordinatorActive() {
         return isActive;
+    }
+
+    /**
+     * Starts or ends the drain of a worker.
+     *
+     * <p>A draining worker gets no new slots. Each running pipeline that has a task group on it is
+     * restored on the other workers after a fresh checkpoint, without counting against {@code
+     * job.retry.times}. The restores run in the background; the worker is drained once it has no
+     * assigned slot left. A pipeline that cannot be moved safely is left where it is and listed
+     * with the reason, and the call can be repeated.
+     *
+     * @return {@code worker}, {@code draining} and, when draining, {@code pipelines} with {@code
+     *     jobId}, {@code pipelineId}, {@code action} ({@code RESTORE_STARTED} or {@code SKIPPED})
+     *     and {@code reason}
+     * @throws IllegalArgumentException if no worker is registered at that address
+     */
+    public JsonObject drainWorker(Address worker, boolean draining) {
+        if (!isCoordinatorActive()) {
+            throw new SeaTunnelEngineException("This node is not the active master.");
+        }
+        AbstractResourceManager manager = (AbstractResourceManager) getResourceManager();
+        manager.setWorkerDraining(worker, draining);
+        logger.info(
+                String.format(
+                        "Worker %s %s", worker, draining ? "is draining" : "stopped draining"));
+        JsonObject result = new JsonObject();
+        result.add("worker", worker.getHost() + ":" + worker.getPort());
+        result.add("draining", draining);
+        if (!draining) {
+            return result;
+        }
+        JsonArray pipelines = new JsonArray();
+        // The pipelines accepted so far in this call share the free slots, and nothing is
+        // reserved, so each further one is checked together with them.
+        AtomicInteger slotsPromised = new AtomicInteger();
+        List<SlotProfile> slotsToBeReleased = new ArrayList<>();
+        runningJobMasterMap.forEach(
+                (jobId, jobMaster) ->
+                        jobMaster
+                                .getPhysicalPlan()
+                                .getPipelineList()
+                                .forEach(
+                                        subPlan -> {
+                                            Map<TaskGroupLocation, SlotProfile> owned =
+                                                    ownedSlotProfilesIMap.get(
+                                                            subPlan.getPipelineLocation());
+                                            if (owned == null
+                                                    || owned.values().stream()
+                                                            .noneMatch(
+                                                                    slot ->
+                                                                            worker.equals(
+                                                                                    slot
+                                                                                            .getWorker()))) {
+                                                return;
+                                            }
+                                            String blocker =
+                                                    plannedRestoreBlocker(
+                                                            manager,
+                                                            jobMaster,
+                                                            subPlan,
+                                                            owned,
+                                                            slotsPromised,
+                                                            slotsToBeReleased);
+                                            JsonObject pipeline = new JsonObject();
+                                            pipeline.add("jobId", String.valueOf(jobId));
+                                            pipeline.add("pipelineId", subPlan.getPipelineId());
+                                            if (blocker == null) {
+                                                MDCTracer.tracing(jobId, executorService)
+                                                        .submit(
+                                                                () ->
+                                                                        subPlan.plannedRestore(
+                                                                                "worker "
+                                                                                        + worker
+                                                                                        + " is draining"));
+                                                pipeline.add("action", "RESTORE_STARTED");
+                                            } else {
+                                                pipeline.add("action", "SKIPPED");
+                                                pipeline.add("reason", blocker);
+                                            }
+                                            pipelines.add(pipeline);
+                                        }));
+        result.add("pipelines", pipelines);
+        return result;
+    }
+
+    /** Why a pipeline cannot be restored as planned now, or null if it can. */
+    private static String plannedRestoreBlocker(
+            AbstractResourceManager manager,
+            JobMaster jobMaster,
+            SubPlan subPlan,
+            Map<TaskGroupLocation, SlotProfile> owned,
+            AtomicInteger slotsPromised,
+            List<SlotProfile> slotsToBeReleased) {
+        if (!PipelineStatus.RUNNING.equals(subPlan.getPipelineState())) {
+            return "The pipeline is " + subPlan.getPipelineState() + ", not RUNNING.";
+        }
+        if (!jobMaster.isNeedRestore()) {
+            return "The job is being cancelled or does not restore.";
+        }
+        if (!jobMaster.isCheckpointEnabled()) {
+            return "Checkpointing is disabled for this job, so it has to finish first.";
+        }
+        int needed =
+                subPlan.getCoordinatorVertexList().size() + subPlan.getPhysicalVertexList().size();
+        List<SlotProfile> released = new ArrayList<>(slotsToBeReleased);
+        released.addAll(owned.values());
+        if (!manager.hasRoomFor(slotsPromised.get() + needed, subPlan.getTags(), released)) {
+            return "The other workers do not have " + needed + " free slots.";
+        }
+        slotsPromised.addAndGet(needed);
+        slotsToBeReleased.addAll(owned.values());
+        return null;
     }
 
     public void failedTaskOnMemberRemoved(MembershipServiceEvent event) {

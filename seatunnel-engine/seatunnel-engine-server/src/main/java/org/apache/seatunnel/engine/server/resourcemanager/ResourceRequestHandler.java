@@ -35,7 +35,6 @@ import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -417,8 +416,12 @@ public class ResourceRequestHandler {
      */
     @VisibleForTesting
     public Optional<WorkerProfile> preCheckWorkerResource(ResourceProfile r) {
+        // Decided on every selection, so a worker that starts draining during this request is
+        // left out from then on.
         List<WorkerProfile> workerProfiles =
-                Arrays.asList(registerWorker.values().toArray(new WorkerProfile[0]));
+                new ArrayList<>(
+                        WorkerPlacement.eligible(registerWorker, resourceManager.masterVersion())
+                                .values());
 
         List<WorkerProfile> availableWorkers =
                 workerProfiles.stream()

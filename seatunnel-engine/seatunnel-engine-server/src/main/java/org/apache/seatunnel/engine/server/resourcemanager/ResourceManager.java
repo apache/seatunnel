@@ -114,6 +114,19 @@ public interface ResourceManager {
     CompletableFuture<Void> releaseResources(long jobId, List<SlotProfile> profiles);
 
     /**
+     * Stops or resumes placing new slots on a worker. The worker keeps the slots it has assigned;
+     * it refuses new requests itself and reports the state with its profile, so the state is still
+     * known after another master takes over.
+     *
+     * @return the profile the worker reported after the change
+     * @throws IllegalArgumentException if no worker is registered at that address
+     */
+    default WorkerProfile setWorkerDraining(Address worker, boolean draining) {
+        throw new UnsupportedOperationException(
+                "Draining a worker is not supported by " + getClass().getName());
+    }
+
+    /**
      * Releases a single assignment and refreshes the master's view from the worker's response.
      *
      * <p>The worker validates the slot, owning job, and allocation sequence. A stale or duplicate

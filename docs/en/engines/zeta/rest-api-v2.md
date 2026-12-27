@@ -1592,6 +1592,78 @@ The UUID check is local to the node serving the request. When the REST address i
 
 ------------------------------------------------------------------------------------------
 
+### Drain A Worker
+
+<details><summary><code>POST</code><code><b>/drain-worker</b></code><code>Stops placing new slots on a worker and moves its running pipelines to other workers</code><code>(Returns the pipelines that are being moved)</code></summary>
+
+Use it before stopping a worker, for example during a rolling upgrade. The request can be sent to any node; it is carried out by the active master.
+
+- A draining worker receives no new slots until the drain is ended or the worker restarts.
+- Each running pipeline with a task on the worker takes a checkpoint and is then restored from it on the other workers. This restore is not counted against `job.retry.times`.
+- While workers of more than one SeaTunnel version are in the cluster, new slots are placed on workers of the master's version. If there is none, all workers that are not draining are used.
+- The restores run in the background. The worker is drained when `/resource/workers` shows no assigned slot for it.
+- A pipeline that cannot be moved safely stays where it is and is returned with the reason. Fix the cause and send the request again.
+- The master and the worker must both run a release that has this endpoint.
+
+#### Authentication
+
+`/drain-worker` is available only on the Jetty HTTP listener and uses its configured Basic Auth and TLS settings, like the other REST V2 routes.
+
+#### Body
+
+| Field      | Required | Type    | Description                                                                 |
+|------------|----------|---------|-----------------------------------------------------------------------------|
+| `worker`   | yes      | string  | `host:port` of the worker, as shown in `/resource/workers`.                 |
+| `draining` | no       | boolean | `true` (default) starts the drain. `false` ends it; no pipeline is moved back. |
+
+```json
+{
+  "worker": "192.168.1.12:5802"
+}
+```
+
+#### Responses
+
+```json
+{
+  "worker": "192.168.1.12:5802",
+  "draining": true,
+  "pipelines": [
+    {
+      "jobId": "1798343609229",
+      "pipelineId": 1,
+      "action": "RESTORE_STARTED"
+    },
+    {
+      "jobId": "1798343609311",
+      "pipelineId": 1,
+      "action": "SKIPPED",
+      "reason": "The other workers do not have 3 free slots."
+    }
+  ]
+}
+```
+
+| `action`          | Meaning                                                                                   |
+|-------------------|-------------------------------------------------------------------------------------------|
+| `RESTORE_STARTED` | A checkpoint was requested; the pipeline is restored on other workers when it completes. A checkpoint that fails or times out is handled like any other failed checkpoint: the pipeline is restored, and that restore is counted. |
+| `SKIPPED`         | The pipeline was left on the worker. `reason` is one of: the pipeline is not `RUNNING`, the job is being cancelled, checkpointing is disabled for the job, or the other workers do not have enough free slots. |
+
+#### Request parameter exception
+
+Each error is returned with HTTP status `400`.
+
+| Condition                                             | `message`                                                                      |
+|-------------------------------------------------------|--------------------------------------------------------------------------------|
+| `worker` is missing or is not a string                | `IllegalArgumentException: "worker" must be the host:port of a worker.`        |
+| `draining` is not a boolean                           | `IllegalArgumentException: "draining" must be true or false.`                  |
+| No cluster member has that address                    | `IllegalArgumentException: No member of this cluster has that address.`        |
+| The member is not a worker, for example a master node | `IllegalArgumentException: No worker is registered at [host]:port`             |
+
+</details>
+
+------------------------------------------------------------------------------------------
+
 ### Get Logs from All Nodes
 
 <details>

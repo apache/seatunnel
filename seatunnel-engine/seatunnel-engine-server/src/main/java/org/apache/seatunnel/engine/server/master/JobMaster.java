@@ -1115,6 +1115,10 @@ public class JobMaster {
         return resourceManager;
     }
 
+    public boolean isCheckpointEnabled() {
+        return jobCheckpointConfig != null && jobCheckpointConfig.isCheckpointEnable();
+    }
+
     public CheckpointManager getCheckpointManager() {
         return checkpointManager;
     }
