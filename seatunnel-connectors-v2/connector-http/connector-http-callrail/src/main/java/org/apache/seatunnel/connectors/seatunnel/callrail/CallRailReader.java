@@ -227,6 +227,10 @@ final class CallRailReader implements SourceReader<SeaTunnelRow, CallRailSplit> 
         }
     }
 
+    /** Read progress is captured in the split. There is no external offset to commit. */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     /**
      * Assigns or restores the worker's only scan after validating its configuration scope.
      *
