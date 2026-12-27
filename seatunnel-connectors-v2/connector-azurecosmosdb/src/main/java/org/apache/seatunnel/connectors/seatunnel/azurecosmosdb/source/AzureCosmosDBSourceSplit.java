@@ -25,6 +25,7 @@ public class AzureCosmosDBSourceSplit implements SourceSplit {
 
     private final Integer splitId;
     private String continuationToken;
+    private boolean completed;
 
     public AzureCosmosDBSourceSplit(Integer splitId) {
         this(splitId, null);
@@ -47,12 +48,23 @@ public class AzureCosmosDBSourceSplit implements SourceSplit {
         this.continuationToken = continuationToken;
     }
 
+    boolean isCompleted() {
+        return completed;
+    }
+
+    void markCompleted() {
+        completed = true;
+        continuationToken = null;
+    }
+
     @Override
     public String splitId() {
         return splitId.toString();
     }
 
     public AzureCosmosDBSourceSplit copy() {
-        return new AzureCosmosDBSourceSplit(splitId, continuationToken);
+        AzureCosmosDBSourceSplit copy = new AzureCosmosDBSourceSplit(splitId, continuationToken);
+        copy.completed = completed;
+        return copy;
     }
 }
