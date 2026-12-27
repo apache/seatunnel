@@ -61,7 +61,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * SelfIsolationPolicy} fires: the membership stops heartbeating and reports {@link #isIsolated()},
  * which is the signal for the data plane to stop its tasks before the coordinator fences the
  * worker. A rejected heartbeat that carries a newer epoch re-registers, so a worker that lost the
- * race to a restarted process rejoins with the current generation instead of using a stale one.
+ * race to a restarted process rejoins with the current generation instead of using a stale one. A
+ * rejection that carries this worker's own epoch means the coordinator has fenced it, which
+ * isolates the worker at once.
  */
 public final class QuorumWorkerMembership implements AutoCloseable {
 
@@ -310,6 +312,7 @@ public final class QuorumWorkerMembership implements AutoCloseable {
         if (isolated) {
             return;
         }
+        long sentEpoch = epoch.get();
         try {
             MembershipRpc.HeartbeatResponse heartbeat =
                     MembershipRpc.decodeHeartbeatResponse(
@@ -318,12 +321,12 @@ public final class QuorumWorkerMembership implements AutoCloseable {
                                     MembershipRpc.WORKER_HEARTBEAT,
                                     0,
                                     MembershipRpc.encodeHeartbeatRequest(
-                                            workerId, processInstanceId, epoch.get())));
+                                            workerId, processInstanceId, sentEpoch)));
             if (heartbeat.isAccepted()) {
                 lastSuccessfulHeartbeatNanos.set(System.nanoTime());
                 return;
             }
-            if (heartbeat.getCurrentEpoch() > epoch.get()) {
+            if (heartbeat.getCurrentEpoch() > sentEpoch) {
                 // A restarted process took this worker id; register again to learn its epoch.
                 register();
                 return;
@@ -331,30 +334,39 @@ public final class QuorumWorkerMembership implements AutoCloseable {
             LOG.warn(
                     "Heartbeat rejected for worker {} epoch {}: {}",
                     workerId,
-                    epoch.get(),
+                    sentEpoch,
                     heartbeat.getRejectionReason());
+            if (sentEpoch >= 0 && heartbeat.getCurrentEpoch() == sentEpoch) {
+                // The coordinator knows this registration and still rejects it, so its lease can
+                // never be renewed again and its tasks may already have replacements.
+                isolate();
+            }
         } catch (Exception e) {
             if (isolationPolicy.shouldIsolate(
                     System.nanoTime(), lastSuccessfulHeartbeatNanos.get())) {
-                isolated = true;
-                scheduler.shutdown();
                 LOG.error(
                         "Worker {} could not renew its lease within {} ms and isolates itself; "
                                 + "stopping its tasks before the coordinator fences it",
                         workerId,
                         isolationPolicy.isolationTimeoutMillis(),
                         e);
-                try {
-                    isolationListener.run();
-                } catch (RuntimeException listenerFailure) {
-                    LOG.warn(
-                            "The isolation listener of worker {} failed; its tasks may still run",
-                            workerId,
-                            listenerFailure);
-                }
+                isolate();
             } else {
                 LOG.warn("Heartbeat for worker {} failed: {}", workerId, e.getMessage());
             }
+        }
+    }
+
+    private void isolate() {
+        isolated = true;
+        scheduler.shutdown();
+        try {
+            isolationListener.run();
+        } catch (RuntimeException listenerFailure) {
+            LOG.warn(
+                    "The isolation listener of worker {} failed; its tasks may still run",
+                    workerId,
+                    listenerFailure);
         }
     }
 
@@ -363,7 +375,7 @@ public final class QuorumWorkerMembership implements AutoCloseable {
         return epoch.get();
     }
 
-    /** @return whether the worker-side timeout fired and the data plane must stop */
+    /** @return whether the worker isolated itself and the data plane must stop */
     public boolean isIsolated() {
         return isolated;
     }

@@ -24,8 +24,11 @@ import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
+import org.apache.seatunnel.engine.cluster.lease.WorkerLeaseConfig;
+import org.apache.seatunnel.engine.cluster.lease.WorkerLeaseManager;
 import org.apache.seatunnel.engine.cluster.metadata.MetadataDirectoryFormat;
 import org.apache.seatunnel.engine.cluster.raft.RatisControlPlane;
+import org.apache.seatunnel.engine.cluster.rpc.InMemoryRpcDispatcher;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.EngineClientConfig;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
@@ -47,6 +50,7 @@ import org.apache.seatunnel.engine.core.job.ConnectorJar;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.ConnectorJarType;
 import org.apache.seatunnel.engine.rpc.GrpcRpcClient;
+import org.apache.seatunnel.engine.rpc.GrpcRpcServer;
 import org.apache.seatunnel.engine.rpc.HandshakeResponse;
 import org.apache.seatunnel.engine.rpc.StaticCoordinatorDirectory;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
@@ -60,6 +64,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfi
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.rpc.CoordinatorRpc;
 import org.apache.seatunnel.engine.server.rpc.GrpcWorkerRpcTransport;
+import org.apache.seatunnel.engine.server.rpc.MembershipRpc;
 import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 
 import org.junit.jupiter.api.Assertions;
@@ -88,6 +93,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 class QuorumWorkerNodeTest {
@@ -501,6 +507,65 @@ class QuorumWorkerNodeTest {
     }
 
     @Test
+    void acceptedHeartbeatsDoNotIsolateTheWorker() throws Exception {
+        try (LeaseCoordinator coordinator = new LeaseCoordinator();
+                QuorumWorkerMembership worker = coordinator.startWorker(60_000L)) {
+            AtomicInteger isolations = new AtomicInteger();
+            worker.setIsolationListener(isolations::incrementAndGet);
+
+            await(() -> coordinator.accepted.get() >= 1, 10_000, "a first accepted heartbeat");
+            int accepted = coordinator.accepted.get();
+            int rejected = coordinator.rejected.get();
+            await(() -> coordinator.accepted.get() >= accepted + 5, 10_000, "accepted heartbeats");
+            Assertions.assertEquals(rejected, coordinator.rejected.get());
+            Assertions.assertEquals(0, isolations.get());
+            Assertions.assertFalse(worker.isIsolated());
+        }
+    }
+
+    @Test
+    void isolatesOnceWhenTheCoordinatorRejectsAFencedWorker() throws Exception {
+        // The worker-side timeout is far away, so only the rejection can isolate the worker.
+        try (LeaseCoordinator coordinator = new LeaseCoordinator();
+                QuorumWorkerMembership worker = coordinator.startWorker(60_000L)) {
+            AtomicInteger isolations = new AtomicInteger();
+            worker.setIsolationListener(isolations::incrementAndGet);
+
+            int before = coordinator.rejected.get();
+            coordinator.expireLease();
+            await(() -> coordinator.rejected.get() > before, 10_000, "a rejected heartbeat");
+            await(() -> isolations.get() >= 1, 5_000, "isolation after the rejection");
+            Assertions.assertTrue(worker.isIsolated());
+
+            int rejected = coordinator.rejected.get();
+            Thread.sleep(500L);
+            Assertions.assertEquals(1, isolations.get());
+            Assertions.assertEquals(rejected, coordinator.rejected.get());
+        }
+    }
+
+    @Test
+    void isolatesOnlyAfterItsOwnTimeoutWhenHeartbeatsCannotBeSent() throws Exception {
+        LeaseCoordinator coordinator = new LeaseCoordinator();
+        try (QuorumWorkerMembership worker = coordinator.startWorker(15_000L)) {
+            AtomicInteger isolations = new AtomicInteger();
+            worker.setIsolationListener(isolations::incrementAndGet);
+
+            long closed = System.nanoTime();
+            coordinator.close();
+            await(() -> isolations.get() >= 1, 40_000, "isolation after the worker-side timeout");
+            // That timeout is 0.8 * 15,000 ms, counted from the last accepted heartbeat, which can
+            // be slightly older than the close.
+            Assertions.assertTrue(
+                    System.nanoTime() - closed >= TimeUnit.MILLISECONDS.toNanos(11_000L));
+            Thread.sleep(500L);
+            Assertions.assertEquals(1, isolations.get());
+        } finally {
+            coordinator.close();
+        }
+    }
+
+    @Test
     void refusesAMasterOnlyRole() {
         SeaTunnelConfig config =
                 controllerConfig(
@@ -835,6 +900,79 @@ class QuorumWorkerNodeTest {
     private static void shutdown(HazelcastInstanceImpl instance) {
         if (instance != null) {
             instance.shutdown();
+        }
+    }
+
+    /**
+     * Membership endpoint that answers with the real {@link WorkerLeaseManager} decisions over the
+     * engine transport. Its lease clock stands still until {@link #expireLease()} moves it.
+     */
+    private final class LeaseCoordinator implements AutoCloseable {
+
+        private final AtomicInteger accepted = new AtomicInteger();
+        private final AtomicInteger rejected = new AtomicInteger();
+        private final WorkerLeaseManager leases =
+                new WorkerLeaseManager(new WorkerLeaseConfig(60_000L, 0.8d, 3, 1_000L), () -> 0L);
+        private final int port = freePort();
+        private final GrpcRpcServer server;
+
+        private LeaseCoordinator() {
+            InMemoryRpcDispatcher registry = new InMemoryRpcDispatcher();
+            registry.register(MembershipRpc.REGISTER_WORKER, this::register);
+            registry.register(MembershipRpc.WORKER_HEARTBEAT, this::heartbeat);
+            server =
+                    GrpcRpcServer.builder()
+                            .setClusterId("lease-coordinator")
+                            .setHost("127.0.0.1")
+                            .setPort(port)
+                            .setRegistry(registry)
+                            .setCoordinatorDirectory(
+                                    new StaticCoordinatorDirectory(true, "127.0.0.1:" + port))
+                            .build();
+        }
+
+        private byte[] register(byte[] payload) {
+            MembershipRpc.RegisterWorkerRequest request =
+                    MembershipRpc.decodeRegisterWorkerRequest(payload);
+            return MembershipRpc.encodeRegisterWorkerResponse(
+                    leases.register(
+                            request.getWorkerId(),
+                            request.getProcessInstanceId(),
+                            request.getAddress()));
+        }
+
+        private byte[] heartbeat(byte[] payload) {
+            MembershipRpc.HeartbeatRequest request = MembershipRpc.decodeHeartbeatRequest(payload);
+            WorkerLeaseManager.HeartbeatResult result =
+                    leases.heartbeat(
+                            request.getWorkerId(),
+                            request.getProcessInstanceId(),
+                            request.getEpoch());
+            (result.isAccepted() ? accepted : rejected).incrementAndGet();
+            return MembershipRpc.encodeHeartbeatResponse(result);
+        }
+
+        private QuorumWorkerMembership startWorker(long leaseTimeoutMillis) throws Exception {
+            SeaTunnelConfig controller =
+                    controllerConfig(
+                            tempDir.resolve("unused"),
+                            ControllerVoter.parse("1@127.0.0.1:" + freePortExcluding(port)));
+            controller.getEngineConfig().getClusterConfig().getController().setRpcPort(port);
+            SeaTunnelConfig config = workerConfig(controller);
+            ClusterWorkerConfig worker = config.getEngineConfig().getClusterConfig().getWorker();
+            worker.setHeartbeatIntervalMillis(100L);
+            worker.setLeaseTimeoutMillis(leaseTimeoutMillis);
+            return QuorumWorkerMembership.start(config, "127.0.0.1:0");
+        }
+
+        private void expireLease() {
+            long expired = TimeUnit.MILLISECONDS.toNanos(leases.getConfig().fenceTimeoutMillis());
+            Assertions.assertEquals(1, leases.expireLeases(expired).size());
+        }
+
+        @Override
+        public void close() {
+            server.close();
         }
     }
 
