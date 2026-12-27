@@ -246,7 +246,7 @@ public class MysqlCreateTableSqlBuilderTest {
                 createTableSql.contains("KEY `idx_destination` (`destination`(64) ASC)"),
                 createTableSql);
         Assertions.assertFalse(
-                createTableSql.contains("KEY `idx_billing_id` (`billing_id`)"), createTableSql);
+                createTableSql.contains("`idx_billing_id` (`billing_id`("), createTableSql);
         Assertions.assertFalse(createTableSql.contains("`billing_id` ASC"), createTableSql);
     }
 
