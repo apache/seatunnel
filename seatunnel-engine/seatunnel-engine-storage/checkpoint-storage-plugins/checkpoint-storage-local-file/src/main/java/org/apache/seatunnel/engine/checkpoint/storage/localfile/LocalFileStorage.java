@@ -170,13 +170,33 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
             try {
                 byte[] data = FileUtils.readFileToByteArray(file);
                 state = deserializeCheckPointData(data);
-            } catch (IOException e) {
-                // An entry that cannot be read cannot be classified, so it is skipped and the
-                // consumer has no way to delete it.
+            } catch (Exception e) {
+                // An entry that cannot be read or decoded cannot be classified, so it is skipped
+                // and the consumer has no way to delete it. Decoding fails with a RuntimeException
+                // (not an IOException) when a file is truncated.
                 log.error("Failed to read checkpoint data from file " + file.getAbsolutePath(), e);
                 continue;
             }
             consumer.accept(state);
+        }
+    }
+
+    @Override
+    public boolean deleteJobDirectoryIfEmpty(String jobId) {
+        File jobPath = new File(getStorageParentDirectory() + jobId);
+        if (!jobPath.isDirectory()) {
+            return false;
+        }
+        String[] remaining = jobPath.list();
+        if (remaining == null || remaining.length > 0) {
+            return false;
+        }
+        try {
+            FileUtils.deleteDirectory(jobPath);
+            return true;
+        } catch (IOException e) {
+            log.warn("Failed to delete the empty checkpoint directory " + jobPath, e);
+            return false;
         }
     }
 

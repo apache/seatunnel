@@ -84,6 +84,21 @@ public interface CheckpointStorage {
     }
 
     /**
+     * Deletes the job's own directory when it no longer holds any entry, so a terminal cleanup that
+     * deleted every classified entry does not leave an empty directory behind.
+     *
+     * <p>The directory is only removed when it holds no entry at all: an entry that remains, for
+     * example one that the cleanup could not read or classify, may be an operator-managed savepoint
+     * and keeps the directory alive. Storage plugins that cannot support this keep the directory.
+     *
+     * @param jobId job id whose directory should be removed
+     * @return true if the directory was removed, false if it stayed (or never existed)
+     */
+    default boolean deleteJobDirectoryIfEmpty(String jobId) {
+        return false;
+    }
+
+    /**
      * get latest checkpoint of all pipelines If an exception occurs on an individual pipeline, it
      * will be ignored. If all pipeline checkpoint data fails, an exception is throw
      *

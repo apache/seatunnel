@@ -173,13 +173,28 @@ public class HdfsStorage extends AbstractCheckpointStorage {
             PipelineState state;
             try {
                 state = readPipelineState(fileName, jobId);
-            } catch (CheckpointStorageException e) {
-                // An entry that cannot be read cannot be classified, so it is skipped and the
-                // consumer has no way to delete it.
+            } catch (Exception e) {
+                // An entry that cannot be read or decoded cannot be classified, so it is skipped
+                // and the consumer has no way to delete it. Decoding fails with a RuntimeException
+                // (not the wrapped CheckpointStorageException) when a file is truncated.
                 log.error("Failed to read checkpoint data from file: " + fileName, e);
                 continue;
             }
             consumer.accept(state);
+        }
+    }
+
+    @Override
+    public boolean deleteJobDirectoryIfEmpty(String jobId) {
+        Path jobPath = new Path(getStorageParentDirectory() + jobId);
+        try {
+            if (!fs.exists(jobPath) || fs.listStatus(jobPath).length > 0) {
+                return false;
+            }
+            return fs.delete(jobPath, false);
+        } catch (IOException e) {
+            log.warn("Failed to delete the empty checkpoint directory of job {}", jobId, e);
+            return false;
         }
     }
 

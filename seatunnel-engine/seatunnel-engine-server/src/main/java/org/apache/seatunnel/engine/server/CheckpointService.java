@@ -165,6 +165,16 @@ public class CheckpointService {
      * operator-managed savepoint and has to survive. Unreadable or otherwise unknown entries are
      * therefore kept, which can leave a job directory behind that still holds them.
      *
+     * <p>Checkpoint ids are not unique across a job's lifetime: a job that is restored from the
+     * same savepoint again can write a periodic checkpoint that reuses an id an older savepoint of
+     * the same job still carries, and both entries then live side by side in the job directory. The
+     * per-pipeline deletion is id-based, so an id that a surviving savepoint shares is excluded
+     * from the deletion and its periodic twin is kept together with the savepoint.
+     *
+     * <p>When no savepoint survives, the storage removes the job directory once the deletion has
+     * left it empty, which keeps the end state of a terminal cleanup the same as it was before the
+     * type-aware cleanup was introduced.
+     *
      * <p>The checkpoint type is not part of {@link PipelineState}; it is only inside the serialized
      * {@link CompletedCheckpoint}, so every entry has to be read to classify it. The entries are
      * visited one at a time and only the ids of the classified entries are retained, so a job that
@@ -210,18 +220,36 @@ public class CheckpointService {
                     keptSavepointIds);
         }
         for (Map.Entry<Integer, List<String>> entry : automaticCheckpointIds.entrySet()) {
+            // The delete-by-id call removes every entry with that id, so a checkpoint id that a
+            // surviving savepoint also carries must never be passed to it or the savepoint would
+            // be lost; the periodic twin of that id is kept together with the savepoint.
+            List<String> deletableIds =
+                    entry.getValue().stream()
+                            .filter(id -> !keptSavepointIds.contains(Long.parseLong(id)))
+                            .collect(Collectors.toList());
+            if (deletableIds.isEmpty()) {
+                continue;
+            }
             try {
                 checkpointStorage.deleteCheckpoint(
-                        jobId, String.valueOf(entry.getKey()), entry.getValue());
+                        jobId, String.valueOf(entry.getKey()), deletableIds);
             } catch (Exception e) {
                 // The cleanup is best effort: a periodic checkpoint left behind is harmless, while
                 // aborting the whole cleanup would keep the job's data around indefinitely.
                 log.warn(
                         "Failed to delete the periodic checkpoints {} of job {} pipeline {}: {}",
-                        entry.getValue(),
+                        deletableIds,
                         jobId,
                         entry.getKey(),
                         e.getMessage());
+            }
+        }
+        if (keptSavepointIds.isEmpty()) {
+            // The storage keeps the directory whenever anything is still inside it, so entries the
+            // listing could not report (an operator-managed savepoint or an undecodable entry)
+            // keep it alive and only the fully cleaned job loses its directory.
+            if (checkpointStorage.deleteJobDirectoryIfEmpty(jobId)) {
+                log.info("Removed the empty checkpoint directory of job {}", jobId);
             }
         }
     }

@@ -90,6 +90,90 @@ class CheckpointStorageCleanupTest {
                 "the savepoint must survive while every periodic checkpoint is deleted");
     }
 
+    /**
+     * A job that is restored from the same savepoint again can write a periodic checkpoint that
+     * reuses a checkpoint id an older savepoint of the same job still carries, and both entries
+     * then live side by side in the job directory. The id-based deletion must keep the reused id or
+     * the savepoint is lost together with its periodic twin.
+     */
+    @Test
+    void testSavepointSharingARepeatedCheckpointIdSurvivesCleanup() throws Exception {
+        CheckpointStorage storage = createStorage();
+        Path reusedAutomaticCheckpoint =
+                storeCheckpoint(storage, 1, 2, CheckpointType.CHECKPOINT_TYPE);
+        Path savepoint = storeCheckpoint(storage, 1, 2, CheckpointType.SAVEPOINT_TYPE);
+        Path laterCheckpoint = storeCheckpoint(storage, 1, 3, CheckpointType.CHECKPOINT_TYPE);
+
+        CheckpointService.deleteCheckpointDataKeepingSavepoints(storage, String.valueOf(JOB_ID));
+
+        Assertions.assertTrue(
+                Files.exists(savepoint), "the savepoint must survive the reused checkpoint id");
+        Assertions.assertTrue(
+                Files.exists(reusedAutomaticCheckpoint),
+                "the periodic twin of the reused id cannot be addressed individually and must be"
+                        + " kept together with the savepoint");
+        Assertions.assertFalse(
+                Files.exists(laterCheckpoint),
+                "a periodic checkpoint with an id no savepoint shares must be deleted");
+        Assertions.assertEquals(
+                new TreeSet<>(Arrays.asList("1:2:CHECKPOINT_TYPE", "1:2:SAVEPOINT_TYPE")),
+                describe(storage.getAllCheckpoints(String.valueOf(JOB_ID))),
+                "only the savepoint and the periodic checkpoint sharing its id may survive");
+    }
+
+    @Test
+    void testRemovesTheJobDirectoryWhenTheCleanupKeepsNothing() throws Exception {
+        LocalFileStorage storage = createStorage();
+        storeCheckpoint(storage, 1, 1, CheckpointType.CHECKPOINT_TYPE);
+        storeCheckpoint(storage, 2, 1, CheckpointType.CHECKPOINT_TYPE);
+
+        CheckpointService.deleteCheckpointDataKeepingSavepoints(storage, String.valueOf(JOB_ID));
+
+        Assertions.assertTrue(
+                Files.notExists(tempDir.resolve(String.valueOf(JOB_ID))),
+                "a fully cleaned job must not leave an empty job directory behind");
+    }
+
+    @Test
+    void testKeepsTheJobDirectoryWhenASavepointSurvives() throws Exception {
+        LocalFileStorage storage = createStorage();
+        storeCheckpoint(storage, 1, 1, CheckpointType.CHECKPOINT_TYPE);
+        Path savepointFile = storeCheckpoint(storage, 1, 2, CheckpointType.SAVEPOINT_TYPE);
+
+        CheckpointService.deleteCheckpointDataKeepingSavepoints(storage, String.valueOf(JOB_ID));
+
+        Assertions.assertTrue(Files.exists(savepointFile), "the savepoint must survive");
+        Assertions.assertTrue(
+                Files.exists(tempDir.resolve(String.valueOf(JOB_ID))),
+                "the surviving savepoint keeps its job directory");
+    }
+
+    /**
+     * A truncated entry fails to decode with a RuntimeException, not with an IOException. The
+     * bounded visitor must skip that entry instead of aborting the visit, or one broken file would
+     * keep the whole checkpoint history of the job alive forever.
+     */
+    @Test
+    void testSkipsATruncatedEntryWithoutAbortingTheCleanup() throws Exception {
+        LocalFileStorage storage = createStorage();
+        Path truncatedFile = storeCheckpoint(storage, 1, 1, CheckpointType.CHECKPOINT_TYPE);
+        Path savepointFile = storeCheckpoint(storage, 1, 2, CheckpointType.SAVEPOINT_TYPE);
+        Path deletableFile = storeCheckpoint(storage, 1, 3, CheckpointType.CHECKPOINT_TYPE);
+        Files.write(truncatedFile, new byte[] {1, 2, 3});
+
+        CheckpointService.deleteCheckpointDataKeepingSavepoints(storage, String.valueOf(JOB_ID));
+
+        Assertions.assertTrue(
+                Files.exists(truncatedFile), "the undecodable entry must be skipped, not deleted");
+        Assertions.assertTrue(
+                Files.exists(savepointFile),
+                "the savepoint must survive the cleanup of the truncated job");
+        Assertions.assertFalse(
+                Files.exists(deletableFile),
+                "the readable periodic checkpoints must still be deleted after the truncated entry"
+                        + " was skipped");
+    }
+
     @Test
     void testDeletesEverythingWhenNoSavepointIsStored() throws Exception {
         CheckpointStorage storage = createStorage();
