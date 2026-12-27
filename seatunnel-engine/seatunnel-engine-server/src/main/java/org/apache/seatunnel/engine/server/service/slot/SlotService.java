@@ -37,6 +37,16 @@ public interface SlotService {
 
     SlotContext getSlotContext(SlotProfile slotProfile);
 
+    /** Returns whether the worker still owns the allocation identified by this sequence. */
+    default boolean isSlotAssigned(String sequence) {
+        for (SlotProfile slot : getWorkerProfile().getAssignedSlots()) {
+            if (sequence.equals(slot.getSequence())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     void releaseSlot(long jobId, SlotProfile slotProfile);
 
     void close();

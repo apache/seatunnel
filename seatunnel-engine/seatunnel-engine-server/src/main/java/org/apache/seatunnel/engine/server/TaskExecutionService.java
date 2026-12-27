@@ -55,6 +55,8 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TaskTracker;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
+import org.apache.seatunnel.engine.server.service.slot.SlotService;
+import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.NotifyTaskStatusOperation;
@@ -567,7 +569,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     /** Check the allocation atomically with process startup on either deployment path. */
     public TaskDeployState deployAllocated(TaskGroupImmutableInformation info, String sequence) {
         if (processes == null) {
-            return deployTask(info);
+            return deployTask(info, sequence);
         }
         try {
             return processes.deploy(info, sequence);
@@ -597,6 +599,11 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * @return the deployment state indicating success or failure
      */
     public TaskDeployState deployTask(@NonNull TaskGroupImmutableInformation taskImmutableInfo) {
+        return deployTask(taskImmutableInfo, null);
+    }
+
+    private TaskDeployState deployTask(
+            TaskGroupImmutableInformation taskImmutableInfo, String sequence) {
         logger.info(
                 String.format(
                         "received deploying task executionId [%s]",
@@ -689,6 +696,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         taskGroup,
                         classLoaders,
                         taskJars,
+                        sequence,
                         () -> classLoaderOwnershipTransferred.set(true),
                         failure -> {
                             releaseClassLoadersAfterFailedDeployment(
@@ -770,6 +778,24 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             @NonNull TaskGroup taskGroup,
             @NonNull ConcurrentHashMap<Long, ClassLoader> classLoaders,
             ConcurrentHashMap<Long, Collection<URL>> jars,
+            Runnable onContextPublished,
+            Consumer<Throwable> onFailureBeforeContextPublished) {
+        return deployLocalTask(
+                executionId,
+                taskGroup,
+                classLoaders,
+                jars,
+                null,
+                onContextPublished,
+                onFailureBeforeContextPublished);
+    }
+
+    private PassiveCompletableFuture<TaskExecutionState> deployLocalTask(
+            long executionId,
+            TaskGroup taskGroup,
+            ConcurrentHashMap<Long, ClassLoader> classLoaders,
+            ConcurrentHashMap<Long, Collection<URL>> jars,
+            String sequence,
             Runnable onContextPublished,
             Consumer<Throwable> onFailureBeforeContextPublished) {
         CompletableFuture<TaskExecutionState> resultFuture = new CompletableFuture<>();
@@ -856,12 +882,16 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             // context through ConcurrentHashMap#get, the preceding resource registrations are also
             // visible to that thread. Reversing the order would allow cancelTaskGroup() to observe
             // an active context before its cancellation future exists and lose the cancel request.
-            // No service-wide lock is required: publication is one-way, and cleanup uses the
-            // context's execution ID rather than TaskGroupLocation to address the exact deployment.
-            cancellationFutures.put(context, cancellationFuture);
-            taskAsyncFunctionFuture.put(context, new ConcurrentHashMap<>());
-            timerFlushFutures.put(context, new ConcurrentHashMap<>());
-            executionContexts.put(taskGroupLocation, context);
+            // Release can race deserialization and task initialization after slot lookup.
+            // Only serialize publication with slot reassignment, never plugin code or startup.
+            publishIfAssigned(
+                    sequence,
+                    () -> {
+                        cancellationFutures.put(context, cancellationFuture);
+                        taskAsyncFunctionFuture.put(context, new ConcurrentHashMap<>());
+                        timerFlushFutures.put(context, new ConcurrentHashMap<>());
+                        executionContexts.put(taskGroupLocation, context);
+                    });
             contextPublished = true;
             onContextPublished.run();
             submitThreadShareTask(executionTracker, byCooperation.get(true));
@@ -874,10 +904,31 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             logger.severe(ExceptionUtils.getMessage(t));
             if (!contextPublished) {
                 onFailureBeforeContextPublished.accept(t);
+                if (t instanceof WrongTargetSlotException) {
+                    // The expired attempt never started. Do not send a terminal event for it.
+                    throw (WrongTargetSlotException) t;
+                }
             }
             resultFuture.completeExceptionally(t);
         }
         return new PassiveCompletableFuture<>(resultFuture);
+    }
+
+    /** Order the final publication against release and reset on the worker's slot monitor. */
+    private void publishIfAssigned(String sequence, Runnable publish) {
+        if (sequence == null) {
+            // Direct deployments and child runtimes have no local slot service.
+            publish.run();
+            return;
+        }
+        SeaTunnelServer server = nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+        SlotService slots = server.getSlotService();
+        synchronized (slots) {
+            if (!slots.isSlotAssigned(sequence)) {
+                throw new WrongTargetSlotException("Expired slot allocation " + sequence);
+            }
+            publish.run();
+        }
     }
 
     /**

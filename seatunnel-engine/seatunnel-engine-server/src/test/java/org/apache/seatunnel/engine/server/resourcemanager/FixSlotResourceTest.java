@@ -20,18 +20,29 @@ package org.apache.seatunnel.engine.server.resourcemanager;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.execution.TaskDeployState;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskGroupType;
+import org.apache.seatunnel.engine.server.execution.TestTask;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.service.slot.SlotService;
+import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
+import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.awaitility.Awaitility.await;
 
@@ -48,6 +59,50 @@ public class FixSlotResourceTest extends AbstractSeaTunnelServerTest<FixSlotReso
         slotServiceConfig.setSlotNum(totalSlots);
         seaTunnelConfig.getEngineConfig().setSlotServiceConfig(slotServiceConfig);
         return seaTunnelConfig;
+    }
+
+    @Test
+    public void testFixedSlotRejectsPreviousAllocationOfSameJob() {
+        SlotService slots = server.getSlotService();
+        long jobId = 42L;
+        SlotProfile first = slots.requestSlot(jobId, new ResourceProfile()).getSlotProfile();
+        String sequence = first.getSequence();
+        // The old RPC has already passed slot lookup when the restore reassigns its slot.
+        TaskExecutionService execution = slots.getSlotContext(first).getTaskExecutionService();
+        slots.releaseSlot(jobId, first);
+        SlotProfile current = slots.requestSlot(jobId, new ResourceProfile()).getSlotProfile();
+        try {
+            Assertions.assertEquals(first.getSlotID(), current.getSlotID());
+            Assertions.assertEquals(sequence, first.getSequence());
+            Assertions.assertNotEquals(sequence, current.getSequence());
+            Assertions.assertThrows(
+                    WrongTargetSlotException.class, () -> slots.getSlotContext(first));
+            TaskGroupLocation group = new TaskGroupLocation(jobId, 1, 1);
+            TaskGroupImmutableInformation deployment =
+                    new TaskGroupImmutableInformation(
+                            jobId,
+                            1L,
+                            TaskGroupType.DEFAULT,
+                            group,
+                            "late-deploy",
+                            Collections.singletonList(
+                                    nodeEngine
+                                            .getSerializationService()
+                                            .toData(
+                                                    new TestTask(
+                                                            new AtomicBoolean(true), 0, false))),
+                            Collections.singletonList(Collections.emptySet()),
+                            Collections.singletonList(Collections.emptySet()));
+            TaskDeployState result = execution.deployAllocated(deployment, sequence);
+            Assertions.assertFalse(result.isSuccess());
+            Assertions.assertTrue(result.getThrowableMsg().contains(sequence));
+            Assertions.assertThrows(
+                    TaskGroupContextNotFoundException.class,
+                    () -> execution.getActiveExecutionContext(group));
+            Assertions.assertNotNull(slots.getSlotContext(current));
+        } finally {
+            slots.releaseSlot(jobId, current);
+        }
     }
 
     @Test

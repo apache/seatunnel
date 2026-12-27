@@ -88,7 +88,7 @@ public class DefaultSlotService implements SlotService {
     // A reply lost before the coordinator records ownership has no normal release callback.
     private final Map<String, Long> unclaimed = new HashMap<>();
     private static final long RECONCILE_AFTER = TimeUnit.MINUTES.toNanos(10);
-    private ConcurrentMap<Integer, SlotContext> contexts;
+    private Map<String, SlotContext> contexts;
     private String slotServiceSequence;
 
     private volatile CentralProcessor processor;
@@ -114,7 +114,7 @@ public class DefaultSlotService implements SlotService {
         JobProcessManager processes = processManager();
         initStatus = true;
         slotServiceSequence = UUID.randomUUID().toString();
-        contexts = new ConcurrentHashMap<>();
+        contexts = new HashMap<>();
         assignedSlots = new ConcurrentHashMap<>();
         unassignedSlots = new ConcurrentHashMap<>();
         unassignedResource = new AtomicReference<>(new ResourceProfile());
@@ -305,7 +305,7 @@ public class DefaultSlotService implements SlotService {
             if (processes != null && !processes.reserve(jobId, sequence)) {
                 return new SlotAndWorkerProfile(getWorkerProfile(), null);
             }
-            if (processes != null && !config.isDynamicSlot()) {
+            if (!config.isDynamicSlot()) {
                 // Do not mutate a previous response retained by a same-member coordinator.
                 profile =
                         new SlotProfile(
@@ -324,8 +324,7 @@ public class DefaultSlotService implements SlotService {
                     profile.getResourceProfile(), ResourceProfile::subtract);
             unassignedSlots.remove(profile.getSlotID());
             assignedSlots.put(profile.getSlotID(), profile);
-            contexts.computeIfAbsent(
-                    profile.getSlotID(), id -> new SlotContext(id, taskExecutionService));
+            contexts.put(sequence, new SlotContext(profile.getSlotID(), taskExecutionService));
         }
         LOGGER.fine(
                 String.format(
@@ -336,18 +335,25 @@ public class DefaultSlotService implements SlotService {
 
     @Override
     public synchronized SlotContext getSlotContext(SlotProfile slotProfile) {
-        JobProcessManager processes = processManager();
-        if (processes != null && !slotProfile.equals(assignedSlots.get(slotProfile.getSlotID()))) {
-            throw new WrongTargetSlotException("Expired process slot " + slotProfile);
+        // A restored task may reuse the same slot and job ID. Reject the earlier allocation
+        // before it can register a task group in place of the restored execution.
+        if (!slotProfile.equals(assignedSlots.get(slotProfile.getSlotID()))) {
+            throw new WrongTargetSlotException("Expired slot allocation " + slotProfile);
         }
-        if (!contexts.containsKey(slotProfile.getSlotID())) {
+        SlotContext context = contexts.get(slotProfile.getSequence());
+        if (context == null) {
             throw new WrongTargetSlotException(
                     "Unknown slot in slot service, slot profile: " + slotProfile);
         }
-        if (processes != null) {
+        if (processManager() != null) {
             unclaimed.remove(slotProfile.getSequence());
         }
-        return contexts.get(slotProfile.getSlotID());
+        return context;
+    }
+
+    @Override
+    public synchronized boolean isSlotAssigned(String sequence) {
+        return contexts.containsKey(sequence);
     }
 
     @Override
@@ -386,7 +392,7 @@ public class DefaultSlotService implements SlotService {
             unassignedSlots.put(assignedSlot.getSlotID(), assignedSlot);
         }
         assignedSlots.remove(assignedSlot.getSlotID());
-        contexts.remove(assignedSlot.getSlotID());
+        contexts.remove(assignedSlot.getSequence());
     }
 
     @Override
