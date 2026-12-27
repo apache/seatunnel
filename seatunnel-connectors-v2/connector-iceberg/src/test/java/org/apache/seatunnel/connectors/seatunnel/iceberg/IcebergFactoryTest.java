@@ -17,20 +17,27 @@
 
 package org.apache.seatunnel.connectors.seatunnel.iceberg;
 
+import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 import org.apache.seatunnel.api.configuration.util.RequiredOption;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.common.constants.JobMode;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergCommonOptions;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSourceOptions;
+import org.apache.seatunnel.connectors.seatunnel.iceberg.sink.IcebergSink;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.sink.IcebergSinkFactory;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.source.IcebergSourceFactory;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -38,6 +45,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+
+import static org.mockito.Mockito.mock;
 
 class IcebergFactoryTest {
 
@@ -99,6 +108,52 @@ class IcebergFactoryTest {
                 absolutelyRequiredOptions(SINK_RULE).contains(IcebergSinkOptions.CATALOG_PROPS));
     }
 
+    @ParameterizedTest
+    @EnumSource(JobMode.class)
+    void overwriteRejectsJobsWithCheckpoints(JobMode mode) {
+        Map<String, Object> config = new HashMap<>();
+        config.put(IcebergCommonOptions.CATALOG_PROPS.key(), Collections.emptyMap());
+        config.put(IcebergSinkOptions.TABLE_OVERWRITE_MODE_ENABLED_PROP.key(), true);
+        IcebergSink sink =
+                new IcebergSink(ReadonlyConfig.fromMap(config), mock(CatalogTable.class));
+
+        IllegalArgumentException error =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                sink.setJobContext(
+                                        new JobContext()
+                                                .setJobMode(mode)
+                                                .setEnableCheckpoint(true)));
+
+        Assertions.assertTrue(error.getMessage().contains("without periodic checkpoints"));
+    }
+
+    @Test
+    void sinkUpsertConditionallyRequiresPrimaryKeys() {
+        boolean hasConditional =
+                SINK_RULE.getRequiredOptions().stream()
+                        .filter(o -> o instanceof RequiredOption.ConditionalRequiredOptions)
+                        .anyMatch(
+                                o ->
+                                        o.getOptions()
+                                                .contains(IcebergSinkOptions.TABLE_PRIMARY_KEYS));
+        Assertions.assertTrue(hasConditional);
+    }
+
+    @Test
+    void sourceScanIntervalHasValueConstraint() {
+        boolean hasConstraint =
+                SOURCE_RULE.getValueConstraints().stream()
+                        .anyMatch(
+                                c ->
+                                        c.getOption()
+                                                .equals(
+                                                        IcebergSourceOptions
+                                                                .KEY_INCREMENT_SCAN_INTERVAL));
+        Assertions.assertTrue(hasConstraint);
+    }
+
     // accepted configs
 
     @Test
@@ -132,6 +187,30 @@ class IcebergFactoryTest {
         Assertions.assertDoesNotThrow(() -> validateSink(config));
     }
 
+    @Test
+    void sinkUpsertWithPrimaryKeysValid() {
+        Map<String, Object> config = new HashMap<>();
+        config.put("iceberg.catalog.config", catalogProps());
+        config.put("iceberg.table.upsert-mode-enabled", true);
+        config.put("iceberg.table.primary-keys", "id");
+        Assertions.assertDoesNotThrow(() -> validateSink(config));
+    }
+
+    @Test
+    void sinkNoUpsertWithoutPrimaryKeysValid() {
+        Map<String, Object> config = new HashMap<>();
+        config.put("iceberg.catalog.config", catalogProps());
+        config.put("iceberg.table.upsert-mode-enabled", false);
+        Assertions.assertDoesNotThrow(() -> validateSink(config));
+    }
+
+    @Test
+    void sourcePositiveScanIntervalValid() {
+        Map<String, Object> config = sourceConfigWithTable();
+        config.put("increment.scan-interval", 2000L);
+        Assertions.assertDoesNotThrow(() -> validateSource(config));
+    }
+
     // rejected configs
 
     @Test
@@ -161,6 +240,31 @@ class IcebergFactoryTest {
         Map<String, Object> config = new HashMap<>();
         config.put("table", "t1");
         Assertions.assertThrows(OptionValidationException.class, () -> validateSink(config));
+    }
+
+    @Test
+    void sinkUpsertWithoutPrimaryKeysRejected() {
+        Map<String, Object> config = new HashMap<>();
+        config.put("iceberg.catalog.config", catalogProps());
+        config.put("iceberg.table.upsert-mode-enabled", true);
+        Assertions.assertThrows(OptionValidationException.class, () -> validateSink(config));
+    }
+
+    @Test
+    void sinkUpsertWithBlankPrimaryKeysRejected() {
+        Map<String, Object> config = new HashMap<>();
+        config.put("iceberg.catalog.config", catalogProps());
+        config.put("iceberg.table.upsert-mode-enabled", true);
+        config.put("iceberg.table.primary-keys", "  ");
+        Assertions.assertThrows(OptionValidationException.class, () -> validateSink(config));
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {0L, -1L})
+    void sourceNonPositiveScanIntervalRejected(long interval) {
+        Map<String, Object> config = sourceConfigWithTable();
+        config.put("increment.scan-interval", interval);
+        Assertions.assertThrows(OptionValidationException.class, () -> validateSource(config));
     }
 
     // helpers

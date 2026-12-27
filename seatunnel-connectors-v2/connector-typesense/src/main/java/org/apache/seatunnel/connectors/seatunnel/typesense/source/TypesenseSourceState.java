@@ -17,17 +17,42 @@
 
 package org.apache.seatunnel.connectors.seatunnel.typesense.source;
 
-import lombok.AllArgsConstructor;
 import lombok.Getter;
 
 import java.io.Serializable;
 import java.util.List;
 import java.util.Map;
 
-@AllArgsConstructor
 @Getter
 public class TypesenseSourceState implements Serializable {
     private static final long serialVersionUID = -4243324393187167712L;
     private boolean shouldEnumerate;
     private Map<Integer, List<TypesenseSourceSplit>> pendingSplit;
+    private int assignCount;
+
+    // Absent (false) in checkpoints that could lose the split during assignment.
+    private boolean atomicAssignment = true;
+
+    private Object readResolve() {
+        if (!atomicAssignment && !shouldEnumerate && pendingSplit.isEmpty()) {
+            // Legacy state cannot distinguish a completed assignment from an in-flight one.
+            // Preserve the previous fallback of enumerating the collection on restore.
+            return new TypesenseSourceState(true, pendingSplit, 0);
+        }
+        return this;
+    }
+
+    public TypesenseSourceState(
+            boolean shouldEnumerate, Map<Integer, List<TypesenseSourceSplit>> pendingSplit) {
+        this(shouldEnumerate, pendingSplit, 0);
+    }
+
+    public TypesenseSourceState(
+            boolean shouldEnumerate,
+            Map<Integer, List<TypesenseSourceSplit>> pendingSplit,
+            int assignCount) {
+        this.shouldEnumerate = shouldEnumerate;
+        this.pendingSplit = pendingSplit;
+        this.assignCount = assignCount;
+    }
 }

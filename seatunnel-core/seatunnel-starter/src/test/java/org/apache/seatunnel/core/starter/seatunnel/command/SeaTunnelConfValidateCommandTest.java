@@ -21,13 +21,19 @@ import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 
 import org.apache.seatunnel.common.constants.PluginType;
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.core.starter.exception.ConfigCheckException;
+import org.apache.seatunnel.core.starter.seatunnel.SeaTunnelClient;
 import org.apache.seatunnel.core.starter.seatunnel.args.ClientCommandArgs;
 import org.apache.seatunnel.core.starter.utils.CommandLineUtils;
 import org.apache.seatunnel.core.starter.utils.ConfigBuilder;
+import org.apache.seatunnel.core.starter.utils.FileUtils;
+import org.apache.seatunnel.core.starter.validation.ConfigValidationResult;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -39,6 +45,9 @@ import java.nio.file.Paths;
 import java.util.Collections;
 import java.util.List;
 
+import static com.github.stefanbirkner.systemlambda.SystemLambda.catchSystemExit;
+import static com.github.stefanbirkner.systemlambda.SystemLambda.tapSystemOutNormalized;
+
 public class SeaTunnelConfValidateCommandTest {
 
     @Test
@@ -47,6 +56,276 @@ public class SeaTunnelConfValidateCommandTest {
         SeaTunnelConfValidateCommand command = new SeaTunnelConfValidateCommand(args);
 
         Assertions.assertDoesNotThrow(command::execute);
+    }
+
+    @Test
+    public void testValidationResultForValidConfig() {
+        SeaTunnelConfValidateCommand command =
+                new SeaTunnelConfValidateCommand(buildArgs("config/valid_static_dryrun.json"));
+
+        ConfigValidationResult result = command.validateResult();
+
+        Assertions.assertTrue(result.isValid());
+        Assertions.assertEquals("static", result.getPhase());
+        Assertions.assertTrue(result.getErrors().isEmpty());
+    }
+
+    @Test
+    public void testJsonOutputForSuccessfulValidation() throws Exception {
+        SeaTunnelConfValidateCommand command =
+                new SeaTunnelConfValidateCommand(buildJsonArgs("config/valid_static_dryrun.json"));
+
+        String output = tapSystemOutNormalized(command::execute);
+
+        Assertions.assertTrue(output.contains("\"valid\":true"), output);
+        Assertions.assertTrue(output.contains("\"phase\":\"static\""), output);
+        Assertions.assertTrue(output.contains("\"errors\":[]"), output);
+    }
+
+    @Test
+    public void testJsonOutputForFailedValidationRetainsFailure() throws Exception {
+        SeaTunnelConfValidateCommand command =
+                new SeaTunnelConfValidateCommand(
+                        buildJsonArgs("config/invalid_dryrun_missing_required.json"));
+
+        String output =
+                tapSystemOutNormalized(
+                        () -> Assertions.assertEquals(1, command.executeForExitCode()));
+
+        Assertions.assertTrue(output.contains("\"valid\":false"), output);
+        Assertions.assertTrue(output.contains("\"phase\":\"static\""), output);
+        Assertions.assertTrue(output.contains("\"errors\":[{"), output);
+    }
+
+    @Test
+    public void testJsonStaticFailureSanitizesResultWithoutThrowing() throws Exception {
+        Path configFile = Files.createTempFile("seatunnel-static-sensitive-failure", ".json");
+        Files.write(
+                configFile,
+                ("{\n"
+                                + "  \"env\": {\"parallelism\": 1, \"job.mode\": \"BATCH\"},\n"
+                                + "  \"source\": [{\"plugin_name\": "
+                                + "\"jdbc:mysql://alice:secret-password@db.example.com:3306/orders\", "
+                                + "\"plugin_output\": \"fake\"}],\n"
+                                + "  \"sink\": [{\"plugin_name\": \"Console\", "
+                                + "\"plugin_input\": \"fake\"}]\n"
+                                + "}")
+                        .getBytes(StandardCharsets.UTF_8));
+        configFile.toFile().deleteOnExit();
+
+        SeaTunnelConfValidateCommand command =
+                new SeaTunnelConfValidateCommand(buildJsonArgsFromPath(configFile.toString()));
+        String output =
+                tapSystemOutNormalized(
+                        () -> Assertions.assertEquals(1, command.executeForExitCode()));
+
+        Assertions.assertFalse(output.contains("secret-password"), output);
+        Assertions.assertFalse(
+                JsonUtils.readTree(output.getBytes(StandardCharsets.UTF_8))
+                        .get("valid")
+                        .asBoolean());
+        Assertions.assertTrue(
+                JsonUtils.readTree(output.getBytes(StandardCharsets.UTF_8))
+                        .at("/errors/0/message")
+                        .asText()
+                        .contains("the configured JDBC URL"),
+                output);
+    }
+
+    @Test
+    public void testDefaultOutputDoesNotEmitJson() throws Exception {
+        SeaTunnelConfValidateCommand command =
+                new SeaTunnelConfValidateCommand(buildArgs("config/valid_static_dryrun.json"));
+
+        String output = tapSystemOutNormalized(command::execute);
+
+        Assertions.assertFalse(output.contains("\"schemaVersion\""), output);
+    }
+
+    @Test
+    public void testJsonLauncherFailureExitsWithoutTextExceptionLogging() throws Exception {
+        String[] args = {
+            "-c",
+            resolveConfigPath("config/invalid_dryrun_missing_required.json"),
+            "--check",
+            "--format",
+            "json"
+        };
+        String output =
+                tapSystemOutNormalized(
+                        () ->
+                                Assertions.assertEquals(
+                                        1, catchSystemExit(() -> SeaTunnelClient.main(args))));
+        Assertions.assertEquals(1, output.trim().split("\\R").length, output);
+        Assertions.assertFalse(
+                JsonUtils.readTree(output.getBytes(StandardCharsets.UTF_8))
+                        .get("valid")
+                        .asBoolean());
+        Assertions.assertFalse(output.contains("Config Error"), output);
+    }
+
+    @Test
+    public void testJsonProgrammaticValidationDoesNotEmitOutput() throws Exception {
+        SeaTunnelConfValidateCommand command =
+                new SeaTunnelConfValidateCommand(
+                        buildJsonArgs("config/invalid_dryrun_missing_required.json"));
+        String output =
+                tapSystemOutNormalized(
+                        () -> Assertions.assertFalse(command.validateResult().isValid()));
+        Assertions.assertEquals("", output);
+    }
+
+    @Test
+    public void testNullMessageAndPathResolutionPreserveTextContract() throws Exception {
+        ClientCommandArgs textArgs = buildArgs("config/valid_static_dryrun.json");
+        IllegalArgumentException failure = new IllegalArgumentException();
+        try (MockedStatic<FileUtils> files = Mockito.mockStatic(FileUtils.class)) {
+            files.when(() -> FileUtils.getConfigPath(textArgs)).thenThrow(failure);
+            SeaTunnelConfValidateCommand textCommand = new SeaTunnelConfValidateCommand(textArgs);
+            Assertions.assertSame(
+                    failure,
+                    Assertions.assertThrows(IllegalArgumentException.class, textCommand::execute));
+            ConfigValidationResult result = textCommand.validateResult();
+            Assertions.assertFalse(result.isValid());
+            Assertions.assertEquals("Validation failed", result.getErrors().get(0).getMessage());
+        }
+    }
+
+    @Test
+    public void testStaticTextFailureDoesNotExposeRawCause() {
+        ClientCommandArgs args = buildArgs("config/valid_static_dryrun.json");
+        Path configPath = FileUtils.getConfigPath(args);
+        IllegalArgumentException failure =
+                new IllegalArgumentException(
+                        "password=fixture-password token=fixture-token",
+                        new IllegalStateException("nested credential=fixture-credential"));
+        try (MockedStatic<ConfigBuilder> configs = Mockito.mockStatic(ConfigBuilder.class)) {
+            configs.when(() -> ConfigBuilder.of(configPath, args.getVariables()))
+                    .thenThrow(failure);
+            SeaTunnelConfValidateCommand command = new SeaTunnelConfValidateCommand(args);
+
+            ConfigCheckException exception =
+                    Assertions.assertThrows(ConfigCheckException.class, command::execute);
+
+            Assertions.assertTrue(exception.getMessage().startsWith("Static analysis failed: "));
+            Assertions.assertTrue(exception.getMessage().contains("password=***"));
+            Assertions.assertTrue(exception.getMessage().contains("token=***"));
+            StringWriter stackTrace = new StringWriter();
+            exception.printStackTrace(new PrintWriter(stackTrace));
+            Assertions.assertFalse(stackTrace.toString().contains("fixture-password"));
+            Assertions.assertFalse(stackTrace.toString().contains("fixture-token"));
+            Assertions.assertFalse(stackTrace.toString().contains("fixture-credential"));
+            Assertions.assertNull(exception.getCause());
+        }
+    }
+
+    @Test
+    public void testStaticTextNullMessageUsesFallback() {
+        ClientCommandArgs args = buildArgs("config/valid_static_dryrun.json");
+        Path configPath = FileUtils.getConfigPath(args);
+        try (MockedStatic<ConfigBuilder> configs = Mockito.mockStatic(ConfigBuilder.class)) {
+            configs.when(() -> ConfigBuilder.of(configPath, args.getVariables()))
+                    .thenThrow(new IllegalArgumentException());
+            SeaTunnelConfValidateCommand command = new SeaTunnelConfValidateCommand(args);
+
+            ConfigCheckException exception =
+                    Assertions.assertThrows(ConfigCheckException.class, command::execute);
+
+            Assertions.assertEquals(
+                    "Static analysis failed: Validation failed", exception.getMessage());
+        }
+    }
+
+    @Test
+    public void testValidationResultClassifiesMissingPluginAsOptionError() throws Exception {
+        Path configFile = Files.createTempFile("seatunnel-validation-result", ".conf");
+        Files.write(
+                configFile,
+                ("source { FakeSource { plugin_output = output } }\n" + "sink { InMemory {} }")
+                        .getBytes(StandardCharsets.UTF_8));
+        configFile.toFile().deleteOnExit();
+
+        SeaTunnelConfValidateCommand command =
+                new SeaTunnelConfValidateCommand(buildArgsFromPath(configFile.toString()));
+        ConfigValidationResult result = command.validateResult();
+
+        Assertions.assertFalse(result.isValid());
+        Assertions.assertEquals(1, result.getErrors().size());
+        Assertions.assertEquals("option", result.getErrors().get(0).getRuleCategory());
+        Assertions.assertTrue(result.toJson().contains("\"schemaVersion\":\"1.0\""));
+    }
+
+    @Test
+    public void testValidationResultClassifiesParseFailure() {
+        SeaTunnelConfValidateCommand command =
+                new SeaTunnelConfValidateCommand(buildArgs("config/invalid_hocon_syntax.conf"));
+
+        ConfigValidationResult result = command.validateResult();
+
+        Assertions.assertFalse(result.isValid());
+        Assertions.assertEquals("parse", result.getErrors().get(0).getRuleCategory());
+    }
+
+    @Test
+    public void testValidationResultClassifiesOptionFailure() {
+        SeaTunnelConfValidateCommand command =
+                new SeaTunnelConfValidateCommand(buildArgs("config/invalid_option_type.json"));
+
+        ConfigValidationResult result = command.validateResult();
+
+        Assertions.assertFalse(result.isValid());
+        Assertions.assertEquals("option", result.getErrors().get(0).getRuleCategory());
+    }
+
+    @Test
+    public void testValidationResultIncludesConnectFailureLocationAndPlugin() throws Exception {
+        Path configFile = Files.createTempFile("seatunnel-validation-connect-failure", ".conf");
+        Files.write(
+                configFile,
+                ("source { DryRunTestSource { fail_connection = true } }\n"
+                                + "sink { InMemory {} }")
+                        .getBytes(StandardCharsets.UTF_8));
+        configFile.toFile().deleteOnExit();
+
+        SeaTunnelConfValidateCommand command =
+                new SeaTunnelConfValidateCommand(buildConnectArgsFromPath(configFile.toString()));
+        ConfigValidationResult result = command.validateResult();
+
+        Assertions.assertFalse(result.isValid());
+        Assertions.assertEquals("connectivity", result.getPhase());
+        Assertions.assertEquals(
+                "source[0](DryRunTestSource)", result.getErrors().get(0).getLocation());
+        Assertions.assertEquals("DryRunTestSource", result.getErrors().get(0).getPlugin());
+    }
+
+    @Test
+    public void testValidationResultSanitizesConnectFailure() throws Exception {
+        Path configFile = Files.createTempFile("seatunnel-validation-sensitive-failure", ".conf");
+        Files.write(
+                configFile,
+                ("source { DryRunTestSource { sensitive_connection_failure = true } }\n"
+                                + "sink { InMemory {} }")
+                        .getBytes(StandardCharsets.UTF_8));
+        configFile.toFile().deleteOnExit();
+
+        SeaTunnelConfValidateCommand command =
+                new SeaTunnelConfValidateCommand(buildConnectArgsFromPath(configFile.toString()));
+        String message = command.validateResult().getErrors().get(0).getMessage();
+
+        Assertions.assertFalse(message.contains("secret-password"), message);
+        Assertions.assertFalse(message.contains("secret-token"), message);
+    }
+
+    @Test
+    public void testValidationResultClassifiesPluginLoadFailure() {
+        SeaTunnelConfValidateCommand command =
+                new SeaTunnelConfValidateCommand(
+                        buildArgs("config/invalid_plugin_loadability.json"));
+
+        ConfigValidationResult result = command.validateResult();
+
+        Assertions.assertFalse(result.isValid());
+        Assertions.assertEquals("plugin", result.getErrors().get(0).getRuleCategory());
     }
 
     @Test
@@ -497,7 +776,23 @@ public class SeaTunnelConfValidateCommandTest {
     }
 
     private ClientCommandArgs buildArgs(String configFile) {
-        String[] args = {"-c", resolveConfigPath(configFile), "--dry-run", "static"};
+        return buildArgsFromPath(resolveConfigPath(configFile));
+    }
+
+    private ClientCommandArgs buildArgsFromPath(String configPath) {
+        String[] args = {"-c", configPath, "--dry-run", "static"};
+        return CommandLineUtils.parse(args, new ClientCommandArgs(), "seatunnel.sh", true);
+    }
+
+    private ClientCommandArgs buildJsonArgs(String configFile) {
+        String[] args = {
+            "-c", resolveConfigPath(configFile), "--dry-run", "static", "--format", "json"
+        };
+        return CommandLineUtils.parse(args, new ClientCommandArgs(), "seatunnel.sh", true);
+    }
+
+    private ClientCommandArgs buildJsonArgsFromPath(String configPath) {
+        String[] args = {"-c", configPath, "--dry-run", "static", "--format", "json"};
         return CommandLineUtils.parse(args, new ClientCommandArgs(), "seatunnel.sh", true);
     }
 

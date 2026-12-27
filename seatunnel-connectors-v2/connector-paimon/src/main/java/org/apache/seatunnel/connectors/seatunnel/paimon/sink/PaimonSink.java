@@ -122,6 +122,7 @@ public class PaimonSink
                     log.info("Switch to branch {}", branchName);
                 }
             }
+            this.paimonTable = paimonSinkConfig.applyDynamicWriteProps(this.paimonTable);
         }
     }
 
@@ -167,6 +168,11 @@ public class PaimonSink
     }
 
     @Override
+    public Optional<Serializer<PaimonSinkState>> getWriterStateSerializer() {
+        return Optional.of(new DefaultSerializer<>());
+    }
+
+    @Override
     public Optional<Serializer<PaimonAggregatedCommitInfo>> getAggregatedCommitInfoSerializer() {
         return Optional.of(new DefaultSerializer<>());
     }
@@ -197,7 +203,7 @@ public class PaimonSink
 
     @Override
     public void setLoadTable(Table table) {
-        this.paimonTable = (FileStoreTable) table;
+        this.paimonTable = paimonSinkConfig.applyDynamicWriteProps((FileStoreTable) table);
     }
 
     @Override

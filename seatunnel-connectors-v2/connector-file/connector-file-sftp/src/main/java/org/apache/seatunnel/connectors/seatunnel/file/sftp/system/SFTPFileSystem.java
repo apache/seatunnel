@@ -237,6 +237,30 @@ public class SFTPFileSystem extends FileSystem implements StreamingFileSystem {
         return fileStat;
     }
 
+    /**
+     * Gets the status of a single absolute path with one {@code lstat} round trip. {@link
+     * #getFileStatus(ChannelSftp, Path)} lists the whole parent directory and scans it for the
+     * name, which costs time proportional to the directory size on every call.
+     *
+     * <p>The path is quoted because jsch treats {@code *} and {@code ?} in {@code lstat} as globs
+     * and rejects a name that matches several files as "not unique". A symbolic link is resolved by
+     * the shared status builder, and any SFTP failure is reported as {@link FileNotFoundException},
+     * as {@link #getFileStatus(ChannelSftp, Path)} does.
+     */
+    private FileStatus getFileStatusByLstat(ChannelSftp channel, Path absolute) throws IOException {
+        Path parentPath = absolute.getParent();
+        if (parentPath == null) {
+            return getFileStatus(channel, absolute);
+        }
+        SftpATTRS attrs;
+        try {
+            attrs = channel.lstat(quote(absolute.toUri().getPath()));
+        } catch (SftpException e) {
+            throw new FileNotFoundException(String.format(E_FILE_NOTFOUND, absolute));
+        }
+        return getFileStatus(channel, absolute.getName(), attrs, parentPath);
+    }
+
     private FileStatus getFileStatus(ChannelSftp channel, LsEntry sftpFile, Path parentPath)
             throws IOException {
         return getFileStatus(channel, sftpFile.getFilename(), sftpFile.getAttrs(), parentPath);
@@ -313,17 +337,22 @@ public class SFTPFileSystem extends FileSystem implements StreamingFileSystem {
             created = parent == null || mkdirs(client, parent, FsPermission.getDefault());
             if (created) {
                 String parentDir = parent.toUri().getPath();
-                boolean succeeded = true;
                 try {
-                    final String previousCwd = client.pwd();
-                    client.cd(parentDir);
                     LOG.debug("Creating directory " + pathName);
-                    client.mkdir(pathName);
-                    client.cd(previousCwd);
+                    client.mkdir(absolute.toUri().getPath());
                 } catch (SftpException e) {
-                    throw new IOException(String.format(E_MAKE_DIR_FORPATH, pathName, parentDir));
+                    // Another writer may have created the shared parent since the existence check.
+                    // Only accept a directory; a missing path or a file must still fail.
+                    try {
+                        if (getFileStatus(client, absolute).isDirectory()) {
+                            return true;
+                        }
+                    } catch (IOException statusFailure) {
+                        e.addSuppressed(statusFailure);
+                    }
+                    throw new IOException(
+                            String.format(E_MAKE_DIR_FORPATH, pathName, parentDir), e);
                 }
-                created = created & succeeded;
             }
         } else if (isFile(client, absolute)) {
             throw new IOException(String.format(E_DIR_CREATE_FROMFILE, absolute));
@@ -484,7 +513,7 @@ public class SFTPFileSystem extends FileSystem implements StreamingFileSystem {
         try {
             Path workDir = new Path(channel.pwd());
             Path absolute = makeAbsolute(workDir, f);
-            FileStatus fileStat = getFileStatus(channel, absolute);
+            FileStatus fileStat = getFileStatusByLstat(channel, absolute);
             if (fileStat.isDirectory()) {
                 throw new IOException(String.format(E_PATH_DIR, f));
             }
