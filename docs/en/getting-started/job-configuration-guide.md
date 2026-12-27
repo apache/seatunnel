@@ -140,9 +140,9 @@ SeaTunnel supports three formats out of the box, selected by the config file ext
 The submit command is the same for all of them:
 
 ```shell
-bin/seatunnel.sh --config job.conf -e local
-bin/seatunnel.sh --config job.json -e local
-bin/seatunnel.sh --config job.sql -e local
+bin/seatunnel.sh --config job.conf -m local
+bin/seatunnel.sh --config job.json -m local
+bin/seatunnel.sh --config job.sql -m local
 ```
 
 The selection is implemented through the `ConfigAdapter` SPI, so other formats can be added without
@@ -187,6 +187,6 @@ Before running a job, verify these points:
 
 - Need a runnable first example: [Quick Start With SeaTunnel Engine](./locally/quick-start-seatunnel-engine.md)
 - Need end-to-end examples built from real connectors: [Scenario Recipes](./recipes/overview.md)
-- Need connector parameters: [Source Connectors](../connectors/source) and [Sink Connectors](../connectors/sink)
-- Need transform capabilities: [Transforms](../transforms)
+- Need connector parameters: [Source Connectors](../connectors/source-overview.md) and [Sink Connectors](../connectors/sink-overview.md)
+- Need transform capabilities: [Transforms](../transforms/overview.md)
 - Need engine-level details: [Engine Overview](../engines/overview.md)

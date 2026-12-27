@@ -31,14 +31,16 @@ Checkpoint 在某一时间点捕获所有流水线算子状态的一致性快照
 ### 存储路径结构
 
 ```text
-<namespace>/                          # 配置的 namespace，默认 /seatunnel/checkpoint/
+<namespace>/                          # 配置的 namespace
   <job-id>/
-    <timestamp>-<random>-<pipeline-id>-<checkpoint-id>.ser
+    <timestamp>-<random>-<pipeline-id>-<checkpoint-id>.ser   # 每次 checkpoint 一个扁平状态文件
 ```
 
 每个 Checkpoint 在 job-id 目录下按 pipeline 各写入一个 `.ser` 文件。文件封装了 `PipelineState`
 （`jobId / pipelineId / checkpointId / states`），其中 `states` 为序列化的运行时 Checkpoint 状态。
 Savepoint 不写入此目录——它们位于 `savepoint/` 子树（见 [Savepoint 路径结构](#savepoint-路径结构)）。
+
+默认 namespace 取决于 `storage.type`：默认的 `localfile` 后端在 Linux 上使用 `/tmp/seatunnel/checkpoint/`，在 Windows 上使用 `C:\ProgramData\seatunnel\checkpoint\`；`hdfs` 后端（以及通过 `plugin-config` 配置的其他后端）在未设置 `namespace` 时回退到 `/seatunnel/checkpoint/`。
 
 ### 配置参考
 
@@ -117,9 +119,14 @@ curl -X POST http://<master>:8080/stop-job \
 $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore <job-id>
 ```
 
-恢复必须有已存储的状态：如果该作业没有任何 Savepoint bundle（也没有旧式 Savepoint），恢复会被
-拒绝，而不是静默启动一个新作业。周期 Checkpoint timer 关闭时同样如此——显式 Savepoint 恢复仍会
-查找已存储的 bundle。如需启动全新作业，请不要携带 `--restore`。
+如果源作业既没有 Savepoint bundle，也没有旧式 Savepoint，客户端会在作业规划阶段、创建作业之前拒绝提交，错误信息为
+`No checkpoint found for jobId=<源作业ID>, restoreMode=SAVEPOINT, restoreSourceJobId=<源作业ID>`，
+客户端不会退化为从头开始的重新运行。REST 与 Application 提交路径也执行相同的快速失败约束
+（参见 [REST API 作业生命周期](rest-api-job-lifecycle.md)）。
+
+关闭周期 Checkpoint 时，显式恢复仍会查找已存储的状态。如需启动全新作业，请不要携带 `--restore`。
+
+如需通过 Savepoint 将整个 Zeta 集群从一个版本升级到另一个版本，请参阅[升级 SeaTunnel（Zeta）](upgrade.md)。
 
 ### 从最新成功完成的 Checkpoint 恢复
 
@@ -128,6 +135,13 @@ $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore <job-id>
 # 新一次运行会生成新的运行时 jobId。
 $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore-with-checkpoint <job-id>
 ```
+
+如果源作业没有可用于恢复的成功 Checkpoint，提交会以
+`No checkpoint found for jobId=..., restoreMode=CHECKPOINT, restoreSourceJobId=...` 被拒绝，
+而不会重新开始一次全新执行。只有作业在取消时设置了
+`checkpoint.retain-after-job-cancelled: true`（或 `seatunnel.yaml` 中的对应配置），其 Checkpoint
+才会被保留；默认值为 `false`，取消时会删除 Checkpoint 数据，之后无法再从 Checkpoint 恢复。
+参见 [Checkpoint 保留与清理](#checkpoint-保留与清理)。
 
 ### Savepoint 路径结构
 

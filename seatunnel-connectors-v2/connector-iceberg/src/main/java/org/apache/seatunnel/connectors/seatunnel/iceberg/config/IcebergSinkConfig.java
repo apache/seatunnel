@@ -18,6 +18,7 @@
 package org.apache.seatunnel.connectors.seatunnel.iceberg.config;
 
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
+import org.apache.seatunnel.shade.com.google.common.base.Preconditions;
 import org.apache.seatunnel.shade.com.google.common.collect.ImmutableList;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
@@ -58,6 +59,7 @@ public class IcebergSinkConfig extends IcebergCommonConfig {
     private String commitBranch;
 
     private boolean upsertModeEnabled;
+    private boolean overwriteModeEnabled;
     private boolean tableSchemaEvolutionEnabled;
     private SchemaSaveMode schemaSaveMode;
     private DataSaveMode dataSaveMode;
@@ -78,6 +80,8 @@ public class IcebergSinkConfig extends IcebergCommonConfig {
                         COMMA_NO_PARENS_REGEX);
         this.upsertModeEnabled =
                 readonlyConfig.get(IcebergSinkOptions.TABLE_UPSERT_MODE_ENABLED_PROP);
+        this.overwriteModeEnabled =
+                readonlyConfig.get(IcebergSinkOptions.TABLE_OVERWRITE_MODE_ENABLED_PROP);
         this.tableSchemaEvolutionEnabled =
                 readonlyConfig.get(IcebergSinkOptions.TABLE_SCHEMA_EVOLUTION_ENABLED_PROP);
         this.schemaSaveMode = readonlyConfig.get(IcebergSinkOptions.SCHEMA_SAVE_MODE);
@@ -89,6 +93,20 @@ public class IcebergSinkConfig extends IcebergCommonConfig {
             throw new OptionValidationException(
                     "The option '%s' must be greater than 0, but was %d.",
                     IcebergSinkOptions.FLUSH_ROW_SIZE.key(), flushRowSize);
+        }
+
+        if (this.overwriteModeEnabled) {
+            // DROP_DATA/CUSTOM_PROCESSING truncate before the job runs — that breaks
+            // atomicity and would leave two snapshots
+            Preconditions.checkArgument(
+                    this.dataSaveMode == DataSaveMode.APPEND_DATA,
+                    "iceberg.table.overwrite-mode-enabled requires data_save_mode = APPEND_DATA");
+            Preconditions.checkArgument(
+                    this.schemaSaveMode != SchemaSaveMode.RECREATE_SCHEMA,
+                    "iceberg.table.overwrite-mode-enabled cannot be used with schema_save_mode = RECREATE_SCHEMA");
+            Preconditions.checkArgument(
+                    !this.upsertModeEnabled,
+                    "overwrite-mode-enabled and upsert-mode-enabled are mutually exclusive");
         }
     }
 

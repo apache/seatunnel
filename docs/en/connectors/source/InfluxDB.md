@@ -16,6 +16,11 @@ Read data from InfluxDB 1.x by using an InfluxQL query. The connector supports a
 query and an optional parallel scan mode that splits one query by an integer column range.
 Use `tables_configs` to read multiple queries, databases, and output schemas through one source.
 
+If split assignment fails, the source keeps the affected splits pending and reports the failure
+to the engine before signaling completion. The engine can then retry or fail the job according to
+its retry policy. During recovery, if a reader returns a split that is still pending for that
+reader, the source uses the split ID to assign it only once.
+
 ## Key Features
 
 - [x] [batch](../../introduction/concepts/connector-v2-features.md)
