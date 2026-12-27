@@ -235,6 +235,23 @@ must therefore apply events idempotently. The JDBC implementation checks the cur
 before replaying ADD, DROP, and RENAME COLUMN operations; other sink implementations must provide
 the equivalent guarantee for the event types they advertise.
 
+### Zeta engine timeout for schema-change checkpoints
+
+On the Zeta engine, a schema change is applied together with a dedicated schema-change checkpoint.
+The schema-change checkpoint uses its own timeout instead of the general `checkpoint.timeout`:
+
+```yaml
+seatunnel:
+  engine:
+    checkpoint:
+      # Timeout (ms) for a schema-change checkpoint, default 30000
+      schema-change-timeout: 30000
+```
+
+If the tasks of the pipeline do not fully acknowledge the schema-change checkpoint within this
+window, the checkpoint fails like a regular checkpoint timeout. Increase the value when sinks need
+longer to apply slow DDL (for example large `ALTER TABLE` operations on busy tables).
+
 ## Examples
 
 ### Mysql-CDC -> Jdbc-Mysql
@@ -412,6 +429,9 @@ sink {
   }
 }
 ```
+
+> **Note (schema evolution + batching):** Before a DDL is applied, the StarRocks sink loads the rows it has buffered under the previous schema (`batch_max_rows` / `batch_max_bytes`), so a schema change cannot drop a partial batch. If that load fails, the DDL is not applied and the error is raised: the engine replays the rows from the last checkpoint, or the multi-table retry resends the batch under the same label.
+
 ### Mysql-CDC -> Doris
 ```
 env {
