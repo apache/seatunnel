@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-import ChangeLog from "../changelog/connector-http-chargedesk.md";
+import ChangeLog from '../changelog/connector-http-chargedesk.md';
 
 # ChargeDesk
 
