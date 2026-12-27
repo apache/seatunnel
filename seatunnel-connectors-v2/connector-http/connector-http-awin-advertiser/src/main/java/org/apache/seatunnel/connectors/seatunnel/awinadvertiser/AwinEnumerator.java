@@ -102,6 +102,10 @@ final class AwinEnumerator implements SourceSplitEnumerator<AwinCursor, AwinEnum
         return new State(scope, waiting);
     }
 
+    /** Split ownership is fully recorded in the enumerator snapshot. */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     private void dispatch() {
         if (running && waiting != null && context.registeredReaders().contains(0)) {
             context.assignSplit(0, waiting);

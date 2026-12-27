@@ -75,7 +75,8 @@ public final class AwinSource
     }
 
     private static PhysicalColumn string(String name, boolean optional, String description) {
-        return PhysicalColumn.of(name, BasicType.STRING_TYPE, null, optional, null, description);
+        return PhysicalColumn.of(
+                name, BasicType.STRING_TYPE, (Long) null, optional, null, description);
     }
 
     @Override

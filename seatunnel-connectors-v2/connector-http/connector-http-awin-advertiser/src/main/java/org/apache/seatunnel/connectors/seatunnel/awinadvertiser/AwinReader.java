@@ -211,6 +211,10 @@ final class AwinReader implements SourceReader<SeaTunnelRow, AwinCursor> {
         }
     }
 
+    /** Read progress is captured in the split. There is no external offset to commit. */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     /**
      * Restores the single scan and validates its identity before any API request.
      *
