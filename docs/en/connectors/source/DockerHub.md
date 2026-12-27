@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-dockerhub.md';
+
 # DockerHub
 
 The DockerHub source reads public repository metadata for a Docker Hub user or organization.
@@ -71,3 +73,7 @@ Checkpoints save the next page or the position within a partially emitted page. 
 the reader checks that page's records and continuation before applying the saved offset. Keep
 the same namespace, page size and page budget when restoring. The namespace listing is live.
 Changes between pages can affect which records appear, and a fresh job can repeat records.
+
+## Changelog
+
+<ChangeLog />

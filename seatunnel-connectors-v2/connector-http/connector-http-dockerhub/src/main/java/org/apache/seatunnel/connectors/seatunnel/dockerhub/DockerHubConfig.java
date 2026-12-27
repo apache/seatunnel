@@ -26,15 +26,15 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.regex.Pattern;
 
-import static org.apache.seatunnel.connectors.seatunnel.dockerhub.DockerHubOptions.CONNECT_TIMEOUT_MS;
-import static org.apache.seatunnel.connectors.seatunnel.dockerhub.DockerHubOptions.MAX_ATTEMPTS;
-import static org.apache.seatunnel.connectors.seatunnel.dockerhub.DockerHubOptions.MAX_PAGES;
-import static org.apache.seatunnel.connectors.seatunnel.dockerhub.DockerHubOptions.MAX_RESPONSE_BYTES;
-import static org.apache.seatunnel.connectors.seatunnel.dockerhub.DockerHubOptions.NAMESPACE;
-import static org.apache.seatunnel.connectors.seatunnel.dockerhub.DockerHubOptions.PAGE_SIZE;
-import static org.apache.seatunnel.connectors.seatunnel.dockerhub.DockerHubOptions.READ_TIMEOUT_MS;
-import static org.apache.seatunnel.connectors.seatunnel.dockerhub.DockerHubOptions.REQUEST_DEADLINE_MS;
-import static org.apache.seatunnel.connectors.seatunnel.dockerhub.DockerHubOptions.TLS_TRUST_CERTIFICATE;
+import static org.apache.seatunnel.connectors.seatunnel.dockerhub.DockerHubSourceOptions.CONNECT_TIMEOUT_MS;
+import static org.apache.seatunnel.connectors.seatunnel.dockerhub.DockerHubSourceOptions.MAX_ATTEMPTS;
+import static org.apache.seatunnel.connectors.seatunnel.dockerhub.DockerHubSourceOptions.MAX_PAGES;
+import static org.apache.seatunnel.connectors.seatunnel.dockerhub.DockerHubSourceOptions.MAX_RESPONSE_BYTES;
+import static org.apache.seatunnel.connectors.seatunnel.dockerhub.DockerHubSourceOptions.NAMESPACE;
+import static org.apache.seatunnel.connectors.seatunnel.dockerhub.DockerHubSourceOptions.PAGE_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.dockerhub.DockerHubSourceOptions.READ_TIMEOUT_MS;
+import static org.apache.seatunnel.connectors.seatunnel.dockerhub.DockerHubSourceOptions.REQUEST_DEADLINE_MS;
+import static org.apache.seatunnel.connectors.seatunnel.dockerhub.DockerHubSourceOptions.TLS_TRUST_CERTIFICATE;
 
 /**
  * Validates a public Docker Hub namespace and per-scan limits.

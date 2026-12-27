@@ -25,7 +25,7 @@ import org.apache.seatunnel.api.configuration.Options;
  *
  * <p>Finite read options bound each public namespace scan.
  */
-final class DockerHubOptions {
+final class DockerHubSourceOptions {
     static final Option<String> NAMESPACE =
             Options.key("namespace")
                     .stringType()
@@ -81,5 +81,5 @@ final class DockerHubOptions {
                     .noDefaultValue()
                     .withDescription("Absolute worker path to a PEM or DER trust anchor.");
 
-    private DockerHubOptions() {}
+    private DockerHubSourceOptions() {}
 }

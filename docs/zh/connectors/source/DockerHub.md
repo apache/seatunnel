@@ -15,6 +15,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
+import ChangeLog from '../changelog/connector-http-dockerhub.md';
+
 # DockerHub
 
 DockerHub Source 批量读取 Docker Hub 用户或组织的公开仓库元数据。
@@ -69,3 +71,7 @@ Source 校验下一页链接，再为配置的命名空间构造请求。Docker 
 
 检查点保存下一页位置或当前页的发布偏移。恢复时，Source 会先校验当前页记录及续页信息，再使用保存的偏移。
 恢复需要保持命名空间、页大小及总页数限制一致。接口返回实时列表，页间变化可能影响读到的记录，新作业可能重读。
+
+## 变更日志
+
+<ChangeLog />
