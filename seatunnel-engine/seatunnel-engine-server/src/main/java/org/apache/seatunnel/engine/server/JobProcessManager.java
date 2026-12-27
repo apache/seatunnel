@@ -17,7 +17,6 @@
 
 package org.apache.seatunnel.engine.server;
 
-import org.apache.seatunnel.api.common.metrics.MetricTags;
 import org.apache.seatunnel.common.utils.function.SupplierWithException;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -67,10 +66,9 @@ import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Iterator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -99,19 +97,12 @@ import java.util.concurrent.TimeoutException;
  *   <li>{@link Child#groups} tracks actively executing or deploying task groups; {@link
  *       Child#retained} tracks {@code FINISHED} task groups kept reachable for late checkpoint
  *       callbacks until {@link #clean(TaskGroupLocation)} arrives or lease ownership is revoked.
- *   <li>{@link #retainedMetrics} keeps the last reported worker-side counters per {@link
- *       TaskGroupLocation} across JVM exit until {@link #clean(TaskGroupLocation)} or replacement
- *       deployment clears them, bounded to {@link #MAX_RETAINED_METRIC_GROUPS}.
+ *   <li>{@link #metrics} retains worker counters across JVM exit independently of checkpoint
+ *       ownership. Cleaning or replacing a task group clears both live and final counters.
  * </ul>
  */
 @Slf4j
 public final class JobProcessManager implements AutoCloseable {
-    /**
-     * Fallback cap on worker-retained final metrics snapshots if a master crashes before sending
-     * {@code CleanTaskGroupContextOperation}.
-     */
-    private static final int MAX_RETAINED_METRIC_GROUPS = 4096;
-
     private static final long CLEANUP_GRACE_NANOS = TimeUnit.SECONDS.toNanos(30);
 
     // Allow only the exact operations used by the task runtime. Check the destination
@@ -158,11 +149,7 @@ public final class JobProcessManager implements AutoCloseable {
     private final Map<Long, Generation> jobProcesses = new HashMap<>();
     // A failed rmdir must keep the reservation, but an empty leaf cannot run a task.
     private final Map<Long, Path> pendingCleanup = new HashMap<>();
-    /**
-     * Guarded by {@code this}: final/latest worker-side metric snapshots retained across child exit
-     * until {@link #clean(TaskGroupLocation)} or a replacement deployment at the same location.
-     */
-    private final Map<TaskGroupLocation, RetainedMetrics> retainedMetrics = new LinkedHashMap<>();
+    private final JobProcessMetrics metrics = new JobProcessMetrics();
 
     // A slot can outlive its process or be released before the last checkpoint callback.
     // Count the union of slot allocations, pending launches and live generations exactly once.
@@ -510,7 +497,7 @@ public final class JobProcessManager implements AutoCloseable {
                 if (child != null) {
                     child.retained.remove(location);
                 }
-                retainedMetrics.remove(location);
+                metrics.remove(location, child == null ? null : child.liveMetrics);
             }
         }
 
@@ -971,9 +958,13 @@ public final class JobProcessManager implements AutoCloseable {
         Child child;
         boolean stopChild = false;
         synchronized (this) {
-            retainedMetrics.remove(location);
             child = lookup(location);
-            if (child == null || child.draining || child.groups.containsKey(location)) {
+            // A clean for a finished attempt may arrive after the location has been reused.
+            if (child != null && child.groups.containsKey(location)) {
+                return;
+            }
+            metrics.remove(location, child == null ? null : child.liveMetrics);
+            if (child == null || child.draining) {
                 return;
             }
             boolean removedRetained = child.retained.remove(location) != null;
@@ -1163,157 +1154,21 @@ public final class JobProcessManager implements AutoCloseable {
         }
     }
 
-    /**
-     * Records the child's latest reported counters per {@link TaskGroupLocation} under {@code
-     * synchronized (this)} so final counters survive JVM exit until {@link
-     * #clean(TaskGroupLocation)} or a replacement deployment clears them.
-     */
-    private void retainReportedMetrics(
-            Child child,
-            Map<TaskLocation, SeaTunnelMetricsContext> snapshot,
-            Map<TaskLocation, String> names) {
-        Map<TaskGroupLocation, Map<TaskLocation, SeaTunnelMetricsContext>> byGroup =
-                new HashMap<>();
-        Map<TaskGroupLocation, Map<TaskLocation, String>> namesByGroup = new HashMap<>();
-        for (Map.Entry<TaskLocation, SeaTunnelMetricsContext> entry : snapshot.entrySet()) {
-            TaskLocation taskLocation = entry.getKey();
-            String taskName = names.get(taskLocation);
-            if (taskName == null) {
-                continue;
-            }
-            TaskGroupLocation group = taskLocation.getTaskGroupLocation();
-            byGroup.computeIfAbsent(group, ignored -> new HashMap<>())
-                    .put(taskLocation, entry.getValue());
-            namesByGroup
-                    .computeIfAbsent(group, ignored -> new HashMap<>())
-                    .put(taskLocation, taskName);
-        }
-        synchronized (this) {
-            if (stopped || jobProcesses.get(child.jobId) != child.generation) {
-                return;
-            }
-            for (Map.Entry<TaskGroupLocation, Map<TaskLocation, SeaTunnelMetricsContext>> entry :
-                    byGroup.entrySet()) {
-                TaskGroupLocation group = entry.getKey();
-                if (!child.groups.containsKey(group)
-                        && !child.retained.containsKey(group)
-                        && !group.equals(child.lastGroup)) {
-                    continue;
-                }
-                retainedMetrics.remove(group);
-                retainedMetrics.put(
-                        group, new RetainedMetrics(entry.getValue(), namesByGroup.get(group)));
-            }
-            evictExcessRetainedMetricsLocked();
-        }
+    // Called under the registry lock for both admission and eviction across all jobs.
+    private boolean ownsMetricGroup(TaskGroupLocation group) {
+        Child child = liveChild(group.getJobId());
+        return child != null
+                && (child.groups.containsKey(group)
+                        || child.retained.containsKey(group)
+                        || group.equals(child.lastGroup));
     }
 
-    private void evictExcessRetainedMetricsLocked() {
-        if (retainedMetrics.size() <= MAX_RETAINED_METRIC_GROUPS) {
-            return;
-        }
-        Iterator<TaskGroupLocation> iterator = retainedMetrics.keySet().iterator();
-        while (retainedMetrics.size() > MAX_RETAINED_METRIC_GROUPS && iterator.hasNext()) {
-            TaskGroupLocation candidate = iterator.next();
-            Child live = liveChild(candidate.getJobId());
-            if (live == null
-                    || (!live.groups.containsKey(candidate)
-                            && !live.retained.containsKey(candidate)
-                            && !candidate.equals(live.lastGroup))) {
-                iterator.remove();
-            }
-        }
-        Iterator<TaskGroupLocation> fallback = retainedMetrics.keySet().iterator();
-        while (retainedMetrics.size() > MAX_RETAINED_METRIC_GROUPS && fallback.hasNext()) {
-            fallback.next();
-            fallback.remove();
-        }
-    }
-
-    /**
-     * Publish worker-side metric snapshots (merging retained exited snapshots with live processes
-     * keyed by {@link TaskGroupLocation} to avoid both loss and double counting) without ever
-     * blocking the Hazelcast metrics collector on IPC.
-     */
     void provideMetrics(MetricDescriptor descriptor, MetricsCollectionContext context) {
-        Map<TaskGroupLocation, RetainedMetrics> combined;
-        List<Child> current;
+        Collection<JobProcessMetrics.Group> snapshot;
         synchronized (this) {
-            combined = new HashMap<>(retainedMetrics);
-            current = liveChildren();
+            snapshot = metrics.snapshot(liveChildren().stream().map(child -> child.liveMetrics));
         }
-        for (Child child : current) {
-            Map<TaskLocation, SeaTunnelMetricsContext> snapshot = child.metrics;
-            Map<TaskLocation, String> names = child.taskNames;
-            if (snapshot.isEmpty() || names.isEmpty()) {
-                continue;
-            }
-            Map<TaskGroupLocation, Map<TaskLocation, SeaTunnelMetricsContext>> liveByGroup =
-                    new HashMap<>();
-            Map<TaskGroupLocation, Map<TaskLocation, String>> liveNamesByGroup = new HashMap<>();
-            for (Map.Entry<TaskLocation, SeaTunnelMetricsContext> entry : snapshot.entrySet()) {
-                TaskLocation taskLocation = entry.getKey();
-                String taskName = names.get(taskLocation);
-                if (taskName == null) {
-                    continue;
-                }
-                TaskGroupLocation group = taskLocation.getTaskGroupLocation();
-                liveByGroup
-                        .computeIfAbsent(group, ignored -> new HashMap<>())
-                        .put(taskLocation, entry.getValue());
-                liveNamesByGroup
-                        .computeIfAbsent(group, ignored -> new HashMap<>())
-                        .put(taskLocation, taskName);
-            }
-            liveByGroup.forEach(
-                    (group, groupMetrics) ->
-                            combined.put(
-                                    group,
-                                    new RetainedMetrics(
-                                            groupMetrics, liveNamesByGroup.get(group))));
-        }
-        for (Map.Entry<TaskGroupLocation, RetainedMetrics> groupEntry : combined.entrySet()) {
-            TaskGroupLocation group = groupEntry.getKey();
-            RetainedMetrics retained = groupEntry.getValue();
-            retained.metrics.forEach(
-                    (location, value) -> {
-                        String taskName = retained.taskNames.get(location);
-                        if (taskName != null) {
-                            value.provideDynamicMetrics(
-                                    descriptor
-                                            .copy()
-                                            .withTag(
-                                                    MetricTags.TASK_GROUP_LOCATION,
-                                                    group.toString())
-                                            .withTag(
-                                                    MetricTags.JOB_ID,
-                                                    String.valueOf(location.getJobId()))
-                                            .withTag(
-                                                    MetricTags.PIPELINE_ID,
-                                                    String.valueOf(location.getPipelineId()))
-                                            .withTag(
-                                                    MetricTags.TASK_GROUP_ID,
-                                                    String.valueOf(group.getTaskGroupId()))
-                                            .withTag(
-                                                    MetricTags.TASK_ID,
-                                                    String.valueOf(location.getTaskID()))
-                                            .withTag(MetricTags.TASK_NAME, taskName),
-                                    context);
-                        }
-                    });
-        }
-    }
-
-    private static final class RetainedMetrics {
-        private final Map<TaskLocation, SeaTunnelMetricsContext> metrics;
-        private final Map<TaskLocation, String> taskNames;
-
-        RetainedMetrics(
-                Map<TaskLocation, SeaTunnelMetricsContext> metrics,
-                Map<TaskLocation, String> taskNames) {
-            this.metrics = metrics;
-            this.taskNames = taskNames;
-        }
+        snapshot.forEach(group -> group.provideMetrics(descriptor, context));
     }
 
     /** One group registry across startup and publication. Only the manager lock mutates it. */
@@ -1372,8 +1227,7 @@ public final class JobProcessManager implements AutoCloseable {
         private final boolean localMaster =
                 node.getThisAddress().equals(node.getMasterAddress())
                         && config.getClusterRole() != EngineConfig.ClusterRole.WORKER;
-        private volatile Map<TaskLocation, SeaTunnelMetricsContext> metrics = Map.of();
-        private volatile Map<TaskLocation, String> taskNames = Map.of();
+        private final JobProcessMetrics.Live liveMetrics = new JobProcessMetrics.Live();
         private final Generation generation;
         private final Map<TaskGroupLocation, Deployment> groups;
         /** FINISHED task groups kept reachable for late checkpoint callbacks until clean(). */
@@ -1664,10 +1518,12 @@ public final class JobProcessManager implements AutoCloseable {
          * lease}, control pool for {@code status}, and handler pool for task/metrics/counter RPCs.
          */
         private Object handle(String command, ObjectDataInput data) throws Exception {
+            JobProcessMetrics.Report report;
             synchronized (JobProcessManager.this) {
                 if (stopped || jobProcesses.get(jobId) != generation) {
                     throw new IOException("Stale job process " + jobId);
                 }
+                report = "report".equals(command) ? liveMetrics.beginReport() : null;
             }
             switch (command) {
                 case "lease":
@@ -1746,13 +1602,21 @@ public final class JobProcessManager implements AutoCloseable {
                     if (names.keySet().stream().anyMatch(key -> key.getJobId() != jobId)) {
                         throw new IOException("Invalid metric name owner for job " + jobId);
                     }
-                    taskNames = names;
-                    metrics = snapshot;
-                    // Retain worker-side counters before forwarding to master so final batch
-                    // history queries still see them after child exit or transient master errors.
-                    retainReportedMetrics(this, snapshot, names);
+                    report.group(snapshot, names);
+                    // Commit locally before forwarding. Master failure must not lose final
+                    // counters.
+                    synchronized (JobProcessManager.this) {
+                        if (stopped
+                                || jobProcesses.get(jobId) != generation
+                                || !metrics.publish(
+                                        liveMetrics,
+                                        report,
+                                        JobProcessManager.this::ownsMetricGroup)) {
+                            return null;
+                        }
+                    }
                     return NodeEngineUtil.sendOperationToMasterNode(
-                                    node, new ReportMetricsOperation(snapshot))
+                                    node, new ReportMetricsOperation(report.forMaster(snapshot)))
                             .get(55, TimeUnit.SECONDS);
                 case "metrics":
                     TaskLocation target = data.readObject();

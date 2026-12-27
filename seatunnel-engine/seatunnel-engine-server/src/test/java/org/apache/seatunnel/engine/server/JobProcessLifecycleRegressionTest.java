@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server;
 import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.api.common.metrics.Measurement;
+import org.apache.seatunnel.api.common.metrics.MetricTags;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.common.constants.JobMode;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
@@ -66,6 +67,7 @@ import org.apache.seatunnel.engine.server.execution.TaskServices;
 import org.apache.seatunnel.engine.server.execution.TestTask;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
@@ -105,6 +107,8 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.internal.metrics.MetricDescriptor;
+import com.hazelcast.internal.metrics.MetricsCollectionContext;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.map.IMap;
@@ -144,6 +148,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 import static java.util.Collections.emptySet;
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SINK_WRITE_COUNT;
@@ -2534,6 +2539,82 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         } finally {
             releaseSaturation.countDown();
         }
+    }
+
+    @Test
+    void processMetricsFenceOldReportsAndClearBothViewsOnReplacement() {
+        JobProcessMetrics metrics = new JobProcessMetrics();
+        JobProcessMetrics.Live live = new JobProcessMetrics.Live();
+        TaskGroupLocation group = new TaskGroupLocation(76001L, 1, 1L);
+        TaskLocation task = new TaskLocation(group, 1L, 0);
+        SeaTunnelMetricsContext old = Mockito.mock(SeaTunnelMetricsContext.class);
+        SeaTunnelMetricsContext current = Mockito.mock(SeaTunnelMetricsContext.class);
+        JobProcessMetrics.Report slow = live.beginReport();
+        JobProcessMetrics.Report latest = live.beginReport();
+        latest.group(Map.of(task, current), Map.of(task, "current"));
+        assertTrue(metrics.publish(live, latest, ignored -> true));
+        slow.group(Map.of(task, old), Map.of(task, "old"));
+        assertFalse(metrics.publish(live, slow, ignored -> true));
+
+        // The live and retained views must export one copy, including the matching task name.
+        MetricDescriptor descriptor = Mockito.mock(MetricDescriptor.class, Mockito.RETURNS_SELF);
+        MetricsCollectionContext context = Mockito.mock(MetricsCollectionContext.class);
+        metrics.snapshot(Stream.of(live)).forEach(g -> g.provideMetrics(descriptor, context));
+        Mockito.verify(current).provideDynamicMetrics(descriptor, context);
+        Mockito.verify(descriptor).withTag(MetricTags.TASK_NAME, "current");
+        Mockito.verifyNoInteractions(old);
+        assertEquals(1, metrics.snapshot(Stream.empty()).size());
+
+        // Clean while grouping outside the lock, then reuse the location in the same JVM.
+        JobProcessMetrics.Report inFlight = live.beginReport();
+        metrics.remove(group, live);
+        assertTrue(metrics.snapshot(Stream.of(live)).isEmpty());
+        TaskLocation sibling = new TaskLocation(new TaskGroupLocation(76001L, 1, 2L), 2L, 0);
+        Map<TaskLocation, SeaTunnelMetricsContext> incoming = Map.of(task, old, sibling, current);
+        inFlight.group(incoming, Map.of(task, "old", sibling, "sibling"));
+        assertTrue(metrics.publish(live, inFlight, ignored -> true));
+        assertEquals(Map.of(sibling, current), inFlight.forMaster(incoming));
+        metrics.remove(sibling.getTaskGroupLocation(), live);
+        assertTrue(metrics.snapshot(Stream.of(live)).isEmpty());
+        JobProcessMetrics.Report replacement = live.beginReport();
+        replacement.group(Map.of(task, current), Map.of(task, "replacement"));
+        metrics.publish(live, replacement, ignored -> true);
+        assertEquals(1, metrics.snapshot(Stream.empty()).size());
+        metrics.remove(group, null);
+        assertTrue(metrics.snapshot(Stream.empty()).isEmpty());
+    }
+
+    @Test
+    void processMetricsEvictExitedGroupsBeforeLiveGroups() {
+        JobProcessMetrics metrics = new JobProcessMetrics();
+        JobProcessMetrics.Live active = new JobProcessMetrics.Live();
+        JobProcessMetrics.Live exited = new JobProcessMetrics.Live();
+        SeaTunnelMetricsContext value = new SeaTunnelMetricsContext();
+        TaskLocation first = new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 1L, 0);
+        TaskLocation second = new TaskLocation(new TaskGroupLocation(2L, 1, 1L), 1L, 0);
+        JobProcessMetrics.Report report = active.beginReport();
+        report.group(Map.of(first, value), Map.of(first, "first"));
+        metrics.publish(active, report, ignored -> true);
+        report = exited.beginReport();
+        report.group(Map.of(second, value), Map.of(second, "second"));
+        metrics.publish(exited, report, ignored -> true);
+
+        JobProcessMetrics.Live many = new JobProcessMetrics.Live();
+        report = many.beginReport();
+        for (int i = 1; i <= 4095; i++) {
+            TaskLocation task = new TaskLocation(new TaskGroupLocation(3L, 1, i), i, 0);
+            report.group(Map.of(task, value), Map.of(task, "live"));
+        }
+        metrics.publish(many, report, group -> group.getJobId() != 2L);
+        assertEquals(4096, metrics.snapshot(Stream.empty()).size());
+        // Pure FIFO would drop the first, still-live group and expose 4097 entries here.
+        assertEquals(4096, metrics.snapshot(Stream.of(active, many)).size());
+        JobProcessMetrics.Live extra = new JobProcessMetrics.Live();
+        report = extra.beginReport();
+        report.group(Map.of(second, value), Map.of(second, "restart"));
+        metrics.publish(extra, report, ignored -> true);
+        assertEquals(4096, metrics.snapshot(Stream.empty()).size());
+        assertEquals(4097, metrics.snapshot(Stream.of(active, many, extra)).size());
     }
 
     /**
