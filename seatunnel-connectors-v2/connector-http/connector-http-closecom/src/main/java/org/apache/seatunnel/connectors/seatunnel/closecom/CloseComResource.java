@@ -81,7 +81,7 @@ enum CloseComResource {
     final String type;
 
     CloseComResource(String path) {
-        this(path, null);
+        this(path, (String) null);
     }
 
     CloseComResource(String path, String type) {

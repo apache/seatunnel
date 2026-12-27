@@ -301,6 +301,10 @@ final class CloseComReader implements SourceReader<SeaTunnelRow, Split> {
         }
     }
 
+    /** Read progress is captured in the split. There is no external offset to commit. */
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {}
+
     /**
      * Accepts one traversal assignment and validates restore scope without network I/O.
      *
