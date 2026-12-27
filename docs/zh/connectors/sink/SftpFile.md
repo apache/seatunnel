@@ -53,7 +53,7 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 | password                              | string  | 否    | -                                          | 未配置 `keyfile` 时需要配置。                                      |
 | keyfile                               | string  | 否    | -                                          | 用于 SFTP 公钥认证的私钥文件路径。                                    |
 | path                                  | string  | 是    | -                                          |                                                           |
-| tmp_path                              | string  | 否    | /tmp/seatunnel                             | 结果文件将首先写入临时路径，然后使用`mv`将临时目录剪切到目标目录。需要一个FTP目录。             |
+| tmp_path                              | string  | 否    | /tmp/seatunnel                             | 结果文件将首先写入临时路径，然后使用`mv`将临时目录剪切到目标目录。需要一个SFTP目录。             |
 | custom_filename                       | boolean | 否    | false                                      | 是否需要自定义文件名                                                |
 | file_name_expression                  | string  | 否    | "${transactionId}"                         | 仅在custom_filename为true时使用                                 |
 | filename_time_format                  | string  | 否    | "yyyy.MM.dd"                               | 仅在custom_filename为true时使用                                 |
@@ -235,6 +235,8 @@ Sink插件常用参数，请参考[Sink common Options](../common-options/sink-c
 引号使用已配置的 `field_delimiter`：当字符串字段中包含分隔符、引号或换行时，在 `MINIMAL` 模式下该值会被加上引号，字段内已有的引号会被转义。对于多字符分隔符，写入时只检查分隔符的首字符来判断是否需要加引号。例如，分隔符为 `||` 时，`a|b` 也会加上引号。
 
 当文件格式为CSV时，CSV的字符串引用模式。
+
+ARRAY、MAP 和 ROW 列的值包含字段分隔符、引号或换行符时，在 `ALL` 和 `MINIMAL` 模式下会加引号。
 
 - ALL：所有字符串字段都将被引用。
 - MINIMAL：包含特殊字符的引号字段，如字段分隔符、引号字符或行分隔符字符串中的任何字符。
