@@ -387,10 +387,16 @@ class MicrosoftAdvertisingIT extends TestSuiteBase {
             assertRows(name, Collections.emptyMap());
         }
         String name = "json-byte-limit";
-        List<ObjectNode> steps = discovery(account(MicrosoftAdvertisingPeer.ACCOUNT));
-        program(name, steps);
         Settings settings = new Settings(name, "accounts");
         settings.json = 256;
+        List<ObjectNode> steps = discovery(account(MicrosoftAdvertisingPeer.ACCOUNT));
+        ObjectNode search = steps.get(steps.size() - 1);
+        String response = search.get("response").asText();
+        int padding = settings.json + 1 - response.getBytes(StandardCharsets.UTF_8).length;
+        assertTrue(padding > 0);
+        // JSON whitespace counts towards the wire limit without changing the account.
+        search.put("response", " ".repeat(padding) + response);
+        program(name, steps);
         settings.retries = 0;
         failure(run("one", settings), "max_response_bytes");
         consumed(name, steps.size());
@@ -1619,7 +1625,9 @@ class MicrosoftAdvertisingIT extends TestSuiteBase {
                     ROOT
                             + "/classes:"
                             + ROOT
-                            + "/libs/*:/tmp/seatunnel/lib/*:/tmp/seatunnel/connectors/*",
+                            + "/libs/*:/tmp/seatunnel/lib/*:"
+                            + SEATUNNEL_HOME
+                            + "starter/seatunnel-starter.jar:/tmp/seatunnel/connectors/*",
                     MicrosoftAdvertisingRecoveryProbe.class.getName(),
                     ROOT + "/trusted.pem",
                     mode,
