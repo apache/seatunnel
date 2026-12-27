@@ -18,15 +18,18 @@
 package org.apache.seatunnel.engine.server.resourcemanager;
 
 import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ReleaseSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ResetResourceOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerProfileOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.WorkerHeartbeatOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 
 import org.junit.jupiter.api.Assertions;
@@ -47,6 +50,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
@@ -444,6 +448,74 @@ public class ResourceReleaseRefreshTest {
         Assertions.assertEquals(
                 1, resourceManager.getUnassignedSlots(Collections.emptyMap()).size());
         Assertions.assertFalse(resourceManager.slotActiveCheck(oldSlot));
+    }
+
+    @Test
+    public void testOlderSnapshotLoadSampleCannotPublishAfterANewerSnapshot() throws Exception {
+        Address worker = new Address("localhost", 5801);
+        EngineConfig config = new EngineConfig();
+        config.getSlotServiceConfig().setAllocateStrategy(AllocateStrategy.SYSTEM_LOAD);
+        NodeEngine nodeEngine = nodeEngineWithMember(worker);
+        CountDownLatch enteredLoadInstall = new CountDownLatch(1);
+        CountDownLatch releaseOlderLoad = new CountDownLatch(1);
+
+        WorkerProfile older = workerProfile(worker, new SlotProfile[0], new SlotProfile[0], 3);
+        older.setSystemLoadInfo(new SystemLoadInfo(0.11, 0.11));
+        WorkerProfile newer = workerProfile(worker, new SlotProfile[0], new SlotProfile[0], 4);
+        newer.setSystemLoadInfo(new SystemLoadInfo(0.22, 0.22));
+        // Callback A accepted the older revision and pauses while its load sample is installed;
+        // callback B accepts the newer revision in the meantime.
+        WorkerProfile pausedOlder = Mockito.spy(older);
+        Mockito.doAnswer(
+                        invocation -> {
+                            enteredLoadInstall.countDown();
+                            releaseOlderLoad.await(10, TimeUnit.SECONDS);
+                            return older.getSystemLoadInfo();
+                        })
+                .when(pausedOlder)
+                .getSystemLoadInfo();
+
+        AbstractResourceManager resourceManager =
+                new AbstractResourceManager(nodeEngine, config) {
+                    @Override
+                    protected <E> CompletableFuture<E> sendToMember(
+                            Operation operation, Address address) {
+                        return CompletableFuture.completedFuture(null);
+                    }
+                };
+        try {
+            resourceManager
+                    .getRegisterWorker()
+                    .put(worker, workerProfile(worker, new SlotProfile[0]));
+
+            Thread olderApply = new Thread(() -> resourceManager.heartbeat(pausedOlder));
+            olderApply.start();
+            Assertions.assertTrue(
+                    enteredLoadInstall.await(10, TimeUnit.SECONDS),
+                    "the older snapshot must reach its load-sample installation");
+
+            Thread newerApply = new Thread(() -> resourceManager.heartbeat(newer));
+            newerApply.start();
+
+            releaseOlderLoad.countDown();
+            olderApply.join(10_000);
+            newerApply.join(10_000);
+            Assertions.assertFalse(olderApply.isAlive(), "the older apply must have finished");
+            Assertions.assertFalse(newerApply.isAlive(), "the newer apply must have finished");
+
+            Assertions.assertSame(
+                    newer,
+                    resourceManager.getRegisterWorker().get(worker),
+                    "the newer snapshot must stay the accepted capacity view");
+            SystemLoadStrategy strategy =
+                    (SystemLoadStrategy) resourceManager.getSlotAllocationStrategy();
+            Assertions.assertEquals(
+                    Double.valueOf(0.22),
+                    strategy.latestWorkerLoad(worker).getCpuPercentage(),
+                    "the load sample installed last must belong to the accepted newer snapshot");
+        } finally {
+            resourceManager.close();
+        }
     }
 
     private static NodeEngine nodeEngineWithMember(Address... workers) {

@@ -642,7 +642,6 @@ public abstract class AbstractResourceManager implements ResourceManager {
         // heartbeat, slot request response, explicit sync after release), so responses can arrive
         // in an order different from the order in which the worker built them. Apply only a
         // snapshot that is not older than the one already cached for this worker.
-        AtomicBoolean applied = new AtomicBoolean();
         AtomicReference<WorkerProfile> accepted = new AtomicReference<>();
         registerWorker.compute(
                 workerAddress,
@@ -666,14 +665,14 @@ public abstract class AbstractResourceManager implements ResourceManager {
                         }
                         return current;
                     }
-                    applied.set(true);
                     accepted.set(workerProfile);
+                    // Publish the capacity update and its load sample as one pair inside the same
+                    // per-address ordering boundary: a callback that accepted an older revision
+                    // must not install its load sample after a newer revision was accepted, or
+                    // the scheduling weight regresses behind the cached capacity view.
+                    this.updateWorkerLoad(workerProfile);
                     return workerProfile;
                 });
-
-        if (applied.get()) {
-            this.updateWorkerLoad(workerProfile);
-        }
         return accepted.get();
     }
 

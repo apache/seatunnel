@@ -82,6 +82,24 @@ public class SystemLoadStrategy implements SlotAllocationStrategy {
         return loadInfo != null && !loadInfo.isEmpty();
     }
 
+    /**
+     * Returns the most recent load sample collected for the given worker, or {@code null} when no
+     * sample was collected yet. Scheduling reads the whole history through {@link #selectWorker};
+     * this accessor exposes only the newest sample so callers can observe which snapshot's load was
+     * installed last.
+     */
+    public SystemLoadInfo latestWorkerLoad(Address address) {
+        EvictingQueue<SystemLoadInfo> samples = workerLoadMap.get(address);
+        if (samples == null || samples.isEmpty()) {
+            return null;
+        }
+        SystemLoadInfo latest = null;
+        for (SystemLoadInfo sample : samples) {
+            latest = sample;
+        }
+        return latest;
+    }
+
     @Override
     public Optional<WorkerProfile> selectWorker(List<WorkerProfile> availableWorkers) {
         return selectWorker(availableWorkers, UNSCOPED_JOB_ID);
