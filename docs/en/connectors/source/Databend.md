@@ -67,6 +67,18 @@ They can be downloaded via install-plugin.sh or from the Maven central repositor
 | TIMESTAMP | TIMESTAMP |
 | DATE | DATE |
 | BINARY | BYTES |
+| VARBINARY | BYTES |
+
+### BINARY and VARBINARY Values
+
+databend-jdbc returns a `BINARY` or `VARBINARY` value as text in the format of the server setting
+`binary_output_format`, and the source decodes that text as hex, the default format. When a query
+reads such a column, the source first checks the setting. If it is not `hex`, for example `base64`
+or `utf-8`, the job stops with an error before reading any row, because some base64 and utf-8 text
+is also valid hex and would decode to other bytes. If your server or user has another default, add
+`session_settings=binary_output_format=hex` to the `url`, for example
+`jdbc:databend://localhost:8000/default?ssl=false&session_settings=binary_output_format=hex`.
+Servers released before this setting existed are not checked.
 
 ## Source Options
 
