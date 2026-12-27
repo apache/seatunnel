@@ -308,6 +308,14 @@ MySQL JDBC Sink 现在直接绑定 SeaTunnel `TIMESTAMP`（`LocalDateTime`），
 - **影响**：读取端可能只看到拆分 checkpoint 的一个前缀。纯追加仍只使用一个快照。检查点号被重复使用时，新提交也可能读取旧 manifest。仅部分文件匹配或读取 manifest 出错时，提交失败，并报告表、分支和检查点。
 - **迁移指南**：在不再需要从该检查点恢复之前，保留相关快照、manifest 和待提交的数据及删除文件。出现部分匹配错误时，重试前先核对报告分支和检查点上的快照与待提交文件。请从发布证据完整的检查点恢复，或在重启前完成目标表的数据核对。不要通过删除匹配的快照或手工重放部分文件绕过检查。Zeta 和 Flink 1.20 可将恢复的 committable 传给发布检查，Flink 1.13 和 1.15 会丢弃它们。详见 Iceberg Sink 重放说明。
 
+### XML 文件 Source 保留缺少所选字段的行
+
+此前，使用 `read_columns` 读取 XML 时，如果一行缺少全部所选字段，读取器就会跳过该行。现在，只要行中有其他字段匹配配置的 schema，读取器就会输出该行，并将各个所选列填为 `null`。子元素和属性两种读取模式都适用。读取器仍会跳过空行和仅包含 schema 以外字段的行。
+
+例如，schema 包含 `id` 和 `name`，且 `read_columns = [name]` 时，仅包含 `id` 的行现在会输出一行 `null`。原先返回两行（`Ada`、`Lin`）的作业现在可能返回三行（`Ada`、`null`、`Lin`）。
+
+如果下游只需要 `name` 非空的行，请在 Source 后添加 `Sql` 转换。假设 Source 设置了 `plugin_output = "xml_rows"`，请在转换中设置 `plugin_input = ["xml_rows"]` 和 `query = "SELECT * FROM xml_rows WHERE name IS NOT NULL"`。
+
 ### File Sink：XML 应用 `date_format`、`datetime_format` 和 `time_format`
 
 - **行为变更：文件类 Sink 的 XML 写入器按配置的格式输出 DATE、TIME 和 TIMESTAMP**

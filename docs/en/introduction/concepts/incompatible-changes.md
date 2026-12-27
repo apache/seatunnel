@@ -355,6 +355,14 @@ The same strictness applies wherever the shared JSON-to-row conversion is used w
 - **Impact**: Readers may observe a prefix of a split checkpoint. Append-only checkpoints still use one snapshot. Fresh commits can read legacy manifests when checkpoint numbers are reused. A partial file match or manifest-read error fails the commit with table, branch and checkpoint context.
 - **Migration Guide**: Keep the required snapshots, manifests and pending data/delete files until the checkpoint is no longer recoverable. On a partial-match error, inspect the named branch and checkpoint against the pending files before retrying. Recover from a checkpoint with complete publication evidence or reconcile the target before restarting. Avoid removing a matching snapshot or manually replaying part of the payload to bypass the check. Zeta and Flink 1.20 can pass recovered committables to these checks, while Flink 1.13 and 1.15 discard them. See the Iceberg sink's replay guidance.
 
+### XML file sources keep rows with missing selected fields
+
+With `read_columns`, the XML reader previously skipped a row if all selected fields were missing. It now emits the row with `null` in each selected column if at least one other field matches the configured schema. This applies to both child elements and attributes. The reader still skips empty rows and rows containing only fields outside the schema.
+
+For example, with `id` and `name` in the schema and `read_columns = [name]`, a row containing only `id` now contributes a `null` to the output. A job that previously returned two rows (`Ada`, `Lin`) can now return three (`Ada`, `null`, `Lin`).
+
+If downstream consumers require a non-null `name`, add a `Sql` transform after the source. For a source with `plugin_output = "xml_rows"`, set `plugin_input = ["xml_rows"]` and `query = "SELECT * FROM xml_rows WHERE name IS NOT NULL"`.
+
 ### File sink: XML applies `date_format`, `datetime_format` and `time_format`
 
 - **Behavior change: the XML writer of the file sinks formats DATE, TIME and TIMESTAMP values with the configured formats**
