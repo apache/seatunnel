@@ -17,15 +17,20 @@
 
 package org.apache.seatunnel.connectors.seatunnel.fake.source;
 
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
+
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.configuration.util.OptionValidationException;
+import org.apache.seatunnel.connectors.seatunnel.fake.config.FakeConfig;
+import org.apache.seatunnel.connectors.seatunnel.fake.config.MultipleTableFakeSourceConfig;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -194,6 +199,65 @@ public class FakeFactoryTest {
         Map<String, Object> map = validBaseConfig();
         map.put("binary.vector.dimension", dimension);
         validate(map);
+    }
+
+    private static ReadonlyConfig binaryVectorTables(
+            Integer rootDimension, Integer... tableDimensions) {
+        StringBuilder config = new StringBuilder();
+        if (rootDimension != null) {
+            config.append("binary.vector.dimension = ").append(rootDimension).append("\n");
+        }
+        config.append("tables_configs = [");
+        for (int i = 0; i < tableDimensions.length; i++) {
+            if (i > 0) {
+                config.append(", ");
+            }
+            config.append("{\n");
+            if (tableDimensions[i] != null) {
+                config.append("binary.vector.dimension = ").append(tableDimensions[i]).append("\n");
+            }
+            config.append("schema { table = \"fake.table")
+                    .append(i)
+                    .append("\"\n")
+                    .append("columns = [{ name = embedding, type = binary_vector }] }\n}");
+        }
+        config.append("]");
+        return ReadonlyConfig.fromConfig(ConfigFactory.parseString(config.toString()));
+    }
+
+    private void assertInvalidNestedDimension(ReadonlyConfig config, int tableIndex) {
+        OptionValidationException ex =
+                Assertions.assertThrows(
+                        OptionValidationException.class,
+                        () -> ConfigValidator.of(config).validate(factory.optionRule()));
+        String message = ex.getMessage();
+        Assertions.assertTrue(message.contains("tables_configs[" + tableIndex + "]"), message);
+        Assertions.assertTrue(message.contains("binary.vector.dimension"), message);
+        Assertions.assertTrue(message.contains("positive multiple of 8"), message);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {-8, -1, 0, 7, 9})
+    void invalidBinaryVectorDimensionInTablesConfigsIsRejected(int dimension) {
+        assertInvalidNestedDimension(binaryVectorTables(null, dimension), 0);
+        assertInvalidNestedDimension(binaryVectorTables(8, 8, dimension), 1);
+    }
+
+    @Test
+    void validBinaryVectorDimensionsInTablesConfigsPreserveByteLengths() {
+        ReadonlyConfig config = binaryVectorTables(128, null, 8, 16, 128);
+        ConfigValidator.of(config).validate(factory.optionRule());
+
+        List<FakeConfig> fakeConfigs = new MultipleTableFakeSourceConfig(config).getFakeConfigs();
+        int[] expectedDimensions = {8, 8, 16, 128};
+        Assertions.assertEquals(expectedDimensions.length, fakeConfigs.size());
+        for (int i = 0; i < fakeConfigs.size(); i++) {
+            FakeConfig fakeConfig = fakeConfigs.get(i);
+            Assertions.assertEquals(expectedDimensions[i], fakeConfig.getBinaryVectorDimension());
+            FakeDataGenerator generator = new FakeDataGenerator(fakeConfig, null);
+            ByteBuffer vector = (ByteBuffer) generator.generateFakedRows(1).get(0).getField(0);
+            Assertions.assertEquals(expectedDimensions[i] / 8, vector.remaining());
+        }
     }
 
     @Test

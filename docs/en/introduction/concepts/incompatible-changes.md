@@ -771,9 +771,9 @@ If you project a timestamp as a string in the source query and keep it a `STRING
   `float.min/max`, `double.min/max` and `vector.float.min/max` must satisfy min <= max.
   Note that `row.num = 0` (empty source) is still valid. Existing jobs that set invalid
   values and previously ran successfully will now fail fast at startup with a validation
-  error. Jobs that configured a non-multiple of 8 for `binary.vector.dimension`
-  previously generated truncated vectors. Set the intended positive multiple of 8
-  and ensure that it matches the downstream schema; the default remains 8.
+  error. Jobs that configured a non-multiple of 8 for `binary.vector.dimension`,
+  including in `tables_configs`, previously generated truncated vectors. Set the intended
+  positive multiple of 8 and ensure that it matches the downstream schema; the default remains 8.
 
 ### SQL Numeric Predicate Precision
 

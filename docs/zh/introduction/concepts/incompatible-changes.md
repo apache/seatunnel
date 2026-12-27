@@ -651,7 +651,7 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
   `array.size`、`bytes.length` 和 `string.length` 必须 >= 0；`tinyint.min/max`、`smallint.min/max`、
   `int.min/max`、`bigint.min/max`、`float.min/max`、`double.min/max` 和 `vector.float.min/max`
   必须满足 min <= max。注意 `row.num = 0`（空 Source）仍然有效。此前设置了无效值且成功运行的现有作业，
-  将在启动时快速抛出校验错误并失败。此前 `binary.vector.dimension` 设置为非 8 的整数倍时，
+  将在启动时快速抛出校验错误并失败。此前 `binary.vector.dimension`（包括 `tables_configs` 中的配置）设置为非 8 的整数倍时，
   生成的向量会被截断。请将其设置为符合预期的 8 的正整数倍，并确保与下游 Schema 一致；默认值仍为 8。
 
 ### SQL 数值条件的精度

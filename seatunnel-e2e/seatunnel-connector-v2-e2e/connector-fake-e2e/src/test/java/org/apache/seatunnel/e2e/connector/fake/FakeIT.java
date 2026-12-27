@@ -66,7 +66,21 @@ public class FakeIT extends TestSuiteBase {
             disabledReason = "Spark translation does not support vector types")
     public void testBinaryVectorDimension(TestContainer container)
             throws IOException, InterruptedException {
-        String config = "/fake_binary_vector_dimension.conf";
+        assertBinaryVectorDimension(container, "/fake_binary_vector_dimension.conf");
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK},
+            disabledReason = "Spark translation does not support vector types")
+    public void testBinaryVectorDimensionInTablesConfigs(TestContainer container)
+            throws IOException, InterruptedException {
+        assertBinaryVectorDimension(container, "/fake_binary_vector_table_dimension.conf");
+    }
+
+    private void assertBinaryVectorDimension(TestContainer container, String config)
+            throws IOException, InterruptedException {
         Container.ExecResult valid =
                 container.executeJob(config, Collections.singletonList("dimension=8"));
         Assertions.assertEquals(0, valid.getExitCode(), valid.getStdout() + valid.getStderr());
