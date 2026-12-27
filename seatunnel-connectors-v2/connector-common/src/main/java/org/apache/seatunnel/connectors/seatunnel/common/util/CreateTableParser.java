@@ -26,7 +26,8 @@ import java.util.regex.Pattern;
 
 public class CreateTableParser {
 
-    private static final Pattern COLUMN_PATTERN = Pattern.compile("`?(\\w+)`?\\s*([\\w|\\W]*)");
+    private static final Pattern COLUMN_PATTERN =
+            Pattern.compile("(?:`([^`]+)`|(\\w+))\\s*([\\w|\\W]*)");
 
     /**
      * Parses the column definitions between the first {@code (} of a create table template and the
@@ -42,8 +43,9 @@ public class CreateTableParser {
      * <p>SQL comments, {@code -- ...} up to the end of the line and {@code /* ... *}{@code /}, are
      * kept as is too, and quotes, commas and parentheses in them are ignored.
      *
-     * <p>The start and end index of each {@link ColumnInfo} are offsets of the column name in the
-     * original template.
+     * <p>A column name in backticks is read whole, so {@code `p,q`} gives the name {@code p,q}. The
+     * start and end index of each {@link ColumnInfo} are offsets of the column name in the original
+     * template.
      *
      * @throws IllegalArgumentException if a quote or a {@code /*} comment is not closed before the
      *     end of the template
@@ -111,8 +113,8 @@ public class CreateTableParser {
             String columnString, Map<String, ColumnInfo> columnList, int suffixIndex) {
         Matcher matcher = COLUMN_PATTERN.matcher(columnString.trim());
         if (matcher.matches()) {
-            String columnName = matcher.group(1);
-            String otherInfo = matcher.group(2).trim();
+            String columnName = matcher.group(1) != null ? matcher.group(1) : matcher.group(2);
+            String otherInfo = matcher.group(3).trim();
             StringBuilder columnBuilder =
                     new StringBuilder(columnName).append(" ").append(otherInfo);
             if (columnBuilder.toString().toUpperCase().contains("PRIMARY KEY")

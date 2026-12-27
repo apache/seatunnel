@@ -76,8 +76,13 @@ public class CreateTableParserTest {
 
         Assertions.assertEquals("STRING COMMENT \"low,medium)\"", columns.get("level").getInfo());
         Assertions.assertEquals("STRING COMMENT 'it''s, a'", columns.get("note").getInfo());
-        Assertions.assertFalse(columns.containsKey("q"));
-        Assertions.assertTrue(columns.containsKey("path"));
+        Assertions.assertEquals(
+                new HashSet<>(Arrays.asList("level", "note", "p,q", "path\\", "creator")),
+                columns.keySet());
+
+        CreateTableParser.ColumnInfo pq = columns.get("p,q");
+        Assertions.assertEquals("p,q", template.substring(pq.getStartIndex(), pq.getEndIndex()));
+        Assertions.assertEquals("INT", pq.getInfo());
 
         CreateTableParser.ColumnInfo creator = columns.get("creator");
         Assertions.assertEquals(
