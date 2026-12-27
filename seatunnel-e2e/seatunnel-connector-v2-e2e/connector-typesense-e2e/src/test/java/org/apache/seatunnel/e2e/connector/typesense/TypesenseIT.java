@@ -67,8 +67,14 @@ import org.typesense.api.FieldTypes;
 import org.typesense.model.Field;
 import org.typesense.model.SearchResultHit;
 
+import com.sun.net.httpserver.HttpServer;
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -288,6 +294,58 @@ public class TypesenseIT extends TestSuiteBase implements TestResource {
             Assertions.assertThrows(TypesenseConnectorException.class, writer::close);
             Assertions.assertEquals(1, typesenseClient.collectionDocNum(collection));
         } finally {
+            typesenseClient.dropCollection(collection);
+        }
+    }
+
+    @Test
+    public void testCloseAfterIncompleteImportResponse() throws Exception {
+        String collection = "typesense_incomplete_import_response";
+        HttpServer proxy = HttpServer.create();
+        typesenseClient.createCollection(
+                collection,
+                Collections.singletonList(new Field().name("content").type(FieldTypes.STRING)));
+        try {
+            proxy.bind(new InetSocketAddress("127.0.0.1", 0), 0);
+            // Let Typesense assign IDs to both documents, then return only the first result.
+            proxy.createContext(
+                    "/",
+                    exchange -> {
+                        try (BufferedReader input =
+                                new BufferedReader(
+                                        new InputStreamReader(
+                                                exchange.getRequestBody(),
+                                                StandardCharsets.UTF_8))) {
+                            typesenseClient.insert(
+                                    collection, input.lines().collect(Collectors.toList()));
+                        }
+                        byte[] result = "{\"success\":true}\n".getBytes(StandardCharsets.UTF_8);
+                        exchange.sendResponseHeaders(200, result.length);
+                        try (OutputStream output = exchange.getResponseBody()) {
+                            output.write(result);
+                        }
+                    });
+            proxy.start();
+            Map<String, Object> config = connectionConfig();
+            config.put(
+                    TypesenseBaseOptions.HOSTS.key(),
+                    Collections.singletonList("127.0.0.1:" + proxy.getAddress().getPort()));
+            CatalogTable table =
+                    CatalogTable.of(
+                            TableIdentifier.of("ty", "default", collection),
+                            CatalogTableUtil.buildSimpleTextTable());
+            TypesenseSinkWriter writer =
+                    new TypesenseSinkWriter(null, table, ReadonlyConfig.fromMap(config), 2, 2);
+
+            writer.write(new SeaTunnelRow(new Object[] {"first"}));
+            Assertions.assertThrows(
+                    TypesenseConnectorException.class,
+                    () -> writer.write(new SeaTunnelRow(new Object[] {"second"})));
+            Assertions.assertEquals(2, typesenseClient.collectionDocNum(collection));
+            writer.close();
+            Assertions.assertEquals(2, typesenseClient.collectionDocNum(collection));
+        } finally {
+            proxy.stop(0);
             typesenseClient.dropCollection(collection);
         }
     }

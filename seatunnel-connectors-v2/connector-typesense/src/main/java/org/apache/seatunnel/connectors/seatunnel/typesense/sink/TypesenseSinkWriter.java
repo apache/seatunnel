@@ -58,6 +58,7 @@ public class TypesenseSinkWriter
     private final String collection;
     private TypesenseClient typesenseClient;
     private RetryMaterial retryMaterial;
+    private TypesenseBulkImportException terminalFailure;
     private static final long DEFAULT_SLEEP_TIME_MS = 200L;
 
     public TypesenseSinkWriter(
@@ -89,6 +90,7 @@ public class TypesenseSinkWriter
 
     @Override
     public void write(SeaTunnelRow element) {
+        checkForTerminalFailure();
         if (RowKind.UPDATE_BEFORE.equals(element.getRowKind())) {
             return;
         }
@@ -121,6 +123,7 @@ public class TypesenseSinkWriter
     }
 
     private void flush() {
+        checkForTerminalFailure();
         if (requestEsList.isEmpty()) {
             return;
         }
@@ -130,8 +133,12 @@ public class TypesenseSinkWriter
                         try {
                             typesenseClient.insert(collection, requestEsList);
                         } catch (TypesenseBulkImportException e) {
-                            // close() can flush again even after the last retry fails.
-                            replaceWithFailedDocuments(e);
+                            if (e.isRetryable()) {
+                                replaceWithFailedDocuments(e);
+                            } else {
+                                // Typesense may have applied any subset of this batch.
+                                terminalFailure = e;
+                            }
                             throw e;
                         }
                         return null;
@@ -142,6 +149,12 @@ public class TypesenseSinkWriter
             log.error(INSERT_DOC_ERROR.getDescription());
             throw new TypesenseConnectorException(
                     INSERT_DOC_ERROR, INSERT_DOC_ERROR.getDescription(), e);
+        }
+    }
+
+    private void checkForTerminalFailure() {
+        if (terminalFailure != null) {
+            throw terminalFailure;
         }
     }
 
@@ -162,6 +175,8 @@ public class TypesenseSinkWriter
 
     @Override
     public void close() {
-        flush();
+        if (terminalFailure == null) {
+            flush();
+        }
     }
 }

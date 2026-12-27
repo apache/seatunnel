@@ -80,8 +80,9 @@ identified Typesense document failures are retried up to `max_retry_count` times
 
 The connector validates the line-delimited result for every document in a bulk import. An HTTP
 200 response containing `success: false` is treated as a failed write. When Typesense identifies
-the failed rows, retries contain those rows only. A response with missing, extra, or malformed
-results fails the batch without clearing the buffered documents.
+the failed rows, retries contain those rows only. If results are missing, extra, or malformed,
+the writer fails the batch and rejects further writes and commits. Closing the writer skips
+that batch because Typesense may already have accepted some documents.
 
 ### max_batch_size [int]
 

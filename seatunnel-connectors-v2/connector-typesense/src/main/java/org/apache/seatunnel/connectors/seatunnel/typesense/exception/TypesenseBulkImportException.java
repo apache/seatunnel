@@ -36,10 +36,15 @@ public class TypesenseBulkImportException extends TypesenseConnectorException {
         this.retryable = retryable;
     }
 
+    /**
+     * Returns the zero-based indexes of confirmed rejections in the current request. An empty list
+     * means the response could not be matched to the submitted documents.
+     */
     public List<Integer> getFailedDocumentIndexes() {
         return failedDocumentIndexes;
     }
 
+    /** Returns whether the writer may resubmit the documents at the reported indexes. */
     public boolean isRetryable() {
         return retryable;
     }

@@ -27,6 +27,8 @@ import org.apache.seatunnel.connectors.seatunnel.typesense.sink.TypesenseSinkWri
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.sun.net.httpserver.HttpServer;
 
@@ -104,18 +106,7 @@ class TypesenseClientTest {
         String rejected = "{\"success\":false,\"code\":400}\n";
         try (TestHttpServer server = new TestHttpServer(accepted + rejected, rejected, accepted)) {
             server.start();
-            ReadonlyConfig config =
-                    ReadonlyConfig.fromMap(
-                            Map.of(
-                                    TypesenseBaseOptions.HOSTS.key(),
-                                    Collections.singletonList("localhost:" + server.port()),
-                                    TypesenseBaseOptions.APIKEY.key(),
-                                    "api-key"));
-            TypesenseSinkWriter writer =
-                    new TypesenseSinkWriter(
-                            null, CatalogTableUtil.buildSimpleTextTable(), config, 10, 2);
-            writer.write(new SeaTunnelRow(new Object[] {"first"}));
-            writer.write(new SeaTunnelRow(new Object[] {"second"}));
+            TypesenseSinkWriter writer = writerWithTwoDocuments(server);
 
             Assertions.assertThrows(TypesenseConnectorException.class, writer::prepareCommit);
             Assertions.assertEquals(2, server.requestCount());
@@ -124,6 +115,31 @@ class TypesenseClientTest {
             String first = "{\"content\":\"first\"}\n";
             String second = "{\"content\":\"second\"}\n";
             Assertions.assertEquals(Arrays.asList(first + second, second, second), server.requests);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"success\":true}\n", "{\"success\":true}\n{invalid}\n"})
+    void closeDoesNotReplayAnAmbiguousImport(String response) throws Exception {
+        try (TestHttpServer server =
+                new TestHttpServer(response, "{\"success\":true}\n{\"success\":true}\n")) {
+            server.start();
+            TypesenseSinkWriter writer = writerWithTwoDocuments(server);
+
+            TypesenseConnectorException failure =
+                    Assertions.assertThrows(
+                            TypesenseConnectorException.class, writer::prepareCommit);
+            TypesenseBulkImportException cause =
+                    Assertions.assertInstanceOf(
+                            TypesenseBulkImportException.class, failure.getCause());
+            Assertions.assertFalse(cause.isRetryable());
+            Assertions.assertEquals(1, server.requestCount());
+            Assertions.assertThrows(TypesenseConnectorException.class, writer::prepareCommit);
+            Assertions.assertThrows(
+                    TypesenseConnectorException.class,
+                    () -> writer.write(new SeaTunnelRow(new Object[] {"third"})));
+            writer.close();
+            Assertions.assertEquals(1, server.requestCount());
         }
     }
 
@@ -157,6 +173,22 @@ class TypesenseClientTest {
     private TypesenseClient client(TestHttpServer server) {
         return TypesenseClient.createInstance(
                 Collections.singletonList("localhost:" + server.port()), "api-key", "http");
+    }
+
+    private TypesenseSinkWriter writerWithTwoDocuments(TestHttpServer server) {
+        ReadonlyConfig config =
+                ReadonlyConfig.fromMap(
+                        Map.of(
+                                TypesenseBaseOptions.HOSTS.key(),
+                                Collections.singletonList("localhost:" + server.port()),
+                                TypesenseBaseOptions.APIKEY.key(),
+                                "api-key"));
+        TypesenseSinkWriter writer =
+                new TypesenseSinkWriter(
+                        null, CatalogTableUtil.buildSimpleTextTable(), config, 10, 2);
+        writer.write(new SeaTunnelRow(new Object[] {"first"}));
+        writer.write(new SeaTunnelRow(new Object[] {"second"}));
+        return writer;
     }
 
     private List<String> documents() {
