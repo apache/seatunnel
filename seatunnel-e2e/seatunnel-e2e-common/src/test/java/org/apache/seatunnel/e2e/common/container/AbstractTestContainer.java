@@ -48,6 +48,11 @@ public abstract class AbstractTestContainer implements TestContainer {
 
     public static final String SEATUNNEL_HOME = "/tmp/seatunnel/";
 
+    /**
+     * Optional test-specific {@code java.io.tmpdir} applied to container JVMs through launcher env.
+     */
+    public static final String JAVA_IO_TMPDIR_PROPERTY = "seatunnel.e2e.java.io.tmpdir";
+
     protected static final boolean isWindows =
             System.getProperties().getProperty("os.name").toUpperCase().contains("WINDOWS");
 
@@ -99,6 +104,25 @@ public abstract class AbstractTestContainer implements TestContainer {
     protected abstract String getConnectorNamePrefix();
 
     protected abstract List<String> getExtraStartShellCommands();
+
+    /**
+     * Appends a test-scoped {@code -Djava.io.tmpdir} option when configured, so E2E tests can run
+     * the container JVM with an isolated temporary directory.
+     *
+     * @param javaToolOptions existing JVM options, or {@code null}
+     * @return combined JVM options, or {@code javaToolOptions} when no override is configured
+     */
+    protected String appendTestJavaIoTmpDir(String javaToolOptions) {
+        String tmpDir = System.getProperty(JAVA_IO_TMPDIR_PROPERTY);
+        if (tmpDir == null || tmpDir.trim().isEmpty()) {
+            return javaToolOptions;
+        }
+        String tmpOption = "-Djava.io.tmpdir=" + tmpDir;
+        if (javaToolOptions == null || javaToolOptions.trim().isEmpty()) {
+            return tmpOption;
+        }
+        return javaToolOptions + " " + tmpOption;
+    }
 
     /**
      * TODO: issue #2733, Reimplement all modules that override the method, remove this method & use

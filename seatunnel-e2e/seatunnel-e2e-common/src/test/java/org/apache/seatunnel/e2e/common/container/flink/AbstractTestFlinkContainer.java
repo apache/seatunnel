@@ -620,7 +620,7 @@ public abstract class AbstractTestFlinkContainer extends AbstractTestContainer {
      * @param container Flink runtime container being prepared before startup
      */
     protected void applyJavaToolOptions(GenericContainer<?> container) {
-        String javaToolOptions = getJavaToolOptions();
+        String javaToolOptions = appendTestJavaIoTmpDir(getJavaToolOptions());
         if (javaToolOptions != null && !javaToolOptions.trim().isEmpty()) {
             container.withEnv("JAVA_TOOL_OPTIONS", javaToolOptions);
         }

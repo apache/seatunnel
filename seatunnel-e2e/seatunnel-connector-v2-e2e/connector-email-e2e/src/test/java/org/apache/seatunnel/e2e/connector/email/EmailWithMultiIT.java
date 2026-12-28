@@ -19,10 +19,12 @@ package org.apache.seatunnel.e2e.connector.email;
 
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
+import org.apache.seatunnel.e2e.common.container.AbstractTestContainer;
 import org.apache.seatunnel.e2e.common.container.ContainerExtendedFactory;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.e2e.common.junit.TestContainerExtension;
 
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Disabled;
@@ -44,6 +46,7 @@ import javax.mail.Store;
 
 import java.io.IOException;
 import java.util.Properties;
+import java.util.UUID;
 import java.util.stream.Stream;
 
 @Slf4j
@@ -52,17 +55,37 @@ public class EmailWithMultiIT extends TestSuiteBase implements TestResource {
     private static final String HOST = "email-e2e";
     private static final int STMP_PORT = 3025;
     private static final int IMAP_PORT = 3143;
+    private static final String EMAIL_TEMP_DIR = "/tmp/seatunnel-email-e2e-" + UUID.randomUUID();
 
     private GenericContainer<?> smtpContainer;
     private GenericContainer<?> baseContainer;
 
     @TestContainerExtension
     private final ContainerExtendedFactory extendedFactory =
-            container -> this.baseContainer = container;
+            container -> {
+                String javaToolOptions = container.getEnvMap().get("JAVA_TOOL_OPTIONS");
+                if (javaToolOptions == null
+                        || !javaToolOptions.contains("-Djava.io.tmpdir=" + EMAIL_TEMP_DIR)) {
+                    throw new IllegalStateException(
+                            "Email test temp directory was not applied to container JVM: "
+                                    + javaToolOptions);
+                }
+                Container.ExecResult mkdir =
+                        container.execInContainer("mkdir", "-p", EMAIL_TEMP_DIR);
+                if (mkdir.getExitCode() != 0) {
+                    throw new IOException(
+                            "Failed to create email test temp directory "
+                                    + EMAIL_TEMP_DIR
+                                    + ": "
+                                    + mkdir.getStderr());
+                }
+                this.baseContainer = container;
+            };
 
     @BeforeAll
     @Override
     public void startUp() {
+        System.setProperty(AbstractTestContainer.JAVA_IO_TMPDIR_PROPERTY, EMAIL_TEMP_DIR);
         this.smtpContainer =
                 new GenericContainer<>(DockerImageName.parse(IMAGE))
                         .withNetwork(NETWORK)
@@ -74,10 +97,15 @@ public class EmailWithMultiIT extends TestSuiteBase implements TestResource {
         log.info("SMTP container started");
     }
 
+    @AfterAll
     @Override
     public void tearDown() throws Exception {
-        if (smtpContainer != null) {
-            smtpContainer.stop();
+        try {
+            if (smtpContainer != null) {
+                smtpContainer.stop();
+            }
+        } finally {
+            System.clearProperty(AbstractTestContainer.JAVA_IO_TMPDIR_PROPERTY);
         }
     }
 
@@ -102,11 +130,22 @@ public class EmailWithMultiIT extends TestSuiteBase implements TestResource {
                 baseContainer.execInContainer(
                         "sh",
                         "-c",
-                        "for f in /tmp/seatunnel-email-*.tmp; do if [ -e \"$f\" ]; then exit 1; fi; done; exit 0");
+                        "if [ ! -d "
+                                + EMAIL_TEMP_DIR
+                                + " ]; then echo 'missing test temp directory'; exit 2; fi; "
+                                + "if [ -n \"$(ls -A "
+                                + EMAIL_TEMP_DIR
+                                + ")\" ]; then ls -la "
+                                + EMAIL_TEMP_DIR
+                                + "; exit 1; fi");
         Assertions.assertEquals(
                 0,
                 checkResult.getExitCode(),
-                "Temporary email attachment files should be deleted after sending");
+                "Temporary email attachment files should be deleted from "
+                        + EMAIL_TEMP_DIR
+                        + ": "
+                        + checkResult.getStdout()
+                        + checkResult.getStderr());
     }
 
     private Session setupImap() {

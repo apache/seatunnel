@@ -79,6 +79,10 @@ public abstract class AbstractTestSparkContainer extends AbstractTestContainer {
         }
         copySeaTunnelStarterToContainer(master);
         copySeaTunnelStarterLoggingToContainer(master);
+        String javaToolOptions = appendTestJavaIoTmpDir(null);
+        if (javaToolOptions != null && !javaToolOptions.trim().isEmpty()) {
+            master.withEnv("JAVA_TOOL_OPTIONS", javaToolOptions);
+        }
 
         // In most case we can just use standalone mode to execute a spark job, if we want to use
         // cluster mode, we need to
