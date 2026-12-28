@@ -4,6 +4,12 @@
 
 ## dev
 
+### SQL Transform：`REPLACE` 在显式传入 `NULL` 参数时返回 `NULL`
+
+- **行为变更**：在 Zeta SQL 的 `REPLACE(string, searchString[, replacementString])` 函数中，显式传入 `NULL` 搜索字符串或替换字符串时现在统一返回 `NULL`。此前传入 `NULL` 搜索字符串会抛出 `NullPointerException`，而传入 `NULL` 第三参数（`REPLACE(str, search, NULL)`）会被静默视为 `""` 并删除匹配项。省略第三个参数（`REPLACE(str, search)`）或显式传入 `''` 仍保持删除匹配子串的行为。
+- **影响**：现有作业如果将可空列作为 `REPLACE` 的第三个参数，当该列值为 `NULL` 时，输出将变为 `NULL`，不再删除 `searchString`。
+- **迁移指南**：如果作业依赖 `NULL` 替换列删除匹配项，请将表达式改为 `REPLACE(str, search, COALESCE(replacement, ''))`；若无条件删除匹配项，请使用两参数形式 `REPLACE(str, search)`。 (#14409)
+
 ### 脏数据收集器配置与扩展 SPI
 
 以下变化针对 #10502 引入的开发版脏数据 API。

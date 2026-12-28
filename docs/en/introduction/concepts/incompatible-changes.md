@@ -5,6 +5,12 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### SQL Transform: `REPLACE` returns `NULL` for explicit `NULL` arguments
+
+- **Behavior change**: In Zeta SQL `REPLACE(string, searchString[, replacementString])`, an explicitly supplied `NULL` search string or replacement string now returns `NULL`. Previously, a `NULL` search string threw `NullPointerException`, and a `NULL` third argument (`REPLACE(str, search, NULL)`) silently converted `NULL` to `""` and deleted matches instead of returning `NULL`. Omitting the third argument (`REPLACE(str, search)`) or passing `''` continues to remove matched substrings.
+- **Impact**: Existing jobs passing a nullable column as the third argument of `REPLACE` now receive `NULL` when that column evaluates to `NULL` instead of deleting `searchString`.
+- **Migration Guide**: If a pipeline relies on a `NULL` replacement column deleting matched substrings, update the expression to `REPLACE(str, search, COALESCE(replacement, ''))`, or use the two-argument form `REPLACE(str, search)` when deletion is unconditional. (#14409)
+
 ### Dirty-data collector configuration and extension SPI
 
 These changes apply to the development dirty-data API introduced by #10502.
