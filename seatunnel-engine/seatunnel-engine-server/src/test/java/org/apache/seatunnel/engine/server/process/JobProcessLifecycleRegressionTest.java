@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.api.common.metrics.Measurement;
 import org.apache.seatunnel.api.common.metrics.MetricTags;
+import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.common.constants.JobMode;
@@ -35,6 +36,7 @@ import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
+import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
@@ -2342,6 +2344,98 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                 SeaTunnelTaskState.PREPARE_CLOSE,
                 ReflectionUtils.getField(task, SourceSplitEnumeratorTask.class, "currState")
                         .orElse(null));
+    }
+
+    @Test
+    @Timeout(30)
+    void concurrentReaderClosesLeaveCapacityForNestedMasterCalls() throws Exception {
+        InternalSerializationService serializer =
+                (InternalSerializationService) nodeEngine.getSerializationService();
+        Address local = new Address("127.0.0.1", 5801);
+        long job = 75002L;
+        TaskLocation enumerator = new TaskLocation(new TaskGroupLocation(job, 1, 1L), 1L, 0);
+        CountDownLatch firstBatch = new CountDownLatch(4);
+        CountDownLatch releaseMaster = new CountDownLatch(1);
+        AtomicInteger closed = new AtomicInteger();
+        try (PipedInputStream toWorker = new PipedInputStream(65536);
+                PipedOutputStream upload = new PipedOutputStream(toWorker);
+                PipedInputStream toChild = new PipedInputStream(65536);
+                PipedOutputStream download = new PipedOutputStream(toChild);
+                JobProcessChannel worker =
+                        new JobProcessChannel(serializer, toWorker, download, e -> {});
+                JobProcessChannel child =
+                        new JobProcessChannel(serializer, toChild, upload, e -> {})) {
+            TaskServices services = Mockito.mock(TaskServices.class, Mockito.RETURNS_DEEP_STUBS);
+            TaskExecutionService tasks = services.getTaskExecutionService();
+            SourceAction<?, ?, ?> source =
+                    Mockito.mock(SourceAction.class, Mockito.RETURNS_DEEP_STUBS);
+            Mockito.when(source.getSource().getBoundedness()).thenReturn(Boundedness.UNBOUNDED);
+            SourceSplitEnumeratorTask<?> task =
+                    new SourceSplitEnumeratorTask<>(job, enumerator, source);
+            task.setTaskExecutionContext(new ProcessTaskExecutionContext(task, tasks, child));
+            task.init();
+            Mockito.doReturn(task).when(tasks).getTask(enumerator);
+            var context = tasks.getExecutionContext(enumerator.getTaskGroupLocation());
+            Mockito.doReturn(getClass().getClassLoader())
+                    .when(context)
+                    .getClassLoader(enumerator.getTaskID());
+            // One reader keeps consuming changes while the other 17 close.
+            List<TaskLocation> readers = new ArrayList<>();
+            for (int i = 0; i < 18; i++) {
+                TaskLocation reader = new TaskLocation(new TaskGroupLocation(job, 1, 2L), 1L, i);
+                task.addTaskMemberMapping(reader, local);
+                readers.add(reader);
+            }
+            worker.start(
+                    (command, data) -> {
+                        if ("member".equals(command)) {
+                            return worker.invoke(data.readObject(), data.readObject()).join();
+                        }
+                        assertEquals("master", command);
+                        CloseIdleReaderOperation close = data.readObject();
+                        assertTrue(close.targetsMasterJob(job));
+                        firstBatch.countDown();
+                        assertTrue(releaseMaster.await(15, TimeUnit.SECONDS));
+                        closed.incrementAndGet();
+                        return null;
+                    });
+            child.start(
+                    (command, data) -> {
+                        assertEquals("invoke", command);
+                        SourceNoMoreElementOperation op = data.readObject();
+                        assertTrue(op.targetsJob(job));
+                        data.readObject(); // caller address
+                        op.setService(services);
+                        op.run();
+                        return null;
+                    });
+
+            // Each local close needs two worker handlers. Without backpressure 17 exceed 32.
+            Future<List<Future<Object>>> submitted =
+                    CompletableFuture.supplyAsync(
+                            () -> {
+                                List<Future<Object>> replies = new ArrayList<>();
+                                for (TaskLocation reader : readers.subList(1, readers.size())) {
+                                    replies.add(
+                                            child.sendToMember(
+                                                    new SourceNoMoreElementOperation(
+                                                            reader, enumerator),
+                                                    local));
+                                }
+                                return replies;
+                            });
+            try {
+                assertTrue(firstBatch.await(10, TimeUnit.SECONDS));
+                assertThrows(
+                        TimeoutException.class, () -> submitted.get(200, TimeUnit.MILLISECONDS));
+            } finally {
+                releaseMaster.countDown();
+            }
+            for (Future<Object> reply : submitted.get(10, TimeUnit.SECONDS)) {
+                reply.get(5, TimeUnit.SECONDS);
+            }
+            assertEquals(17, closed.get());
+        }
     }
 
     /**

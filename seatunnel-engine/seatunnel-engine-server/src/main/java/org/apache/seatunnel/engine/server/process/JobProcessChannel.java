@@ -30,6 +30,7 @@ import org.apache.seatunnel.engine.server.task.operation.source.AssignSplitOpera
 import org.apache.seatunnel.engine.server.task.operation.source.LastCheckpointNotifyOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.RequestSplitOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.RestoredSplitOperation;
+import org.apache.seatunnel.engine.server.task.operation.source.SourceNoMoreElementOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.SourceRegisterOperation;
 
 import com.hazelcast.cluster.Address;
@@ -88,7 +89,8 @@ public final class JobProcessChannel implements AutoCloseable {
     // four of the 32 handlers remain available for nested assignments and reader callbacks.
     private final Semaphore splitRequests = new Semaphore(8, true);
     private final Semaphore barriers = new Semaphore(16, true);
-    // Readers register together after restore and report final metrics together on close.
+    // Bound concurrent reader closes, but leave the nested CloseIdleReaderOperation free
+    // to reach the master while the outer SourceNoMoreElementOperation holds a permit.
     // Readiness must not wait for a split permit held until the enumerator opens.
     private final Semaphore lifecycle = new Semaphore(4, true);
 
@@ -253,6 +255,7 @@ public final class JobProcessChannel implements AutoCloseable {
             // SinkPrepareCommitOperation extends BarrierFlowOperation but is a nested callback.
             window = barriers;
         } else if (op instanceof SourceRegisterOperation
+                || op instanceof SourceNoMoreElementOperation
                 || op instanceof SinkRegisterOperation
                 || op instanceof GetTaskGroupAddressOperation
                 || op instanceof TaskReportStatusOperation
