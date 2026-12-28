@@ -83,6 +83,18 @@ public class CsvDateTimeParsingTest {
     }
 
     @Test
+    public void testInvalidTimestampReportsFieldAndValue() {
+        CsvDeserializationSchema schema = schema(LocalTimeType.LOCAL_DATE_TIME_TYPE);
+        SeaTunnelRuntimeException error =
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class, () -> parse(schema, "not-a-timestamp"));
+        Assertions.assertEquals(
+                CommonErrorCode.FORMAT_DATETIME_ERROR, error.getSeaTunnelErrorCode());
+        Assertions.assertTrue(error.getMessage().contains("not-a-timestamp"), error.getMessage());
+        Assertions.assertTrue(error.getMessage().contains(FIELD), error.getMessage());
+    }
+
+    @Test
     public void testInvalidTimeReportsFieldAndValue() {
         CsvDeserializationSchema schema = schema(LocalTimeType.LOCAL_TIME_TYPE);
         SeaTunnelRuntimeException error =
