@@ -17,32 +17,31 @@
 
 package org.apache.seatunnel.engine.server.trace;
 
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
-
 /** Tracks a simple per-second budget so each worker can cap stain trace generation. */
 public final class StainTraceBudget {
-    private final AtomicLong second = new AtomicLong(-1L);
-    private final AtomicInteger count = new AtomicInteger(0);
+    private long second = Long.MIN_VALUE;
+    private int count;
 
-    /** Attempts to reserve one trace slot in the current second and resets counters on rollover. */
-    public boolean tryAcquire(int maxPerSecond, long nowMs) {
+    /**
+     * Rolls the window forward and reserves a slot under the same lock. A delayed source may still
+     * carry a timestamp from a previous second, whose budget has already closed.
+     */
+    public synchronized boolean tryAcquire(int maxPerSecond, long nowMs) {
         if (maxPerSecond <= 0) {
             return false;
         }
         long nowSecond = nowMs / 1000L;
-        long prev = second.get();
-        if (prev != nowSecond && second.compareAndSet(prev, nowSecond)) {
-            count.set(0);
+        if (nowSecond < second) {
+            return false;
         }
-        while (true) {
-            int cur = count.get();
-            if (cur >= maxPerSecond) {
-                return false;
-            }
-            if (count.compareAndSet(cur, cur + 1)) {
-                return true;
-            }
+        if (nowSecond > second) {
+            second = nowSecond;
+            count = 0;
         }
+        if (count >= maxPerSecond) {
+            return false;
+        }
+        count++;
+        return true;
     }
 }

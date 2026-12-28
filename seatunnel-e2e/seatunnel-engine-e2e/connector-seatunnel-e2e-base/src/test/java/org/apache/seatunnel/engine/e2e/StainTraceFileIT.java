@@ -48,6 +48,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -167,6 +168,9 @@ public class StainTraceFileIT {
 
     /** Row count of {@link #BOUNDED_TRACE_JOB_CONF}; far below the engine default sample rate. */
     private static final int BOUNDED_JOB_ROWS = 3;
+
+    /** Allows all bounded rows while throttling bursts from the streaming fixture. */
+    private static final int MAX_TRACES_PER_SECOND_PER_WORKER = 8;
 
     private static final int PIPELINE_ID = 1;
 
@@ -406,6 +410,7 @@ public class StainTraceFileIT {
         }
 
         Set<String> traceIds = new HashSet<>();
+        Map<Long, Integer> tracesPerSecond = new HashMap<>();
         boolean sourceAndSinkOnOneSpan = false;
         for (String line : lines) {
             Map<String, Object> root = JsonUtils.toMap(JsonUtils.parseObject(line));
@@ -447,6 +452,12 @@ public class StainTraceFileIT {
                     SPAN_ID_PATTERN.matcher(String.valueOf(span.get("spanId"))).matches(),
                     "spanId must be a 64 bit hex id");
             long startNanos = Long.parseLong(String.valueOf(span.get("startTimeUnixNano")));
+            // This cluster has one worker. The span starts at the timestamp used for sampling.
+            long sourceSecond = TimeUnit.NANOSECONDS.toSeconds(startNanos);
+            int traceCount = tracesPerSecond.merge(sourceSecond, 1, Integer::sum);
+            Assertions.assertTrue(
+                    traceCount <= MAX_TRACES_PER_SECOND_PER_WORKER,
+                    "Worker exceeded its stain trace budget in second " + sourceSecond);
             long endNanos = Long.parseLong(String.valueOf(span.get("endTimeUnixNano")));
             Assertions.assertTrue(
                     endNanos >= startNanos, "The span end must not precede its start: " + line);
@@ -616,7 +627,9 @@ public class StainTraceFileIT {
                 .append(sampleRate)
                 .append("\n")
                 .append("    stain-trace-file-flush-interval-seconds: 1\n")
-                .append("    stain-trace-max-traces-per-second-per-worker: 200\n");
+                .append("    stain-trace-max-traces-per-second-per-worker: ")
+                .append(MAX_TRACES_PER_SECOND_PER_WORKER)
+                .append("\n");
         Files.write(seatunnelYaml, yaml.toString().getBytes(StandardCharsets.UTF_8));
 
         String previous = System.getProperty("seatunnel.config");

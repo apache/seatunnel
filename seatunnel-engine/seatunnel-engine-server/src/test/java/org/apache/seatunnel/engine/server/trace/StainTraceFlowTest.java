@@ -52,6 +52,7 @@ import org.apache.seatunnel.engine.server.task.group.queue.IntermediateBlockingQ
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.Mockito;
 
 import java.lang.reflect.Field;
@@ -66,11 +67,12 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 
 /** Covers end-to-end stain trace behavior across source, queue, transform, and sink stages. */
+@ResourceLock("StainTraceSampler.WORKER_BUDGET")
 public class StainTraceFlowTest {
 
     @Test
     void testEndToEndStagesAndSingleEventReport() throws Exception {
-        long nowMs = 1_700_000_001_000L;
+        long nowMs = StainTraceSamplerTest.nextWorkerWindowMillis();
         TestMetricsContext metricsContext = new TestMetricsContext();
         List<Event> reported = new ArrayList<>();
         TaskExecutionContext taskExecutionContext = mockTaskExecutionContext(reported);
@@ -142,7 +144,7 @@ public class StainTraceFlowTest {
 
     @Test
     void testFilteredRowDoesNotReportEvent() throws Exception {
-        long nowMs = 1_700_000_002_000L;
+        long nowMs = StainTraceSamplerTest.nextWorkerWindowMillis();
         TestMetricsContext metricsContext = new TestMetricsContext();
         List<Event> reported = new ArrayList<>();
         TaskExecutionContext taskExecutionContext = mockTaskExecutionContext(reported);
@@ -219,7 +221,7 @@ public class StainTraceFlowTest {
 
     @Test
     void testSamplingRateEffectiveInEndToEndFlow() throws Exception {
-        long nowMs = 1_700_000_003_000L;
+        long nowMs = StainTraceSamplerTest.nextWorkerWindowMillis();
         TestMetricsContext metricsContext = new TestMetricsContext();
         List<Event> reported = new ArrayList<>();
         TaskExecutionContext taskExecutionContext = mockTaskExecutionContext(reported);
@@ -278,7 +280,7 @@ public class StainTraceFlowTest {
 
     @Test
     void testWorkerBudgetEffectiveInEndToEndFlow() throws Exception {
-        long nowMs = 1_700_000_004_000L;
+        long nowMs = StainTraceSamplerTest.nextWorkerWindowMillis();
         TestMetricsContext metricsContext = new TestMetricsContext();
         List<Event> reported = new ArrayList<>();
         TaskExecutionContext taskExecutionContext = mockTaskExecutionContext(reported);

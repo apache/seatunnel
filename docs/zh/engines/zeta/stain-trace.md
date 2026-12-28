@@ -118,7 +118,7 @@ open report.html
 |-----|------|--------|------|
 | stain-trace-enabled | boolean | false | 启用追踪的主开关 |
 | stain-trace-sample-rate | int | 100000 | 每 N 条记录采样 1 条。旧名称 `stain-trace-sample-interval` 仍作为兼容别名被接受 |
-| stain-trace-max-traces-per-second-per-worker | int | 50 | 每个 Worker 每秒最大追踪数 |
+| stain-trace-max-traces-per-second-per-worker | int | 50 | 每个 Worker 每秒的最大追踪数。配额按自然秒重置，Worker 会跳过时间戳早于当前窗口的延迟采样。 |
 | stain-trace-max-entries-per-trace | int | 32 | 每条追踪最大阶段条目数 |
 | stain-trace-propagate-to-all-splits | boolean | false | 是否传播到所有分裂输出 |
 | stain-trace-file-base-path | string | 无 | 文件存储根目录。未显式配置该路径时，本地文件写入保持关闭 |
