@@ -38,6 +38,7 @@ import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.util.List;
 import java.util.Locale;
@@ -966,8 +967,11 @@ public class GravitinoTableSchemaConvertorTest {
     }
 
     @Test
+    @ResourceLock("java.util.Locale")
     void testConvertTypeIsIndependentOfDefaultLocale() throws Exception {
         Locale defaultLocale = Locale.getDefault();
+        Locale displayLocale = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale formatLocale = Locale.getDefault(Locale.Category.FORMAT);
         try {
             // In a Turkish or Azerbaijani locale an upper-case "I" is lower-cased to
             // a dotless "i" (U+0131), so a locale dependent conversion would not match
@@ -982,6 +986,8 @@ public class GravitinoTableSchemaConvertorTest {
             Assertions.assertEquals(BasicType.INT_TYPE, column.getDataType());
         } finally {
             Locale.setDefault(defaultLocale);
+            Locale.setDefault(Locale.Category.DISPLAY, displayLocale);
+            Locale.setDefault(Locale.Category.FORMAT, formatLocale);
         }
     }
 }

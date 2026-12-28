@@ -19,6 +19,7 @@ package org.apache.seatunnel.api.common;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.util.Locale;
 
@@ -35,8 +36,11 @@ public class PluginIdentifierTest {
     }
 
     @Test
+    @ResourceLock("java.util.Locale")
     public void testHashCodeIsIndependentOfDefaultLocale() {
         Locale defaultLocale = Locale.getDefault();
+        Locale displayLocale = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale formatLocale = Locale.getDefault(Locale.Category.FORMAT);
         try {
             // In a Turkish or Azerbaijani locale an upper-case "I" lower-cases to
             // a dotless "i", so a locale dependent hash code would differ from the
@@ -48,6 +52,8 @@ public class PluginIdentifierTest {
             Assertions.assertEquals(identifier.hashCode(), sameIdentifier.hashCode());
         } finally {
             Locale.setDefault(defaultLocale);
+            Locale.setDefault(Locale.Category.DISPLAY, displayLocale);
+            Locale.setDefault(Locale.Category.FORMAT, formatLocale);
         }
     }
 }

@@ -26,9 +26,11 @@ import org.apache.seatunnel.common.constants.MetaLakeType;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.util.Locale;
 
+@ResourceLock("java.util.Locale")
 public class MetalakeLocaleTest {
 
     private static final String JOB_CONFIG =
@@ -44,6 +46,8 @@ public class MetalakeLocaleTest {
     @Test
     public void testCreateTypeMapperIsIndependentOfDefaultLocale() {
         Locale defaultLocale = Locale.getDefault();
+        Locale displayLocale = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale formatLocale = Locale.getDefault(Locale.Category.FORMAT);
         try {
             // The registry is keyed by the lower-cased type name while the lookup
             // lower-cases the enum constant name, so a locale dependent conversion
@@ -52,12 +56,16 @@ public class MetalakeLocaleTest {
             Assertions.assertNotNull(MetaLakeFactory.createTypeMapper(MetaLakeType.GRAVITINO));
         } finally {
             Locale.setDefault(defaultLocale);
+            Locale.setDefault(Locale.Category.DISPLAY, displayLocale);
+            Locale.setDefault(Locale.Category.FORMAT, formatLocale);
         }
     }
 
     @Test
     public void testGetMetalakeConfigIsIndependentOfDefaultLocale() {
         Locale defaultLocale = Locale.getDefault();
+        Locale displayLocale = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale formatLocale = Locale.getDefault(Locale.Category.FORMAT);
         try {
             // The configured type name "gravitino" upper-cases to "GRAVİTİNO" in a
             // Turkish locale, which is not a MetaLakeType constant.
@@ -75,6 +83,8 @@ public class MetalakeLocaleTest {
                     envConfig.getString(EnvCommonOptions.METALAKE_URL.key()));
         } finally {
             Locale.setDefault(defaultLocale);
+            Locale.setDefault(Locale.Category.DISPLAY, displayLocale);
+            Locale.setDefault(Locale.Category.FORMAT, formatLocale);
         }
     }
 }
