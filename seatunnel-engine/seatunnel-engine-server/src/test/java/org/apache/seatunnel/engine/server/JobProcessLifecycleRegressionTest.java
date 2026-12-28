@@ -2454,6 +2454,15 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             TimeUnit.MILLISECONDS.sleep(200);
             // Both enumerators share one channel. Unrelated RPCs must still make progress.
             child.request("probe").get(5, TimeUnit.SECONDS);
+            // A cancelled task still closes its reader and reports its final counters.
+            try {
+                Thread.currentThread().interrupt();
+                child.request("event").join();
+                child.request("report").join();
+                assertTrue(Thread.currentThread().isInterrupted());
+            } finally {
+                Thread.interrupted();
+            }
             assertEquals(16, maxActiveBarriers.get());
             releaseBarriers.countDown();
             fanout.get(15, TimeUnit.SECONDS);
@@ -2549,6 +2558,16 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         TaskLocation task = new TaskLocation(group, 1L, 0);
         SeaTunnelMetricsContext old = Mockito.mock(SeaTunnelMetricsContext.class);
         SeaTunnelMetricsContext current = Mockito.mock(SeaTunnelMetricsContext.class);
+        // A periodic report has started but cannot stand in for the last task's report
+        // until its counters are actually available to the worker's history query.
+        JobProcessMetrics.Report terminal = live.beginReport();
+        JobProcessMetrics.Report periodic = live.beginReport();
+        terminal.group(Map.of(task, current), Map.of(task, "terminal"));
+        assertTrue(metrics.publish(live, terminal, ignored -> true));
+        assertEquals(1, metrics.snapshot(Stream.empty()).size());
+        periodic.group(Map.of(task, current), Map.of(task, "periodic"));
+        assertTrue(metrics.publish(live, periodic, ignored -> true));
+
         JobProcessMetrics.Report slow = live.beginReport();
         JobProcessMetrics.Report latest = live.beginReport();
         latest.group(Map.of(task, current), Map.of(task, "current"));
@@ -2567,13 +2586,17 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
 
         // Clean while grouping outside the lock, then reuse the location in the same JVM.
         JobProcessMetrics.Report inFlight = live.beginReport();
+        JobProcessMetrics.Report alsoInFlight = live.beginReport();
         metrics.remove(group, live);
         assertTrue(metrics.snapshot(Stream.of(live)).isEmpty());
         TaskLocation sibling = new TaskLocation(new TaskGroupLocation(76001L, 1, 2L), 2L, 0);
         Map<TaskLocation, SeaTunnelMetricsContext> incoming = Map.of(task, old, sibling, current);
-        inFlight.group(incoming, Map.of(task, "old", sibling, "sibling"));
-        assertTrue(metrics.publish(live, inFlight, ignored -> true));
-        assertEquals(Map.of(sibling, current), inFlight.forMaster(incoming));
+        for (JobProcessMetrics.Report report : List.of(inFlight, alsoInFlight)) {
+            report.group(incoming, Map.of(task, "old", sibling, "sibling"));
+            assertTrue(metrics.publish(live, report, ignored -> true));
+            assertEquals(Map.of(sibling, current), report.forMaster(incoming));
+            assertEquals(1, metrics.snapshot(Stream.of(live)).size());
+        }
         metrics.remove(sibling.getTaskGroupLocation(), live);
         assertTrue(metrics.snapshot(Stream.of(live)).isEmpty());
         JobProcessMetrics.Report replacement = live.beginReport();

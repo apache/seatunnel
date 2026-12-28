@@ -21,13 +21,17 @@ import org.apache.seatunnel.common.utils.function.SupplierWithException;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
 import org.apache.seatunnel.engine.server.exception.JobProcessBusyException;
 import org.apache.seatunnel.engine.server.execution.TaskGateway;
+import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupAddressOperation;
 import org.apache.seatunnel.engine.server.task.operation.checkpoint.BarrierFlowOperation;
+import org.apache.seatunnel.engine.server.task.operation.sink.SinkRegisterOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.AssignSplitOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.LastCheckpointNotifyOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.RequestSplitOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.RestoredSplitOperation;
+import org.apache.seatunnel.engine.server.task.operation.source.SourceRegisterOperation;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.serialization.InternalSerializationService;
@@ -81,10 +85,13 @@ final class JobProcessChannel implements TaskGateway, AutoCloseable {
     private static final String FAILURE = "failure";
     private static final String BUSY = "busy";
 
-    // Each end of the pipe bounds its own fan-out. Even when both windows are full,
-    // eight of the 32 handlers remain available for nested assignments and events.
+    // Each end of the pipe bounds its own fan-out. Even when all three windows are full,
+    // four of the 32 handlers remain available for nested assignments and reader callbacks.
     private final Semaphore splitRequests = new Semaphore(8, true);
     private final Semaphore barriers = new Semaphore(16, true);
+    // Readers register together after restore and report final metrics together on close.
+    // Readiness must not wait for a split permit held until the enumerator opens.
+    private final Semaphore lifecycle = new Semaphore(4, true);
 
     private enum TrafficClass {
         ORDINARY,
@@ -231,32 +238,46 @@ final class JobProcessChannel implements TaskGateway, AutoCloseable {
 
     @Override
     public <E> CompletableFuture<E> sendToMember(Operation op, Address address) {
-        return sendTask("member", op, address);
+        return request("member", op, address);
     }
 
     // The worker also forwards operations from remote members, including thread-mode senders.
     <E> CompletableFuture<E> invoke(Operation op, Address caller) {
-        return sendTask("invoke", op, caller);
+        return request("invoke", op, caller);
     }
 
-    private <E> CompletableFuture<E> sendTask(String command, Operation op, Address address) {
+    <E> CompletableFuture<E> request(String command, Object... args) {
+        Object op = args.length == 0 ? null : args[0];
+        boolean notification = "event".equals(command) || "report".equals(command);
         Semaphore window;
-        if (op instanceof RequestSplitOperation) {
+        if (op instanceof RequestSplitOperation || op instanceof RestoredSplitOperation) {
             window = splitRequests;
-        } else if (op.getClass() == BarrierFlowOperation.class) {
+        } else if (op != null && op.getClass() == BarrierFlowOperation.class) {
             // SinkPrepareCommitOperation extends BarrierFlowOperation but is a nested callback.
             window = barriers;
+        } else if (op instanceof SourceRegisterOperation
+                || op instanceof SinkRegisterOperation
+                || op instanceof GetTaskGroupAddressOperation
+                || op instanceof TaskReportStatusOperation
+                || notification) {
+            window = lifecycle;
         } else {
-            return request(command, op, address);
+            return requestInternal(command, args);
         }
         try {
-            window.acquire();
+            if (notification) {
+                // Cancellation interrupts task threads before close. Match the caller's join()
+                // and preserve the interrupt flag while delivering close events and metrics.
+                window.acquireUninterruptibly();
+            } else {
+                window.acquire();
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new CompletionException(e);
         }
         try {
-            CompletableFuture<E> reply = request(command, op, address);
+            CompletableFuture<E> reply = requestInternal(command, args);
             reply.whenComplete((result, error) -> window.release());
             return reply;
         } catch (RuntimeException | Error failure) {
@@ -335,7 +356,7 @@ final class JobProcessChannel implements TaskGateway, AutoCloseable {
     }
 
     /** An ambiguous timeout fences the whole job process to prevent a late, untracked deploy. */
-    <T> CompletableFuture<T> request(String command, Object... args) {
+    private <T> CompletableFuture<T> requestInternal(String command, Object[] args) {
         long id = sequence.incrementAndGet();
         CompletableFuture<Object> future = new CompletableFuture<>();
         TrafficClass trafficClass = trafficClassFor(command, args);

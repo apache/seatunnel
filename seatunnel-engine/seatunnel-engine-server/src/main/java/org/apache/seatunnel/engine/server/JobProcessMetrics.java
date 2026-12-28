@@ -46,19 +46,27 @@ final class JobProcessMetrics {
 
     /** One per child. Order reports at handler entry, before deserialization and grouping. */
     static final class Live {
-        private Report pending;
+        private long started;
+        private long published;
+        // Clean invalidates this group's reports up to the last local handler already started.
+        private final Map<TaskGroupLocation, Long> clearedThrough = new HashMap<>();
         private Map<TaskGroupLocation, Group> groups = new HashMap<>();
 
         Report beginReport() {
-            pending = new Report();
-            return pending;
+            return new Report(++started);
         }
     }
 
     static final class Report {
+        // Worker handler order only. The sender may have collected snapshots in another order.
+        private final long sequence;
         private final Map<TaskGroupLocation, Group> groups = new HashMap<>();
-        // Written under the manager lock until publication, then read only by the sender.
+        // Written under the manager lock at publication, then read only by the sender.
         private final Set<TaskGroupLocation> cleared = new HashSet<>();
+
+        private Report(long sequence) {
+            this.sequence = sequence;
+        }
 
         void group(
                 Map<TaskLocation, SeaTunnelMetricsContext> snapshot,
@@ -90,12 +98,13 @@ final class JobProcessMetrics {
 
     /** Publish the same read-only group data in both views. A slower old report cannot win. */
     boolean publish(Live live, Report report, Predicate<TaskGroupLocation> owned) {
-        if (live.pending != report) {
+        // A later report still being grouped cannot serve the master's final metrics query.
+        if (report.sequence <= live.published) {
             return false;
         }
-        live.pending = null;
         for (TaskGroupLocation group : report.groups.keySet()) {
-            if (!owned.test(group)) {
+            if (report.sequence <= live.clearedThrough.getOrDefault(group, 0L)
+                    || !owned.test(group)) {
                 report.cleared.add(group);
             }
         }
@@ -111,6 +120,8 @@ final class JobProcessMetrics {
             // Live groups are still exported even if there are more than the retention cap.
             evict(ignored -> true);
         }
+        live.published = report.sequence;
+        live.clearedThrough.values().removeIf(sequence -> sequence <= live.published);
         return true;
     }
 
@@ -127,8 +138,8 @@ final class JobProcessMetrics {
         retained.remove(group);
         if (live != null) {
             live.groups.remove(group);
-            if (live.pending != null) {
-                live.pending.cleared.add(group);
+            if (live.started > live.published) {
+                live.clearedThrough.put(group, live.started);
             }
         }
     }

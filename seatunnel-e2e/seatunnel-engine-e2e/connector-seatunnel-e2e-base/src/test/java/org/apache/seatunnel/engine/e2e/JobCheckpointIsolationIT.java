@@ -139,6 +139,8 @@ public class JobCheckpointIsolationIT {
     private static final Path NEIGHBOUR_PROBE = PROBE_DIR.resolve("neighbour.events");
     private static final Path ARM_MARKER = PROBE_DIR.resolve("arm-faulty-checkpoint");
     private static final Path SPLIT_REQUESTS = PROBE_DIR.resolve("split-requests.events");
+    private static final Path RESTORE_SPLITS = PROBE_DIR.resolve("restore-splits.events");
+    private static final int RESTORING_READERS = 33;
     private static final int CONCURRENT_READERS = 32;
 
     private static final long JOB_STATE_TIMEOUT_SECONDS = 120L;
@@ -394,17 +396,33 @@ public class JobCheckpointIsolationIT {
                 == CONCURRENT_READERS;
     }
 
+    @Test
+    public void parallelReadersRestoreWhileEnumeratorOpens() throws Exception {
+        verifyWorkerLoss(1, LargeState.PARALLEL_READERS);
+    }
+
     private enum LargeState {
         NONE,
         WRITER,
-        READER
+        READER,
+        PARALLEL_READERS
     }
 
     private void verifyWorkerLoss(int processLimit, LargeState largeState) throws Exception {
         prepareProbeDirectory();
         Path sourceConfig =
                 Paths.get(TestUtils.getResource("checkpoint-isolation/worker_loss.conf"));
-        if (largeState == LargeState.WRITER) {
+        boolean parallel = largeState == LargeState.PARALLEL_READERS;
+        if (parallel) {
+            Files.createFile(RESTORE_SPLITS);
+            String config =
+                    Files.readString(sourceConfig)
+                            .replace("FakeSource {", "LargeSplitProbe {")
+                            .replace("parallelism = 1", "parallelism = " + RESTORING_READERS)
+                            .replace("job.retry.times = 3", "job.retry.times = 1")
+                            .replace("checkpoint.interval = 1000", "checkpoint.interval = 5000");
+            sourceConfig = Files.writeString(PROBE_DIR.resolve("restore-splits.conf"), config);
+        } else if (largeState == LargeState.WRITER) {
             Files.createFile(CheckpointIsolationProbeLog.largeStateMarker(NEIGHBOUR_PROBE));
         } else if (largeState == LargeState.READER) {
             String config =
@@ -419,7 +437,8 @@ public class JobCheckpointIsolationIT {
         SeaTunnelClient client = null;
         ClientJobProxy job = null;
         try {
-            original = startWorker(cluster, processLimit);
+            // Start the parallel case in thread mode to isolate IPC pressure to recovery.
+            original = startWorker(cluster, parallel ? 0 : processLimit, parallel);
             awaitClusterSize(master, 2);
             Common.setDeployMode(DeployMode.CLUSTER);
             ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
@@ -427,9 +446,12 @@ public class JobCheckpointIsolationIT {
             client = new SeaTunnelClient(clientConfig);
             job = submit(client, sourceConfig, "worker-loss", config);
             awaitJobStatus(job, JobStatus.RUNNING);
-            awaitEventCount(NEIGHBOUR_PROBE, CheckpointIsolationProbeLog.SNAPSHOT, 3);
+            awaitEventCount(
+                    NEIGHBOUR_PROBE,
+                    CheckpointIsolationProbeLog.SNAPSHOT,
+                    parallel ? 3 * RESTORING_READERS : 3);
 
-            replacement = startWorker(cluster, processLimit);
+            replacement = startWorker(cluster, processLimit, parallel);
             awaitClusterSize(master, 3);
             awaitTwoWorkers(master);
             SeaTunnelServer server =
@@ -443,49 +465,11 @@ public class JobCheckpointIsolationIT {
                             .get(0)
                             .getCheckpointId();
             awaitClusterSize(master, 2);
-            awaitEventCount(NEIGHBOUR_PROBE, CheckpointIsolationProbeLog.RESTORED, 1);
-            awaitJobStatus(job, JobStatus.RUNNING);
-            Awaitility.await()
-                    .atMost(JOB_STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                    .until(() -> snapshotsAfterLast(NEIGHBOUR_PROBE) >= 2);
-
-            List<Event> observed = events(NEIGHBOUR_PROBE);
-            Assertions.assertEquals(1, count(observed, CheckpointIsolationProbeLog.RESTORE));
-            if (largeState == LargeState.READER) {
-                Assertions.assertEquals(
-                        List.of(checkpointId),
-                        observed.stream()
-                                .filter(event -> event.is("SPLIT_REASSIGNED"))
-                                .map(Event::getCheckpointId)
-                                .collect(Collectors.toList()),
-                        observed.toString());
+            if (parallel) {
+                verifyReturnedSplits(job, server, checkpointId);
+            } else {
+                verifyRestoredState(job, largeState, checkpointId);
             }
-            Event checkpoint =
-                    observed.stream()
-                            .filter(
-                                    event ->
-                                            event.is(CheckpointIsolationProbeLog.SNAPSHOT)
-                                                    && event.getCheckpointId() == checkpointId)
-                            .findFirst()
-                            .orElseThrow();
-            Event restored =
-                    observed.stream()
-                            .filter(event -> event.is(CheckpointIsolationProbeLog.RESTORE))
-                            .findFirst()
-                            .orElseThrow();
-            int rows = probeRows(checkpoint);
-            Assertions.assertTrue(rows > 0, checkpoint.getDetail());
-            Assertions.assertEquals(rows, probeRows(restored));
-            Assertions.assertTrue(
-                    observed.stream()
-                            .filter(
-                                    event ->
-                                            event.is(CheckpointIsolationProbeLog.SNAPSHOT)
-                                                    && event.getTimestamp()
-                                                            > restored.getTimestamp()
-                                                    && event.getCheckpointId() > checkpointId)
-                            .anyMatch(event -> probeRows(event) > rows),
-                    observed.toString());
             // Check the replacement worker, not just the master's view of cancellation.
             SeaTunnelServer replacementServer =
                     replacement.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
@@ -526,6 +510,75 @@ public class JobCheckpointIsolationIT {
             }
             master.shutdown();
         }
+    }
+
+    private void verifyReturnedSplits(ClientJobProxy job, SeaTunnelServer server, long checkpointId)
+            throws Exception {
+        String jobId = Long.toString(job.getJobId());
+        // A new durable checkpoint proves the replacement made progress beyond registration.
+        Awaitility.await()
+                .atMost(JOB_STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .until(
+                        () ->
+                                job.getJobStatus().isEndState()
+                                        || server.getCheckpointService().getLatestCheckpoint(jobId)
+                                                .stream()
+                                                .anyMatch(
+                                                        cp -> cp.getCheckpointId() > checkpointId));
+        Assertions.assertEquals(JobStatus.RUNNING, job.getJobStatus());
+        Assertions.assertEquals(
+                IntStream.range(0, RESTORING_READERS).boxed().collect(Collectors.toList()),
+                events(RESTORE_SPLITS).stream()
+                        .filter(e -> e.is("RETURNED"))
+                        .map(e -> Integer.parseInt(e.getDetail()))
+                        .sorted()
+                        .collect(Collectors.toList()));
+    }
+
+    private void verifyRestoredState(ClientJobProxy job, LargeState largeState, long checkpointId)
+            throws Exception {
+        awaitEventCount(NEIGHBOUR_PROBE, CheckpointIsolationProbeLog.RESTORED, 1);
+        awaitJobStatus(job, JobStatus.RUNNING);
+        Awaitility.await()
+                .atMost(JOB_STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .until(() -> snapshotsAfterLast(NEIGHBOUR_PROBE) >= 2);
+
+        List<Event> observed = events(NEIGHBOUR_PROBE);
+        Assertions.assertEquals(1, count(observed, CheckpointIsolationProbeLog.RESTORE));
+        if (largeState == LargeState.READER) {
+            Assertions.assertEquals(
+                    List.of(checkpointId),
+                    observed.stream()
+                            .filter(event -> event.is("SPLIT_REASSIGNED"))
+                            .map(Event::getCheckpointId)
+                            .collect(Collectors.toList()),
+                    observed.toString());
+        }
+        Event checkpoint =
+                observed.stream()
+                        .filter(
+                                event ->
+                                        event.is(CheckpointIsolationProbeLog.SNAPSHOT)
+                                                && event.getCheckpointId() == checkpointId)
+                        .findFirst()
+                        .orElseThrow();
+        Event restored =
+                observed.stream()
+                        .filter(event -> event.is(CheckpointIsolationProbeLog.RESTORE))
+                        .findFirst()
+                        .orElseThrow();
+        int rows = probeRows(checkpoint);
+        Assertions.assertTrue(rows > 0, checkpoint.getDetail());
+        Assertions.assertEquals(rows, probeRows(restored));
+        Assertions.assertTrue(
+                observed.stream()
+                        .filter(
+                                event ->
+                                        event.is(CheckpointIsolationProbeLog.SNAPSHOT)
+                                                && event.getTimestamp() > restored.getTimestamp()
+                                                && event.getCheckpointId() > checkpointId)
+                        .anyMatch(event -> probeRows(event) > rows),
+                observed.toString());
     }
 
     /** Keep the initial assignment small. Only a reader snapshot creates a large split. */
@@ -602,8 +655,41 @@ public class JobCheckpointIsolationIT {
         }
 
         @Override
+        public SourceSplitEnumerator<FakeSourceSplit, FakeSourceState> restoreEnumerator(
+                SourceSplitEnumerator.Context<FakeSourceSplit> context, FakeSourceState state) {
+            if (!Files.exists(RESTORE_SPLITS)) {
+                return super.restoreEnumerator(context, state);
+            }
+            return new FakeSourceSplitEnumerator(context, config, state.getAssignedSplits()) {
+                @Override
+                public void open() {
+                    // Simulate table discovery while the readers return their pending splits.
+                    try {
+                        Thread.sleep(5000);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(interrupted);
+                    }
+                }
+
+                @Override
+                public void addSplitsBack(List<FakeSourceSplit> splits, int reader) {
+                    if (splits.isEmpty()) {
+                        throw new IllegalStateException("No pending splits for reader " + reader);
+                    }
+                    super.addSplitsBack(splits, reader);
+                    CheckpointIsolationProbeLog.append(
+                            RESTORE_SPLITS, "RETURNED", -1, Integer.toString(reader));
+                }
+            };
+        }
+
+        @Override
         public SourceReader<SeaTunnelRow, FakeSourceSplit> createReader(
                 SourceReader.Context readerContext) {
+            if (Files.exists(RESTORE_SPLITS)) {
+                return super.createReader(readerContext);
+            }
             if (Files.exists(SPLIT_REQUESTS)) {
                 return new FakeSourceReader(readerContext, config, "split-requests") {
                     private boolean requested;
@@ -723,7 +809,15 @@ public class JobCheckpointIsolationIT {
     }
 
     private static HazelcastInstanceImpl startWorker(String cluster, int processLimit) {
+        return startWorker(cluster, processLimit, false);
+    }
+
+    private static HazelcastInstanceImpl startWorker(
+            String cluster, int processLimit, boolean parallel) {
         SeaTunnelConfig worker = getSeaTunnelConfig(cluster);
+        if (parallel) {
+            worker.getEngineConfig().getSlotServiceConfig().setSlotNum(RESTORING_READERS + 2);
+        }
         worker.getEngineConfig().setJobProcessLimit(processLimit);
         return SeaTunnelServerStarter.createWorkerHazelcastInstance(worker);
     }
