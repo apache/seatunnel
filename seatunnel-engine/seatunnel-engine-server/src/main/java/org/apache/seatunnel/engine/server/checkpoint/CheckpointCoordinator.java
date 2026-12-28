@@ -172,10 +172,12 @@ public class CheckpointCoordinator {
 
     /**
      * Counts coordinator resets: every automatic pipeline restore and every master-failover
-     * reactivation bumps this counter. A queued checkpoint-failure callback carries the epoch
-     * captured when the failure was observed, and the pipeline-level handler drops the delivery
-     * when this counter has moved on, so a stale callback can no longer cancel the replacement
-     * execution.
+     * reactivation bumps this counter. A checkpoint failure is bound to the epoch that produced it:
+     * the completion paths capture this counter before their long notification/join work and the
+     * pending-checkpoint paths capture it when the checkpoint starts, so a failure that surfaces
+     * after an automatic restore still carries the pre-restore epoch. The handling below drops the
+     * delivery when this counter has moved on, so a stale failure can neither fail nor cancel the
+     * replacement execution.
      */
     private final AtomicLong coordinatorEpoch = new AtomicLong(0);
 
@@ -369,11 +371,40 @@ public class CheckpointCoordinator {
 
     @VisibleForTesting
     public void handleCoordinatorError(String message, Throwable e, CheckpointCloseReason reason) {
+        handleCoordinatorError(message, e, reason, coordinatorEpoch.get());
+    }
+
+    private void handleCoordinatorError(
+            String message, Throwable e, CheckpointCloseReason reason, long failureEpoch) {
         LOG.error(message, e);
-        handleCoordinatorError(reason, e);
+        handleCoordinatorError(reason, e, failureEpoch);
     }
 
     private void handleCoordinatorError(CheckpointCloseReason reason, Throwable e) {
+        handleCoordinatorError(reason, e, coordinatorEpoch.get());
+    }
+
+    /**
+     * Handles a coordinator failure that belongs to coordinator generation {@code failureEpoch}. A
+     * failure whose generation has been replaced by an automatic restore is dropped entirely: it
+     * must neither complete the replacement's coordinator future as failed nor cancel the
+     * replacement pipeline (reviewed on PR #14400 by DaZuiZui). Callers that own a checkpoint
+     * generation pass the epoch they captured before their blocking work; callers that observe a
+     * failure synchronously in the current generation sample this counter at entry.
+     */
+    private void handleCoordinatorError(
+            CheckpointCloseReason reason, Throwable e, long failureEpoch) {
+        if (failureEpoch != coordinatorEpoch.get()) {
+            LOG.info(
+                    "Drop the stale checkpoint failure from coordinator epoch {} (current epoch"
+                            + " {}) for job {} pipeline {}: {}",
+                    failureEpoch,
+                    coordinatorEpoch.get(),
+                    jobId,
+                    pipelineId,
+                    reason.message());
+            return;
+        }
         CheckpointException checkpointException = new CheckpointException(reason, e);
         errorByPhysicalVertex.compareAndSet(null, ExceptionUtils.getMessage(checkpointException));
 
@@ -395,7 +426,6 @@ public class CheckpointCoordinator {
             // it to the job executor and let this monitor go first. The pipeline still reaches
             // its canceling state, only driven from another thread.
             try {
-                long failureEpoch = coordinatorEpoch.get();
                 executorService.execute(() -> notifyPipelineCheckpointError(failureEpoch));
             } catch (RejectedExecutionException rejected) {
                 // The job executor only rejects after the job-master shutdown, where the pipeline
@@ -412,7 +442,7 @@ public class CheckpointCoordinator {
             // we should wait the checkpoint manager handle the error to cancel other task by use
             // checkpoint coordinator thread pool. So we killed the thread pool at the end of this
             // method to avoid the thread be interrupted before handle checkpoint error finished.
-            checkpointManager.handleCheckpointError(pipelineId, false, coordinatorEpoch.get());
+            checkpointManager.handleCheckpointError(pipelineId, false, failureEpoch);
         }
         cleanPendingCheckpoint(reason);
     }
@@ -548,6 +578,11 @@ public class CheckpointCoordinator {
     @VisibleForTesting
     protected boolean notifyCompleted(CompletedCheckpoint completedCheckpoint) {
         if (completedCheckpoint != null) {
+            // Bind the failure to the generation that completed this checkpoint before the
+            // blocking notification work starts: a restore may advance the epoch while the
+            // notification is still in flight, and the late failure must not fail or cancel the
+            // replacement execution.
+            final long completionEpoch = coordinatorEpoch.get();
             try {
                 LOG.info(
                         "start notify checkpoint completed, job id: {}, pipeline id: {}, checkpoint id: {}.",
@@ -566,7 +601,8 @@ public class CheckpointCoordinator {
                 handleCoordinatorError(
                         "notify checkpoint completed failed",
                         e,
-                        CheckpointCloseReason.CHECKPOINT_NOTIFY_COMPLETE_FAILED);
+                        CheckpointCloseReason.CHECKPOINT_NOTIFY_COMPLETE_FAILED,
+                        completionEpoch);
                 return false;
             }
         }
@@ -1067,6 +1103,11 @@ public class CheckpointCoordinator {
 
     private void startTriggerPendingCheckpoint(
             CompletableFuture<PendingCheckpoint> pendingCompletableFuture) {
+        // Bind every asynchronous failure of this checkpoint (aborted pending checkpoint, barrier
+        // RPC) to the generation that started it: a restore can reset the coordinator while the
+        // checkpoint is still in flight, and its late failure must not fail or cancel the
+        // replacement execution.
+        final long triggerEpoch = coordinatorEpoch.get();
         pendingCompletableFuture.thenAccept(
                 pendingCheckpoint -> {
                     LOG.info(
@@ -1080,7 +1121,8 @@ public class CheckpointCoordinator {
                                     handleCoordinatorError(
                                             "trigger checkpoint failed",
                                             error,
-                                            CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
+                                            CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR,
+                                            triggerEpoch);
                                 } else if (completedCheckpoint != null) {
                                     try {
                                         completePendingCheckpoint(completedCheckpoint);
@@ -1088,7 +1130,8 @@ public class CheckpointCoordinator {
                                         handleCoordinatorError(
                                                 "complete checkpoint failed",
                                                 e,
-                                                CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
+                                                CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR,
+                                                triggerEpoch);
                                     }
                                 } else {
                                     LOG.info(
@@ -1118,13 +1161,15 @@ public class CheckpointCoordinator {
                         handleCoordinatorError(
                                 "triggering checkpoint barrier has been interrupted",
                                 e,
-                                CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
+                                CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR,
+                                triggerEpoch);
                         return;
                     } catch (Exception e) {
                         handleCoordinatorError(
                                 "triggering checkpoint barrier failed",
                                 e,
-                                CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
+                                CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR,
+                                triggerEpoch);
                         return;
                     }
                     if (coordinatorConfig.isCheckpointEnable()) {

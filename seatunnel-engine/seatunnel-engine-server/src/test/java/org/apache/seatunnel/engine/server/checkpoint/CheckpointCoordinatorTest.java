@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
+import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointIDCounter;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
@@ -1006,6 +1007,11 @@ public class CheckpointCoordinatorTest
      * mocked, so the test never touches Hazelcast / Hadoop I/O.
      */
     private CheckpointCoordinator buildMinimalCoordinator(ExecutorService executorService) {
+        return buildMinimalCoordinator(executorService, Mockito.mock(CheckpointManager.class));
+    }
+
+    private CheckpointCoordinator buildMinimalCoordinator(
+            ExecutorService executorService, CheckpointManager mockManager) {
         CheckpointConfig checkpointConfig = new CheckpointConfig();
         checkpointConfig.setStorage(new CheckpointStorageConfig());
 
@@ -1017,7 +1023,6 @@ public class CheckpointCoordinatorTest
                         .startingSubtasks(Collections.singleton(taskLocation))
                         .build();
 
-        CheckpointManager mockManager = Mockito.mock(CheckpointManager.class);
         CheckpointStorage mockStorage = Mockito.mock(CheckpointStorage.class);
         CheckpointIDCounter mockIdCounter = Mockito.mock(CheckpointIDCounter.class);
         @SuppressWarnings("unchecked")
@@ -1284,6 +1289,156 @@ public class CheckpointCoordinatorTest
                     1,
                     pendingCounter.get(),
                     "pendingCounter must not be decremented when notifyCompleted fails");
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    /**
+     * Regression (PR #14400 review by DaZuiZui): a checkpoint completion failure that surfaces
+     * after an automatic restore must stay bound to the epoch that produced it. The restore
+     * replaces the coordinator future and advances the epoch while the notification is still in
+     * flight; the late failure must be dropped so it neither fails the replacement's coordinator
+     * future nor cancels the replacement pipeline.
+     */
+    @Test
+    void testStaleCompletionFailureIsDroppedAfterRestoreAdvancedTheEpoch() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            CheckpointManager manager = Mockito.mock(CheckpointManager.class);
+            CheckpointCoordinator spy =
+                    Mockito.spy(buildMinimalCoordinator(executorService, manager));
+
+            CountDownLatch enteredNotification = new CountDownLatch(1);
+            CountDownLatch releaseNotification = new CountDownLatch(1);
+            Mockito.doAnswer(
+                            invocation -> {
+                                enteredNotification.countDown();
+                                releaseNotification.await(30, TimeUnit.SECONDS);
+                                throw new RuntimeException("simulated late notification failure");
+                            })
+                    .when(spy)
+                    .notifyCheckpointCompleted(Mockito.any(CompletedCheckpoint.class));
+
+            CompletedCheckpoint completedCheckpoint =
+                    new CompletedCheckpoint(
+                            1L,
+                            1,
+                            1L,
+                            System.currentTimeMillis(),
+                            CheckpointType.CHECKPOINT_TYPE,
+                            System.currentTimeMillis(),
+                            new HashMap<>(),
+                            new HashMap<>());
+
+            CompletableFuture<Boolean> notified =
+                    CompletableFuture.supplyAsync(
+                            () -> spy.notifyCompleted(completedCheckpoint), executorService);
+            Assertions.assertTrue(
+                    enteredNotification.await(30, TimeUnit.SECONDS),
+                    "the completion notification must start before the restore");
+
+            // The automatic restore advances the epoch while the notification is in flight.
+            spy.restoreCoordinator(false);
+            Assertions.assertEquals(1L, spy.getCoordinatorEpoch());
+            CompletableFuture<CheckpointCoordinatorState> replacementFuture =
+                    spy.waitCheckpointCoordinatorComplete();
+
+            releaseNotification.countDown();
+            Assertions.assertFalse(
+                    notified.get(30, TimeUnit.SECONDS),
+                    "notifyCompleted must report the failure to its caller");
+            Assertions.assertFalse(
+                    replacementFuture.isDone(),
+                    "a stale completion failure must not fail the replacement's coordinator"
+                            + " future");
+            Mockito.verify(manager, Mockito.never())
+                    .handleCheckpointError(
+                            Mockito.anyInt(), Mockito.anyBoolean(), Mockito.anyLong());
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    /** The same completion failure in the current generation must still fail the coordinator. */
+    @Test
+    void testCurrentGenerationCompletionFailureStillFailsTheCoordinator() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            CheckpointManager manager = Mockito.mock(CheckpointManager.class);
+            CheckpointCoordinator spy =
+                    Mockito.spy(buildMinimalCoordinator(executorService, manager));
+            Mockito.doThrow(new RuntimeException("notification failed"))
+                    .when(spy)
+                    .notifyCheckpointCompleted(Mockito.any(CompletedCheckpoint.class));
+
+            CompletableFuture<CheckpointCoordinatorState> coordinatorFuture =
+                    spy.waitCheckpointCoordinatorComplete();
+            CompletedCheckpoint completedCheckpoint =
+                    new CompletedCheckpoint(
+                            1L,
+                            1,
+                            1L,
+                            System.currentTimeMillis(),
+                            CheckpointType.CHECKPOINT_TYPE,
+                            System.currentTimeMillis(),
+                            new HashMap<>(),
+                            new HashMap<>());
+
+            Assertions.assertFalse(spy.notifyCompleted(completedCheckpoint));
+            Assertions.assertEquals(
+                    CheckpointCoordinatorStatus.FAILED,
+                    coordinatorFuture.get(30, TimeUnit.SECONDS).getCheckpointCoordinatorStatus());
+            Mockito.verify(manager).handleCheckpointError(1, false, 0L);
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    /**
+     * Regression (PR #14400 review by DaZuiZui): a pending checkpoint that fails after an automatic
+     * restore (its abort by the reset surfaces asynchronously on the executor) must be dropped with
+     * the pre-restore epoch instead of canceling the replacement pipeline.
+     */
+    @Test
+    void testStalePendingCheckpointFailureIsDroppedAfterRestoreAdvancedTheEpoch() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            CheckpointManager manager = Mockito.mock(CheckpointManager.class);
+            CheckpointCoordinator coordinator = buildMinimalCoordinator(executorService, manager);
+
+            CompletableFuture<CompletedCheckpoint> pendingCheckpointResult =
+                    new CompletableFuture<>();
+            PendingCheckpoint pendingCheckpoint = Mockito.mock(PendingCheckpoint.class);
+            Mockito.when(pendingCheckpoint.getCompletableFuture())
+                    .thenReturn(new PassiveCompletableFuture<>(pendingCheckpointResult));
+            CompletableFuture<PendingCheckpoint> trigger = new CompletableFuture<>();
+            ReflectionUtils.invoke(
+                    coordinator,
+                    "startTriggerPendingCheckpoint",
+                    new Class<?>[] {CompletableFuture.class},
+                    new Object[] {trigger});
+
+            // A restore resets the coordinator before the checkpoint fails; the reset aborts the
+            // pending checkpoint, whose failure callback then runs on the executor.
+            coordinator.restoreCoordinator(false);
+            Assertions.assertEquals(1L, coordinator.getCoordinatorEpoch());
+            CompletableFuture<CheckpointCoordinatorState> replacementFuture =
+                    coordinator.waitCheckpointCoordinatorComplete();
+
+            trigger.complete(pendingCheckpoint);
+            pendingCheckpointResult.completeExceptionally(
+                    new RuntimeException("aborted by the coordinator reset"));
+
+            // Give the executor time to run the stale callback; a pre-fix build would route it
+            // into handleCheckpointError within milliseconds.
+            TimeUnit.SECONDS.sleep(3);
+            Mockito.verify(manager, Mockito.never())
+                    .handleCheckpointError(
+                            Mockito.anyInt(), Mockito.anyBoolean(), Mockito.anyLong());
+            Assertions.assertFalse(
+                    replacementFuture.isDone(),
+                    "a stale trigger failure must not fail the replacement's coordinator future");
         } finally {
             executorService.shutdownNow();
         }
