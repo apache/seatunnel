@@ -65,6 +65,7 @@ import org.mockito.InOrder;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -84,6 +85,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -919,14 +921,25 @@ public class DorisSinkWriterTest {
         DorisConnectorException snapshotErr =
                 Assertions.assertThrows(
                         DorisConnectorException.class, () -> writer.snapshotState(1L));
-        DorisConnectorException closeErr =
-                Assertions.assertThrows(DorisConnectorException.class, writer::close);
+        AtomicBoolean subsequentLifecycleClosed = new AtomicBoolean(false);
+        IOException closeErr = null;
+        for (Closeable lifecycle :
+                Arrays.<Closeable>asList(
+                        writer::close, () -> subsequentLifecycleClosed.set(true))) {
+            try {
+                lifecycle.close();
+            } catch (IOException e) {
+                closeErr = e;
+            }
+        }
 
         Assertions.assertTrue(first.getMessage().contains("DATA_QUALITY_ERROR"));
         Assertions.assertSame(first, second);
         Assertions.assertSame(first, third);
         Assertions.assertSame(first, snapshotErr);
-        Assertions.assertSame(first, closeErr);
+        Assertions.assertNotNull(closeErr);
+        Assertions.assertSame(first, closeErr.getCause());
+        Assertions.assertTrue(subsequentLifecycleClosed.get());
         verify(frontendLoad, times(1)).stopLoad();
         verify(frontendLoad, times(1)).close();
     }
@@ -990,7 +1003,7 @@ public class DorisSinkWriterTest {
         IOException first = Assertions.assertThrows(IOException.class, writer::prepareCommit);
         RuntimeException second =
                 Assertions.assertThrows(RuntimeException.class, writer::prepareCommit);
-        RuntimeException closeErr = Assertions.assertThrows(RuntimeException.class, writer::close);
+        IOException closeErr = Assertions.assertThrows(IOException.class, writer::close);
 
         Assertions.assertSame(ioFailure, first);
         Assertions.assertSame(ioFailure, second.getCause());
@@ -1029,10 +1042,11 @@ public class DorisSinkWriterTest {
                 Assertions.assertThrows(
                         DorisConnectorException.class,
                         () -> writer.write(new SeaTunnelRow(new Object[] {2L})));
-        Assertions.assertThrows(DorisConnectorException.class, writer::close);
+        IOException closeErr = Assertions.assertThrows(IOException.class, writer::close);
 
         Assertions.assertTrue(first.getMessage().contains("BATCH_FLUSH_BAD_DATA"));
         Assertions.assertSame(first, retry);
+        Assertions.assertSame(first, closeErr.getCause());
         verify(frontendLoad, times(2)).writeRecord(any(byte[].class));
         verify(frontendLoad, times(1)).stopLoad();
         verify(frontendLoad, times(1)).close();
@@ -1157,13 +1171,12 @@ public class DorisSinkWriterTest {
                         DorisConnectorException.class, () -> flushAction.getValue().run());
         DorisConnectorException prepareErr =
                 Assertions.assertThrows(DorisConnectorException.class, writer::prepareCommit);
-        DorisConnectorException closeErr =
-                Assertions.assertThrows(DorisConnectorException.class, writer::close);
+        IOException closeErr = Assertions.assertThrows(IOException.class, writer::close);
 
         Assertions.assertTrue(first.getMessage().contains("TIMER_FLUSH_FAILED"));
         Assertions.assertSame(first, retry);
         Assertions.assertSame(first, prepareErr);
-        Assertions.assertSame(first, closeErr);
+        Assertions.assertSame(first, closeErr.getCause());
         verify(frontendLoad, times(1)).stopLoad();
         verify(frontendLoad, times(1)).startLoad(anyString());
         verify(frontendLoad, times(1)).close();
@@ -1197,11 +1210,10 @@ public class DorisSinkWriterTest {
                 Assertions.assertThrows(
                         DorisConnectorException.class,
                         () -> writer.applySchemaChange(addColumnEvent()));
-        DorisConnectorException closeErr =
-                Assertions.assertThrows(DorisConnectorException.class, writer::close);
+        IOException closeErr = Assertions.assertThrows(IOException.class, writer::close);
 
         Assertions.assertSame(first, retry);
-        Assertions.assertSame(first, closeErr);
+        Assertions.assertSame(first, closeErr.getCause());
         verify(schemaChangeManager, never())
                 .applySchemaChange(any(TablePath.class), any(SchemaChangeEvent.class));
         verify(frontendLoad, times(1)).stopLoad();
@@ -1229,9 +1241,9 @@ public class DorisSinkWriterTest {
                         "job_1",
                         factory);
 
-        DorisConnectorException thrown =
-                Assertions.assertThrows(DorisConnectorException.class, writer::close);
-        Assertions.assertTrue(thrown.getMessage().contains("PRIMARY_FLUSH_ERR"));
+        IOException thrown = Assertions.assertThrows(IOException.class, writer::close);
+        Assertions.assertInstanceOf(DorisConnectorException.class, thrown.getCause());
+        Assertions.assertTrue(thrown.getCause().getMessage().contains("PRIMARY_FLUSH_ERR"));
         Assertions.assertEquals(1, thrown.getSuppressed().length);
         Assertions.assertSame(closeFailure, thrown.getSuppressed()[0]);
 
@@ -1340,12 +1352,11 @@ public class DorisSinkWriterTest {
                             DorisConnectorException.class,
                             () -> writer.write(new SeaTunnelRow(new Object[] {1L})));
             closed = true;
-            DorisConnectorException closeErr =
-                    Assertions.assertThrows(DorisConnectorException.class, writer::close);
+            IOException closeErr = Assertions.assertThrows(IOException.class, writer::close);
 
             Assertions.assertSame(observed, prepareErr);
             Assertions.assertSame(observed, writeErr);
-            Assertions.assertSame(observed, closeErr);
+            Assertions.assertSame(observed, closeErr.getCause());
             verify(frontendLoad, never()).stopLoad();
             verify(frontendLoad, times(1)).close();
         } finally {
@@ -1439,12 +1450,11 @@ public class DorisSinkWriterTest {
                     Assertions.assertThrows(
                             DorisConnectorException.class, () -> writer.snapshotState(1L));
             closed = true;
-            DorisConnectorException closeErr =
-                    Assertions.assertThrows(DorisConnectorException.class, writer::close);
+            IOException closeErr = Assertions.assertThrows(IOException.class, writer::close);
 
             Assertions.assertSame(winningCause, retryErr);
             Assertions.assertSame(winningCause, snapshotErr);
-            Assertions.assertSame(winningCause, closeErr);
+            Assertions.assertSame(winningCause, closeErr.getCause());
             Assertions.assertSame(winningCause, writer.getLoadException());
         } finally {
             releaseStopLoad.countDown();

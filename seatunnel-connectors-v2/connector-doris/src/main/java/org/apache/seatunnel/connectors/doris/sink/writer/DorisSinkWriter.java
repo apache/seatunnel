@@ -339,8 +339,9 @@ public class DorisSinkWriter
     }
 
     /**
-     * Flushes non-2PC data before closing the scheduler and owned stream-load handles. Existing
-     * exception propagation and cleanup order are retained for both routed and direct-to-BE loads.
+     * Flushes non-2PC data before closing the scheduler and owned stream-load handles. Unchecked
+     * flush failures are wrapped in {@link IOException} so engine task teardown can finish closing
+     * remaining lifecycles while preserving the original failure as the cause.
      */
     @Override
     public void close() throws IOException {
@@ -353,7 +354,13 @@ public class DorisSinkWriter
                                 ? null
                                 : scheduledExecutorService::shutdownNow) {
             if (!dorisSinkConfig.getEnable2PC()) {
-                flush();
+                try {
+                    flush();
+                } catch (RuntimeException e) {
+                    Exception recorded = loadException.get();
+                    Throwable cause = recorded != null ? recorded : e;
+                    throw new IOException(cause.getMessage(), cause);
+                }
             }
         }
     }
