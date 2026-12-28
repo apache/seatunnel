@@ -191,7 +191,7 @@ public class JdbcMysqlJsonParamIT extends TestSuiteBase implements TestResource 
         variables.add(
                 "-i mysql_props='{"
                         + "\"useSSL\":\"false\","
-                        + "\"allowPublicKeyRetrieval\":\"true\""
+                        + "\"allowPublicKeyRetrieval\":true"
                         + "}'");
 
         variables.add("-i mysql_password=" + MYSQL_PASSWORD);
@@ -201,19 +201,21 @@ public class JdbcMysqlJsonParamIT extends TestSuiteBase implements TestResource 
                         + "'{\"table_path\":\"json_test.ml_*\",\"use_regex\":\"true\"}',"
                         + "'{\"table_path\":\"json_test.ratings\"}'"
                         + "]");
-        variables.add("-i read_cols=[\"movie_id\",\"unix_time\"]");
+        // Shell strips unquoted double quotes; escape them as \" or wrap the value in single
+        // quotes.
+        variables.add("-i read_cols=[\\\"movie_id\\\",\\\"unix_time\\\"]");
 
         variables.add(
-                "-i assert_filed_rules=["
+                "-i assert_field_rules=["
                         + "'{"
                         + "\"field_name\":\"movie_id\","
                         + "\"field_type\":\"bigint\","
-                        + "\"field_value\":['{\"rule_type\":\"NOT_NULL\"}']"
+                        + "\"field_value\":[{\"rule_type\":\"NOT_NULL\"}]"
                         + "}',"
                         + "'{"
                         + "\"field_name\":\"unix_time\","
                         + "\"field_type\":\"bigint\","
-                        + "\"field_value\":['{\"rule_type\":\"NOT_NULL\"}']"
+                        + "\"field_value\":[{\"rule_type\":\"NOT_NULL\"}]"
                         + "}'"
                         + "]");
 
