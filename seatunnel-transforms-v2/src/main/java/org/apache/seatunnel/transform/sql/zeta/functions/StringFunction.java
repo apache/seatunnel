@@ -618,11 +618,14 @@ public class StringFunction {
             return null;
         }
         String v2 = (String) args.get(1);
+        if (v2 == null) {
+            return null;
+        }
         String after;
         if (args.size() >= 3) {
             after = (String) args.get(2);
             if (after == null) {
-                after = "";
+                return null;
             }
         } else {
             after = "";

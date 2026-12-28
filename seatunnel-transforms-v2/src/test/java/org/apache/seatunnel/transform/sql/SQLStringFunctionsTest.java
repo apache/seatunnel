@@ -211,6 +211,73 @@ public class SQLStringFunctionsTest {
     }
 
     @Test
+    public void testReplaceWithNullArguments() {
+        SeaTunnelRowType singleColumnType =
+                new SeaTunnelRowType(
+                        new String[] {"text"}, new SeaTunnelDataType[] {BasicType.STRING_TYPE});
+
+        SeaTunnelRow nullSearchRow =
+                runSql(
+                        "SELECT REPLACE('abc', NULL, 'x') AS result_value FROM dual",
+                        singleColumnType,
+                        "abc");
+        Assertions.assertNull(nullSearchRow.getField(0));
+
+        SeaTunnelRow nullReplacementRow =
+                runSql(
+                        "SELECT REPLACE('abc', 'b', NULL) AS result_value FROM dual",
+                        singleColumnType,
+                        "abc");
+        Assertions.assertNull(nullReplacementRow.getField(0));
+
+        SeaTunnelRow literalMatrix =
+                runSql(
+                        "SELECT REPLACE('abc', NULL) AS r1,"
+                                + " REPLACE('abc', 'b') AS r2,"
+                                + " REPLACE('abc', 'b', '') AS r3,"
+                                + " REPLACE('abc', 'b', 'x') AS r4,"
+                                + " REPLACE(NULL, 'b', 'x') AS r5"
+                                + " FROM dual",
+                        singleColumnType,
+                        "abc");
+        Assertions.assertNull(literalMatrix.getField(0));
+        Assertions.assertEquals("ac", literalMatrix.getField(1));
+        Assertions.assertEquals("ac", literalMatrix.getField(2));
+        Assertions.assertEquals("axc", literalMatrix.getField(3));
+        Assertions.assertNull(literalMatrix.getField(4));
+
+        SeaTunnelRowType nullableColumnsType =
+                new SeaTunnelRowType(
+                        new String[] {"text", "search_str", "replacement_str"},
+                        new SeaTunnelDataType[] {
+                            BasicType.STRING_TYPE, BasicType.STRING_TYPE, BasicType.STRING_TYPE
+                        });
+        String columnQuery =
+                "SELECT REPLACE(text, search_str, replacement_str) AS r3,"
+                        + " REPLACE(text, search_str) AS r2"
+                        + " FROM dual";
+
+        SeaTunnelRow rowNullSearch = runSql(columnQuery, nullableColumnsType, "abc", null, "x");
+        Assertions.assertNull(rowNullSearch.getField(0));
+        Assertions.assertNull(rowNullSearch.getField(1));
+
+        SeaTunnelRow rowNullReplacement =
+                runSql(columnQuery, nullableColumnsType, "abc", "b", null);
+        Assertions.assertNull(rowNullReplacement.getField(0));
+        Assertions.assertEquals("ac", rowNullReplacement.getField(1));
+
+        SeaTunnelRow rowNullInput = runSql(columnQuery, nullableColumnsType, null, "b", "x");
+        Assertions.assertNull(rowNullInput.getField(0));
+        Assertions.assertNull(rowNullInput.getField(1));
+
+        SeaTunnelRow rowEmptyReplacement = runSql(columnQuery, nullableColumnsType, "abc", "b", "");
+        Assertions.assertEquals("ac", rowEmptyReplacement.getField(0));
+
+        SeaTunnelRow rowNormal = runSql(columnQuery, nullableColumnsType, "abc", "b", "x");
+        Assertions.assertEquals("axc", rowNormal.getField(0));
+    }
+
+    @Test
     public void testLocateInstrAndPosition() {
         SeaTunnelRowType rowType =
                 new SeaTunnelRowType(

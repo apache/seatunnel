@@ -651,6 +651,16 @@ public class StringFunctionTest {
         // third arg omitted -> removed
         Assertions.assertEquals("", StringFunction.replace(args));
 
+        // null inputs follow SQL REPLACE semantics
+        Assertions.assertNull(StringFunction.replace(Arrays.asList("abc", null, "x")));
+        Assertions.assertNull(StringFunction.replace(Arrays.asList("abc", null)));
+        Assertions.assertNull(StringFunction.replace(Arrays.asList("abc", "b", null)));
+        Assertions.assertNull(StringFunction.replace(Arrays.asList(null, "b", "x")));
+        Assertions.assertEquals("ac", StringFunction.replace(Arrays.asList("abc", "b")));
+        Assertions.assertEquals("ac", StringFunction.replace(Arrays.asList("abc", "b", "")));
+        Assertions.assertEquals("axc", StringFunction.replace(Arrays.asList("abc", "b", "x")));
+        Assertions.assertEquals("abc", StringFunction.replace(Arrays.asList("abc", "", "x")));
+
         // soundex
         args.clear();
         args.add("Smith");
