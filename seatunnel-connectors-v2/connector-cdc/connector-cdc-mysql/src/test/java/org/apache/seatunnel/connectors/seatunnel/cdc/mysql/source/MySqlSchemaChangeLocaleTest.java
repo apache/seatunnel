@@ -38,6 +38,7 @@ import org.apache.kafka.connect.source.SourceRecord;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import io.debezium.connector.AbstractSourceInfo;
 import io.debezium.data.Envelope;
@@ -59,6 +60,7 @@ import java.util.Locale;
  * deserializer skipped the schema change, and the next row was still read with the old three-column
  * schema, so its {@code c_int} value was lost.
  */
+@ResourceLock("java.util.Locale")
 class MySqlSchemaChangeLocaleTest {
 
     private static final String DATABASE = "test_db";
@@ -105,6 +107,8 @@ class MySqlSchemaChangeLocaleTest {
     @Test
     void addColumnAndTheNextRowAreIndependentOfDefaultLocale() throws Exception {
         Locale defaultLocale = Locale.getDefault();
+        Locale displayLocale = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale formatLocale = Locale.getDefault(Locale.Category.FORMAT);
         try {
             for (String languageTag : Arrays.asList("tr-TR", "az-AZ")) {
                 Locale.setDefault(Locale.forLanguageTag(languageTag));
@@ -156,6 +160,8 @@ class MySqlSchemaChangeLocaleTest {
             }
         } finally {
             Locale.setDefault(defaultLocale);
+            Locale.setDefault(Locale.Category.DISPLAY, displayLocale);
+            Locale.setDefault(Locale.Category.FORMAT, formatLocale);
         }
     }
 

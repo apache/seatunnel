@@ -389,6 +389,8 @@ source {
 by the sink, so excluding `drop.column` for a NOT NULL column that the source has stopped supplying
 will fail at the sink.
 
+> **Note**: DDL and column type matching as well as schema-change event name matching use `Locale.ROOT`, so behavior is independent of the JVM default locale (such as Turkish or Azerbaijani). No configuration migration is required.
+
 ### Support table-pattern for multi-table reading
 
 > `table-pattern` and `table-names` are mutually exclusive

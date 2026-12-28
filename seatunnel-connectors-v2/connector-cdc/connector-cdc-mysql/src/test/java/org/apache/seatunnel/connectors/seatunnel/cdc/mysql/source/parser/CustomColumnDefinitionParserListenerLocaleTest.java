@@ -25,6 +25,7 @@ import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.config.MySqlSourceCon
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import io.debezium.relational.Tables;
 
@@ -42,12 +43,15 @@ import java.util.Locale;
  * longer matches the {@code INT} constant, and the schema change is dropped instead of being
  * applied to the rows that follow it.
  */
+@ResourceLock("java.util.Locale")
 public class CustomColumnDefinitionParserListenerLocaleTest {
 
     @Test
     public void testAddColumnTypeIsIndependentOfDefaultLocale() {
         for (String languageTag : new String[] {"tr-TR", "az-AZ"}) {
             Locale defaultLocale = Locale.getDefault();
+            Locale displayLocale = Locale.getDefault(Locale.Category.DISPLAY);
+            Locale formatLocale = Locale.getDefault(Locale.Category.FORMAT);
             try {
                 Locale.setDefault(Locale.forLanguageTag(languageTag));
 
@@ -69,6 +73,8 @@ public class CustomColumnDefinitionParserListenerLocaleTest {
                         "Expected an INT source type but got " + column.getSourceType());
             } finally {
                 Locale.setDefault(defaultLocale);
+                Locale.setDefault(Locale.Category.DISPLAY, displayLocale);
+                Locale.setDefault(Locale.Category.FORMAT, formatLocale);
             }
         }
     }

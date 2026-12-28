@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.event.EventType;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.util.Locale;
 
@@ -31,11 +32,14 @@ import java.util.Locale;
  * <p>The canonical names are matched case-insensitively, so a job that configures them in upper
  * case must resolve to the same event type on every worker.
  */
+@ResourceLock("java.util.Locale")
 public class SchemaChangeEventTypeTest {
 
     @Test
     public void testFromCanonicalNameIsIndependentOfDefaultLocale() {
         Locale defaultLocale = Locale.getDefault();
+        Locale displayLocale = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale formatLocale = Locale.getDefault(Locale.Category.FORMAT);
         try {
             // In a Turkish or Azerbaijani locale an upper-case "I" lower-cases to a dotless "i",
             // so a locale dependent conversion would not find the "modify.column" entry.
@@ -51,6 +55,8 @@ public class SchemaChangeEventTypeTest {
                     SchemaChangeEventType.fromCanonicalName("modify.column"));
         } finally {
             Locale.setDefault(defaultLocale);
+            Locale.setDefault(Locale.Category.DISPLAY, displayLocale);
+            Locale.setDefault(Locale.Category.FORMAT, formatLocale);
         }
     }
 }

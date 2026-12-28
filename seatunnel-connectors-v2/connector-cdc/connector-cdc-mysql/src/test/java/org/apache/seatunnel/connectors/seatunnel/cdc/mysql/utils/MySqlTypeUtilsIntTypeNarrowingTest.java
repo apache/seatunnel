@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.table.type.BasicType;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import io.debezium.config.Configuration;
 import io.debezium.connector.mysql.MySqlConnectorConfig;
@@ -43,6 +44,7 @@ import java.util.Locale;
  * can report a {@code SET} column under that synthetic name, and it must convert like a plain
  * {@code SET} instead of failing.
  */
+@ResourceLock("java.util.Locale")
 public class MySqlTypeUtilsIntTypeNarrowingTest {
 
     private static MySqlConnectorConfig config(Boolean intTypeNarrowing) {
@@ -118,6 +120,8 @@ public class MySqlTypeUtilsIntTypeNarrowingTest {
     @Test
     public void testConvertIsIndependentOfDefaultLocale() {
         Locale defaultLocale = Locale.getDefault();
+        Locale displayLocale = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale formatLocale = Locale.getDefault(Locale.Category.FORMAT);
         try {
             // In a Turkish or Azerbaijani locale a lower-case "i" is upper-cased to a dotted "I",
             // so a locale dependent conversion would not match the INT type any more.
@@ -135,6 +139,8 @@ public class MySqlTypeUtilsIntTypeNarrowingTest {
                     MySqlTypeUtils.convertToSeaTunnelColumn(column, config(true)).getDataType());
         } finally {
             Locale.setDefault(defaultLocale);
+            Locale.setDefault(Locale.Category.DISPLAY, displayLocale);
+            Locale.setDefault(Locale.Category.FORMAT, formatLocale);
         }
     }
 }
