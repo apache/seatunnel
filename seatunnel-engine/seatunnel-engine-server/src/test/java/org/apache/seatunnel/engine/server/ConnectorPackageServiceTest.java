@@ -100,6 +100,9 @@ public class ConnectorPackageServiceTest {
         String yaml =
                 "seatunnel:\n"
                         + "    engine:\n"
+                        + "        # These tests run the Hazelcast control plane; the default backend is raft.\n"
+                        + "        cluster:\n"
+                        + "            backend: hazelcast\n"
                         + "        backup-count: 1\n"
                         + "        queue-type: blockingqueue\n"
                         + "        print-execution-info-interval: 60\n"

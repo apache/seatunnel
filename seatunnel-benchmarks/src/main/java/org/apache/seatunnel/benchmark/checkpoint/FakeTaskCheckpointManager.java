@@ -27,7 +27,9 @@ import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointBarrier
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.runtime.HazelcastCoordinatorRuntime;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
@@ -97,13 +99,14 @@ final class FakeTaskCheckpointManager extends CheckpointManager {
                 false,
                 null,
                 null,
-                nodeEngine,
+                false,
+                new HazelcastCoordinatorRuntime(nodeEngine),
                 null,
                 Collections.singletonMap(plan.getPipelineId(), plan),
                 checkpointConfig,
                 checkpointStorage,
                 executorService,
-                runningJobStateIMap,
+                new HazelcastJobStateStore(runningJobStateIMap),
                 engineContext,
                 checkpointMonitorService);
         this.jobId = jobId;

@@ -329,6 +329,10 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
             long jobId,
             IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap,
             SeaTunnelServer seaTunnelServer) {
+        if (Mockito.mockingDetails(seaTunnelServer).isMock()) {
+            when(seaTunnelServer.getTaskPayloadSerializer())
+                    .thenReturn(server.getTaskPayloadSerializer());
+        }
         IMap<Object, Object> runningJobState =
                 nodeEngine.getHazelcastInstance().getMap("restoreJobMasterState-" + jobId);
         IMap<Object, Long[]> runningJobStateTimestamps =

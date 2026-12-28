@@ -17,16 +17,16 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.seatunnel.shade.org.eclipse.jetty.server.Connector;
 import org.apache.seatunnel.shade.org.eclipse.jetty.server.Server;
 import org.apache.seatunnel.shade.org.eclipse.jetty.server.ServerConnector;
 import org.apache.seatunnel.shade.org.eclipse.jetty.server.SslConnectionFactory;
 
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.server.rest.RestNodeContext;
-
-import com.hazelcast.internal.json.JsonObject;
 
 import javax.servlet.ServletException;
 import javax.servlet.http.HttpServletRequest;
@@ -66,19 +66,19 @@ public class HttpServiceStatusServlet extends BaseServlet {
     protected void doGet(HttpServletRequest req, HttpServletResponse resp)
             throws ServletException, IOException {
         HttpConfig httpConfig = seaTunnelConfig.getEngineConfig().getHttpConfig();
-        JsonObject status =
-                new JsonObject()
-                        .add("httpEnabled", httpConfig.isEnabled())
-                        .add("httpsEnabled", httpConfig.isEnableHttps())
-                        .add("configuredHttpPort", httpConfig.getPort())
-                        .add("configuredHttpsPort", httpConfig.getHttpsPort())
-                        .add("httpPort", findConnectorPort(false, httpConfig.getPort()))
-                        .add("httpsPort", findConnectorPort(true, httpConfig.getHttpsPort()))
-                        .add("contextPath", defaultContextPath(httpConfig.getContextPath()))
-                        .add("dynamicPortEnabled", httpConfig.isEnableDynamicPort())
-                        .add("portRange", httpConfig.getPortRange())
-                        .add("basicAuthEnabled", httpConfig.isEnableBasicAuth())
-                        .add("mutualTlsEnabled", isMutualTlsEnabled());
+        ObjectNode status =
+                JsonUtils.createObjectNode()
+                        .put("httpEnabled", httpConfig.isEnabled())
+                        .put("httpsEnabled", httpConfig.isEnableHttps())
+                        .put("configuredHttpPort", httpConfig.getPort())
+                        .put("configuredHttpsPort", httpConfig.getHttpsPort())
+                        .put("httpPort", findConnectorPort(false, httpConfig.getPort()))
+                        .put("httpsPort", findConnectorPort(true, httpConfig.getHttpsPort()))
+                        .put("contextPath", defaultContextPath(httpConfig.getContextPath()))
+                        .put("dynamicPortEnabled", httpConfig.isEnableDynamicPort())
+                        .put("portRange", httpConfig.getPortRange())
+                        .put("basicAuthEnabled", httpConfig.isEnableBasicAuth())
+                        .put("mutualTlsEnabled", isMutualTlsEnabled());
         writeJson(resp, status);
     }
 
