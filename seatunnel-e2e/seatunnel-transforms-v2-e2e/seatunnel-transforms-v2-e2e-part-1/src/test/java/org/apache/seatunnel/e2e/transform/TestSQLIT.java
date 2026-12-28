@@ -101,6 +101,13 @@ public class TestSQLIT extends TestSuiteBase {
     }
 
     @TestTemplate
+    public void testConcatWsWithArrays(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult result = container.executeJob("/sql_transform/func_concat_ws.conf");
+        Assertions.assertEquals(0, result.getExitCode());
+    }
+
+    @TestTemplate
     @DisabledOnContainer(
             value = {},
             type = {EngineType.SPARK},

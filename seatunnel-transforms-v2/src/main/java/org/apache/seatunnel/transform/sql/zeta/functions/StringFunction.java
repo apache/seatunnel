@@ -36,7 +36,6 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.Temporal;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Date;
@@ -44,10 +43,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
+import java.util.StringJoiner;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 public class StringFunction {
     private static final byte[] SOUNDEX_INDEX =
@@ -108,40 +106,28 @@ public class StringFunction {
         return builder.toString();
     }
 
+    /** Joins non-null scalars and array elements, including empty strings. */
     public static String concatWs(List<Object> args) {
-        int i = 1;
         String separator = (String) args.get(0);
-        StringBuilder builder = new StringBuilder();
-        boolean f = false;
-        for (int l = args.size(); i < l; i++) {
+        StringJoiner joiner = new StringJoiner(separator == null ? "" : separator);
+        for (int i = 1; i < args.size(); i++) {
             Object arg = args.get(i);
             if (arg == null) {
                 continue;
             }
-            if (separator != null) {
-                if (f) {
-                    builder.append(separator);
-                }
-                f = true;
-            }
             if (arg.getClass().isArray()) {
-                int len = Array.getLength(arg);
-                List<Object> ll = new ArrayList<>();
-                for (int j = 0; j < len; j++) {
-                    Object o = Array.get(arg, j);
-                    ll.add(o);
+                int length = Array.getLength(arg);
+                for (int j = 0; j < length; j++) {
+                    Object element = Array.get(arg, j);
+                    if (element != null) {
+                        joiner.add(element.toString());
+                    }
                 }
-                String s =
-                        ll.stream()
-                                .filter(Objects::nonNull)
-                                .map(Object::toString)
-                                .collect(Collectors.joining(separator != null ? separator : ""));
-                builder.append(s);
             } else {
-                builder.append(arg);
+                joiner.add(arg.toString());
             }
         }
-        return builder.toString();
+        return joiner.toString();
     }
 
     public static String hextoraw(List<Object> args) {
