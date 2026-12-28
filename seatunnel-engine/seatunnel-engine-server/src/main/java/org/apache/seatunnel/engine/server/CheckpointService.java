@@ -195,7 +195,7 @@ public class CheckpointService {
             CheckpointStorage checkpointStorage, String jobId) {
         Map<Integer, List<String>> automaticCheckpointIds = new HashMap<>();
         Map<Integer, Set<String>> unclassifiedCheckpointIds = new HashMap<>();
-        List<Long> keptSavepointIds = new ArrayList<>();
+        Map<Integer, Set<Long>> keptSavepointIds = new HashMap<>();
         try {
             checkpointStorage.forEachCheckpoint(
                     jobId,
@@ -206,7 +206,15 @@ public class CheckpointService {
                                 throws CheckpointStorageException {
                             CheckpointType checkpointType = readCheckpointType(pipelineState);
                             if (!checkpointType.isAuto()) {
-                                keptSavepointIds.add(pipelineState.getCheckpointId());
+                                // The protection is scoped to the owning pipeline: a savepoint
+                                // with checkpoint id 2 on one pipeline must not keep the
+                                // unrelated periodic id-2 entry of another pipeline alive
+                                // (PR #13473 review issue 2).
+                                keptSavepointIds
+                                        .computeIfAbsent(
+                                                pipelineState.getPipelineId(),
+                                                id -> new HashSet<>())
+                                        .add(pipelineState.getCheckpointId());
                                 return;
                             }
                             automaticCheckpointIds
@@ -256,7 +264,13 @@ public class CheckpointService {
             // unreadable entry together with its readable periodic twin.
             List<String> deletableIds =
                     entry.getValue().stream()
-                            .filter(id -> !keptSavepointIds.contains(Long.parseLong(id)))
+                            .filter(
+                                    id ->
+                                            !keptSavepointIds
+                                                    .getOrDefault(
+                                                            entry.getKey(),
+                                                            Collections.<Long>emptySet())
+                                                    .contains(Long.parseLong(id)))
                             .filter(
                                     id ->
                                             !unclassifiedCheckpointIds
@@ -270,7 +284,10 @@ public class CheckpointService {
             }
             try {
                 checkpointStorage.deleteCheckpoint(
-                        jobId, String.valueOf(entry.getKey()), deletableIds);
+                        jobId,
+                        String.valueOf(entry.getKey()),
+                        deletableIds,
+                        CheckpointService::isStillDeletableAutomaticCheckpoint);
             } catch (Exception e) {
                 // The cleanup is best effort: a periodic checkpoint left behind is harmless, while
                 // aborting the whole cleanup would keep the job's data around indefinitely.
@@ -322,6 +339,27 @@ public class CheckpointService {
                             pipelineState.getCheckpointId(), pipelineState.getPipelineId()));
         }
         return checkpointType;
+    }
+
+    /**
+     * Re-classifies one candidate file from the payload that is on disk at deletion time. The
+     * deletion lists the storage again, so a savepoint written under a reused checkpoint id after
+     * the classification pass matches the id without ever having been classified; reading the
+     * payload keeps that savepoint instead of deleting it. A payload that is gone or cannot be
+     * decoded is kept as well: keeping a periodic checkpoint is harmless, deleting the wrong entry
+     * loses the operator's recovery point.
+     *
+     * @param payload the current payload of the candidate file
+     * @return true when the payload is still a deletable automatic checkpoint
+     */
+    private static boolean isStillDeletableAutomaticCheckpoint(byte[] payload) {
+        try {
+            PipelineState pipelineState =
+                    CLEANUP_SERIALIZER.deserialize(payload, PipelineState.class);
+            return readCheckpointType(pipelineState).isAuto();
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private CompletedCheckpoint deserializeCheckpoint(PipelineState pipelineState) {

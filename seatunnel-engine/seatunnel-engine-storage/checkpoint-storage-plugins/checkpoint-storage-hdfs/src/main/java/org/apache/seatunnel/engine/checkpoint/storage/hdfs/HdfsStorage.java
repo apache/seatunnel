@@ -25,6 +25,7 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.AbstractCheckpointStorage;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointEntryConsumer;
+import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointPayloadClassifier;
 import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
 import org.apache.seatunnel.engine.checkpoint.storage.hdfs.common.AbstractConfiguration;
 import org.apache.seatunnel.engine.checkpoint.storage.hdfs.common.FileConfiguration;
@@ -435,5 +436,70 @@ public class HdfsStorage extends AbstractCheckpointStorage {
                             fileName, jobId),
                     e);
         }
+    }
+
+    /**
+     * Reads the stored bytes of one checkpoint file without decoding them, so a deletion-time
+     * classifier sees exactly what is on disk.
+     */
+    private byte[] readFileBytes(String fileName, String jobId) throws CheckpointStorageException {
+        String path =
+                getStorageParentDirectory() + jobId + DEFAULT_CHECKPOINT_FILE_PATH_SPLIT + fileName;
+        try (FSDataInputStream in = fs.open(new Path(path));
+                ByteArrayOutputStream stream = new ByteArrayOutputStream()) {
+            IOUtils.copyBytes(in, stream, 1024);
+            return stream.toByteArray();
+        } catch (IOException e) {
+            throw new CheckpointStorageException(
+                    String.format(
+                            "Failed to read checkpoint data, file name is %s,job id is %s",
+                            path, jobId),
+                    e);
+        }
+    }
+
+    @Override
+    public void deleteCheckpoint(
+            String jobId,
+            String pipelineId,
+            List<String> checkpointIdList,
+            CheckpointPayloadClassifier payloadClassifier)
+            throws CheckpointStorageException {
+        String path = getStorageParentDirectory() + jobId;
+        List<String> fileNames = getFileNames(path);
+        if (fileNames.isEmpty()) {
+            throw new CheckpointStorageException(
+                    "No checkpoint found for job, job id is: " + jobId);
+        }
+        fileNames.forEach(
+                fileName -> {
+                    String checkpointIdByFileName = getCheckpointIdByFileName(fileName);
+                    if (pipelineId.equals(getPipelineIdByFileName(fileName))
+                            && checkpointIdList.contains(checkpointIdByFileName)) {
+                        try {
+                            // The listing was taken again at deletion time, so this file can be
+                            // one written after the caller's classification pass under a reused
+                            // id. Decide from the stored bytes that are on disk now.
+                            if (!payloadClassifier.isDeletable(readFileBytes(fileName, jobId))) {
+                                log.warn(
+                                        "Keeping checkpoint file {} because its payload is no"
+                                                + " longer the automatic checkpoint that was"
+                                                + " classified",
+                                        fileName);
+                                return;
+                            }
+                            fs.delete(
+                                    new Path(path + DEFAULT_CHECKPOINT_FILE_PATH_SPLIT + fileName),
+                                    false);
+                        } catch (Exception e) {
+                            log.error(
+                                    "Failed to delete checkpoint {} for job {}, pipeline {}",
+                                    checkpointIdByFileName,
+                                    jobId,
+                                    pipelineId,
+                                    e);
+                        }
+                    }
+                });
     }
 }

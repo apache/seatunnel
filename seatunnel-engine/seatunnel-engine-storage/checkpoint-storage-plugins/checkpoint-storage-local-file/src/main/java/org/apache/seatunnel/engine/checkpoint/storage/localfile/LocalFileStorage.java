@@ -26,6 +26,7 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.exception.ExceptionUt
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.AbstractCheckpointStorage;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointEntryConsumer;
+import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointPayloadClassifier;
 import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
 
 import org.apache.commons.collections4.MapUtils;
@@ -215,13 +216,14 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
         if (remaining == null || remaining.length > 0) {
             return false;
         }
-        try {
-            FileUtils.deleteDirectory(jobPath);
+        // Non-recursive on purpose: the emptiness check above saw no children, and a child that
+        // appears between that check and the delete must keep the directory alive instead of
+        // being removed together with it (PR #13473 review issue 1).
+        if (jobPath.delete()) {
             return true;
-        } catch (IOException e) {
-            log.warn("Failed to delete the empty checkpoint directory " + jobPath, e);
-            return false;
         }
+        log.warn("Failed to delete the empty checkpoint directory " + jobPath);
+        return false;
     }
 
     @Override
@@ -456,6 +458,58 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
                     if (pipelineId.equals(getPipelineIdByFileName(fileName))
                             && checkpointIdList.contains(checkpointIdByFileName)) {
                         try {
+                            FileUtils.delete(file);
+                        } catch (Exception e) {
+                            log.error(
+                                    "Failed to delete checkpoint {} for job {}, pipeline {}",
+                                    checkpointIdByFileName,
+                                    jobId,
+                                    pipelineId,
+                                    e);
+                        }
+                    }
+                });
+    }
+
+    @Override
+    public void deleteCheckpoint(
+            String jobId,
+            String pipelineId,
+            List<String> checkpointIdList,
+            CheckpointPayloadClassifier payloadClassifier)
+            throws CheckpointStorageException {
+        String parentPath = getStorageParentDirectory() + jobId;
+        Collection<File> fileList = new ArrayList<>();
+        try {
+            fileList = FileUtils.listFiles(new File(parentPath), FILE_EXTENSIONS, false);
+        } catch (Exception e) {
+            if (!(e.getCause() instanceof NoSuchFileException)) {
+                throw new CheckpointStorageException(ExceptionUtils.getMessage(e));
+            }
+        }
+        if (fileList.isEmpty()) {
+            throw new CheckpointStorageException(
+                    "No checkpoint found for job, job id is: " + jobId);
+        }
+        fileList.forEach(
+                file -> {
+                    String fileName = file.getName();
+                    String checkpointIdByFileName = getCheckpointIdByFileName(fileName);
+                    if (pipelineId.equals(getPipelineIdByFileName(fileName))
+                            && checkpointIdList.contains(checkpointIdByFileName)) {
+                        try {
+                            // The listing was taken again at deletion time, so this file can be
+                            // one written after the caller's classification pass under a reused
+                            // id. Decide from the payload that is on disk now.
+                            if (!payloadClassifier.isDeletable(
+                                    FileUtils.readFileToByteArray(file))) {
+                                log.warn(
+                                        "Keeping checkpoint file {} because its payload is no"
+                                                + " longer the automatic checkpoint that was"
+                                                + " classified",
+                                        fileName);
+                                return;
+                            }
                             FileUtils.delete(file);
                         } catch (Exception e) {
                             log.error(

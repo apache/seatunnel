@@ -164,4 +164,35 @@ public interface CheckpointStorage {
 
     void deleteCheckpoint(String jobId, String pipelineId, List<String> checkpointIdList)
             throws CheckpointStorageException;
+
+    /**
+     * Deletes the listed checkpoint ids of one pipeline, re-reading every candidate file right
+     * before it is removed and letting the caller decide from its current payload whether that file
+     * is still the entry it classified earlier.
+     *
+     * <p>The deletion lists the storage again, so a file written under a reused checkpoint id after
+     * the caller's classification pass can match an id from the list without ever having been
+     * classified. The classifier decides from the payload that is on disk at deletion time: an
+     * entry whose payload is gone, unreadable, or no longer a deletable automatic checkpoint must
+     * be kept, because keeping a periodic checkpoint is always safe while deleting a reused
+     * savepoint loses the operator's recovery point.
+     *
+     * <p>The default implementation keeps the pre-classifier behavior and deletes by id without
+     * re-reading the payloads, so plugins written before this method was added keep working.
+     *
+     * @param jobId job id whose checkpoint data should be deleted
+     * @param pipelineId pipeline id whose checkpoint data should be deleted
+     * @param checkpointIdList checkpoint ids to delete
+     * @param payloadClassifier decides from the current file payload whether the file may be
+     *     deleted; returns false to keep the file
+     * @throws CheckpointStorageException if the files cannot be listed
+     */
+    default void deleteCheckpoint(
+            String jobId,
+            String pipelineId,
+            List<String> checkpointIdList,
+            CheckpointPayloadClassifier payloadClassifier)
+            throws CheckpointStorageException {
+        deleteCheckpoint(jobId, pipelineId, checkpointIdList);
+    }
 }

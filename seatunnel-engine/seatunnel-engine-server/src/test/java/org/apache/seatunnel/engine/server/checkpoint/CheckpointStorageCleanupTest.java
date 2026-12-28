@@ -348,6 +348,79 @@ class CheckpointStorageCleanupTest {
                 "every automatic checkpoint must be deleted and the savepoint must be kept");
     }
 
+    /**
+     * The deletion lists the storage again, so a savepoint written under a reused checkpoint id
+     * after the caller's classification pass matches an id that was classified as an automatic
+     * checkpoint. The classifier must re-read the payload that is on disk at deletion time and keep
+     * the entry: deleting it would remove a recovery point nobody ever classified (PR #13473 review
+     * issue 1).
+     */
+    @Test
+    void testDeleteKeepsAFileWhosePayloadChangedAfterTheClassification() throws Exception {
+        LocalFileStorage storage = createStorage();
+        Path classifiedFile = storeCheckpoint(storage, 1, 2, CheckpointType.CHECKPOINT_TYPE);
+
+        // Between the classification pass and the deletion a savepoint reusing the id is stored
+        // under its own file name, so the deletion listing contains an entry for the id that the
+        // classification pass never saw.
+        Path replacementSavepoint = storeCheckpoint(storage, 1, 2, CheckpointType.SAVEPOINT_TYPE);
+
+        storage.deleteCheckpoint(
+                String.valueOf(JOB_ID),
+                "1",
+                Collections.singletonList("2"),
+                CheckpointStorageCleanupTest::isStillDeletableAutomaticCheckpoint);
+
+        Assertions.assertTrue(
+                Files.exists(replacementSavepoint),
+                "the savepoint stored after the classification pass must be kept: its id matched"
+                        + " the deletion list but its payload was never classified");
+        Assertions.assertFalse(
+                Files.exists(classifiedFile),
+                "the file that was classified as an automatic checkpoint is still deleted");
+        Assertions.assertEquals(
+                new TreeSet<>(Collections.singleton("1:2:SAVEPOINT_TYPE")),
+                describe(storage.getAllCheckpoints(String.valueOf(JOB_ID))),
+                "the reused savepoint must be the entry that survives");
+    }
+
+    /**
+     * Savepoint protection is scoped to the owning pipeline: a savepoint with checkpoint id 2 on
+     * pipeline 1 must not keep the unrelated periodic id-2 entry of pipeline 2 alive (PR #13473
+     * review issue 2).
+     */
+    @Test
+    void testSavepointProtectionIsScopedToItsOwnPipeline() throws Exception {
+        CheckpointStorage storage = createStorage();
+        Path savepointFile = storeCheckpoint(storage, 1, 2, CheckpointType.SAVEPOINT_TYPE);
+        Path otherPipelinePeriodic = storeCheckpoint(storage, 2, 2, CheckpointType.CHECKPOINT_TYPE);
+
+        CheckpointService.deleteCheckpointDataKeepingSavepoints(storage, String.valueOf(JOB_ID));
+
+        Assertions.assertTrue(Files.exists(savepointFile), "the savepoint must survive");
+        Assertions.assertFalse(
+                Files.exists(otherPipelinePeriodic),
+                "a periodic checkpoint on another pipeline must not be protected by a savepoint"
+                        + " that shares only its id");
+    }
+
+    /**
+     * Mirrors the classifier the cleanup hands to the storage: an entry whose payload no longer
+     * decodes to an automatic checkpoint is kept, whatever the id-based caller asked for.
+     */
+    private static boolean isStillDeletableAutomaticCheckpoint(byte[] payload) {
+        try {
+            PipelineState pipelineState = SERIALIZER.deserialize(payload, PipelineState.class);
+            CompletedCheckpoint checkpoint =
+                    SERIALIZER.deserialize(pipelineState.getStates(), CompletedCheckpoint.class);
+            return checkpoint != null
+                    && checkpoint.getCheckpointType() != null
+                    && checkpoint.getCheckpointType().isAuto();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private LocalFileStorage createStorage() {
         return new LocalFileStorage(
                 Collections.singletonMap(StorageConstants.STORAGE_NAME_SPACE, tempDir.toString()));
