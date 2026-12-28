@@ -45,7 +45,7 @@ import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.function.RunnableWithException;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
-import org.apache.seatunnel.engine.server.JobProcessLease;
+import org.apache.seatunnel.engine.server.process.JobProcessLease;
 import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelSinkPluginDiscovery;
 
 import lombok.extern.slf4j.Slf4j;

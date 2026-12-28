@@ -38,7 +38,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.engine.common.utils.ExceptionUtil.sneaky;
-import static org.apache.seatunnel.engine.server.execution.TaskExecutionContext.operations;
 
 @Slf4j
 public class SeaTunnelSplitEnumeratorContext<SplitT extends SourceSplit>
@@ -85,7 +84,7 @@ public class SeaTunnelSplitEnumeratorContext<SplitT extends SourceSplit>
                 splits.stream()
                         .map(split -> sneaky(() -> task.getSplitSerializer().serialize(split)))
                         .collect(Collectors.toList());
-        operations(task.getExecutionContext())
+        task.getExecutionContext()
                 .sendToMember(
                         new AssignSplitOperation<>(
                                 task.getTaskMemberLocationByIndex(subtaskIndex), splitBytes),
@@ -98,7 +97,7 @@ public class SeaTunnelSplitEnumeratorContext<SplitT extends SourceSplit>
     public void signalNoMoreSplits(int subtaskIndex) {
         noMoreSplitsSignaledReaders.add(subtaskIndex);
         List<byte[]> emptySplits = Collections.emptyList();
-        operations(task.getExecutionContext())
+        task.getExecutionContext()
                 .sendToMember(
                         new AssignSplitOperation<>(
                                 task.getTaskMemberLocationByIndex(subtaskIndex), emptySplits),
@@ -122,7 +121,7 @@ public class SeaTunnelSplitEnumeratorContext<SplitT extends SourceSplit>
         // reader event (e.g. a split report), so blocking on the send future may deadlock the
         // operation system. A lost event is safe to drop: sources that rely on acknowledgements
         // re-send their reports.
-        operations(task.getExecutionContext())
+        task.getExecutionContext()
                 .sendToMember(
                         new SourceEnumeratorEventOperation(
                                 targetLocation, task.getTaskLocation(), event),

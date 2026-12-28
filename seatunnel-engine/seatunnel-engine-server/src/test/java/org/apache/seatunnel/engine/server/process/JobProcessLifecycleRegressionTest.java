@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server;
+package org.apache.seatunnel.engine.server.process;
 
 import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
@@ -38,6 +38,10 @@ import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
+import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.TestUtils;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointBarrierTriggerOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointEndOperation;
@@ -2390,7 +2394,6 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             child.start((command, data) -> null);
 
             TaskExecutionService childService = Mockito.mock(TaskExecutionService.class);
-            Mockito.when(childService.getWorkerGateway()).thenReturn(child);
 
             SourceSplitEnumeratorTask<?> enumerator =
                     new SourceSplitEnumeratorTask<>(
@@ -2398,7 +2401,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                             new TaskLocation(new TaskGroupLocation(75001L, 1, 1L), 1L, 0),
                             null);
             enumerator.setTaskExecutionContext(
-                    new TaskExecutionContext(enumerator, null, null, childService));
+                    new ProcessTaskExecutionContext(enumerator, childService, child));
             Map<TaskLocation, Address> readers = new LinkedHashMap<>();
             for (int i = 0; i < 33; i++) {
                 readers.put(
@@ -2437,7 +2440,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                             new TaskLocation(new TaskGroupLocation(75001L, 2, 1L), 1L, 0),
                             null);
             sibling.setTaskExecutionContext(
-                    new TaskExecutionContext(sibling, null, null, childService));
+                    new ProcessTaskExecutionContext(sibling, childService, child));
             ReflectionUtils.setField(
                     sibling, SourceSplitEnumeratorTask.class, "taskMemberMapping", readers);
             CountDownLatch started = new CountDownLatch(1);
@@ -2509,7 +2512,6 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             assertTrue(saturated.await(10, TimeUnit.SECONDS));
 
             TaskExecutionService childService = Mockito.mock(TaskExecutionService.class);
-            Mockito.when(childService.getWorkerGateway()).thenReturn(child);
 
             SourceSplitEnumeratorTask<?> enumerator =
                     new SourceSplitEnumeratorTask<>(
@@ -2517,7 +2519,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                             new TaskLocation(new TaskGroupLocation(75002L, 1, 1L), 1L, 0),
                             null);
             enumerator.setTaskExecutionContext(
-                    new TaskExecutionContext(enumerator, null, null, childService));
+                    new ProcessTaskExecutionContext(enumerator, childService, child));
             ReflectionUtils.setField(
                     enumerator,
                     SourceSplitEnumeratorTask.class,

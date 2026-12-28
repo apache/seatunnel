@@ -68,7 +68,6 @@ import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SOURCE_IDLE_NANOS;
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SOURCE_READ_NANOS;
-import static org.apache.seatunnel.engine.server.execution.TaskExecutionContext.operations;
 import static org.apache.seatunnel.engine.server.task.AbstractTask.serializeStates;
 
 /**
@@ -235,7 +234,8 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
 
     private Address getEnumeratorTaskAddress() throws ExecutionException, InterruptedException {
         return (Address)
-                operations(runningTask.getExecutionContext())
+                runningTask
+                        .getExecutionContext()
                         .sendToMaster(new GetTaskGroupAddressOperation(enumeratorTaskLocation))
                         .toCompletableFuture()
                         .get();
@@ -365,7 +365,8 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         // ready close this reader
         try {
             this.prepareClose = true;
-            operations(runningTask.getExecutionContext())
+            runningTask
+                    .getExecutionContext()
                     .sendToMember(
                             new SourceNoMoreElementOperation(
                                     currentTaskLocation, enumeratorTaskLocation),
@@ -388,7 +389,8 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      */
     private void register() {
         try {
-            operations(runningTask.getExecutionContext())
+            runningTask
+                    .getExecutionContext()
                     .sendToMember(
                             new SourceRegisterOperation(
                                     currentTaskLocation, enumeratorTaskLocation),
@@ -443,7 +445,8 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      */
     public void requestSplit() {
         try {
-            operations(runningTask.getExecutionContext())
+            runningTask
+                    .getExecutionContext()
                     .sendToMember(
                             new RequestSplitOperation(currentTaskLocation, enumeratorTaskLocation),
                             enumeratorTaskAddress)
@@ -457,7 +460,8 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
 
     public void sendSourceEventToEnumerator(SourceEvent sourceEvent) {
         try {
-            operations(runningTask.getExecutionContext())
+            runningTask
+                    .getExecutionContext()
                     .sendToMember(
                             new SourceReaderEventOperation(
                                     enumeratorTaskLocation, currentTaskLocation, sourceEvent),
@@ -655,7 +659,8 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                         .filter(Objects::nonNull)
                         .collect(Collectors.toList());
         try {
-            operations(runningTask.getExecutionContext())
+            runningTask
+                    .getExecutionContext()
                     .sendToMember(
                             new RestoredSplitOperation(enumeratorTaskLocation, splits, indexID),
                             enumeratorTaskAddress)

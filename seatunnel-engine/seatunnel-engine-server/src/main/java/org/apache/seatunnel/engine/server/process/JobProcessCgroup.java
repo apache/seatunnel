@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server;
+package org.apache.seatunnel.engine.server.process;
 
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 
@@ -35,7 +35,7 @@ import java.util.stream.Stream;
 
 /** One cgroup v2 leaf per process generation, below a subtree delegated to this worker. */
 @Slf4j
-final class JobProcessCgroup {
+public final class JobProcessCgroup {
     private final Path root;
     private final String cpuMax;
     private final String memoryMax;
@@ -52,7 +52,7 @@ final class JobProcessCgroup {
     }
 
     /** Partial configurations must never silently fall back to an unbounded process or threads. */
-    static JobProcessCgroup from(EngineConfig config) {
+    public static JobProcessCgroup from(EngineConfig config) {
         String directory = config.getJobProcessCgroupRoot();
         int cpu = config.getJobProcessCpuMillis();
         int memory = config.getJobProcessMemoryMb();

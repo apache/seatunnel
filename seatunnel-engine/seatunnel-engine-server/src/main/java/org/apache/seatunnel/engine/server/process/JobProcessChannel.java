@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server;
+package org.apache.seatunnel.engine.server.process;
 
 import org.apache.seatunnel.common.utils.function.SupplierWithException;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -23,7 +23,6 @@ import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorRe
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
 import org.apache.seatunnel.engine.server.exception.JobProcessBusyException;
-import org.apache.seatunnel.engine.server.execution.TaskGateway;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupAddressOperation;
 import org.apache.seatunnel.engine.server.task.operation.checkpoint.BarrierFlowOperation;
 import org.apache.seatunnel.engine.server.task.operation.sink.SinkRegisterOperation;
@@ -66,7 +65,7 @@ import java.util.function.IntPredicate;
  * Bidirectional RPC with independent request IDs in each direction. Only the owning worker holds
  * the write end of the child's input pipe.
  */
-final class JobProcessChannel implements TaskGateway, AutoCloseable {
+public final class JobProcessChannel implements AutoCloseable {
     static final int MAX_FRAME = 64 * 1024 * 1024;
     static final int MAX_ORDINARY_BYTES = 32 * 1024 * 1024;
     static final int MAX_CHECKPOINT_BYTES = MAX_FRAME;
@@ -177,7 +176,7 @@ final class JobProcessChannel implements TaskGateway, AutoCloseable {
                     new ArrayBlockingQueue<>(2 * MAX_PENDING),
                     r -> daemon(r, "job-ipc-writer"));
 
-    JobProcessChannel(
+    public JobProcessChannel(
             InternalSerializationService serializer,
             InputStream input,
             OutputStream output,
@@ -198,15 +197,14 @@ final class JobProcessChannel implements TaskGateway, AutoCloseable {
     }
 
     /** A handler returns a single response or throws to fail the corresponding invocation. */
-    interface Handler {
+    public interface Handler {
         Object handle(String command, ObjectDataInput data) throws Exception;
     }
 
-    void start(Handler handler) {
+    public void start(Handler handler) {
         daemon(() -> readLoop(handler), "job-ipc-reader").start();
     }
 
-    @Override
     public <E> CompletableFuture<E> sendToMaster(Operation op) {
         if (op instanceof TaskAcknowledgeOperation
                 || op instanceof CheckpointErrorReportOperation) {
@@ -236,7 +234,6 @@ final class JobProcessChannel implements TaskGateway, AutoCloseable {
         }
     }
 
-    @Override
     public <E> CompletableFuture<E> sendToMember(Operation op, Address address) {
         return request("member", op, address);
     }
@@ -246,7 +243,7 @@ final class JobProcessChannel implements TaskGateway, AutoCloseable {
         return request("invoke", op, caller);
     }
 
-    <E> CompletableFuture<E> request(String command, Object... args) {
+    public <E> CompletableFuture<E> request(String command, Object... args) {
         Object op = args.length == 0 ? null : args[0];
         boolean notification = "event".equals(command) || "report".equals(command);
         Semaphore window;
@@ -424,13 +421,13 @@ final class JobProcessChannel implements TaskGateway, AutoCloseable {
     }
 
     /** Enforce the byte budget before growing a frame, including a single large checkpoint. */
-    static final class Frame extends ByteArrayOutputStream {
+    public static final class Frame extends ByteArrayOutputStream {
         private final int limit;
 
         private final IntPredicate acquire;
         private int charged;
 
-        Frame(int limit) {
+        public Frame(int limit) {
             this(limit, bytes -> true);
         }
 

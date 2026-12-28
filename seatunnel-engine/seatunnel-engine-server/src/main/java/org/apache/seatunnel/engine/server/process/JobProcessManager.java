@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server;
+package org.apache.seatunnel.engine.server.process;
 
 import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.common.utils.function.SupplierWithException;
@@ -25,6 +25,8 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointEndOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointFinishedOperation;
@@ -38,6 +40,7 @@ import org.apache.seatunnel.engine.server.common.statestore.counter.CounterState
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskDeployState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskGroupExecutionBackend;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
@@ -106,7 +109,7 @@ import java.util.concurrent.TimeoutException;
  * </ul>
  */
 @Slf4j
-public final class JobProcessManager implements AutoCloseable {
+public final class JobProcessManager implements TaskGroupExecutionBackend {
     private static final long CLEANUP_GRACE_NANOS = TimeUnit.SECONDS.toNanos(30);
 
     // Allow only the exact operations used by the task runtime. Check the destination
@@ -180,7 +183,7 @@ public final class JobProcessManager implements AutoCloseable {
     /** Guarded by {@code this}: set on {@link #close()} to block new deployments and launches. */
     private boolean stopped;
 
-    JobProcessManager(
+    public JobProcessManager(
             TaskExecutionService owner,
             EngineConfig config,
             EngineStateStores stores,
@@ -443,7 +446,12 @@ public final class JobProcessManager implements AutoCloseable {
      * cgroup preparation run outside {@code synchronized (this)} so unrelated jobs can renew their
      * leases unimpeded.
      */
-    TaskDeployState deploy(TaskGroupImmutableInformation info) {
+    @Override
+    public TaskDeployState deploy(TaskExecutionService host, TaskGroupImmutableInformation info) {
+        return deploy(info);
+    }
+
+    public TaskDeployState deploy(TaskGroupImmutableInformation info) {
         return deploy(info, null);
     }
 
@@ -451,7 +459,13 @@ public final class JobProcessManager implements AutoCloseable {
      * Local and remote slot deployments supply their allocation sequence. Direct callers without a
      * slot must still pass the same process limits.
      */
-    TaskDeployState deploy(TaskGroupImmutableInformation info, String sequence) {
+    @Override
+    public TaskDeployState deploy(
+            TaskExecutionService host, TaskGroupImmutableInformation info, String sequence) {
+        return deploy(info, sequence);
+    }
+
+    public TaskDeployState deploy(TaskGroupImmutableInformation info, String sequence) {
         TaskGroupLocation location = info.getTaskGroupLocation();
         long jobId = info.getJobId();
         Deployment deployment =
@@ -895,12 +909,28 @@ public final class JobProcessManager implements AutoCloseable {
      * OS-exit fencing after a non-FINISHED termination. Retained {@code FINISHED} groups return
      * false to match thread-mode {@code getActiveExecutionContext()} semantics.
      */
+    @Override
+    public boolean isGroupActive(TaskExecutionService host, TaskGroupLocation location) {
+        return active(location);
+    }
+
+    public boolean isGroupActive(TaskGroupLocation location) {
+        return active(location);
+    }
+
     synchronized boolean active(TaskGroupLocation location) {
         Generation generation = jobProcesses.get(location.getJobId());
         return generation != null
                 && (generation.groups.containsKey(location)
                         || (generation.child != null
                                 && location.equals(generation.child.lastGroup)));
+    }
+
+    @Override
+    public boolean forward(
+            TaskExecutionService host, TaskLocation target, TracingOperation operation) {
+        invoke(target, operation);
+        return true;
     }
 
     void invoke(TaskLocation target, TracingOperation operation) {
@@ -935,7 +965,12 @@ public final class JobProcessManager implements AutoCloseable {
     }
 
     /** Never send a cancel ahead of a deploy, or redirect it to a replacement child. */
-    void cancel(TaskGroupLocation location) {
+    @Override
+    public void cancel(TaskExecutionService host, TaskGroupLocation location) {
+        cancel(location);
+    }
+
+    public void cancel(TaskGroupLocation location) {
         Child child;
         Deployment deployment;
         synchronized (this) {
@@ -996,7 +1031,12 @@ public final class JobProcessManager implements AutoCloseable {
      * Releases worker-retained final metrics and any retained {@code FINISHED} task group context.
      * Stops the child JVM once the last retained group is cleaned and no active groups remain.
      */
-    void clean(TaskGroupLocation location) {
+    @Override
+    public void clean(TaskExecutionService host, TaskGroupLocation location) {
+        clean(location);
+    }
+
+    public void clean(TaskGroupLocation location) {
         Child child;
         boolean stopChild = false;
         synchronized (this) {
@@ -1205,7 +1245,15 @@ public final class JobProcessManager implements AutoCloseable {
                         || group.equals(child.lastGroup));
     }
 
-    void provideMetrics(MetricDescriptor descriptor, MetricsCollectionContext context) {
+    @Override
+    public void provideMetrics(
+            TaskExecutionService host,
+            MetricDescriptor descriptor,
+            MetricsCollectionContext context) {
+        provideMetrics(descriptor, context);
+    }
+
+    public void provideMetrics(MetricDescriptor descriptor, MetricsCollectionContext context) {
         Collection<JobProcessMetrics.Group> snapshot;
         synchronized (this) {
             snapshot = metrics.snapshot(liveChildren().stream().map(child -> child.liveMetrics));

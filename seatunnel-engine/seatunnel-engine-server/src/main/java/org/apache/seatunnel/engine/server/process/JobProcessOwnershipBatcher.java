@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server;
+package org.apache.seatunnel.engine.server.process;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupOwnershipOperation.OwnershipClaim;
@@ -48,7 +48,7 @@ import java.util.function.Function;
  *       success can never complete an already-timed-out or canceled caller.
  * </ul>
  */
-final class JobProcessOwnershipBatcher {
+public final class JobProcessOwnershipBatcher {
     private static final class Waiter {
         private final Set<OwnershipClaim> requested;
         private final CompletableFuture<Map<OwnershipClaim, Byte>> future =
@@ -70,7 +70,7 @@ final class JobProcessOwnershipBatcher {
      */
     private boolean inFlight;
 
-    JobProcessOwnershipBatcher(
+    public JobProcessOwnershipBatcher(
             Function<List<OwnershipClaim>, CompletionStage<byte[]>> sender, long batchTimeoutMs) {
         this.sender = sender;
         this.batchTimeoutMs = batchTimeoutMs;
@@ -80,7 +80,7 @@ final class JobProcessOwnershipBatcher {
      * Enqueues a fresh ownership check for {@code groups}. Returns a future mapping each requested
      * group to its 3-state ownership code ({@code OWNED}, {@code REVOKED}, or {@code RETRYABLE}).
      */
-    CompletableFuture<Map<OwnershipClaim, Byte>> check(Collection<OwnershipClaim> groups) {
+    public CompletableFuture<Map<OwnershipClaim, Byte>> check(Collection<OwnershipClaim> groups) {
         if (groups.isEmpty()) {
             return CompletableFuture.completedFuture(Map.of());
         }

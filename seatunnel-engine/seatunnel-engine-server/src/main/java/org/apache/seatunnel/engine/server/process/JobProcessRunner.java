@@ -15,14 +15,22 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server;
+package org.apache.seatunnel.engine.server.process;
 
+import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TaskServices;
+import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 
@@ -37,6 +45,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Semaphore;
 
@@ -44,7 +53,7 @@ import java.util.concurrent.Semaphore;
  * Runs one job's task groups without starting a Hazelcast member. Only the parent invokes cluster
  * operations. The child's serialization service discovers the existing serializer hooks.
  */
-final class JobProcessRunner implements CounterStateStore<String> {
+public final class JobProcessRunner implements CounterStateStore<String> {
     final JobProcessChannel channel;
     // WAITING_RESTORE pulls the state from the master before we know its size. Allow for a
     // full frame, its deserialized state and nested split RPCs, with at least one slot for
@@ -62,6 +71,44 @@ final class JobProcessRunner implements CounterStateStore<String> {
     private final String leaf;
     private final TaskExecutionService tasks;
     private final TaskServices services;
+
+    public TaskExecutionContext createExecutionContext(
+            Task task, TaskExecutionService taskExecutionService) {
+        return new ProcessTaskExecutionContext(task, taskExecutionService, channel);
+    }
+
+    public boolean tryAcquireRestorePermit() {
+        return restores.tryAcquire();
+    }
+
+    public void releaseRestorePermit() {
+        restores.release();
+    }
+
+    public SeaTunnelMetricsContext loadMetrics(TaskLocation location) {
+        return channel.<SeaTunnelMetricsContext>request("metrics", location).join();
+    }
+
+    public void reportTaskStatus(TaskExecutionState state) {
+        channel.request("status", state).join();
+    }
+
+    public CompletableFuture<Object> reportTaskStatusAsync(TaskExecutionState state) {
+        return channel.request("status", state);
+    }
+
+    public void reportMetricsSnapshot(
+            Map<TaskLocation, SeaTunnelMetricsContext> snapshot, Map<TaskLocation, String> names) {
+        channel.request("report", snapshot, names).join();
+    }
+
+    public void reportEvent(Event event) {
+        channel.request("event", event).join();
+    }
+
+    public void closeChannel() {
+        channel.close();
+    }
 
     /**
      * Send only settings used by task execution. Keep credentials and cluster config out of IPC.

@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server;
+package org.apache.seatunnel.engine.server.process;
 
 import org.apache.seatunnel.common.utils.function.SupplierWithException;
 
@@ -47,7 +47,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Keep JVM startup logs, native stdout and thread dumps out of the binary reply stream. */
 @Slf4j
-final class JobProcessReplies {
+public final class JobProcessReplies {
     private static final boolean WINDOWS = File.separatorChar == '\\';
     // The parent and child can have different java.net.preferIPv6Addresses settings.
     private static final String LOOPBACK = "127.0.0.1";
@@ -81,7 +81,7 @@ final class JobProcessReplies {
     }
 
     /** Keep a long expanded driver/connector class path below the Windows command line limit. */
-    static Process startWindows(ProcessBuilder builder) throws IOException {
+    public static Process startWindows(ProcessBuilder builder) throws IOException {
         List<String> command = builder.command();
         if (String.join(" ", command).length() < 30_000) {
             return builder.start();
@@ -149,7 +149,7 @@ final class JobProcessReplies {
      * Windows has no /dev/fd. Bootstrap one loopback reply stream over the inherited stdin. Only
      * the child receives the random token. Do not parse any object before validating it.
      */
-    static SupplierWithException<InputStream, IOException> listen(Process process)
+    public static SupplierWithException<InputStream, IOException> listen(Process process)
             throws IOException {
         byte[] token = new byte[TOKEN_BYTES];
         new SecureRandom().nextBytes(token);
@@ -242,7 +242,7 @@ final class JobProcessReplies {
         }
     }
 
-    static OutputStream connect(InputStream settings) throws IOException {
+    public static OutputStream connect(InputStream settings) throws IOException {
         DataInputStream in = new DataInputStream(settings);
         int port = in.readInt();
         byte[] token = new byte[TOKEN_BYTES];

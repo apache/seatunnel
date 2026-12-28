@@ -66,7 +66,6 @@ import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.MetricsCollectionContext;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngineImpl;
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
@@ -78,6 +77,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiConsumer;
@@ -85,7 +85,6 @@ import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.engine.common.utils.ExceptionUtil.sneaky;
 import static org.apache.seatunnel.engine.common.utils.ExceptionUtil.sneakyThrow;
-import static org.apache.seatunnel.engine.server.execution.TaskExecutionContext.operations;
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.CANCELED;
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.CLOSED;
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.PREPARE_CLOSE;
@@ -209,7 +208,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
     }
 
     public Map<String, Object> getJobEnvOptions() {
-        if (executionContext != null && operations(executionContext) != executionContext) {
+        if (executionContext != null && executionContext.isIsolatedProcess()) {
             return envOptions == null ? Collections.emptyMap() : envOptions;
         }
         try {
@@ -239,20 +238,10 @@ public abstract class SeaTunnelTask extends AbstractTask {
         }
     }
 
-    /** The child cannot construct a Hazelcast InvocationFuture without joining the cluster. */
     public void requestSchemaCheckpoint(boolean before) throws Exception {
-        if (operations(getExecutionContext()) == getExecutionContext()) {
-            (before ? triggerSchemaChangeBeforeCheckpoint() : triggerSchemaChangeAfterCheckpoint())
-                    .get();
-        } else {
-            operations(getExecutionContext())
-                    .sendToMaster(
-                            before
-                                    ? new TriggerSchemaChangeBeforeCheckpointOperation(taskLocation)
-                                    : new TriggerSchemaChangeAfterCheckpointOperation(taskLocation))
-                    .toCompletableFuture()
-                    .get();
-        }
+        (before ? triggerSchemaChangeBeforeCheckpoint() : triggerSchemaChangeAfterCheckpoint())
+                .toCompletableFuture()
+                .get();
     }
 
     private boolean resolveObservabilityEnabled() {
@@ -282,10 +271,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
         switch (currState) {
             case INIT:
                 // Yield instead of occupying the task thread needed to initialize the enumerator.
-                if (operations(getExecutionContext()) != getExecutionContext()
-                        && !getExecutionContext()
-                                .getTaskExecutionService()
-                                .tryStartProcessRestore(restoreComplete)) {
+                if (getExecutionContext().shouldDeferRestore(restoreComplete)) {
                     Thread.sleep(10);
                     break;
                 }
@@ -555,7 +541,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
                 this.prepareCloseBarrierId.set(barrier.getId());
             }
             if (barrier.snapshot()) {
-                operations(this.getExecutionContext())
+                this.getExecutionContext()
                         .sendToMaster(
                                 new TaskAcknowledgeOperation(
                                         this.taskLocation,
@@ -575,7 +561,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
      *
      * @return a future that completes when the master acknowledges the operation
      */
-    public InvocationFuture<Object> triggerSchemaChangeBeforeCheckpoint() {
+    public CompletionStage<Object> triggerSchemaChangeBeforeCheckpoint() {
         log.info(
                 "trigger schema-change-before checkpoint. jobID[{}], taskLocation[{}]",
                 jobID,
@@ -592,7 +578,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
      *
      * @return a future that completes when the master acknowledges the operation
      */
-    public InvocationFuture<Object> triggerSchemaChangeAfterCheckpoint() {
+    public CompletionStage<Object> triggerSchemaChangeAfterCheckpoint() {
         log.info(
                 "trigger schema-change-after checkpoint. jobID[{}], taskLocation[{}]",
                 jobID,

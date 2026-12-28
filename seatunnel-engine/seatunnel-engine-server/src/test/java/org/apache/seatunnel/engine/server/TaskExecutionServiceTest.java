@@ -44,6 +44,10 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TestTask;
+import org.apache.seatunnel.engine.server.process.JobProcessCgroup;
+import org.apache.seatunnel.engine.server.process.JobProcessChannel;
+import org.apache.seatunnel.engine.server.process.JobProcessManager;
+import org.apache.seatunnel.engine.server.process.JobProcessReplies;
 import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
@@ -227,7 +231,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             Future<TaskDeployState> deploy =
                     CompletableFuture.supplyAsync(() -> manager.deploy(info));
             ProcessHandle child = ProcessHandle.of(pid.get(20, TimeUnit.SECONDS)).orElseThrow();
-            assertTrue(manager.active(group));
+            assertTrue(manager.isGroupActive(group));
             Assertions.assertFalse(deploy.isDone());
             manager.cancel(group);
             if (loseChildDuringDeploy) {
@@ -249,7 +253,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                             assertThrows(
                                     TimeoutException.class,
                                     () -> deploy.get(500, TimeUnit.MILLISECONDS));
-                            assertTrue(manager.active(group));
+                            assertTrue(manager.isGroupActive(group));
                         } finally {
                             Files.delete(blocker);
                         }
@@ -264,14 +268,14 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             child.onExit().get(10, TimeUnit.SECONDS);
             assertEquals(
                     !loseChildDuringDeploy, Files.exists(hook), "Child shutdown hook completion");
-            assertTrue(manager.active(group));
+            assertTrue(manager.isGroupActive(group));
             Assertions.assertFalse(manager.deploy(info).isSuccess());
             manager.cancel(group);
             Mockito.verify(owner, Mockito.never())
                     .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
 
             runNextCallback(callbacks);
-            Assertions.assertFalse(manager.active(group));
+            Assertions.assertFalse(manager.isGroupActive(group));
             if (loseChildDuringDeploy) {
                 // Synchronous deploy failure is the single terminal reporting path for this
                 // deployment; exited() must not queue a duplicate async FAILED report.

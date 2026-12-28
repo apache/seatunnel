@@ -35,8 +35,6 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 
-import static org.apache.seatunnel.engine.server.execution.TaskExecutionContext.operations;
-
 @NoArgsConstructor
 @Slf4j
 public class BarrierFlowOperation extends TaskOperation {
@@ -91,7 +89,7 @@ public class BarrierFlowOperation extends TaskOperation {
                                                     taskLocation);
                                             task.triggerBarrier(barrier);
                                         } catch (Exception e) {
-                                            operations(task.getExecutionContext())
+                                            task.getExecutionContext()
                                                     .sendToMaster(
                                                             new CheckpointErrorReportOperation(
                                                                     taskLocation, e));

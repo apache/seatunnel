@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server;
+package org.apache.seatunnel.engine.server.process;
 
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
@@ -42,7 +42,7 @@ import java.util.concurrent.TimeUnit;
  * handlers consult only the last immutable sample. This gate never stops an existing process.
  */
 @Slf4j
-final class WorkerLoadProtection {
+public final class WorkerLoadProtection {
     enum Trigger {
         HEARTBEAT,
         LAUNCH,
@@ -83,7 +83,7 @@ final class WorkerLoadProtection {
     }
 
     /** Aggregate budgets use full per-process cgroup limits, never heap or free slot counts. */
-    static int capacity(EngineConfig config) {
+    public static int capacity(EngineConfig config) {
         int totalMemory = config.getJobProcessTotalMemoryMb();
         int totalCpu = config.getJobProcessTotalCpuMillis();
         int limit = config.getJobProcessLimit();
