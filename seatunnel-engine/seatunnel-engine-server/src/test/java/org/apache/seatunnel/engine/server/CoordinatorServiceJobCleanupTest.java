@@ -57,6 +57,7 @@ import com.hazelcast.spi.exception.RetryableHazelcastException;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -65,9 +66,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.doThrow;
@@ -1370,6 +1375,319 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
             runningJobStateIMap.remove(jobId);
             runningJobStateIMap.remove(finishedPipeline);
             runningJobStateIMap.remove(runningPipeline);
+        }
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void testPausedPendingJobCleanupDoesNotReleaseSameIdSavepointRestoreSlots() throws Exception {
+        CoordinatorService coordinatorService = server.getCoordinatorService();
+        long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        PipelineLocation pipelineLocation = new PipelineLocation(jobId, 1);
+        TaskGroupLocation taskGroupLocation = new TaskGroupLocation(jobId, 1, 1L);
+
+        IMap<Long, JobInfo> runningJobInfoIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+        IMap<Object, Object> runningJobStateIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
+        IMap<Object, Long[]> runningJobStateTimestampsIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_STATE_TIMESTAMPS);
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+        IMap<Long, JobCleanupRecord> pendingJobCleanupIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP);
+
+        ResourceManager originalResourceManager = coordinatorService.getResourceManager();
+        List<SlotProfile> oldSlots =
+                originalResourceManager
+                        .applyResources(
+                                jobId,
+                                Collections.singletonList(new ResourceProfile()),
+                                Collections.emptyMap())
+                        .get(30, TimeUnit.SECONDS);
+        SlotProfile oldSlot = oldSlots.get(0);
+        ownedSlotProfilesIMap.put(pipelineLocation, slotProfileMap(taskGroupLocation, oldSlot));
+
+        long oldInitTs = 100L;
+        Data oldJobData = createJobData(jobId, false, "stream_fake_to_console.conf");
+        runningJobInfoIMap.put(jobId, new JobInfo(oldInitTs, oldJobData));
+        runningJobStateIMap.put(jobId, JobStatus.SAVEPOINT_DONE);
+        runningJobStateTimestampsIMap.put(jobId, new Long[JobStatus.values().length]);
+        JobCleanupRecord oldRecord =
+                new JobCleanupRecord(
+                        oldInitTs,
+                        JobStatus.SAVEPOINT_DONE,
+                        stateKeys(jobId, pipelineLocation, taskGroupLocation),
+                        stateKeys(jobId, pipelineLocation, taskGroupLocation),
+                        0L);
+        pendingJobCleanupIMap.put(jobId, oldRecord);
+        storeCheckpoint(jobId);
+
+        CountDownLatch pausedBetweenValidationAndRelease = new CountDownLatch(1);
+        CountDownLatch resumeOldCleanup = new CountDownLatch(1);
+        AtomicReference<Throwable> cleanupThreadError = new AtomicReference<>();
+        AtomicBoolean recordReleases = new AtomicBoolean(false);
+        List<SlotProfile> releasedAfterRestore = new CopyOnWriteArrayList<>();
+
+        ResourceManager spiedResourceManager = Mockito.spy(originalResourceManager);
+        Mockito.doAnswer(
+                        invocation -> {
+                            @SuppressWarnings("unchecked")
+                            List<SlotProfile> profiles = invocation.getArgument(1);
+                            if (recordReleases.get() && profiles != null) {
+                                releasedAfterRestore.addAll(profiles);
+                            }
+                            return invocation.callRealMethod();
+                        })
+                .when(spiedResourceManager)
+                .releaseResources(Mockito.eq(jobId), Mockito.anyList());
+
+        ReflectionUtils.setField(coordinatorService, "resourceManager", spiedResourceManager);
+        coordinatorService.setPendingJobCleanupBeforeReleaseHook(
+                (hookJobId, hookRecord) -> {
+                    if (hookJobId == jobId && oldRecord.equals(hookRecord)) {
+                        pausedBetweenValidationAndRelease.countDown();
+                        try {
+                            Assertions.assertTrue(
+                                    resumeOldCleanup.await(30, TimeUnit.SECONDS),
+                                    "timed out waiting to resume old cleanup");
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new RuntimeException(e);
+                        }
+                    }
+                });
+
+        Thread oldCleanupThread =
+                new Thread(
+                        () -> {
+                            try {
+                                coordinatorService.runPendingJobCleanupOnce();
+                            } catch (Throwable t) {
+                                cleanupThreadError.set(t);
+                            }
+                        },
+                        "old-cleanup-retry-thread");
+        try {
+            oldCleanupThread.start();
+            Assertions.assertTrue(
+                    pausedBetweenValidationAndRelease.await(15, TimeUnit.SECONDS),
+                    "old cleanup retry must pause after ownership check and before release");
+
+            // While the old cleanup retry is paused, submit a same-ID savepoint restore and wait
+            // until the restored streaming job allocates new live slots.
+            coordinatorService
+                    .submitJob(
+                            jobId, createJobData(jobId, true, "stream_fake_to_console.conf"), true)
+                    .join();
+
+            await().atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertEquals(
+                                        JobStatus.RUNNING, coordinatorService.getJobStatus(jobId));
+                                Map<TaskGroupLocation, SlotProfile> liveSlots =
+                                        ownedSlotProfilesIMap.get(pipelineLocation);
+                                Assertions.assertNotNull(liveSlots);
+                                Assertions.assertFalse(liveSlots.isEmpty());
+                                Assertions.assertTrue(
+                                        liveSlots.values().stream()
+                                                .noneMatch(slot -> slot.equals(oldSlot)));
+                            });
+
+            JobInfo restoredJobInfo = runningJobInfoIMap.get(jobId);
+            Assertions.assertNotNull(restoredJobInfo);
+            Assertions.assertNotEquals(oldInitTs, restoredJobInfo.getInitializationTimestamp());
+            Map<TaskGroupLocation, SlotProfile> restoredLiveSlots =
+                    new HashMap<>(ownedSlotProfilesIMap.get(pipelineLocation));
+            List<SlotProfile> restoredProfiles = new ArrayList<>(restoredLiveSlots.values());
+
+            // Resume the paused old cleanup retry and verify it does not release or remove the
+            // restored job's live allocations.
+            recordReleases.set(true);
+            resumeOldCleanup.countDown();
+            oldCleanupThread.join(15_000L);
+            Assertions.assertFalse(oldCleanupThread.isAlive());
+            Assertions.assertNull(cleanupThreadError.get());
+
+            for (SlotProfile restoredProfile : restoredProfiles) {
+                Assertions.assertFalse(
+                        releasedAfterRestore.contains(restoredProfile),
+                        "old cleanup retry must not release restored job slot " + restoredProfile);
+            }
+            Assertions.assertEquals(
+                    restoredLiveSlots,
+                    ownedSlotProfilesIMap.get(pipelineLocation),
+                    "old cleanup retry must not remove restored job's ownedSlotProfilesIMap entry");
+            SlotProfile[] assignedSlots =
+                    server.getSlotService().getWorkerProfile().getAssignedSlots();
+            for (SlotProfile restoredProfile : restoredProfiles) {
+                Assertions.assertTrue(
+                        Arrays.stream(assignedSlots).anyMatch(restoredProfile::equals),
+                        "restored job slot must remain assigned on worker: " + restoredProfile);
+            }
+            Assertions.assertEquals(
+                    restoredJobInfo.getInitializationTimestamp(),
+                    runningJobInfoIMap.get(jobId).getInitializationTimestamp());
+            Assertions.assertEquals(JobStatus.RUNNING, coordinatorService.getJobStatus(jobId));
+        } finally {
+            resumeOldCleanup.countDown();
+            coordinatorService.setPendingJobCleanupBeforeReleaseHook(null);
+            oldCleanupThread.join(5_000L);
+            ReflectionUtils.setField(
+                    coordinatorService, "resourceManager", originalResourceManager);
+            if (coordinatorService.getJobMaster(jobId) != null) {
+                coordinatorService.cancelJob(jobId).join();
+                await().atMost(30, TimeUnit.SECONDS)
+                        .untilAsserted(
+                                () ->
+                                        Assertions.assertEquals(
+                                                JobStatus.CANCELED,
+                                                coordinatorService.getJobStatus(jobId)));
+            }
+            pendingJobCleanupIMap.remove(jobId);
+            ownedSlotProfilesIMap.remove(pipelineLocation);
+            runningJobInfoIMap.remove(jobId);
+            runningJobStateIMap.remove(jobId);
+        }
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void testConcurrentSameIdSavepointRestoreWaitsForInFlightCleanupSlotRelease() throws Exception {
+        CoordinatorService coordinatorService = server.getCoordinatorService();
+        long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        PipelineLocation pipelineLocation = new PipelineLocation(jobId, 1);
+        TaskGroupLocation taskGroupLocation = new TaskGroupLocation(jobId, 1, 1L);
+
+        IMap<Long, JobInfo> runningJobInfoIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+        IMap<Object, Object> runningJobStateIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
+        IMap<Object, Long[]> runningJobStateTimestampsIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_STATE_TIMESTAMPS);
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+        IMap<Long, JobCleanupRecord> pendingJobCleanupIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP);
+
+        ResourceManager originalResourceManager = coordinatorService.getResourceManager();
+        List<SlotProfile> oldSlots =
+                originalResourceManager
+                        .applyResources(
+                                jobId,
+                                Collections.singletonList(new ResourceProfile()),
+                                Collections.emptyMap())
+                        .get(30, TimeUnit.SECONDS);
+        SlotProfile oldSlot = oldSlots.get(0);
+        ownedSlotProfilesIMap.put(pipelineLocation, slotProfileMap(taskGroupLocation, oldSlot));
+
+        long oldInitTs = 100L;
+        Data oldJobData = createJobData(jobId, false, "stream_fake_to_console.conf");
+        runningJobInfoIMap.put(jobId, new JobInfo(oldInitTs, oldJobData));
+        runningJobStateIMap.put(jobId, JobStatus.SAVEPOINT_DONE);
+        runningJobStateTimestampsIMap.put(jobId, new Long[JobStatus.values().length]);
+        JobCleanupRecord oldRecord =
+                new JobCleanupRecord(
+                        oldInitTs,
+                        JobStatus.SAVEPOINT_DONE,
+                        stateKeys(jobId, pipelineLocation, taskGroupLocation),
+                        stateKeys(jobId, pipelineLocation, taskGroupLocation),
+                        0L);
+        pendingJobCleanupIMap.put(jobId, oldRecord);
+        storeCheckpoint(jobId);
+
+        CountDownLatch oldReleaseInFlight = new CountDownLatch(1);
+        CountDownLatch allowOldReleaseComplete = new CountDownLatch(1);
+        AtomicInteger oldSlotReleaseCount = new AtomicInteger();
+        AtomicReference<Throwable> cleanupThreadError = new AtomicReference<>();
+
+        ResourceManager spiedResourceManager = Mockito.spy(originalResourceManager);
+        Mockito.doAnswer(
+                        invocation -> {
+                            @SuppressWarnings("unchecked")
+                            List<SlotProfile> profiles = invocation.getArgument(1);
+                            if (profiles != null && profiles.contains(oldSlot)) {
+                                if (oldSlotReleaseCount.incrementAndGet() == 1) {
+                                    oldReleaseInFlight.countDown();
+                                    Assertions.assertTrue(
+                                            allowOldReleaseComplete.await(30, TimeUnit.SECONDS),
+                                            "timed out waiting to finish in-flight release");
+                                }
+                            }
+                            return invocation.callRealMethod();
+                        })
+                .when(spiedResourceManager)
+                .releaseResources(Mockito.eq(jobId), Mockito.anyList());
+
+        ReflectionUtils.setField(coordinatorService, "resourceManager", spiedResourceManager);
+        Thread oldCleanupThread =
+                new Thread(
+                        () -> {
+                            try {
+                                coordinatorService.runPendingJobCleanupOnce();
+                            } catch (Throwable t) {
+                                cleanupThreadError.set(t);
+                            }
+                        },
+                        "in-flight-cleanup-thread");
+        try {
+            oldCleanupThread.start();
+            Assertions.assertTrue(
+                    oldReleaseInFlight.await(15, TimeUnit.SECONDS),
+                    "old cleanup must enter in-flight slot release");
+
+            // Start same-ID savepoint restore while old cleanup holds the per-job fence.
+            CompletableFuture<Void> restoreSubmitFuture =
+                    coordinatorService.submitJob(
+                            jobId, createJobData(jobId, true, "stream_fake_to_console.conf"), true);
+
+            // Restore submission must wait behind the fence instead of overwriting runningJobInfo.
+            Thread.sleep(300L);
+            Assertions.assertFalse(restoreSubmitFuture.isDone());
+            Assertions.assertEquals(
+                    oldInitTs, runningJobInfoIMap.get(jobId).getInitializationTimestamp());
+
+            // Let old cleanup finish; restore should then proceed cleanly and keep its new slots.
+            allowOldReleaseComplete.countDown();
+            oldCleanupThread.join(15_000L);
+            Assertions.assertFalse(oldCleanupThread.isAlive());
+            Assertions.assertNull(cleanupThreadError.get());
+            restoreSubmitFuture.get(30, TimeUnit.SECONDS);
+
+            Assertions.assertEquals(1, oldSlotReleaseCount.get());
+            Assertions.assertFalse(pendingJobCleanupIMap.containsKey(jobId));
+            await().atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertEquals(
+                                        JobStatus.RUNNING, coordinatorService.getJobStatus(jobId));
+                                Map<TaskGroupLocation, SlotProfile> liveSlots =
+                                        ownedSlotProfilesIMap.get(pipelineLocation);
+                                Assertions.assertNotNull(liveSlots);
+                                Assertions.assertFalse(liveSlots.isEmpty());
+                                Assertions.assertTrue(
+                                        liveSlots.values().stream()
+                                                .noneMatch(slot -> slot.equals(oldSlot)));
+                            });
+        } finally {
+            allowOldReleaseComplete.countDown();
+            oldCleanupThread.join(5_000L);
+            ReflectionUtils.setField(
+                    coordinatorService, "resourceManager", originalResourceManager);
+            if (coordinatorService.getJobMaster(jobId) != null) {
+                coordinatorService.cancelJob(jobId).join();
+                await().atMost(30, TimeUnit.SECONDS)
+                        .untilAsserted(
+                                () ->
+                                        Assertions.assertEquals(
+                                                JobStatus.CANCELED,
+                                                coordinatorService.getJobStatus(jobId)));
+            }
+            pendingJobCleanupIMap.remove(jobId);
+            ownedSlotProfilesIMap.remove(pipelineLocation);
+            runningJobInfoIMap.remove(jobId);
+            runningJobStateIMap.remove(jobId);
         }
     }
 
