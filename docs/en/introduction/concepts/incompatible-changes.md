@@ -863,6 +863,7 @@ or state format migration is required.
 
 ### Transform Changes
 
+- **Metadata rejects duplicate output aliases**. Previously, when two keys in the same table's `metadata_fields` mapping shared an output name, the later value silently overwrote the earlier one. Metadata now rejects the mapping during initialization. Before upgrading, give each key a distinct output name and update downstream references. For example, if both `Table` and `RowKind` map to `origin`, use `Table = src_table` and `RowKind = origin`. Read the table name from `src_table` and the row kind from `origin`.
 - **Behavior change: every `table_transform` entry is validated at submission time**
   - **Affected component**: all transforms that support `table_transform`: `Copy`, `Calcite`, `DataValidator`, `DefineSinkType`, `DynamicCompile`, `FieldEncrypt`, `FieldMapper`, `Filter`, `FilterRowKind`, `JsonPath`, `Metadata`, `Python`, `RegexExtract`, `Replace`, `Sql`, `Split`, `TableMerge` and `TextChunk`.
   - **Description**: An entry without a non-blank `table_path` used to be filtered out silently, so the entry was ignored and the job ran anyway; entries were not checked against the per-table rule until a row was processed. Entries are now validated before the job starts: each one has to select its table with a non-blank `table_path` and to be a complete single-table rule of that transform, and the transform-level rule has to be either absent or complete.

@@ -727,6 +727,7 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
 
 ### 转换变更
 
+- **Metadata 拒绝重复的输出别名**。此前，同一张表的 `metadata_fields` 中若两个键使用相同的输出名，后写入的值会静默覆盖先写入的值。现在 Metadata 会在初始化时报错。升级前，请为每个键指定不同的输出名，并更新下游引用。例如，若 `Table` 和 `RowKind` 都映射到 `origin`，可改为 `Table = src_table` 和 `RowKind = origin`。下游从 `src_table` 读取表名，从 `origin` 读取行类型。
 - **行为变更：每个 `table_transform` 条目都会在提交时校验**
   - **影响范围**：所有支持 `table_transform` 的转换：`Copy`、`Calcite`、`DataValidator`、`DefineSinkType`、`DynamicCompile`、`FieldEncrypt`、`FieldMapper`、`Filter`、`FilterRowKind`、`JsonPath`、`Metadata`、`Python`、`RegexExtract`、`Replace`、`Sql`、`Split`、`TableMerge` 和 `TextChunk`。
   - **变更说明**：此前缺少 `table_path` 或 `table_path` 为空的条目会被静默过滤掉，条目被忽略但作业仍会运行；条目也不会在提交时按其单表规则校验，问题要到处理数据时才暴露。现在提交作业前就会校验：每个条目都必须用非空的 `table_path` 选中目标表，并且是该转换的完整单表规则；转换级规则要么不配置，要么配置完整。
