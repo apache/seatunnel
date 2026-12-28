@@ -10,7 +10,7 @@ UPDATE messages must contain a complete row image; partial updates containing on
 
 # How To Use
 
-## MySQL-CDC Sink Kafka
+## MySQL-CDC To Kafka
 
 ```bash
 env {
