@@ -27,6 +27,7 @@ import org.apache.seatunnel.engine.client.job.JobClient;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
@@ -35,6 +36,8 @@ import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
@@ -108,8 +111,8 @@ import java.util.stream.Stream;
  *
  * <p><b>Regression it catches.</b> The gate test runs with an engine sampling rate of 1, so a
  * dropped job-level gate shows up on the very first rows: the plain job in {@link
- * #testTraceFilesRequireEngineAndJobSwitches()} starts writing a trace directory of its own instead
- * of staying silent. If the engine gate is dropped, {@link
+ * #testTraceFilesRequireEngineAndJobSwitches(QueueType)} starts writing a trace directory of its
+ * own instead of staying silent. If the engine gate is dropped, {@link
  * #testJobSwitchAloneDoesNotWriteTraceFiles()} writes a directory although {@code
  * stain-trace-enabled} is false. If the per-job {@code sample_interval} is ignored, {@link
  * #testPerJobSampleIntervalOverridesEngineRate()} sees no trace file for its bounded job, because
@@ -172,8 +175,9 @@ public class StainTraceFileIT {
 
     private static final int SLOT_NUM = 8;
 
-    @Test
-    public void testTraceFilesRequireEngineAndJobSwitches() throws Exception {
+    @ParameterizedTest
+    @EnumSource(QueueType.class)
+    public void testTraceFilesRequireEngineAndJobSwitches(QueueType queueType) throws Exception {
         Path traceRoot = Files.createTempDirectory("seatunnel-stain-trace-both-on-");
         // Sampling rate 1: a dropped job-level gate is visible on the very first rows instead of
         // depending on the engine default of one sample per 100000 rows.
@@ -184,6 +188,7 @@ public class StainTraceFileIT {
         ClientJobProxy plainJob = null;
         try {
             SeaTunnelConfig config = newSeaTunnelConfig("StainTraceFileIT_both_on");
+            config.getEngineConfig().setQueueType(queueType);
             node = SeaTunnelServerStarter.createHazelcastInstance(config);
             engineClient = new SeaTunnelClient(newClientConfig(config));
             Common.setDeployMode(DeployMode.CLIENT);
@@ -483,16 +488,15 @@ public class StainTraceFileIT {
             }
             // Stages are collected per span: a source-only span and an unrelated sink-only span
             // must not satisfy the queue-crossing contract together.
-            if (spanStages.contains("SOURCE_EMIT") && spanStages.contains("SINK_WRITE_DONE")) {
+            if (spanStages.containsAll(
+                    Arrays.asList("SOURCE_EMIT", "QUEUE_IN", "QUEUE_OUT", "SINK_WRITE_DONE"))) {
                 sourceAndSinkOnOneSpan = true;
             }
         }
 
         Assertions.assertTrue(
                 sourceAndSinkOnOneSpan,
-                "At least one span must connect the source and the sink, which proves the payload"
-                        + " survived the engine queue, but no single trace carried both"
-                        + " SOURCE_EMIT and SINK_WRITE_DONE: "
+                "Expected a span with SOURCE_EMIT, QUEUE_IN, QUEUE_OUT and SINK_WRITE_DONE: "
                         + lines);
     }
 
