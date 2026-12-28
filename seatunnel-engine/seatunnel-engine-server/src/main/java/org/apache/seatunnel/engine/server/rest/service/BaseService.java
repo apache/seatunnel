@@ -692,12 +692,14 @@ public abstract class BaseService {
                     .fieldNames()
                     .forEachRemaining(
                             metricName -> {
-                                if (!metricName.contains("#")) {
+                                // Only the first '#' separates the metric from the table path.
+                                int separator = metricName.indexOf('#');
+                                if (separator < 0) {
                                     return;
                                 }
                                 try {
-                                    String tableName =
-                                            TablePath.of(metricName.split("#")[1]).getFullName();
+                                    String tablePath = metricName.substring(separator + 1);
+                                    String tableName = TablePath.of(tablePath).getFullName();
                                     JsonNode metricNode = jobMetricsJson.get(metricName);
 
                                     Map<String, List<String>> identifiersMap = null;
