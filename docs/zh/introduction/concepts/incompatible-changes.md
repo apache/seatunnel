@@ -13,6 +13,12 @@
 升级前请先完成批作业。如果旧版检查点遗漏了正在读取的分片，请重新启动全量读取并与目标端数据核对。
 仅靠全量读取无法还原已更新或删除的行的历史变更。详见 [Tablestore 故障恢复](../../connectors/source/Tablestore.md#故障恢复)。
 
+### Zeta SQL 中 DATEADD 和 TIMESTAMPADD 对 DATE 的运算
+
+对于 `DATE` 输入，单位为字面量 `'HOUR'`、`'MINUTE'`、`'SECOND'` 或 `'MILLISECOND'` 时，两个函数以前都返回原日期，现在返回从当天零点计算得到的 `TIMESTAMP`。通过列或计算表达式传入单位时，行为不变。
+
+请调整要求 `DATE` 的下游表结构。Zeta 不允许在 `CASE` 或 `IF` 的返回分支中混用 `TIMESTAMP` 和 `DATE`。若结果必须为日期，可在受影响的分支中使用 `CAST(DATEADD(d, 25, 'HOUR') AS DATE)`。当 `d` 为 `2024-02-28` 时，转换后得到 `2024-02-29`。
+
 ### 脏数据收集器配置与扩展 SPI
 
 以下变化针对 #10502 引入的开发版脏数据 API。

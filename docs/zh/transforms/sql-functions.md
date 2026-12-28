@@ -775,13 +775,13 @@ CURRENT_TIMESTAMP
 
 ### DATEADD / TIMESTAMPADD
 
-```DATEADD | TIMESTAMPADD(dateAndTime, addIntLong, datetimeFieldString) -> type(dateAndTime)```
+```DATEADD | TIMESTAMPADD(dateAndTime, addIntLong, datetimeFieldString) -> type(dateAndTime) or TIMESTAMP```
 
-将单位添加到日期时间值中。datetimeFieldString 表示单位。使用负值来减去单位。当操作毫秒、微秒或纳秒时，addIntLong 可能是一个 long 值，否则其范围被限制为 int。如果单位与指定值兼容，则此方法返回与指定值相同类型的值。如果指定的字段是 HOUR、MINUTE、SECOND、MILLISECOND 等，而值是 DATE 值，DATEADD 返回组合的 TIMESTAMP。对于 TIME 值，不允许使用 DAY、MONTH、YEAR、WEEK 等字段。
+按指定单位对日期或时间做加法，负数表示减法。默认单位为 `DAY`。毫秒数可以使用 `long` 类型。`TIME` 值仅适用时间单位。
 
-示例:
+在 Zeta SQL 中，如果输入为 `DATE`，且单位是字符串字面量 `'HOUR'`、`'MINUTE'`、`'SECOND'` 或 `'MILLISECOND'`（不区分大小写），这两个函数都从当天零点开始计算，返回 `TIMESTAMP`。例如，若 `created` 为日期 `2024-02-28`，则 `DATEADD(created, 25, 'HOUR')` 返回 `2024-02-29 01:00:00`。
 
-DATEADD(CREATED, 1, 'MONTH')
+使用 `'MONTH'` 等日历单位时，返回类型与输入类型相同。单位由列或计算表达式提供时，返回类型也与输入类型相同。对于 `DATE` 输入，这种方式传入的小时、分钟、秒或毫秒不会改变原日期。
 
 ### DATEDIFF
 
