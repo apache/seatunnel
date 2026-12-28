@@ -16,13 +16,13 @@
  */
 
 const { execFileSync, spawnSync } = require('node:child_process');
-const { copyFileSync, mkdtempSync, rmSync } = require('node:fs');
+const { copyFileSync, mkdtempSync, readFileSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 
 const branch = 'dev';
 const statusContext = 'Review Policy';
-const committerTeam = 'seatunnel-committers';
+const committerTeamId = 5467871;
 const policyFile = path.join(__dirname, '..', 'review-policy-paths');
 const shaPattern = /^[0-9a-f]{40}$/;
 
@@ -51,23 +51,6 @@ function touchesProtectedPath(files) {
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
-}
-
-function currentApprovers(reviews, pull) {
-  const latestDecisions = new Map();
-  for (const review of reviews) {
-    const user = review.user;
-    if (!user || user.type !== 'User' || user.id === pull.user?.id) {
-      continue;
-    }
-    // The API returns reviews in chronological order. A comment is not a new decision.
-    if (['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) {
-      latestDecisions.set(user.id, review);
-    }
-  }
-  return [...latestDecisions.values()]
-    .filter(review => review.state === 'APPROVED' && review.commit_id === pull.head.sha)
-    .map(review => review.user.id);
 }
 
 function isOpenOnDev(pull) {
@@ -122,49 +105,37 @@ async function resolveHeads(github, context) {
   return [head];
 }
 
-async function readCommitters(apiUrl, token) {
-  if (!token) {
-    return null;
-  }
-  const url = new URL(`orgs/apache/teams/${committerTeam}/members`, `${apiUrl}/`);
-  const ids = new Set();
-  for (let page = 1; ; page += 1) {
-    url.search = new URLSearchParams({ per_page: '100', page: String(page) });
-    const response = await fetch(url, {
-      headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}` },
-      redirect: 'error',
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!response.ok) {
-      throw new Error(`Could not read the SeaTunnel Committer team: HTTP ${response.status}.`);
-    }
-    const members = await response.json();
-    for (const member of members) {
-      ids.add(member.id);
-    }
-    if (members.length < 100) {
-      return ids;
-    }
-  }
+async function hasNativeReviewPolicy(github, repo) {
+  const patterns = readFileSync(policyFile, 'utf8').split(/\r?\n/)
+    .filter(line => line.trim() && !line.trimStart().startsWith('#'));
+  const rules = await github.paginate('GET /repos/{owner}/{repo}/rules/branches/{branch}', {
+    ...repo, branch, per_page: 100,
+  });
+  return rules.some(rule =>
+    rule.type === 'pull_request' &&
+    rule.ruleset_source_type === 'Repository' &&
+    rule.ruleset_source === `${repo.owner}/${repo.repo}` &&
+    rule.parameters?.dismiss_stale_reviews_on_push === true &&
+    rule.parameters.required_reviewers?.some(required =>
+      required.reviewer?.type === 'Team' && required.reviewer.id === committerTeamId &&
+      required.minimum_approvals === 2 &&
+      required.file_patterns?.length === patterns.length &&
+      patterns.every((pattern, index) => pattern === required.file_patterns[index])));
 }
 
-async function approvalResult(github, repo, pull, getCommitters) {
+async function approvalResult(github, repo, pull, getNativePolicy) {
   const args = { ...repo, pull_number: pull.number, per_page: 100 };
   const files = await github.paginate(github.rest.pulls.listFiles, args);
   // GitHub lists at most 3,000 files. Use the protected-path policy if paths are missing.
   if (files.length === pull.changed_files && !touchesProtectedPath(files)) {
     return { state: 'success', description: `PR #${pull.number}: standard review` };
   }
-  const committers = await getCommitters();
-  if (!committers) {
-    return { state: 'error', description: `PR #${pull.number}: Committer team access is not configured` };
+  if (!(await getNativePolicy())) {
+    return { state: 'error', description: `PR #${pull.number}: Native team review rule is not active` };
   }
-  const reviews = await github.paginate(github.rest.pulls.listReviews, args);
-  const count = currentApprovers(reviews, pull).filter(id => committers.has(id)).length;
-  return {
-    state: count >= 2 ? 'success' : 'failure',
-    description: `PR #${pull.number}: ${count}/2 current committer approvals`,
-  };
+  // The native rule enforces approvals in the merge box; this advisory status
+  // confirms that the rule is active, without asserting that approvals exist.
+  return { state: 'success', description: `PR #${pull.number}: GitHub enforces two committer approvals` };
 }
 
 async function pullNumbersAtHead(github, repo, head) {
@@ -194,14 +165,14 @@ async function pullNumbersAtHead(github, repo, head) {
   return [...numbers].sort((left, right) => left - right);
 }
 
-async function evaluate(github, context, head, loadCommitters) {
+async function evaluate(github, context, head) {
   const { repo, serverUrl, runId } = context;
   const targetUrl = `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
   const publish = (state, description) => github.rest.repos.createCommitStatus({
     ...repo, sha: head, state, context: statusContext, description, target_url: targetUrl,
   });
-  let committers;
-  const getCommitters = () => committers ??= loadCommitters();
+  let nativePolicy;
+  const getNativePolicy = () => nativePolicy ??= hasNativeReviewPolicy(github, repo);
 
   try {
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -213,7 +184,7 @@ async function evaluate(github, context, head, loadCommitters) {
       if (pulls.some(pull => !isOpenOnDev(pull) || pull.head.sha !== head)) {
         continue;
       }
-      const results = await Promise.all(pulls.map(pull => approvalResult(github, repo, pull, getCommitters)));
+      const results = await Promise.all(pulls.map(pull => approvalResult(github, repo, pull, getNativePolicy)));
       const fresh = await Promise.all(numbers.map(number => readPull(github, repo, number)));
       const currentNumbers = await pullNumbersAtHead(github, repo, head);
       if (numbers.length !== currentNumbers.length ||
@@ -225,9 +196,8 @@ async function evaluate(github, context, head, loadCommitters) {
 
       // These are advisory head statuses. Never publish them to a merge-group commit.
       const result = results.find(result => result.state === 'error') ??
-        results.find(result => result.state === 'failure') ??
         (results.length === 1 ? results[0] : {
-          state: 'success', description: 'All open dev PRs at this commit meet the review policy',
+          state: 'success', description: 'Review rules available for all open dev PRs at this commit',
         });
       await publish(result.state, result.description);
       return results;
@@ -243,4 +213,4 @@ async function evaluate(github, context, head, loadCommitters) {
   }
 }
 
-module.exports = { approvalResult, currentApprovers, evaluate, readCommitters, resolveHeads, touchesProtectedPath };
+module.exports = { approvalResult, evaluate, hasNativeReviewPolicy, resolveHeads, touchesProtectedPath };

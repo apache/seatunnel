@@ -73,8 +73,8 @@ For bounded Zeta jobs, restore resumes pending file splits after readers registe
 | excel_engine               | string  | no       | POI                                  |
 | excel_use_header_line      | boolean | no       | false                                |
 | poi_excel_max_file_size    | long    | no       | 52428800                             |
-| xml_row_tag                | string  | no       | -                                    |
-| xml_use_attr_format        | boolean | no       | -                                    |
+| xml_row_tag | string | conditional | - |
+| xml_use_attr_format | boolean | conditional | - |
 | csv_use_header_line        | boolean | no       | false                                |
 | file_filter_pattern        | string  | no       | -                                    |
 | filename_extension         | string  | no       | -                                    |
@@ -379,13 +379,13 @@ The maximum Excel file size in bytes that the POI engine can read. The default v
 
 ### xml_row_tag [string]
 
-Only need to be configured when file_format is xml.
+Only need to be configured when file_format is xml. Required when reading `xml` files.
 
 Specifies the tag name of the data rows within the XML file.
 
 ### xml_use_attr_format [boolean]
 
-Only need to be configured when file_format is xml.
+Only need to be configured when file_format is xml. Required when reading `xml` files.
 
 Specifies Whether to process data using the tag attribute format.
 
