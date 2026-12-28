@@ -38,6 +38,7 @@ import org.apache.commons.collections4.CollectionUtils;
 import net.sf.jsqlparser.expression.BinaryExpression;
 import net.sf.jsqlparser.expression.CaseExpression;
 import net.sf.jsqlparser.expression.CastExpression;
+import net.sf.jsqlparser.expression.DateTimeLiteralExpression;
 import net.sf.jsqlparser.expression.DoubleValue;
 import net.sf.jsqlparser.expression.Expression;
 import net.sf.jsqlparser.expression.ExtractExpression;
@@ -99,6 +100,24 @@ public class ZetaSQLType {
         }
         if (expression instanceof StringValue) {
             return BasicType.STRING_TYPE;
+        }
+        if (expression instanceof DateTimeLiteralExpression) {
+            DateTimeLiteralExpression.DateTime type =
+                    ((DateTimeLiteralExpression) expression).getType();
+            switch (type) {
+                case DATE:
+                    return LocalTimeType.LOCAL_DATE_TYPE;
+                case TIME:
+                    return LocalTimeType.LOCAL_TIME_TYPE;
+                case TIMESTAMP:
+                    return LocalTimeType.LOCAL_DATE_TIME_TYPE;
+                case TIMESTAMPTZ:
+                    return LocalTimeType.OFFSET_DATE_TIME_TYPE;
+                default:
+                    throw new TransformException(
+                            CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
+                            String.format("Unsupported DateTime type: %s", type));
+            }
         }
         if (expression instanceof Column) {
             Column columnExp = (Column) expression;

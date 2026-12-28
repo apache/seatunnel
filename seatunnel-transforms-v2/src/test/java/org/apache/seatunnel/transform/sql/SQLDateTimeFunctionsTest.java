@@ -467,6 +467,27 @@ public class SQLDateTimeFunctionsTest {
                 tsTransform.transformRow(
                         new SeaTunnelRow(new Object[] {LocalDateTime.of(2023, 12, 31, 10, 30, 0)}));
         Assertions.assertEquals(LocalDateTime.of(2023, 12, 1, 0, 0, 0), tsOut.get(0).getField(0));
+
+        SQLTransform literalTransform =
+                new SQLTransform(
+                        ReadonlyConfig.fromMap(
+                                Collections.singletonMap(
+                                        "query",
+                                        "SELECT DATE_TRUNC(DATE '2023-12-31', 'MONTH') AS d_lit,"
+                                                + " DATE_TRUNC(TIMESTAMP '2023-12-31T10:30:00', 'MONTH') AS ts_lit"
+                                                + " FROM dual")),
+                        dateTable);
+        SeaTunnelRowType literalSchema =
+                literalTransform.getProducedCatalogTable().getSeaTunnelRowType();
+        Assertions.assertEquals(LocalTimeType.LOCAL_DATE_TYPE, literalSchema.getFieldType(0));
+        Assertions.assertEquals(LocalTimeType.LOCAL_DATE_TIME_TYPE, literalSchema.getFieldType(1));
+        List<SeaTunnelRow> literalOut =
+                literalTransform.transformRow(
+                        new SeaTunnelRow(new Object[] {LocalDate.of(2023, 12, 31)}));
+        Assertions.assertEquals(1, literalOut.size());
+        Assertions.assertEquals(LocalDate.of(2023, 12, 1), literalOut.get(0).getField(0));
+        Assertions.assertEquals(
+                LocalDateTime.of(2023, 12, 1, 0, 0, 0), literalOut.get(0).getField(1));
     }
 
     @Test
