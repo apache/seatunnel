@@ -389,7 +389,13 @@ class HiveSinkAggregatedCommitterOverwriteStreamingTest {
         LinkedHashMap<String, String> options = new LinkedHashMap<>();
         options.put("fs.file.impl.disable.cache", "true");
         conf.setExtraOptions(options);
-        return new HadoopFileSystemProxy(conf);
+        return new HadoopFileSystemProxy(conf) {
+            @Override
+            public void createDir(String filePath) throws IOException {
+                // Hadoop's local mkdirs requires winutils.exe to set permissions on Windows.
+                Files.createDirectories(Paths.get(filePath));
+            }
+        };
     }
 
     @Test
