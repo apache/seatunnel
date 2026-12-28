@@ -35,10 +35,13 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.utils.ObjectUtils;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
+import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
@@ -762,6 +765,214 @@ public class DynamicChunkSplitterTest {
             options.put(JdbcSourceOptions.WHERE_CONDITION.key(), whereCondition);
         }
         return JdbcSourceConfig.of(ReadonlyConfig.fromMap(options));
+    }
+
+    @Test
+    public void testFirstSplitCoversNullSplitKey() {
+        JdbcSourceConfig config =
+                JdbcSourceConfig.builder()
+                        .jdbcConnectionConfig(
+                                JdbcConnectionConfig.builder()
+                                        .url("jdbc:postgresql://localhost:5432/test")
+                                        .driverName("org.postgresql.Driver")
+                                        .build())
+                        .build();
+        TableSchema tableSchema =
+                TableSchema.builder()
+                        .columns(
+                                Arrays.asList(
+                                        PhysicalColumn.builder()
+                                                .name("id")
+                                                .sourceType("int4")
+                                                .dataType(BasicType.INT_TYPE)
+                                                .build()))
+                        .build();
+        DynamicChunkSplitter splitter = new DynamicChunkSplitter(config);
+        JdbcSourceSplit firstSplit =
+                new JdbcSourceSplit(
+                        TablePath.of("db1", "schema1", "table1"),
+                        "split-first",
+                        null,
+                        "id",
+                        BasicType.INT_TYPE,
+                        null,
+                        10);
+        String sql = splitter.createDynamicSplitQuerySQL(firstSplit, tableSchema);
+        Assertions.assertTrue(
+                sql.contains("OR \"id\" IS NULL"),
+                "first split must include NULL split-key rows: " + sql);
+    }
+
+    @Test
+    public void testDynamicSplitsExecuteAndPreserveNullSplitKeyRowsOnce(@TempDir Path tempDir)
+            throws Exception {
+        String jdbcUrl = "jdbc:sqlite:" + tempDir.resolve("nullable-split-key.db");
+        String tableName = "nullable_split_test";
+        try (Connection connection = DriverManager.getConnection(jdbcUrl);
+                Statement statement = connection.createStatement()) {
+            statement.execute(
+                    "CREATE TABLE "
+                            + tableName
+                            + " (row_id INTEGER PRIMARY KEY, split_key INTEGER NULL, included INTEGER NOT NULL)");
+            statement.execute(
+                    "INSERT INTO "
+                            + tableName
+                            + " VALUES "
+                            + "(1, NULL, 1), (2, NULL, 1), "
+                            + "(3, 1, 1), (4, 2, 1), (5, 3, 1), (6, 4, 1), "
+                            + "(7, 5, 1), (8, 6, 1), (9, 7, 1), (10, 8, 1), (11, 9, 1), "
+                            + "(101, NULL, 0), (102, 1, 0), (103, 5, 0), (104, 9, 0)");
+        }
+
+        TablePath tablePath = TablePath.of("main", tableName);
+        TableSchema tableSchema =
+                TableSchema.builder()
+                        .columns(
+                                Arrays.asList(
+                                        PhysicalColumn.of(
+                                                "row_id",
+                                                BasicType.INT_TYPE,
+                                                0L,
+                                                false,
+                                                null,
+                                                null),
+                                        PhysicalColumn.of(
+                                                "split_key",
+                                                BasicType.INT_TYPE,
+                                                0L,
+                                                true,
+                                                null,
+                                                null),
+                                        PhysicalColumn.of(
+                                                "included",
+                                                BasicType.INT_TYPE,
+                                                0L,
+                                                false,
+                                                null,
+                                                null)))
+                        .primaryKey(PrimaryKey.of("pk_row_id", Collections.singletonList("row_id")))
+                        .build();
+        CatalogTable catalogTable =
+                CatalogTable.of(
+                        TableIdentifier.of("sqlite", tablePath),
+                        tableSchema,
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        "");
+
+        List<String> expectedRows =
+                Arrays.asList(
+                        "1:null", "2:null", "3:1", "4:2", "5:3", "6:4", "7:5", "8:6", "9:7", "10:8",
+                        "11:9");
+
+        // Case 1: table_path + where_condition with explicit nullable numeric partition_column
+        Map<String, Object> whereOptions = new HashMap<>();
+        whereOptions.put("url", jdbcUrl);
+        whereOptions.put("driver", "org.sqlite.JDBC");
+        whereOptions.put("table_path", "main." + tableName);
+        whereOptions.put("partition_column", "split_key");
+        whereOptions.put("where_condition", "where included = 1");
+        whereOptions.put("split.size", 3);
+        JdbcSourceConfig whereConfig = JdbcSourceConfig.of(ReadonlyConfig.fromMap(whereOptions));
+        assertTrue(whereConfig.isUseDynamicSplitter());
+
+        JdbcSourceTable whereTable =
+                JdbcSourceTable.builder()
+                        .tablePath(tablePath)
+                        .catalogTable(catalogTable)
+                        .partitionColumn("split_key")
+                        .build();
+        assertNullableDynamicSplitCoverage(whereConfig, whereTable, tableSchema, expectedRows);
+
+        // Case 2: query inside table_list with explicit nullable numeric partition_column
+        Map<String, Object> queryTableEntry = new HashMap<>();
+        queryTableEntry.put("table_path", "main." + tableName);
+        queryTableEntry.put(
+                "query",
+                "SELECT row_id, split_key, included FROM " + tableName + " WHERE included = 1");
+        queryTableEntry.put("partition_column", "split_key");
+        Map<String, Object> queryOptions = new HashMap<>();
+        queryOptions.put("url", jdbcUrl);
+        queryOptions.put("driver", "org.sqlite.JDBC");
+        queryOptions.put("table_list", Collections.singletonList(queryTableEntry));
+        queryOptions.put("split.size", 3);
+        JdbcSourceConfig queryConfig = JdbcSourceConfig.of(ReadonlyConfig.fromMap(queryOptions));
+        assertTrue(queryConfig.isUseDynamicSplitter());
+
+        JdbcSourceTable queryTable =
+                JdbcSourceTable.builder()
+                        .tablePath(tablePath)
+                        .query(
+                                "SELECT row_id, split_key, included FROM "
+                                        + tableName
+                                        + " WHERE included = 1")
+                        .catalogTable(catalogTable)
+                        .partitionColumn("split_key")
+                        .build();
+        assertNullableDynamicSplitCoverage(queryConfig, queryTable, tableSchema, expectedRows);
+    }
+
+    private static void assertNullableDynamicSplitCoverage(
+            JdbcSourceConfig config,
+            JdbcSourceTable sourceTable,
+            TableSchema tableSchema,
+            List<String> expectedRows)
+            throws Exception {
+        try (DynamicChunkSplitter splitter = new DynamicChunkSplitter(config)) {
+            List<JdbcSourceSplit> splits = new ArrayList<>(splitter.generateSplits(sourceTable));
+            assertTrue(
+                    splits.size() >= 3,
+                    "Expected at least first, middle, and last splits, got " + splits.size());
+            assertNull(splits.get(0).getSplitStart());
+            assertNotNull(splits.get(0).getSplitEnd());
+            assertNotNull(splits.get(1).getSplitStart());
+            assertNotNull(splits.get(1).getSplitEnd());
+            assertNotNull(splits.get(splits.size() - 1).getSplitStart());
+            assertNull(splits.get(splits.size() - 1).getSplitEnd());
+
+            List<String> allRows = new ArrayList<>();
+            int nullRowsInFirstSplit = 0;
+            int nullRowsInOtherSplits = 0;
+            for (int i = 0; i < splits.size(); i++) {
+                JdbcSourceSplit split = splits.get(i);
+                try (PreparedStatement statement =
+                                splitter.generateSplitStatement(split, tableSchema);
+                        ResultSet rs = statement.executeQuery()) {
+                    while (rs.next()) {
+                        int rowId = rs.getInt("row_id");
+                        Object splitKey = rs.getObject("split_key");
+                        assertEquals(1, rs.getInt("included"), "Filtered row leaked: " + rowId);
+                        if (splitKey == null) {
+                            if (i == 0) {
+                                nullRowsInFirstSplit++;
+                            } else {
+                                nullRowsInOtherSplits++;
+                            }
+                        } else {
+                            int keyVal = ((Number) splitKey).intValue();
+                            if (split.getSplitStart() != null) {
+                                assertTrue(
+                                        keyVal >= ((Number) split.getSplitStart()).intValue(),
+                                        "Key below split lower bound");
+                            }
+                            if (split.getSplitEnd() != null) {
+                                assertTrue(
+                                        keyVal < ((Number) split.getSplitEnd()).intValue(),
+                                        "Key not strictly below split upper bound");
+                            }
+                        }
+                        allRows.add(rowId + ":" + splitKey);
+                    }
+                }
+            }
+            assertEquals(2, nullRowsInFirstSplit);
+            assertEquals(0, nullRowsInOtherSplits);
+            List<String> sortedActual = new ArrayList<>(allRows);
+            List<String> sortedExpected = new ArrayList<>(expectedRows);
+            Collections.sort(sortedActual);
+            Collections.sort(sortedExpected);
+            assertEquals(sortedExpected, sortedActual);
+        }
     }
 
     /**
