@@ -22,6 +22,7 @@ import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.common.constants.JobMode;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.FileUtils;
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
@@ -42,32 +43,46 @@ import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
+import org.apache.seatunnel.engine.server.execution.PendingJobInfo;
+import org.apache.seatunnel.engine.server.execution.PendingSourceState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
+import org.apache.seatunnel.engine.server.utils.PeekBlockingQueue;
 
 import org.awaitility.Awaitility;
 import org.jetbrains.annotations.NotNull;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.io.TempDir;
 import org.testcontainers.shaded.org.apache.commons.lang3.tuple.ImmutablePair;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.map.IMap;
+import com.hazelcast.map.listener.EntryUpdatedListener;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -75,8 +90,11 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.Lock;
 import java.util.logging.Level;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * Multi-node failover coverage for the lifecycle of jobs that cannot be dispatched immediately.
@@ -91,6 +109,8 @@ import java.util.stream.Collectors;
  * <p>Scenarios covered:
  *
  * <ul>
+ *   <li>{@code testBlockedWaiterAheadOfRestoringSlotOwners} - a restored waiter can only make
+ *       progress once the new master takes over the jobs occupying the entire fixed pool.
  *   <li>{@code testPendingJobLifecycleInMasterFailover} - a pending job survives a single master
  *       handoff and is dispatched once the cluster grows enough capacity for it.
  *   <li>{@code testPendingJobScheduledAfterRunningJobCanceled} - a pending job is dispatched after
@@ -1702,6 +1722,320 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
                 workerNode.shutdown();
             }
         }
+    }
+
+    /**
+     * Four transactional file jobs occupy all twelve slots. After failover the second waiter gets
+     * the first resource check, even though only the owners can release capacity.
+     */
+    @Test
+    public void testBlockedWaiterAheadOfRestoringSlotOwners(@TempDir Path root) throws Exception {
+        int port = TestUtils.getAvailablePort(3);
+        List<String> members =
+                Arrays.asList(
+                        "127.0.0.1:" + port, "127.0.0.1:" + (port + 1), "127.0.0.1:" + (port + 2));
+        SeaTunnelConfig config = fileJobClusterConfig(root, port, members);
+        ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+        clientConfig.setClusterName(config.getHazelcastConfig().getClusterName());
+        clientConfig.getNetworkConfig().setAddresses(members);
+        DeployMode previousMode = Common.getDeployMode();
+        Common.setDeployMode(DeployMode.CLIENT);
+        List<HazelcastInstanceImpl> nodes = new ArrayList<>();
+        try {
+            HazelcastInstanceImpl active =
+                    SeaTunnelServerStarter.createMasterHazelcastInstance(config);
+            nodes.add(active);
+            HazelcastInstanceImpl standby =
+                    SeaTunnelServerStarter.createMasterHazelcastInstance(
+                            fileJobClusterConfig(root, port + 1, members));
+            nodes.add(standby);
+            HazelcastInstanceImpl worker =
+                    SeaTunnelServerStarter.createWorkerHazelcastInstance(
+                            fileJobClusterConfig(root, port + 2, members));
+            nodes.add(worker);
+            awaitCoordinatorActive(active, 30);
+            SeaTunnelServer server =
+                    worker.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            DefaultSlotService slots = (DefaultSlotService) server.getSlotService();
+            Map<String, Long> jobs = new LinkedHashMap<>();
+            Set<Long> owners = new HashSet<>();
+            Set<Long> waiters = new HashSet<>();
+            try (SeaTunnelClient client = new SeaTunnelClient(clientConfig)) {
+                for (int rows : new int[] {84001, 76007, 68011, 64513}) {
+                    String name = "O" + (owners.size() + 1);
+                    long id = submitFileJob(client, config, root, name, rows).getJobId();
+                    jobs.put(name, id);
+                    owners.add(id);
+                }
+                for (Map.Entry<String, Long> owner : jobs.entrySet()) {
+                    assertRunningJobGraphWithTimeout(active, owner.getValue(), 30);
+                    Path staging = root.resolve(owner.getKey()).resolve("staging");
+                    Awaitility.await()
+                            .atMost(20, TimeUnit.SECONDS)
+                            .until(() -> hasStagedRows(staging));
+                }
+                assertFullPool(slots, owners);
+                for (int rows : new int[] {2731, 8003, 9001}) {
+                    String name = "W" + (waiters.size() + 1);
+                    ClientJobProxy job = submitFileJob(client, config, root, name, rows);
+                    jobs.put(name, job.getJobId());
+                    waiters.add(job.getJobId());
+                    assertJobStatusWithTimeout(job, JobStatus.PENDING, 10);
+                }
+            }
+            IMap<Object, Object> states = standby.getMap(Constant.IMAP_RUNNING_JOB_STATE);
+            Set<TaskGroupLocation> original =
+                    states.keySet().stream()
+                            .filter(TaskGroupLocation.class::isInstance)
+                            .map(TaskGroupLocation.class::cast)
+                            .filter(location -> owners.contains(location.getJobId()))
+                            .collect(Collectors.toSet());
+            Assertions.assertEquals(12, original.size());
+            Set<TaskGroupLocation> accepted = ConcurrentHashMap.newKeySet();
+            Set<TaskGroupLocation> redeployed = ConcurrentHashMap.newKeySet();
+            Set<Long> started = ConcurrentHashMap.newKeySet();
+            UUID standbyId = standby.getCluster().getLocalMember().getUuid();
+            // A "Received task end" log precedes the coordinator's rejection check. Count only
+            // transitions actually written by the promoted master for the original task groups.
+            states.addEntryListener(
+                    (EntryUpdatedListener<Object, Object>)
+                            event -> {
+                                if (!standbyId.equals(event.getMember().getUuid())) {
+                                    return;
+                                }
+                                if (event.getValue() == ExecutionState.DEPLOYING
+                                        && original.contains(event.getKey())) {
+                                    redeployed.add((TaskGroupLocation) event.getKey());
+                                }
+                                if (event.getOldValue() == ExecutionState.RUNNING
+                                        && event.getValue() == ExecutionState.FINISHED
+                                        && original.contains(event.getKey())) {
+                                    accepted.add((TaskGroupLocation) event.getKey());
+                                }
+                                if (event.getValue() == JobStatus.RUNNING
+                                        && waiters.contains(event.getKey())) {
+                                    started.add((Long) event.getKey());
+                                }
+                            },
+                    true);
+
+            assertFullPool(slots, owners);
+            log.info("Before failover: jobs={}, ports={}, assigned=12, free=0", jobs, members);
+            PendingJobInfo head = restoreWaiterFirst(active, standby, jobs, slots, owners);
+            SeaTunnelServer promoted =
+                    standby.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            CoordinatorService coordinator = promoted.getCoordinatorService();
+            Awaitility.await().atMost(20, TimeUnit.SECONDS).until(() -> head.getCheckTimes() > 0);
+            log.info("Blocked restore head W2={} failed its resource check", head.getJobId());
+            // Inspect every output even on a timeout: workers may commit while all jobs still
+            // appear pending on the new master.
+            List<Executable> checks = new ArrayList<>();
+            checks.add(() -> awaitFileJobsFinished(coordinator, jobs, slots));
+            // The map delivers the final state changes asynchronously, including on a fast waiter.
+            checks.add(
+                    () ->
+                            Awaitility.await()
+                                    .atMost(5, TimeUnit.SECONDS)
+                                    .untilAsserted(
+                                            () -> {
+                                                Assertions.assertEquals(
+                                                        original,
+                                                        accepted,
+                                                        "Owner terminal reports");
+                                                Assertions.assertEquals(
+                                                        waiters,
+                                                        started,
+                                                        "Waiters that reached RUNNING");
+                                            }));
+            checks.add(
+                    () ->
+                            Assertions.assertTrue(
+                                    redeployed.isEmpty(), "Redeployed owners: " + redeployed));
+            jobs.keySet()
+                    .forEach(name -> checks.add(() -> assertFileJobOutput(root.resolve(name))));
+            try {
+                Assertions.assertAll(checks);
+            } finally {
+                Map<String, JobStatus> results = new LinkedHashMap<>();
+                jobs.forEach((name, id) -> results.put(name, coordinator.getJobStatus(id)));
+                WorkerProfile profile = slots.getWorkerProfile();
+                log.info(
+                        "After failover: jobs={}, W2 failed checks={}, owner reports={}/12, redeployed={}, waiters RUNNING={}, assigned={}, free={}",
+                        results,
+                        head.getCheckTimes(),
+                        accepted.size(),
+                        redeployed,
+                        started,
+                        profile.getAssignedSlots().length,
+                        profile.getUnassignedSlots().length);
+            }
+        } finally {
+            Common.setDeployMode(previousMode);
+            Collections.reverse(nodes);
+            nodes.stream()
+                    .filter(node -> node.getLifecycleService().isRunning())
+                    .forEach(node -> node.getLifecycleService().terminate());
+        }
+    }
+
+    private static void awaitFileJobsFinished(
+            CoordinatorService coordinator, Map<String, Long> jobs, DefaultSlotService slots) {
+        Awaitility.await()
+                .atMost(90, TimeUnit.SECONDS)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            for (Map.Entry<String, Long> job : jobs.entrySet()) {
+                                Assertions.assertEquals(
+                                        JobStatus.FINISHED,
+                                        coordinator.getJobStatus(job.getValue()),
+                                        job.getKey());
+                            }
+                            WorkerProfile profile = slots.getWorkerProfile();
+                            Assertions.assertEquals(0, profile.getAssignedSlots().length);
+                            Assertions.assertEquals(12, profile.getUnassignedSlots().length);
+                        });
+    }
+
+    private static ClientJobProxy submitFileJob(
+            SeaTunnelClient client, SeaTunnelConfig config, Path root, String name, int rows)
+            throws IOException {
+        Path dir = Files.createDirectory(root.resolve(name));
+        // Disjoint input ranges make cross-job writes visible even if row counts are correct.
+        int first = rows * 100;
+        Files.write(
+                dir.resolve("input.txt"),
+                IntStream.range(first, first + rows)
+                        .mapToObj(Integer::toString)
+                        .collect(Collectors.toList()));
+        Path conf = dir.resolve("job.conf");
+        TestUtils.createTestConfigFileFromTemplate(
+                "batch_localfile_wait_restore.conf",
+                Collections.singletonMap("job_dir", dir.toString().replace('\\', '/')),
+                conf.toString());
+        return submitJob(client, config, name, conf.toString());
+    }
+
+    private static boolean hasStagedRows(Path staging) throws IOException {
+        if (!Files.exists(staging)) {
+            return false;
+        }
+        try (Stream<Path> files = Files.walk(staging)) {
+            return files.filter(Files::isRegularFile)
+                    .anyMatch(file -> file.toFile().length() >= 16384);
+        }
+    }
+
+    private static SeaTunnelConfig fileJobClusterConfig(Path root, int port, List<String> members) {
+        SeaTunnelConfig config = getSeaTunnelConfig("wait-restore-" + root.getFileName());
+        configurePendingLifecycleTest(config);
+        config.getEngineConfig().setBackupCount(1);
+        config.getEngineConfig().getSlotServiceConfig().setSlotNum(12);
+        config.getEngineConfig()
+                .getCheckpointConfig()
+                .getStorage()
+                .getStoragePluginConfig()
+                .put("namespace", root.resolve("checkpoints").toString());
+        config.getHazelcastConfig()
+                .getNetworkConfig()
+                .setPort(port)
+                .setPortAutoIncrement(false)
+                .getJoin()
+                .getTcpIpConfig()
+                .setMembers(members);
+        return config;
+    }
+
+    private static void assertFullPool(DefaultSlotService slots, Set<Long> owners) {
+        WorkerProfile profile = slots.getWorkerProfile();
+        Assertions.assertEquals(0, profile.getUnassignedSlots().length);
+        for (long owner : owners) {
+            Assertions.assertEquals(
+                    3,
+                    Arrays.stream(profile.getAssignedSlots())
+                            .filter(slot -> slot.getOwnerJobID() == owner)
+                            .count(),
+                    "Slots held by " + owner);
+        }
+    }
+
+    /**
+     * Gate only reservation on the standby. Let the real parallel restore build every JobMaster,
+     * then order those same entries before the first check. No order is required of later grants.
+     */
+    private static PendingJobInfo restoreWaiterFirst(
+            HazelcastInstanceImpl active,
+            HazelcastInstanceImpl standby,
+            Map<String, Long> jobs,
+            DefaultSlotService slots,
+            Set<Long> owners)
+            throws Exception {
+        SeaTunnelServer server =
+                standby.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        CoordinatorService coordinator =
+                (CoordinatorService)
+                        ReflectionUtils.getField(server, "coordinatorService")
+                                .orElseThrow(AssertionError::new);
+        Lock reservation =
+                (Lock)
+                        ReflectionUtils.getField(coordinator, "pendingJobScheduleLock")
+                                .orElseThrow(AssertionError::new);
+        Assertions.assertTrue(reservation.tryLock(10, TimeUnit.SECONDS));
+        try {
+            active.getLifecycleService().terminate();
+            awaitCoordinatorActive(standby, 30);
+            PeekBlockingQueue<PendingJobInfo> queue = coordinator.getPendingJobQueue();
+            Awaitility.await()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertEquals(jobs.size(), queue.size());
+                                for (long id : jobs.values()) {
+                                    PendingJobInfo job = queue.getById(id);
+                                    Assertions.assertNotNull(
+                                            job, "Missing restore entry for " + id);
+                                    Assertions.assertEquals(
+                                            JobStatus.PENDING, job.getJobMaster().getJobStatus());
+                                }
+                            });
+            List<String> order = Arrays.asList("W2", "O1", "O2", "O3", "O4", "W1", "W3");
+            for (String name : order) {
+                PendingJobInfo job = queue.getById(jobs.get(name));
+                Assertions.assertEquals(PendingSourceState.RESTORE, job.getPendingSourceState());
+                Assertions.assertEquals(0, job.getCheckTimes());
+                Assertions.assertTrue(queue.remove(job));
+                queue.put(job);
+            }
+            assertFullPool(slots, owners);
+            PendingJobInfo head = queue.peekBlocking();
+            Assertions.assertEquals(jobs.get("W2"), head.getJobId());
+            log.info("Restore order={}, assigned=12, free=0", order);
+            return head;
+        } finally {
+            reservation.unlock();
+        }
+    }
+
+    private static void assertFileJobOutput(Path dir) throws IOException {
+        List<String> expected = Files.readAllLines(dir.resolve("input.txt"));
+        List<String> actual = new ArrayList<>();
+        Path output = dir.resolve("output");
+        if (Files.exists(output)) {
+            try (Stream<Path> files = Files.walk(output)) {
+                for (Path file : files.filter(Files::isRegularFile).collect(Collectors.toList())) {
+                    actual.addAll(Files.readAllLines(file));
+                }
+            }
+        }
+        Collections.sort(expected);
+        Collections.sort(actual);
+        log.info(
+                "{} input={}, committed={}, match={}",
+                dir.getFileName(),
+                expected.size(),
+                actual.size(),
+                expected.equals(actual));
+        Assertions.assertIterableEquals(expected, actual, dir.getFileName().toString());
     }
 
     @NotNull private static SeaTunnelConfig getSeaTunnelConfig(String testClusterName) {
