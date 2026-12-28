@@ -140,6 +140,52 @@ describe('Job detail vertex drawer', () => {
     cy.intercept('GET', '**/metrics/realtime/jobs/**/vertices*', emptyRealtime)
   })
 
+  it('shows shared-table metrics only in the drawer of the reporting sink', () => {
+    const sinks = [0, 1].map((index) => ({
+      vertexId: index + 2,
+      type: 'sink',
+      vertexName: `pipeline-1 [Sink[${index}]-FakeSink]`,
+      tablePaths: ['fake']
+    }))
+    cy.intercept('GET', '**/job-info/**', {
+      ...job,
+      jobDag: {
+        ...job.jobDag,
+        vertexInfoMap: [job.jobDag.vertexInfoMap[0], ...sinks],
+        pipelineEdges: {
+          '1': [
+            { inputVertexId: '1', targetVertexId: '2' },
+            { inputVertexId: '1', targetVertexId: '3' }
+          ]
+        }
+      },
+      metrics: {
+        TableSinkWriteCount: { 'Sink[0].fake': '37' },
+        TableSinkWriteBytes: { 'Sink[0].fake': '2048' }
+      }
+    }).as('sharedTableJob')
+    cy.viewport(1440, 900)
+    cy.visit(`/#/jobs/${job.jobId}`)
+    cy.wait('@sharedTableJob')
+
+    cy.contains('.job-detail-table td', sinks[0].vertexName).click()
+    cy.get('.job-detail-drawer').within(() => {
+      cy.get('.n-drawer-header').should('contain', sinks[0].vertexName)
+      cy.contains('tr', 'TableSinkWriteCount.fake').find('td').should('have.text', '37')
+      cy.contains('tr', 'TableSinkWriteBytes.fake').find('td').should('have.text', '2048')
+      cy.get('.n-drawer-header__close').click()
+    })
+    cy.get('.job-detail-drawer').should('not.exist')
+
+    cy.contains('.job-detail-table td', sinks[1].vertexName).click()
+    cy.get('.job-detail-drawer').within(() => {
+      cy.get('.n-drawer-header').should('contain', sinks[1].vertexName)
+      cy.get('.n-descriptions-table')
+        .should('not.contain', 'TableSinkWriteCount.fake')
+        .and('not.contain', 'TableSinkWriteBytes.fake')
+    })
+  })
+
   for (const { width, vertex } of [
     { width: 1920, vertex: 'JdbcSource' },
     { width: 1440, vertex: 'JdbcSink' },

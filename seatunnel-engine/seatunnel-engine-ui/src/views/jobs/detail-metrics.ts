@@ -18,6 +18,7 @@
 import type { Vertex } from '@/service/job/types'
 
 const VERTEX_IDENTIFIER_PATTERN = /((?:Sink|Source|Transform)\[\d+\])/
+const VERTEX_METRIC_PREFIX = new RegExp(`^${VERTEX_IDENTIFIER_PATTERN.source}\\.`)
 
 type MetricMap = Record<string, string> | undefined
 type MetricVertex = Pick<Vertex, 'vertexName' | 'tablePaths'>
@@ -50,7 +51,12 @@ const resolveMetricKey = (
         if (sameVertexKey) return sameVertexKey
     }
 
-    return suffixedKeys.length === 1 ? suffixedKeys[0] : undefined
+    if (suffixedKeys.length !== 1) return undefined
+
+    // After the same-vertex lookup, any remaining vertex prefix belongs to another reporter.
+    const key = suffixedKeys[0]
+    if (identifier && VERTEX_METRIC_PREFIX.test(key)) return undefined
+    return key
 }
 
 export const readVertexMetricValue = (

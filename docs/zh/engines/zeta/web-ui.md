@@ -82,6 +82,8 @@ Jobs 页面默认展示运行中和已结束的作业列表。点击「提交作
 - **Checkpoints**：展示 checkpoint 计数、最近完成的 checkpoint、最近的 savepoint 和 checkpoint 历史记录。仅当所有 pipeline 都存在对应可恢复状态时，页面才会提供独立的 checkpoint 或 savepoint 恢复操作。来源作业达到结束状态（`FINISHED`、`FAILED`、`CANCELED` 或 `SAVEPOINT_DONE`）之前，这些操作保持禁用；提交恢复请求时引擎还会再次检查状态。启用后的操作会打开提交面板，并自动带入来源作业 ID 和恢复模式。
 - **Log**：展示引擎日志 API 返回的作业日志文件。
 
+当两个 Sink 共用一张表，且只有一个 Sink 上报了带顶点标识的写入指标时，**Overview** 在另一个 Sink 的对应列显示 `0`，该顶点的详情抽屉会省略这些指标。
+
 如果提交恢复请求时引擎仍认为来源作业处于运行中，会返回 HTTP `400` 和 `restoreSourceJobId=<id> is still <STATUS>; stop or cancel the source job before restoring from its checkpoint state`，提交面板会显示该信息。如果来源作业已经结束，但 checkpoint 状态已被清理，提交面板则会显示引擎返回的 `No checkpoint found` 错误。
 
 #### 实时可观测性（Realtime Observability）
