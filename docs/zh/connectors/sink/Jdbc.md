@@ -317,6 +317,8 @@ Postgres 9.5及以下版本，请设置为 `postgresLow` 来支持 CDC
 | DuckDB    | Sybase       |          |
 | GoldenDB  | Generic      |          |
 
+JDBC 方言类型转换和 catalog 元数据规范化均使用 `Locale.ROOT`，因此行为不受 JVM 默认 locale（如土耳其语或阿塞拜疆语 locale）影响，无需调整配置参数或执行迁移步骤。
+
 ### database [string]
 
 自动生成 SQL 模式下的目标 database 或 catalog。`generate_sink_sql = true` 时必填，不能与 `query` 同时使用。

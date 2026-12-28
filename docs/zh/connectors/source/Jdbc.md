@@ -332,6 +332,8 @@ numeric_special_value_as_null = true
 达梦 `NCHAR` 源字段会映射为 SeaTunnel `STRING`。
 达梦 `TIMESTAMP WITH LOCAL TIME ZONE` 源字段会映射为 `TIMESTAMP_TZ`，`INTERVAL` 源字段会映射为 `STRING`。
 
+JDBC 方言类型转换、catalog 元数据规范化、`WHERE` 关键字及 `where_condition` 前缀校验，以及不区分大小写的 `charset_based` 字符串分片均使用 `Locale.ROOT`，因此行为不受 JVM 默认 locale（如土耳其语或阿塞拜疆语 locale）影响，无需调整配置参数或执行迁移步骤。
+
 ### CockroachDB
 
 使用现有 PostgreSQL JDBC 驱动，并显式配置 `dialect = "CockroachDB"`。未配置该选项时，`jdbc:postgresql:` URL 仍然选择 PostgreSQL 方言，不影响现有作业。

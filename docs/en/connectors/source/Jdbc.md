@@ -331,6 +331,8 @@ If the `dialect` option is not set and no dialect matches the url, SeaTunnel use
 Dameng `NCHAR` source columns are mapped to SeaTunnel `STRING`.
 Dameng `TIMESTAMP WITH LOCAL TIME ZONE` source columns are mapped to `TIMESTAMP_TZ`, and `INTERVAL` source columns are mapped to `STRING`.
 
+JDBC dialect type conversion, catalog metadata normalization, `WHERE` keyword and `where_condition` prefix checks, and case-insensitive `charset_based` string splitting use `Locale.ROOT`, so behavior is independent of the JVM default locale (such as Turkish or Azerbaijani locales). No configuration or migration changes are required.
+
 ### CockroachDB
 
 Use the existing PostgreSQL JDBC driver with `dialect = "CockroachDB"`. The dialect must be explicit: a `jdbc:postgresql:` URL without it continues to select PostgreSQL.
