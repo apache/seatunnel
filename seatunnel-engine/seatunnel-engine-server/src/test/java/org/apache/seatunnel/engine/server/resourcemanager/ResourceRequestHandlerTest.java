@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.resourcemanager;
 
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
@@ -31,14 +32,18 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 
 import org.junit.jupiter.api.Test;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.impl.MemberImpl;
+import com.hazelcast.core.HazelcastInstance;
+import com.hazelcast.internal.cluster.ClusterService;
 import com.hazelcast.internal.services.MembershipServiceEvent;
 import com.hazelcast.spi.impl.NodeEngine;
+import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.util.ArrayList;
@@ -86,6 +91,69 @@ class ResourceRequestHandlerTest {
                 rejoin.address, 1, System.nanoTime() + TimeUnit.MINUTES.toNanos(1));
         rejoin.removeOldMember();
         assertTrue(rejoin.manager.isFixedSlotReserved(rejoin.address, 1));
+        rejoin.assertOwnerAndRelease();
+    }
+
+    @Test
+    void replacementBeforeDispatchCannotConsumeAnyReplacementSlot() throws Exception {
+        Rejoin rejoin = new Rejoin();
+        // Only A matches, so a legitimate retry cannot consume a slot on B.
+        Map<String, String> tags = Collections.singletonMap("rack", "a");
+        rejoin.free.setAttributes(tags);
+        CompletableFuture<SlotProfile> pending =
+                rejoin.manager.applyResource(11L, new ResourceProfile(), tags);
+        RequestSlotOperation selected = rejoin.selected.get(5, TimeUnit.SECONDS);
+        assertTrue(rejoin.manager.isFixedSlotReserved(rejoin.address, 0));
+
+        NodeEngineImpl worker = mock(NodeEngineImpl.class);
+        when(worker.getHazelcastInstance()).thenReturn(mock(HazelcastInstance.class));
+        when(worker.getClusterService()).thenReturn(mock(ClusterService.class));
+        when(worker.getThisAddress()).thenReturn(rejoin.address);
+        when(worker.getLocalMember()).thenReturn(rejoin.replacement);
+        SlotServiceConfig config = new SlotServiceConfig();
+        config.setDynamicSlot(false);
+        config.setSlotNum(2);
+        DefaultSlotService slots = new DefaultSlotService(worker, null, config);
+        try {
+            slots.init();
+            rejoin.removeOldMember();
+            rejoin.current = rejoin.replacement;
+            rejoin.report(rejoin.replacement, slots.getWorkerProfile());
+            when(rejoin.server.getSlotService()).thenReturn(slots);
+
+            // Dispatch the captured request only after B has taken over A's address.
+            selected.setNodeEngine(worker);
+            selected.setService(rejoin.server);
+            selected.run();
+            SlotAndWorkerProfile reply = (SlotAndWorkerProfile) selected.getResponse();
+            rejoin.oldReply.complete(reply);
+            assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+            assertEquals(1, rejoin.manager.getRequestSlotOperationStats().getFailureCount());
+            assertEquals(0, rejoin.replacementRequests.get());
+            assertEquals(0, rejoin.manager.fixedSlotReservationCount());
+            assertEquals(0, slots.getWorkerProfile().getAssignedSlots().length);
+            assertNull(reply);
+            for (int i = 0; i < 2; i++) {
+                assertNotNull(slots.requestSlot(22L, new ResourceProfile()).getSlotProfile());
+            }
+            assertEquals(2, slots.getWorkerProfile().getAssignedSlots().length);
+        } finally {
+            slots.close();
+        }
+    }
+
+    @Test
+    void rejectedDispatchRetriesOnEligibleReplacement() throws Exception {
+        Rejoin rejoin = new Rejoin();
+        CompletableFuture<SlotProfile> pending = rejoin.request(22L);
+        rejoin.selected.get(5, TimeUnit.SECONDS);
+        rejoin.current = rejoin.replacement;
+        rejoin.report(rejoin.replacement, rejoin.free);
+        rejoin.oldReply.complete(null);
+
+        assertSame(rejoin.held, pending.get(5, TimeUnit.SECONDS));
+        assertEquals(1, rejoin.replacementRequests.get());
+        assertEquals(0, rejoin.manager.fixedSlotReservationCount());
         rejoin.assertOwnerAndRelease();
     }
 
@@ -177,6 +245,7 @@ class ResourceRequestHandlerTest {
         final WorkerProfile free = workers(address, slot(address, 0)).get(address);
         final WorkerProfile busy = workers(address, new SlotProfile[0]).get(address);
         final SlotProfile held = slot(address, 0);
+        final CompletableFuture<RequestSlotOperation> selected = new CompletableFuture<>();
         final CompletableFuture<SlotAndWorkerProfile> oldReply = new CompletableFuture<>();
         final CompletableFuture<WorkerProfile> oldRelease = new CompletableFuture<>();
         final CompletableFuture<Void> syncStarted = new CompletableFuture<>();
@@ -192,6 +261,7 @@ class ResourceRequestHandlerTest {
                     protected <E> CompletableFuture<E> sendToMember(Operation op, Address target) {
                         if (op instanceof RequestSlotOperation) {
                             if (current == oldMember) {
+                                selected.complete((RequestSlotOperation) op);
                                 return completedGate(oldReply);
                             }
                             replacementRequests.incrementAndGet();

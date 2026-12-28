@@ -5,6 +5,13 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta slot requests during upgrades
+
+The coordinator now sends the selected worker's Hazelcast member UUID with each slot request.
+Older workers cannot decode this request. Updated workers can read requests from an older
+coordinator, but those requests lack the UUID check. Upgrade workers before the coordinator
+or restart the cluster with all nodes on the same version. No job configuration changes are needed.
+
 ### Dirty-data collector configuration and extension SPI
 
 These changes apply to the development dirty-data API introduced by #10502.

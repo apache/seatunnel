@@ -361,7 +361,8 @@ public class ResourceRequestHandler {
         try {
             future =
                     resourceManager.sendToMember(
-                            new RequestSlotOperation(jobId, r), workerProfile.getAddress());
+                            new RequestSlotOperation.ForMember(jobId, r, selection.memberId),
+                            workerProfile.getAddress());
         } catch (Throwable sendError) {
             releaseReservation.run();
             rethrow(sendError);
@@ -379,11 +380,12 @@ public class ResourceRequestHandler {
                                                 elapsedMillis);
                                         throw new RuntimeException(error);
                                     } else {
-                                        // A stale grant must leave the index unfilled for the
-                                        // normal retry path.
-                                        if (!resourceManager.acceptSlotReply(
-                                                slotAndWorkerProfile.getWorkerProfile(),
-                                                selection.memberId)) {
+                                        // A different recipient returns no response payload.
+                                        // A matching recipient may still leave before we hear back.
+                                        if (slotAndWorkerProfile == null
+                                                || !resourceManager.acceptSlotReply(
+                                                        slotAndWorkerProfile.getWorkerProfile(),
+                                                        selection.memberId)) {
                                             resourceManager.recordRequestSlotOperationFailure(
                                                     elapsedMillis);
                                             return;
