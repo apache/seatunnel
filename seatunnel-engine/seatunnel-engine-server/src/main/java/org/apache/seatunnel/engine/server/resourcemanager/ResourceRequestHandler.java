@@ -275,10 +275,12 @@ public class ResourceRequestHandler {
             return;
         }
         for (Address address : new ArrayList<>(registerWorker.keySet())) {
-            WorkerProfile fresh = resourceManager.syncLiveWorkerProfile(address);
-            if (fresh != null) {
-                registerWorker.put(address, fresh);
-            }
+            // syncLiveWorkerProfile owns the publication: it accepts the reply through the
+            // guarded heartbeat compute and republishes it under the identity that answered the
+            // sync. The handler must not write the raw reply again from here, outside that
+            // guard, or a worker replaced after the acceptance would be overwritten with the
+            // retired snapshot (PR #14355, review issue 1).
+            resourceManager.syncLiveWorkerProfile(address);
         }
     }
 

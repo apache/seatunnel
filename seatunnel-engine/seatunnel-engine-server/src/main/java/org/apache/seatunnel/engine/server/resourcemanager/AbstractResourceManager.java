@@ -231,6 +231,18 @@ public abstract class AbstractResourceManager implements ResourceManager {
                 return null;
             }
             heartbeat(profile, expectedMemberUuid);
+            // The refresh caller previously copied the raw reply into the registry again,
+            // outside the membership guard, so a worker replaced after the acceptance could be
+            // overwritten with the retired snapshot. Keep that second publication inside the
+            // same guarded compute as the heartbeat, bound to the identity that answered the
+            // sync: if the member left or was replaced in the meantime, the registry value that
+            // replacement installed (or nothing) stays in place.
+            registerWorker.compute(
+                    worker,
+                    (address, previous) ->
+                            isHeartbeatFromRetiredMember(address, expectedMemberUuid)
+                                    ? previous
+                                    : profile);
             return profile;
         } catch (Exception e) {
             log.warn("Failed to sync live worker profile from {}: {}", worker, e.getMessage());

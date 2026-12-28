@@ -660,15 +660,19 @@ class ResourceRequestHandlerTest {
                     @Override
                     WorkerProfile syncLiveWorkerProfile(Address worker) {
                         syncCalls.incrementAndGet();
-                        // Live worker already released every slot from the previous job.
-                        return new WorkerProfile(
-                                workerAddress,
-                                new ResourceProfile(),
-                                new ResourceProfile(),
-                                false,
-                                new SlotProfile[0],
-                                new SlotProfile[] {slot0, slot1, slot2},
-                                Collections.emptyMap());
+                        WorkerProfile fresh =
+                                new WorkerProfile(
+                                        workerAddress,
+                                        new ResourceProfile(),
+                                        new ResourceProfile(),
+                                        false,
+                                        new SlotProfile[0],
+                                        new SlotProfile[] {slot0, slot1, slot2},
+                                        Collections.emptyMap());
+                        // The real syncLiveWorkerProfile publishes the accepted reply into the
+                        // guarded registry; the stub mimics that accepted publication.
+                        workers.put(workerAddress, fresh);
+                        return fresh;
                     }
 
                     @Override
@@ -744,15 +748,19 @@ class ResourceRequestHandlerTest {
                     @Override
                     WorkerProfile syncLiveWorkerProfile(Address worker) {
                         syncCalls.incrementAndGet();
-                        // Live worker agrees with the cache: only two fixed slots exist.
-                        return new WorkerProfile(
-                                workerAddress,
-                                new ResourceProfile(),
-                                new ResourceProfile(),
-                                false,
-                                new SlotProfile[0],
-                                new SlotProfile[] {slot0, slot1},
-                                Collections.emptyMap());
+                        WorkerProfile fresh =
+                                new WorkerProfile(
+                                        workerAddress,
+                                        new ResourceProfile(),
+                                        new ResourceProfile(),
+                                        false,
+                                        new SlotProfile[] {slot0, slot1},
+                                        new SlotProfile[0],
+                                        Collections.emptyMap());
+                        // The real syncLiveWorkerProfile publishes the accepted reply into the
+                        // guarded registry; the stub mimics that accepted publication.
+                        workers.put(workerAddress, fresh);
+                        return fresh;
                     }
 
                     @Override
