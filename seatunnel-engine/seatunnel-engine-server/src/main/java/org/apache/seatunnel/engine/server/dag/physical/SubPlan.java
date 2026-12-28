@@ -30,8 +30,10 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineExecutionState;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -776,11 +778,48 @@ public class SubPlan {
     }
 
     public void handleCheckpointError() {
-        log.warn(
-                String.format(
-                        "%s checkpoint have error, cancel the pipeline", getPipelineFullName()));
-        if (!getPipelineState().isEndState()) {
-            updatePipelineState(PipelineStatus.CANCELING);
+        handleCheckpointError(-1L);
+    }
+
+    /**
+     * Cancels the pipeline because its checkpoint coordination reported a failure. The caller
+     * carries the coordinator epoch captured when the failure was recorded; the delivery is dropped
+     * when the coordinator has been restored in the meantime, so a callback queued before an
+     * automatic restore cannot cancel the replacement execution. A negative epoch keeps the legacy
+     * unfenced behavior.
+     *
+     * <p>The epoch check and the state transition run under this SubPlan monitor, the same monitor
+     * every restore path holds while it resets the coordinator ({@code prepareRestorePipeline()}
+     * runs inside the synchronized state process and {@code restorePipelineState()} is
+     * synchronized), which makes the check atomic with the replacement.
+     */
+    public void handleCheckpointError(long checkpointCoordinatorEpoch) {
+        synchronized (this) {
+            if (checkpointCoordinatorEpoch >= 0) {
+                CheckpointManager checkpointManager = jobMaster.getCheckpointManager();
+                CheckpointCoordinator coordinator =
+                        checkpointManager == null
+                                ? null
+                                : checkpointManager.getCheckpointCoordinatorOrNull(getPipelineId());
+                if (coordinator != null
+                        && coordinator.getCoordinatorEpoch() != checkpointCoordinatorEpoch) {
+                    log.warn(
+                            String.format(
+                                    "%s ignores the stale checkpoint error from coordinator epoch"
+                                            + " %s, the current epoch is %s",
+                                    getPipelineFullName(),
+                                    checkpointCoordinatorEpoch,
+                                    coordinator.getCoordinatorEpoch()));
+                    return;
+                }
+            }
+            log.warn(
+                    String.format(
+                            "%s checkpoint have error, cancel the pipeline",
+                            getPipelineFullName()));
+            if (!getPipelineState().isEndState()) {
+                updatePipelineState(PipelineStatus.CANCELING);
+            }
         }
     }
 

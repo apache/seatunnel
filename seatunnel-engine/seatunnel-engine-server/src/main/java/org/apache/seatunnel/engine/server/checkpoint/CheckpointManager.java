@@ -280,6 +280,11 @@ public class CheckpointManager {
         jobMaster.handleCheckpointError(pipelineId, neverRestore);
     }
 
+    protected void handleCheckpointError(
+            int pipelineId, boolean neverRestore, long checkpointCoordinatorEpoch) {
+        jobMaster.handleCheckpointError(pipelineId, neverRestore, checkpointCoordinatorEpoch);
+    }
+
     private CheckpointCoordinator getCheckpointCoordinator(TaskLocation taskLocation) {
         return getCheckpointCoordinator(taskLocation.getPipelineId());
     }
@@ -295,6 +300,14 @@ public class CheckpointManager {
                     String.format("The checkpoint coordinator(%s) don't exist", pipelineId));
         }
         return coordinator;
+    }
+
+    /**
+     * Returns the coordinator of the pipeline or {@code null} when the pipeline has no live
+     * coordinator, for callers that must not throw while validating a queued callback.
+     */
+    public CheckpointCoordinator getCheckpointCoordinatorOrNull(int pipelineId) {
+        return coordinatorMap.get(pipelineId);
     }
 
     /**

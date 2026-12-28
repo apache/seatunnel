@@ -876,6 +876,17 @@ public class JobMaster {
     }
 
     public void handleCheckpointError(long pipelineId, boolean neverRestore) {
+        handleCheckpointError(pipelineId, neverRestore, -1L);
+    }
+
+    /**
+     * Cancels the pipeline that reported a checkpoint failure. A negative {@code
+     * checkpointCoordinatorEpoch} keeps the legacy unfenced behavior for callers that predate the
+     * coordinator epoch; the coordinator-failure path always carries the epoch it captured, so a
+     * callback queued before an automatic restore cannot cancel the replacement execution.
+     */
+    public void handleCheckpointError(
+            long pipelineId, boolean neverRestore, long checkpointCoordinatorEpoch) {
         if (neverRestore) {
             this.neverNeedRestore();
         }
@@ -884,7 +895,7 @@ public class JobMaster {
                 .forEach(
                         pipeline -> {
                             if (pipeline.getPipelineLocation().getPipelineId() == pipelineId) {
-                                pipeline.handleCheckpointError();
+                                pipeline.handleCheckpointError(checkpointCoordinatorEpoch);
                             }
                         });
     }

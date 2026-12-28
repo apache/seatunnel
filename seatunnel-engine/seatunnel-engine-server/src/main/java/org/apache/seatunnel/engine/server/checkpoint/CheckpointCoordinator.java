@@ -171,6 +171,15 @@ public class CheckpointCoordinator {
     private final AtomicInteger pendingCounter = new AtomicInteger(0);
 
     /**
+     * Counts coordinator resets: every automatic pipeline restore and every master-failover
+     * reactivation bumps this counter. A queued checkpoint-failure callback carries the epoch
+     * captured when the failure was observed, and the pipeline-level handler drops the delivery
+     * when this counter has moved on, so a stale callback can no longer cancel the replacement
+     * execution.
+     */
+    private final AtomicLong coordinatorEpoch = new AtomicLong(0);
+
+    /**
      * Indicates whether a schema change operation (e.g., DDL event) is currently in progress.
      *
      * <p>When set to {@code true}, normal periodic checkpoint triggering is temporarily suspended
@@ -386,29 +395,43 @@ public class CheckpointCoordinator {
             // it to the job executor and let this monitor go first. The pipeline still reaches
             // its canceling state, only driven from another thread.
             try {
-                executorService.execute(this::notifyPipelineCheckpointError);
+                long failureEpoch = coordinatorEpoch.get();
+                executorService.execute(() -> notifyPipelineCheckpointError(failureEpoch));
             } catch (RejectedExecutionException rejected) {
+                // The job executor only rejects after the job-master shutdown, where the pipeline
+                // is already being torn down. Running the SubPlan transition inline from here
+                // would hold this coordinator monitor across the SubPlan monitor again and
+                // recreate the exact cycle this hand-off exists to break, so the delivery is
+                // left to the shutdown path instead.
                 LOG.warn(
-                        "Job executor rejected the pipeline checkpoint error handling, run it"
-                                + " inline for pipeline {}",
+                        "Job executor rejected the pipeline checkpoint error handling; the"
+                                + " pipeline {} failure delivery is left to the shutdown path",
                         pipelineId);
-                checkpointManager.handleCheckpointError(pipelineId, false);
             }
         } else {
             // we should wait the checkpoint manager handle the error to cancel other task by use
             // checkpoint coordinator thread pool. So we killed the thread pool at the end of this
             // method to avoid the thread be interrupted before handle checkpoint error finished.
-            checkpointManager.handleCheckpointError(pipelineId, false);
+            checkpointManager.handleCheckpointError(pipelineId, false, coordinatorEpoch.get());
         }
         cleanPendingCheckpoint(reason);
     }
 
-    private void notifyPipelineCheckpointError() {
+    private void notifyPipelineCheckpointError(long failureEpoch) {
         try {
-            checkpointManager.handleCheckpointError(pipelineId, false);
+            checkpointManager.handleCheckpointError(pipelineId, false, failureEpoch);
         } catch (Throwable t) {
             LOG.error("Handle checkpoint error for pipeline {} failed", pipelineId, t);
         }
+    }
+
+    /**
+     * The current restore generation of this coordinator; see {@link #coordinatorEpoch}. The value
+     * changes under the owning pipeline's monitor, so callers that compare it while holding that
+     * monitor cannot race a restore.
+     */
+    public long getCoordinatorEpoch() {
+        return coordinatorEpoch.get();
     }
 
     /**
@@ -754,6 +777,9 @@ public class CheckpointCoordinator {
 
     protected void restoreCoordinator(boolean alreadyStarted) {
         LOG.info("received restore CheckpointCoordinator with alreadyStarted: {}", alreadyStarted);
+        // A reset means a new execution for the pipeline: queued failure callbacks from the
+        // previous execution carry the old epoch and are fenced by SubPlan#handleCheckpointError.
+        coordinatorEpoch.incrementAndGet();
         errorByPhysicalVertex = new AtomicReference<>();
         checkpointCoordinatorFuture = new CompletableFuture<>();
         updateStatus(CheckpointCoordinatorStatus.RUNNING);
