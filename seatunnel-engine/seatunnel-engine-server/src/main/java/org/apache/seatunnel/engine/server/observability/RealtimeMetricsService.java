@@ -549,6 +549,18 @@ public class RealtimeMetricsService {
             }
         }
 
+        private List<Bucket> selectBuckets(long fromMs, long nowMs) {
+            if (fromMs >= nowMs) {
+                return Collections.emptyList();
+            }
+            // Only the active bucket can start before the requested window.
+            long currentStartMs = (nowMs / bucketMs) * bucketMs;
+            long earliestStartMs = Math.min(fromMs, currentStartMs);
+            return buckets.stream()
+                    .filter(b -> b.bucketStartMs >= earliestStartMs && b.bucketStartMs <= nowMs)
+                    .collect(Collectors.toList());
+        }
+
         private synchronized Map<String, Object> toEdgesResponse(long windowMs) {
             return toEdgesResponse(windowMs, System.currentTimeMillis());
         }
@@ -559,14 +571,7 @@ public class RealtimeMetricsService {
             long effectiveWindowMs = Math.min(requestedWindowMs, retentionMs);
             long fromMs = Math.max(0, nowMs - effectiveWindowMs);
 
-            List<Bucket> selected =
-                    buckets.stream()
-                            .filter(
-                                    b ->
-                                            requestedWindowMs > 0
-                                                    && b.bucketStartMs <= nowMs
-                                                    && b.bucketStartMs + bucketMs > fromMs)
-                            .collect(Collectors.toList());
+            List<Bucket> selected = selectBuckets(fromMs, nowMs);
 
             Map<String, Object> resp = new HashMap<>();
             resp.put("bucketMs", bucketMs);
@@ -611,14 +616,7 @@ public class RealtimeMetricsService {
             long effectiveWindowMs = Math.min(requestedWindowMs, retentionMs);
             long fromMs = Math.max(0, nowMs - effectiveWindowMs);
 
-            List<Bucket> selected =
-                    buckets.stream()
-                            .filter(
-                                    b ->
-                                            requestedWindowMs > 0
-                                                    && b.bucketStartMs <= nowMs
-                                                    && b.bucketStartMs + bucketMs > fromMs)
-                            .collect(Collectors.toList());
+            List<Bucket> selected = selectBuckets(fromMs, nowMs);
 
             Map<String, Object> resp = new HashMap<>();
             resp.put("bucketMs", bucketMs);

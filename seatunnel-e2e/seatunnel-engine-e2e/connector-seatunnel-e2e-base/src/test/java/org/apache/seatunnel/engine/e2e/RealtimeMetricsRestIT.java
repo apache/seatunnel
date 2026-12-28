@@ -235,6 +235,38 @@ public class RealtimeMetricsRestIT {
                                         "queueSize should not exceed queueCapacity");
                             }
                         });
+
+        String jobUrl = baseUrl + "/metrics/realtime/jobs/" + jobId;
+        assertCurrentBucketVisible(jobUrl, "vertices");
+        assertCurrentBucketVisible(jobUrl, "edges");
+    }
+
+    private static void assertCurrentBucketVisible(String jobUrl, String seriesName) {
+        Awaitility.await()
+                .atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Map<?, ?> response =
+                                    given().queryParam("windowMs", 1)
+                                            .get(jobUrl + "/" + seriesName)
+                                            .then()
+                                            .statusCode(200)
+                                            .extract()
+                                            .as(Map.class);
+                            long bucketMs = toLong(response.get("bucketMs"));
+                            long toMs = toLong(response.get("toMs"));
+                            long currentStart = (toMs / bucketMs) * bucketMs;
+                            Assertions.assertTrue(currentStart < toLong(response.get("fromMs")));
+                            List<?> series = (List<?>) response.get(seriesName);
+                            Assertions.assertFalse(series.isEmpty());
+                            for (Object item : series) {
+                                List<?> points = (List<?>) ((Map<?, ?>) item).get("points");
+                                Assertions.assertEquals(1, points.size());
+                                Assertions.assertEquals(
+                                        currentStart,
+                                        toLong(((Map<?, ?>) points.get(0)).get("ts")));
+                            }
+                        });
     }
 
     private static void assertRatio01(Object value) {

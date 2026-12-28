@@ -474,6 +474,8 @@ Sink 侧通常已经有“Sink 前队列”作为天然观测点，因此：
 
 `bucketStartMs = floor(nowMs / bucketMs) * bucketMs`
 
+即使 `bucket_ms` 大于保留窗口，引擎也会保留当前桶，直到下一个桶开始。`windowMs` 为正数时，边和顶点查询会返回有数据的当前桶，其 `ts` 可能早于 `fromMs`。已结束的桶仅在起始时间落入查询窗口时返回。
+
 2. `emitBlockedNs`（bucket 内累计）：
 
 - 原始指标是“累计 counter”，需要做 delta：
@@ -599,7 +601,7 @@ Sink 侧通常已经有“Sink 前队列”作为天然观测点，因此：
 ### 11.2 Master 侧开销
 
 - 每秒一次调用 `CoordinatorService.getRunningJobMetrics()`（已有能力）
-- 内存：每个 job 最多 `retentionMinutes * 60 / (bucketMs/1000)` 个 bucket，bucket 保存 edges/vertices 的聚合结果（只保留窗口内）
+- 内存：每个作业最多保留 `floor(retentionMinutes * 60000 / bucketMs) + 1` 个桶的边和顶点聚合结果，包括当前桶。
 
 ---
 
