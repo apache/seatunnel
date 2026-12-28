@@ -166,7 +166,7 @@ metadata_fields {
 
 **注意事项：**
 - 左侧必须是全局支持的元数据 Key（见上表），或输入表 `MetadataSchema` 中声明的 Key，且严格区分大小写
-- 右侧是自定义的输出字段名，不能与原有字段重名
+- 右侧是输出字段名，区分大小写。同一张表的 `metadata_fields` 映射中，输出字段名必须唯一，且不能与输入列重名。如果两个键使用相同的输出字段名，Metadata 会在初始化时报错。例如，可配置 `Table = src_table` 和 `RowKind = origin`，避免将两者都映射到 `origin`。
 - 可以只选择需要的元数据字段，不必全部配置
 
 ### table_match_regex [string]

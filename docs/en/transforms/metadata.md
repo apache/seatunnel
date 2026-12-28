@@ -166,7 +166,7 @@ metadata_fields {
 
 **Notes:**
 - The left side must be a globally supported metadata Key (see the tables above) or a key declared in the input table `MetadataSchema`, and is strictly case-sensitive
-- The right side is a custom output field name, which cannot duplicate existing field names
+- The right side specifies the output field name. Names are case-sensitive and must be unique within each table's `metadata_fields` mapping. They must also differ from the input column names. If two keys use the same output name, Metadata rejects the mapping during initialization. For example, use `Table = src_table` and `RowKind = origin` instead of mapping both to `origin`.
 - You can select only the metadata fields you need, not all of them must be configured
 
 ### table_match_regex [string]
