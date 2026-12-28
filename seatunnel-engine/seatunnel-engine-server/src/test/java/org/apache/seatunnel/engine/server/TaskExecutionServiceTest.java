@@ -21,6 +21,7 @@ import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -44,11 +45,14 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TestTask;
+import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.process.JobProcessCgroup;
 import org.apache.seatunnel.engine.server.process.JobProcessChannel;
 import org.apache.seatunnel.engine.server.process.JobProcessManager;
 import org.apache.seatunnel.engine.server.process.JobProcessReplies;
+import org.apache.seatunnel.engine.server.process.JobProcessRunner;
 import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
+import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import org.junit.jupiter.api.Assertions;
@@ -495,6 +499,78 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         assertThrows(IllegalStateException.class, () -> frame.write(0));
         assertThrows(IllegalStateException.class, () -> frame.write(new byte[20], 0, 20));
         assertEquals(9, frame.size());
+    }
+
+    @Test
+    void childFinalMetricsWaitForPeriodicReportAcknowledgement() throws Exception {
+        JobProcessRunner runner = Mockito.mock(JobProcessRunner.class);
+        TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
+        Mockito.when(runner.createExecutionContext(Mockito.any(), Mockito.any()))
+                .thenReturn(context);
+        TaskGroupLocation group = newTaskGroupLocation();
+        TaskLocation location = new TaskLocation(group, 1L, 0);
+        SeaTunnelTask task = Mockito.mock(SeaTunnelTask.class);
+        SeaTunnelMetricsContext metrics = new SeaTunnelMetricsContext();
+        metrics.counter("rows").set(90);
+        Mockito.when(task.getTaskID()).thenReturn(location.getTaskID());
+        Mockito.when(task.getTaskLocation()).thenReturn(location);
+        Mockito.when(task.getMetricsContext()).thenReturn(metrics);
+
+        CountDownLatch periodicSent = new CountDownLatch(1);
+        CountDownLatch acknowledge = new CountDownLatch(1);
+        List<Long> delivered = new CopyOnWriteArrayList<>();
+        Mockito.doAnswer(
+                        invocation -> {
+                            Map<TaskLocation, SeaTunnelMetricsContext> snapshot =
+                                    invocation.getArgument(0);
+                            if (!snapshot.containsKey(location)) {
+                                return null; // A tick before task deployment.
+                            }
+                            long rows = snapshot.get(location).counter("rows").getCount();
+                            if (rows == 90) {
+                                periodicSent.countDown();
+                                assertTrue(acknowledge.await(15, TimeUnit.SECONDS));
+                            }
+                            delivered.add(rows);
+                            return null;
+                        })
+                .when(runner)
+                .reportMetricsSnapshot(Mockito.anyMap(), Mockito.anyMap());
+        Mockito.when(task.call())
+                .thenAnswer(
+                        invocation -> {
+                            assertTrue(periodicSent.await(10, TimeUnit.SECONDS));
+                            metrics.counter("rows").set(100);
+                            return ProgressState.DONE;
+                        });
+
+        SeaTunnelConfig config = new SeaTunnelConfig();
+        config.getEngineConfig().setTaskExecutionThreadShareMode(ThreadShareMode.OFF);
+        config.getEngineConfig().setJobMetricsBackupInterval(5);
+        TaskExecutionService child =
+                new TaskExecutionService(
+                        runner,
+                        config,
+                        (InternalSerializationService) nodeEngine.getSerializationService());
+        try {
+            Future<TaskExecutionState> done =
+                    deployLocalTask(
+                            child, new TaskGroupDefaultImpl(group, "metrics", List.of(task)));
+            // Once the task has left the active map, taskDone must wait for the older report.
+            await().atMost(10, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    assertThrows(
+                                            TaskGroupContextNotFoundException.class,
+                                            () -> child.getActiveExecutionContext(group)));
+            assertThrows(TimeoutException.class, () -> done.get(200, TimeUnit.MILLISECONDS));
+            acknowledge.countDown();
+            assertEquals(FINISHED, done.get(5, TimeUnit.SECONDS).getExecutionState());
+            assertEquals(List.of(90L, 100L), delivered);
+        } finally {
+            acknowledge.countDown();
+            child.shutdown();
+        }
     }
 
     /** A burst of blocked requests must not close IPC or starve cancellation and responses. */

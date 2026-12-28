@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.e2e;
 
+import org.apache.seatunnel.api.common.metrics.JobMetrics;
+import org.apache.seatunnel.api.common.metrics.MetricNames;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.serialization.DefaultSerializer;
 import org.apache.seatunnel.api.serialization.Serializer;
@@ -377,6 +379,16 @@ public class JobCheckpointIsolationIT {
                             .collect(Collectors.toList()));
             job.cancelJob();
             awaitJobStatus(job, JobStatus.CANCELED);
+            // Each reader checkpointed one row. Cancellation must retain all final counters.
+            JobMetrics history =
+                    server.getCoordinatorService()
+                            .getJobHistoryService()
+                            .getJobMetrics(job.getJobId());
+            Assertions.assertEquals(
+                    CONCURRENT_READERS,
+                    history.get(MetricNames.SOURCE_RECEIVED_COUNT).stream()
+                            .mapToLong(metric -> ((Number) metric.value()).longValue())
+                            .sum());
         } finally {
             cancelQuietly(job);
             if (client != null) {

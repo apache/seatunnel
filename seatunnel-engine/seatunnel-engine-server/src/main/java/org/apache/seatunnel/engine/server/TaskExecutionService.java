@@ -1210,9 +1210,14 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     private void updateMetricsContextInImap() {
         if (runner != null) {
             try {
-                Map<TaskLocation, String> names = new HashMap<>();
-                Map<TaskLocation, SeaTunnelMetricsContext> snapshot = collectLocalMetricsMap(names);
-                runner.reportMetricsSnapshot(snapshot, names);
+                // The worker orders reports by handler arrival. Keep collection through
+                // acknowledgement together so a periodic snapshot cannot overtake the final one.
+                synchronized (runner) {
+                    Map<TaskLocation, String> names = new HashMap<>();
+                    Map<TaskLocation, SeaTunnelMetricsContext> snapshot =
+                            collectLocalMetricsMap(names);
+                    runner.reportMetricsSnapshot(snapshot, names);
+                }
             } catch (RuntimeException error) {
                 logger.warning(
                         "Could not report child task metrics, will retry on next interval", error);
