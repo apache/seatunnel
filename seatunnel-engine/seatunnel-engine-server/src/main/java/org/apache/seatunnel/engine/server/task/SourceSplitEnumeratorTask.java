@@ -41,7 +41,6 @@ import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import com.hazelcast.cluster.Address;
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
@@ -379,7 +378,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
     }
 
     private void sendToActiveReader(Barrier barrier) {
-        List<InvocationFuture<?>> futures = new ArrayList<>();
+        List<java.util.concurrent.CompletableFuture<?>> futures = new ArrayList<>();
         taskMemberMapping.forEach(
                 (location, address) -> {
                     if (barrier.closedTasks().contains(location)) {
@@ -395,7 +394,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
                                     .sendToMember(
                                             new BarrierFlowOperation(barrier, location), address));
                 });
-        futures.forEach(InvocationFuture::join);
+        futures.forEach(java.util.concurrent.CompletableFuture::join);
     }
 
     @Override

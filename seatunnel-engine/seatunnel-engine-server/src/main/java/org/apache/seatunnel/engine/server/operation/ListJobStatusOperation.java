@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.operation;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.rpc.CoordinatorRpc;
 
 import com.hazelcast.spi.impl.AllowedDuringPassiveState;
 import com.hazelcast.spi.impl.operationservice.Operation;
@@ -37,11 +38,12 @@ public class ListJobStatusOperation extends Operation implements AllowedDuringPa
         SeaTunnelServer service = getService();
         CompletableFuture<String> future =
                 CompletableFuture.supplyAsync(
-                        () -> {
-                            return service.getCoordinatorService()
-                                    .getJobHistoryService()
-                                    .listAllJob();
-                        },
+                        () ->
+                                CoordinatorRpc.decodeTextResponse(
+                                        service.getRpcDispatcher()
+                                                .invoke(
+                                                        CoordinatorRpc.JOB_HISTORY,
+                                                        CoordinatorRpc.encodeEmptyRequest())),
                         getNodeEngine()
                                 .getExecutionService()
                                 .getExecutor("list_job_status_operation"));

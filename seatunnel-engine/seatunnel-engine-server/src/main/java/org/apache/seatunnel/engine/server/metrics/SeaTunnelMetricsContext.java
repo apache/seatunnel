@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.metrics;
 import org.apache.seatunnel.api.common.metrics.AbstractMetricsContext;
 import org.apache.seatunnel.api.common.metrics.Counter;
 import org.apache.seatunnel.api.common.metrics.Meter;
+import org.apache.seatunnel.api.common.metrics.Metric;
 import org.apache.seatunnel.api.common.metrics.Unit;
 import org.apache.seatunnel.common.utils.SeaTunnelException;
 
@@ -29,6 +30,9 @@ import com.hazelcast.internal.metrics.MetricsCollectionContext;
 import com.hazelcast.internal.metrics.ProbeLevel;
 import com.hazelcast.internal.metrics.ProbeUnit;
 import lombok.extern.slf4j.Slf4j;
+
+import java.util.Collections;
+import java.util.Map;
 
 @Slf4j
 public class SeaTunnelMetricsContext extends AbstractMetricsContext
@@ -63,5 +67,17 @@ public class SeaTunnelMetricsContext extends AbstractMetricsContext
 
     private ProbeUnit toProbeUnit(Unit unit) {
         return ProbeUnit.valueOf(unit.name());
+    }
+
+    /**
+     * Returns a read-only view of the metrics this task recorded.
+     *
+     * <p>The Hazelcast control plane reads them through {@link #provideDynamicMetrics}; a node
+     * without a Hazelcast metrics registry reads the same values directly from here.
+     *
+     * @return metric name to metric, never {@code null}
+     */
+    public Map<String, Metric> getMetrics() {
+        return Collections.unmodifiableMap(metrics);
     }
 }

@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -33,13 +35,22 @@ public class FinishedJobsServlet extends PageBaseServlet {
 
     private final JobInfoService jobInfoService;
 
+    public FinishedJobsServlet(RestNodeContext nodeContext) {
+        this(nodeContext, new JobInfoService(nodeContext));
+    }
+
+    /** Creates the servlet on a Hazelcast member. */
     public FinishedJobsServlet(NodeEngineImpl nodeEngine) {
-        this(nodeEngine, new JobInfoService(nodeEngine));
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     /** Visible for testing, so the service can be substituted without a running node engine. */
     FinishedJobsServlet(NodeEngineImpl nodeEngine, JobInfoService jobInfoService) {
-        super(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine), jobInfoService);
+    }
+
+    FinishedJobsServlet(RestNodeContext nodeContext, JobInfoService jobInfoService) {
+        super(nodeContext);
         this.jobInfoService = jobInfoService;
     }
 

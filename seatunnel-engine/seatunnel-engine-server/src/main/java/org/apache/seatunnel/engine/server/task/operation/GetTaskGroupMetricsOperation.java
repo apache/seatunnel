@@ -18,23 +18,25 @@
 package org.apache.seatunnel.engine.server.task.operation;
 
 import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
-import org.apache.seatunnel.engine.server.metrics.JobMetricsCollector;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
+import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
 import com.hazelcast.cluster.Address;
-import com.hazelcast.logging.ILogger;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
-import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
-public class GetTaskGroupMetricsOperation extends Operation implements IdentifiedDataSerializable {
+public class GetTaskGroupMetricsOperation extends Operation
+        implements IdentifiedDataSerializable, RpcOperation {
 
     private List<TaskGroupLocation> taskGroupLocations;
     private RawJobMetrics response;
@@ -47,11 +49,8 @@ public class GetTaskGroupMetricsOperation extends Operation implements Identifie
 
     @Override
     public void run() {
-        ILogger logger = getLogger();
-
         Address callerAddress = getCallerAddress();
 
-        NodeEngineImpl nodeEngine = (NodeEngineImpl) getNodeEngine();
         Address masterAddress = getNodeEngine().getMasterAddress();
         if (!callerAddress.equals(masterAddress)) {
             throw new IllegalStateException(
@@ -63,10 +62,16 @@ public class GetTaskGroupMetricsOperation extends Operation implements Identifie
                             + masterAddress);
         }
 
-        JobMetricsCollector metricsRenderer =
-                new JobMetricsCollector(taskGroupLocations, nodeEngine.getLocalMember(), logger);
-        nodeEngine.getMetricsRegistry().collect(metricsRenderer);
-        response = metricsRenderer.getMetrics();
+        // The registry lookup lives in the metrics source so the quorum control plane can serve
+        // the same handler from its own registry.
+        SeaTunnelServer server = getService();
+        response =
+                TaskRpc.decodeRawJobMetricsResponse(
+                        server.getRpcDispatcher()
+                                .invoke(
+                                        TaskRpc.COLLECT_TASK_GROUP_METRICS,
+                                        TaskRpc.encodeCollectTaskGroupMetricsRequest(
+                                                taskGroupLocations)));
     }
 
     @Override
@@ -101,5 +106,20 @@ public class GetTaskGroupMetricsOperation extends Operation implements Identifie
     @Override
     public int getClassId() {
         return TaskDataSerializerHook.GET_TASKGROUP_METRICS_OPERATION;
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.COLLECT_TASK_GROUP_METRICS;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeCollectTaskGroupMetricsRequest(taskGroupLocations);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        return TaskRpc.decodeRawJobMetricsResponse(payload);
     }
 }

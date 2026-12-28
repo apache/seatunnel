@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.checkpoint;
 import org.apache.seatunnel.api.tracing.MDCTracer;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
+import org.apache.seatunnel.engine.cluster.exception.ClusterUnavailableException;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
@@ -39,21 +40,21 @@ import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChan
 import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeBeforeCheckpointOperation;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.dag.execution.Pipeline;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
+import org.apache.seatunnel.engine.server.runtime.CoordinatorRuntime;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 import org.apache.seatunnel.engine.server.utils.CheckpointRestoreUtils;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
-import com.hazelcast.map.IMap;
-import com.hazelcast.spi.impl.NodeEngine;
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
+import com.hazelcast.cluster.Address;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Arrays;
@@ -75,7 +76,8 @@ public class CheckpointManager {
 
     private final Long jobId;
 
-    private final NodeEngine nodeEngine;
+    /** Control-plane services the coordinator uses to reach the workers running the tasks. */
+    private final CoordinatorRuntime coordinatorRuntime;
 
     /**
      * key: the pipeline id of the job; <br>
@@ -98,13 +100,13 @@ public class CheckpointManager {
             boolean isRestoreJob,
             RestoreMode restoreMode,
             Long restoreSourceJobId,
-            NodeEngine nodeEngine,
+            CoordinatorRuntime coordinatorRuntime,
             JobMaster jobMaster,
             Map<Integer, CheckpointPlan> checkpointPlanMap,
             CheckpointConfig checkpointConfig,
             CheckpointStorage checkpointStorage,
             ExecutorService executorService,
-            IMap<Object, Object> runningJobStateIMap,
+            JobStateStore runningJobStateStore,
             SeaTunnelEngineContext engineContext,
             CheckpointMonitorService checkpointMonitorService) {
         this(
@@ -113,13 +115,13 @@ public class CheckpointManager {
                 restoreMode,
                 restoreSourceJobId,
                 false,
-                nodeEngine,
+                coordinatorRuntime,
                 jobMaster,
                 checkpointPlanMap,
                 checkpointConfig,
                 checkpointStorage,
                 executorService,
-                runningJobStateIMap,
+                runningJobStateStore,
                 engineContext,
                 checkpointMonitorService);
     }
@@ -136,17 +138,17 @@ public class CheckpointManager {
             RestoreMode restoreMode,
             Long restoreSourceJobId,
             boolean masterFailoverRestore,
-            NodeEngine nodeEngine,
+            CoordinatorRuntime coordinatorRuntime,
             JobMaster jobMaster,
             Map<Integer, CheckpointPlan> checkpointPlanMap,
             CheckpointConfig checkpointConfig,
             CheckpointStorage checkpointStorage,
             ExecutorService executorService,
-            IMap<Object, Object> runningJobStateIMap,
+            JobStateStore runningJobStateStore,
             SeaTunnelEngineContext engineContext,
             CheckpointMonitorService checkpointMonitorService) {
         this.jobId = jobId;
-        this.nodeEngine = nodeEngine;
+        this.coordinatorRuntime = coordinatorRuntime;
         this.jobMaster = jobMaster;
         this.checkpointStorage = checkpointStorage;
         this.checkpointConfig = checkpointConfig;
@@ -204,7 +206,7 @@ public class CheckpointManager {
                                                 idCounter,
                                                 pipelineState,
                                                 executorService,
-                                                runningJobStateIMap,
+                                                runningJobStateStore,
                                                 isRestoreJob,
                                                 checkpointMonitorService);
                                     } catch (Exception e) {
@@ -302,13 +304,13 @@ public class CheckpointManager {
      * used by Task to report the {@link SeaTunnelTaskState} of the state machine.
      */
     public void reportedTask(TaskReportStatusOperation reportStatusOperation) {
+        reportedTask(reportStatusOperation.getLocation(), reportStatusOperation.getStatus());
+    }
+
+    public void reportedTask(TaskLocation location, SeaTunnelTaskState status) {
         // task address may change during restore.
-        log.debug(
-                "reported task({}) status {}",
-                reportStatusOperation.getLocation().getTaskID(),
-                reportStatusOperation.getStatus());
-        getCheckpointCoordinator(reportStatusOperation.getLocation())
-                .reportedTask(reportStatusOperation);
+        log.debug("reported task({}) status {}", location.getTaskID(), status);
+        getCheckpointCoordinator(location).reportedTask(location, status);
     }
 
     /**
@@ -377,28 +379,43 @@ public class CheckpointManager {
      * the {@link Task}.
      */
     public void acknowledgeTask(TaskAcknowledgeOperation ackOperation) {
-        log.debug("checkpoint manager received ack {}", ackOperation.getTaskLocation());
-        CheckpointCoordinator coordinator =
-                getCheckpointCoordinator(ackOperation.getTaskLocation());
+        acknowledgeTask(
+                ackOperation.getTaskLocation(),
+                ackOperation.getBarrier(),
+                ackOperation.getStates());
+    }
+
+    /**
+     * Records the checkpoint acknowledgement of one task, including the state snapshot of every
+     * action within it.
+     *
+     * @param taskLocation task that acknowledged the checkpoint
+     * @param barrier barrier that reached the task
+     * @param states state snapshot of every action of the task
+     */
+    public void acknowledgeTask(
+            TaskLocation taskLocation, CheckpointBarrier barrier, List<ActionSubtaskState> states) {
+        log.debug("checkpoint manager received ack {}", taskLocation);
+        CheckpointCoordinator coordinator = getCheckpointCoordinator(taskLocation);
         if (coordinator.isCompleted()) {
-            log.info(
-                    "The checkpoint coordinator({}) is completed",
-                    ackOperation.getTaskLocation().getPipelineId());
+            log.info("The checkpoint coordinator({}) is completed", taskLocation.getPipelineId());
             return;
         }
-        coordinator.acknowledgeTask(ackOperation);
+        coordinator.acknowledgeTask(taskLocation, barrier, states);
     }
 
     public void triggerSchemaChangeBeforeCheckpoint(
             TriggerSchemaChangeBeforeCheckpointOperation operation) {
+        triggerSchemaChangeBeforeCheckpoint(operation.getTaskLocation());
+    }
+
+    public void triggerSchemaChangeBeforeCheckpoint(TaskLocation taskLocation) {
         log.debug(
                 "checkpoint manager received schema-change-before checkpoint operation {}",
-                operation.getTaskLocation());
-        CheckpointCoordinator coordinator = getCheckpointCoordinator(operation.getTaskLocation());
+                taskLocation);
+        CheckpointCoordinator coordinator = getCheckpointCoordinator(taskLocation);
         if (coordinator.isCompleted()) {
-            log.info(
-                    "The checkpoint coordinator({}) is completed",
-                    operation.getTaskLocation().getPipelineId());
+            log.info("The checkpoint coordinator({}) is completed", taskLocation.getPipelineId());
             return;
         }
 
@@ -407,14 +424,16 @@ public class CheckpointManager {
 
     public void triggerSchemaChangeAfterCheckpoint(
             TriggerSchemaChangeAfterCheckpointOperation operation) {
+        triggerSchemaChangeAfterCheckpoint(operation.getTaskLocation());
+    }
+
+    public void triggerSchemaChangeAfterCheckpoint(TaskLocation taskLocation) {
         log.debug(
                 "checkpoint manager received schema-change-after checkpoint operation {}",
-                operation.getTaskLocation());
-        CheckpointCoordinator coordinator = getCheckpointCoordinator(operation.getTaskLocation());
+                taskLocation);
+        CheckpointCoordinator coordinator = getCheckpointCoordinator(taskLocation);
         if (coordinator.isCompleted()) {
-            log.info(
-                    "The checkpoint coordinator({}) is completed",
-                    operation.getTaskLocation().getPipelineId());
+            log.info("The checkpoint coordinator({}) is completed", taskLocation.getPipelineId());
             return;
         }
 
@@ -432,20 +451,30 @@ public class CheckpointManager {
         return coordinatorMap.get(pipelineLocation.getPipelineId()).isEndOfSavePoint();
     }
 
-    protected InvocationFuture<?> sendOperationToMemberNode(TaskOperation operation) {
+    protected java.util.concurrent.CompletableFuture<?> sendOperationToMemberNode(
+            TaskOperation operation) {
+        Address worker =
+                jobMaster.queryTaskGroupAddress(operation.getTaskLocation().getTaskGroupLocation());
         log.debug(
                 "Send Operation : "
                         + operation.getClass().getSimpleName()
                         + " to "
-                        + jobMaster.queryTaskGroupAddress(
-                                operation.getTaskLocation().getTaskGroupLocation())
+                        + worker
                         + " for task group:"
                         + operation.getTaskLocation().getTaskGroupLocation());
-        return NodeEngineUtil.sendOperationToMemberNode(
-                nodeEngine,
-                operation,
-                jobMaster.queryTaskGroupAddress(
-                        operation.getTaskLocation().getTaskGroupLocation()));
+        if (worker == null) {
+            throw new ClusterUnavailableException(
+                    "No worker currently hosts task group "
+                            + operation.getTaskLocation().getTaskGroupLocation()
+                            + ", cannot send "
+                            + operation.getClass().getSimpleName());
+        }
+        if (!(operation instanceof RpcOperation)) {
+            throw new ClusterUnavailableException(
+                    operation.getClass().getSimpleName()
+                            + " has no engine frame, so it cannot be sent to a worker");
+        }
+        return coordinatorRuntime.callWorker(worker, (RpcOperation) operation);
     }
 
     /**

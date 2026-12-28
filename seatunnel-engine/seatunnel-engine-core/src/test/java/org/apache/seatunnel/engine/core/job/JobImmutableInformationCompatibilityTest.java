@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.engine.core.job;
 
+import org.apache.seatunnel.engine.common.config.server.ResolvedWorkerPlan;
+import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -90,6 +93,83 @@ class JobImmutableInformationCompatibilityTest {
         Assertions.assertEquals(RestoreMode.CHECKPOINT.getCode(), in.readInt());
         Assertions.assertTrue(in.readBoolean());
         Assertions.assertEquals(456L, in.readLong());
+    }
+
+    @Test
+    void shouldRoundTripAResolvedWorkerPlanTrailer() throws Exception {
+        JobImmutableInformation jobImmutableInformation = new JobImmutableInformation();
+        setField(jobImmutableInformation, "jobId", 777L);
+        setField(jobImmutableInformation, "jobName", "dedicated-job");
+        setField(jobImmutableInformation, "isStartWithSavePoint", false);
+        setField(jobImmutableInformation, "createTime", 888L);
+        setField(jobImmutableInformation, "pluginJarsUrls", Collections.emptyList());
+        setField(jobImmutableInformation, "connectorJarIdentifiers", Collections.emptyList());
+        jobImmutableInformation.setResolvedWorkerPlan(
+                new ResolvedWorkerPlan(12, new WorkerSpecification(4096, 2, 4), 3));
+
+        BufferObjectDataOutput out = serializationService.createObjectDataOutput();
+        jobImmutableInformation.writeData(out);
+        BufferObjectDataInput in = serializationService.createObjectDataInput(out.toByteArray());
+        JobImmutableInformation restored = new JobImmutableInformation();
+        restored.readData(in);
+
+        Assertions.assertEquals(777L, restored.getJobId());
+        Assertions.assertEquals(
+                jobImmutableInformation.getResolvedWorkerPlan(), restored.getResolvedWorkerPlan());
+        Assertions.assertEquals(12, restored.getResolvedWorkerPlan().getRequiredSlots());
+        Assertions.assertEquals(3, restored.getResolvedWorkerPlan().getWorkerCount());
+        Assertions.assertEquals(
+                4096, restored.getResolvedWorkerPlan().getWorkerSpecification().getMemoryMb());
+    }
+
+    @Test
+    void shouldReadAPayloadWithoutADedicatedWorkerPlan() throws Exception {
+        JobImmutableInformation current = new JobImmutableInformation();
+        setField(current, "jobId", 999L);
+        setField(current, "jobName", "shared-mode-job");
+        setField(current, "isStartWithSavePoint", false);
+        setField(current, "restoreMode", RestoreMode.CHECKPOINT);
+        setField(current, "restoreSourceJobId", 111L);
+        setField(current, "createTime", 222L);
+        setField(current, "pluginJarsUrls", Collections.emptyList());
+        setField(current, "connectorJarIdentifiers", Collections.emptyList());
+
+        BufferObjectDataOutput out = serializationService.createObjectDataOutput();
+        current.writeData(out);
+        BufferObjectDataInput in = serializationService.createObjectDataInput(out.toByteArray());
+        JobImmutableInformation restored = new JobImmutableInformation();
+        restored.readData(in);
+
+        Assertions.assertEquals(RestoreMode.CHECKPOINT, restored.getRestoreMode());
+        Assertions.assertEquals(111L, restored.getRestoreSourceJobId());
+        Assertions.assertNull(restored.getResolvedWorkerPlan());
+    }
+
+    @Test
+    void shouldSurviveJavaSerializationWithAResolvedWorkerPlan() throws Exception {
+        JobImmutableInformation current = new JobImmutableInformation();
+        setField(current, "jobId", 555L);
+        setField(current, "jobName", "persisted-dedicated-job");
+        setField(current, "isStartWithSavePoint", false);
+        setField(current, "createTime", 666L);
+        setField(current, "pluginJarsUrls", Collections.emptyList());
+        setField(current, "connectorJarIdentifiers", Collections.emptyList());
+        current.setResolvedWorkerPlan(
+                new ResolvedWorkerPlan(8, new WorkerSpecification(2048, 1, 2), 4));
+
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        try (java.io.ObjectOutputStream out = new java.io.ObjectOutputStream(bytes)) {
+            out.writeObject(current);
+        }
+        JobImmutableInformation restored;
+        try (java.io.ObjectInputStream in =
+                new java.io.ObjectInputStream(
+                        new java.io.ByteArrayInputStream(bytes.toByteArray()))) {
+            restored = (JobImmutableInformation) in.readObject();
+        }
+
+        Assertions.assertEquals(555L, restored.getJobId());
+        Assertions.assertEquals(current.getResolvedWorkerPlan(), restored.getResolvedWorkerPlan());
     }
 
     @Test

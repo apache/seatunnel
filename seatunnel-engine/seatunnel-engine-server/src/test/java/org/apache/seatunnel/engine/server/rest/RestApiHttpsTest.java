@@ -17,6 +17,11 @@
 
 package org.apache.seatunnel.engine.server.rest;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
@@ -34,12 +39,10 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.slf4j.LoggerFactory;
 
 import com.hazelcast.config.Config;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
-import com.hazelcast.internal.json.Json;
-import com.hazelcast.internal.json.JsonArray;
-import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.internal.serialization.Data;
 
 import javax.net.ssl.HttpsURLConnection;
@@ -47,10 +50,10 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLHandshakeException;
 
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
-import java.net.ServerSocket;
 import java.nio.file.Paths;
 import java.util.Collections;
 import java.util.Objects;
@@ -65,10 +68,10 @@ import static org.junit.Assert.assertEquals;
 public class RestApiHttpsTest extends AbstractSeaTunnelServerTest {
     private static final String SERVER_KEYSTORE_PASSWORD = "server_keystore_password";
     private static final String CLIENT_KEYSTORE_PASSWORD = "client_keystore_password";
-    private final int httpPort = randomAvailablePort();
-    private final int httpsPort = randomAvailablePort();
-    private final int httpPort2 = randomAvailablePort();
-    private final int httpsPort2 = randomAvailablePort();
+    private final int httpPort = TestUtils.getAvailablePort();
+    private final int httpsPort = TestUtils.getAvailablePort();
+    private final int httpPort2 = TestUtils.getAvailablePort();
+    private final int httpsPort2 = TestUtils.getAvailablePort();
 
     @Override
     @BeforeAll
@@ -93,7 +96,7 @@ public class RestApiHttpsTest extends AbstractSeaTunnelServerTest {
         instance = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
         nodeEngine = instance.node.nodeEngine;
         server = nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
-        LOGGER = nodeEngine.getLogger(AbstractSeaTunnelServerTest.class);
+        LOGGER = LoggerFactory.getLogger(AbstractSeaTunnelServerTest.class);
     }
 
     public String getPath(String confFile) {
@@ -182,11 +185,11 @@ public class RestApiHttpsTest extends AbstractSeaTunnelServerTest {
                 "http://localhost:" + httpPort2 + "/finished-jobs?page=1&rows=" + pageSize,
                 (code, content) -> {
                     Assertions.assertEquals(200, code);
-                    JsonObject resultJson = (JsonObject) Json.parse(content);
+                    ObjectNode resultJson = (ObjectNode) parseJson(content);
                     Assertions.assertTrue(
                             resultJson.get("data") != null && resultJson.get("total") != null);
-                    int total = resultJson.getInt("total", 0);
-                    JsonArray data = (JsonArray) resultJson.get("data");
+                    int total = resultJson.path("total").asInt(0);
+                    ArrayNode data = (ArrayNode) resultJson.get("data");
                     Assertions.assertTrue(total == jobNum && data.size() == pageSize);
                 });
         // page 2
@@ -194,11 +197,11 @@ public class RestApiHttpsTest extends AbstractSeaTunnelServerTest {
                 "http://localhost:" + httpPort2 + "/finished-jobs?page=2&rows=" + pageSize,
                 (code, content) -> {
                     Assertions.assertEquals(200, code);
-                    JsonObject resultJson = (JsonObject) Json.parse(content);
+                    ObjectNode resultJson = (ObjectNode) parseJson(content);
                     Assertions.assertTrue(
                             resultJson.get("data") != null && resultJson.get("total") != null);
-                    int total = resultJson.getInt("total", 0);
-                    JsonArray data = (JsonArray) resultJson.get("data");
+                    int total = resultJson.path("total").asInt(0);
+                    ArrayNode data = (ArrayNode) resultJson.get("data");
                     Assertions.assertTrue(total == jobNum && data.size() == 2);
                 });
         // no pagination test
@@ -206,7 +209,7 @@ public class RestApiHttpsTest extends AbstractSeaTunnelServerTest {
                 "http://localhost:" + httpPort2 + "/finished-jobs",
                 (code, content) -> {
                     Assertions.assertEquals(200, code);
-                    JsonArray resultJson = (JsonArray) Json.parse(content);
+                    ArrayNode resultJson = (ArrayNode) parseJson(content);
                     Assertions.assertTrue(resultJson != null);
                     Assertions.assertTrue(resultJson.size() == jobNum);
                 });
@@ -241,11 +244,11 @@ public class RestApiHttpsTest extends AbstractSeaTunnelServerTest {
                 "http://localhost:" + httpPort2 + "/running-jobs?page=1&rows=" + pageSize,
                 (code, content) -> {
                     Assertions.assertEquals(200, code);
-                    JsonObject resultJson = (JsonObject) Json.parse(content);
+                    ObjectNode resultJson = (ObjectNode) parseJson(content);
                     Assertions.assertTrue(
                             resultJson.get("data") != null && resultJson.get("total") != null);
-                    int total = resultJson.getInt("total", 0);
-                    JsonArray data = (JsonArray) resultJson.get("data");
+                    int total = resultJson.path("total").asInt(0);
+                    ArrayNode data = (ArrayNode) resultJson.get("data");
                     Assertions.assertTrue(total == jobNum && data.size() == pageSize);
                 });
         // no pagination test
@@ -253,7 +256,7 @@ public class RestApiHttpsTest extends AbstractSeaTunnelServerTest {
                 "http://localhost:" + httpPort2 + "/running-jobs",
                 (code, content) -> {
                     Assertions.assertEquals(200, code);
-                    JsonArray resultJson = (JsonArray) Json.parse(content);
+                    ArrayNode resultJson = (ArrayNode) parseJson(content);
                     Assertions.assertTrue(resultJson != null);
                     Assertions.assertTrue(resultJson.size() == jobNum);
                 });
@@ -295,6 +298,14 @@ public class RestApiHttpsTest extends AbstractSeaTunnelServerTest {
         await().atMost(60, TimeUnit.SECONDS)
                 .pollInterval(200, TimeUnit.MILLISECONDS)
                 .untilAsserted(() -> restApiRequestHttp(url, callback));
+    }
+
+    private static JsonNode parseJson(String content) {
+        try {
+            return JsonUtils.stringToJsonNode(content);
+        } catch (IOException e) {
+            throw new IllegalStateException("Response body is not valid JSON", e);
+        }
     }
 
     private void restApiRequestHttp(String url, RestApiRequestCallback callback) throws Exception {
@@ -379,15 +390,6 @@ public class RestApiHttpsTest extends AbstractSeaTunnelServerTest {
         }
         if (jobInformation.healcastInstance != null) {
             jobInformation.healcastInstance.shutdown();
-        }
-    }
-
-    private int randomAvailablePort() {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            socket.setReuseAddress(true);
-            return socket.getLocalPort();
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to allocate a free test port", e);
         }
     }
 

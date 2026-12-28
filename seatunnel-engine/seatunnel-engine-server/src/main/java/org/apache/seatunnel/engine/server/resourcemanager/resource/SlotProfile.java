@@ -70,6 +70,11 @@ public class SlotProfile implements IdentifiedDataSerializable {
         return ownerJobID;
     }
 
+    /** @return whether this slot is currently assigned to a job */
+    public boolean isAssigned() {
+        return assigned;
+    }
+
     public void assign(long jobID) {
         if (assigned) {
             throw new UnsupportedOperationException();

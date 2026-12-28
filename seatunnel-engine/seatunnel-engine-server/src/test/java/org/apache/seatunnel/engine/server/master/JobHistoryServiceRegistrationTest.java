@@ -19,6 +19,11 @@ package org.apache.seatunnel.engine.server.master;
 
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobDAGInfoStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobMetricsStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
+import org.apache.seatunnel.engine.server.runtime.HazelcastCoordinatorRuntime;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -26,9 +31,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.Logger;
 
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
-import com.hazelcast.logging.ILogger;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
 
@@ -58,7 +63,7 @@ class JobHistoryServiceRegistrationTest {
     @Mock private NodeEngine nodeEngine;
 
     // Captures unexpected cleanup failures without changing the original exception.
-    @Mock private ILogger logger;
+    @Mock private Logger logger;
 
     // Distributed running-job state, unused by registration cleanup.
     @Mock private IMap<Object, Object> runningState;
@@ -120,7 +125,7 @@ class JobHistoryServiceRegistrationTest {
         assertSame(registrationFailure, assertThrows(RuntimeException.class, this::newService));
 
         verify(finishedMetrics).removeEntryListener(metricsId);
-        verify(logger).warning(anyString(), eq(removalFailure));
+        verify(logger).warn(anyString(), eq(removalFailure));
     }
 
     /**
@@ -149,10 +154,10 @@ class JobHistoryServiceRegistrationTest {
         verify(finishedMetrics).removeEntryListener(metricsId);
         verify(finishedDag).removeEntryListener(dagId);
         if (nodeStopped) {
-            verify(logger).fine(anyString(), eq(failure));
-            verify(logger, never()).warning(anyString(), any(Throwable.class));
+            verify(logger).debug(anyString(), eq(failure));
+            verify(logger, never()).warn(anyString(), any(Throwable.class));
         } else {
-            verify(logger).warning(anyString(), eq(failure));
+            verify(logger).warn(anyString(), eq(failure));
         }
     }
 
@@ -181,14 +186,14 @@ class JobHistoryServiceRegistrationTest {
      */
     private JobHistoryService newService() {
         return new JobHistoryService(
-                nodeEngine,
-                runningState,
+                new HazelcastCoordinatorRuntime(nodeEngine),
+                new HazelcastJobStateStore(runningState),
                 logger,
                 Collections.emptyMap(),
                 Collections.emptyMap(),
-                finishedState,
-                finishedMetrics,
-                finishedDag,
+                new HazelcastFinishedJobStateStore(finishedState),
+                new HazelcastFinishedJobMetricsStore(finishedMetrics),
+                new HazelcastFinishedJobDAGInfoStore(finishedDag),
                 1);
     }
 }

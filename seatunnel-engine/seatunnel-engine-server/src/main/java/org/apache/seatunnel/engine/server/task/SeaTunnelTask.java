@@ -23,7 +23,6 @@ import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.tracing.MDCTracer;
 import org.apache.seatunnel.common.utils.function.ConsumerWithException;
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.InternalCheckpointListener;
 import org.apache.seatunnel.engine.core.dag.actions.Action;
@@ -40,6 +39,7 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeAfterCheckpointOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeBeforeCheckpointOperation;
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoresAccess;
 import org.apache.seatunnel.engine.server.dag.physical.config.IntermediateQueueConfig;
 import org.apache.seatunnel.engine.server.dag.physical.config.SinkConfig;
 import org.apache.seatunnel.engine.server.dag.physical.config.SourceConfig;
@@ -64,9 +64,7 @@ import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.MetricsCollectionContext;
-import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngineImpl;
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
@@ -215,9 +213,10 @@ public abstract class SeaTunnelTask extends AbstractTask {
                 return Collections.emptyMap();
             }
             NodeEngineImpl nodeEngine = executionContext.getTaskExecutionService().getNodeEngine();
-            IMap<Long, JobInfo> jobInfoMap =
-                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
-            JobInfo jobInfo = jobInfoMap.get(jobID);
+            JobInfo jobInfo =
+                    EngineStateStoresAccess.fromNodeEngine(nodeEngine)
+                            .jobInfoStateStore()
+                            .get(jobID);
             if (jobInfo == null || jobInfo.getJobImmutableInformation() == null) {
                 return Collections.emptyMap();
             }
@@ -546,7 +545,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
      *
      * @return a future that completes when the master acknowledges the operation
      */
-    public InvocationFuture<Object> triggerSchemaChangeBeforeCheckpoint() {
+    public java.util.concurrent.CompletableFuture<Object> triggerSchemaChangeBeforeCheckpoint() {
         log.info(
                 "trigger schema-change-before checkpoint. jobID[{}], taskLocation[{}]",
                 jobID,
@@ -563,7 +562,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
      *
      * @return a future that completes when the master acknowledges the operation
      */
-    public InvocationFuture<Object> triggerSchemaChangeAfterCheckpoint() {
+    public java.util.concurrent.CompletableFuture<Object> triggerSchemaChangeAfterCheckpoint() {
         log.info(
                 "trigger schema-change-after checkpoint. jobID[{}], taskLocation[{}]",
                 jobID,

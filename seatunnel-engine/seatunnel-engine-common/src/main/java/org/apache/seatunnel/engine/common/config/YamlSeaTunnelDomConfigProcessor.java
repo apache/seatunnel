@@ -21,6 +21,12 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.api.metadata.MetadataConfig;
 import org.apache.seatunnel.api.metadata.MetadataOptions;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterBackend;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterDurations;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterWorkerConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ControllerConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ControllerVoter;
 import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
@@ -28,6 +34,8 @@ import org.apache.seatunnel.engine.common.config.server.ConnectorJarHAStorageCon
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageMode;
 import org.apache.seatunnel.engine.common.config.server.CoordinatorServiceConfig;
+import org.apache.seatunnel.engine.common.config.server.DedicatedWorkerConfig;
+import org.apache.seatunnel.engine.common.config.server.DedicatedWorkerOptions;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
@@ -37,19 +45,22 @@ import org.apache.seatunnel.engine.common.config.server.TelemetryConfig;
 import org.apache.seatunnel.engine.common.config.server.TelemetryLogsConfig;
 import org.apache.seatunnel.engine.common.config.server.TelemetryMetricConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
+import org.apache.seatunnel.engine.common.config.server.WorkerMode;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.w3c.dom.NamedNodeMap;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 
 import com.hazelcast.config.InvalidConfigurationException;
 import com.hazelcast.internal.config.AbstractDomConfigProcessor;
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.logging.Logger;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -60,7 +71,8 @@ import static com.hazelcast.internal.config.DomConfigHelper.getIntegerValue;
 
 /** Builds {@link SeaTunnelConfig} from the YAML DOM tree used by the engine startup path. */
 public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor {
-    private static final ILogger LOGGER = Logger.getLogger(YamlSeaTunnelDomConfigProcessor.class);
+    private static final Logger LOGGER =
+            LoggerFactory.getLogger(YamlSeaTunnelDomConfigProcessor.class);
 
     private final SeaTunnelConfig config;
 
@@ -112,7 +124,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                 slotServiceConfig.setAllocateStrategy(
                         AllocateStrategy.valueOf(getTextContent(node).toUpperCase()));
             } else {
-                LOGGER.warning("Unrecognized element: " + name);
+                LOGGER.warn("Unrecognized element: " + name);
             }
         }
         return slotServiceConfig;
@@ -135,10 +147,205 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                                 ServerConfigOptions.MasterServerConfigOptions.CORE_THREAD_NUM.key(),
                                 getTextContent(node)));
             } else {
-                LOGGER.warning("Unrecognized element: " + name);
+                LOGGER.warn("Unrecognized element: " + name);
             }
         }
         return coordinatorServiceConfig;
+    }
+
+    /** Parses the dedicated-worker section, keeping cluster defaults for omitted keys. */
+    private DedicatedWorkerConfig parseDedicatedWorkerConfig(Node dedicatedWorkerNode) {
+        DedicatedWorkerConfig.DedicatedWorkerConfigBuilder builder =
+                new DedicatedWorkerConfig().toBuilder();
+        for (Node node : childElements(dedicatedWorkerNode)) {
+            String name = cleanNodeName(node);
+            String value = getTextContent(node);
+            switch (name) {
+                case "default-memory-mb":
+                    builder.defaultMemoryMb(
+                            getIntegerValue(DedicatedWorkerOptions.DEFAULT_MEMORY_MB.key(), value));
+                    break;
+                case "default-cpu-cores":
+                    builder.defaultCpuCores(
+                            getIntegerValue(DedicatedWorkerOptions.DEFAULT_CPU_CORES.key(), value));
+                    break;
+                case "default-slots":
+                    builder.defaultSlots(
+                            getIntegerValue(DedicatedWorkerOptions.DEFAULT_SLOTS.key(), value));
+                    break;
+                case "startup-timeout-millis":
+                    builder.startupTimeoutMillis(Long.parseLong(value.trim()));
+                    break;
+                case "max-count-per-job":
+                    builder.maxCountPerJob(
+                            getIntegerValue(DedicatedWorkerOptions.MAX_COUNT_PER_JOB.key(), value));
+                    break;
+                case "max-memory-mb-per-worker":
+                    builder.maxMemoryMbPerWorker(
+                            getIntegerValue(
+                                    DedicatedWorkerOptions.MAX_MEMORY_MB_PER_WORKER.key(), value));
+                    break;
+                case "max-memory-mb-per-host":
+                    builder.maxMemoryMbPerHost(
+                            getIntegerValue(
+                                    DedicatedWorkerOptions.MAX_MEMORY_MB_PER_HOST.key(), value));
+                    break;
+                case "max-concurrent-launches-per-host":
+                    builder.maxConcurrentLaunchesPerHost(
+                            getIntegerValue(
+                                    DedicatedWorkerOptions.MAX_CONCURRENT_LAUNCHES_PER_HOST.key(),
+                                    value));
+                    break;
+                case "restart-backoff-millis":
+                    builder.restartBackoffMillis(Long.parseLong(value.trim()));
+                    break;
+                case "restart-backoff-max-millis":
+                    builder.restartBackoffMaxMillis(Long.parseLong(value.trim()));
+                    break;
+                case "max-consecutive-startup-failures":
+                    builder.maxConsecutiveStartupFailures(
+                            getIntegerValue(
+                                    DedicatedWorkerOptions.MAX_CONSECUTIVE_STARTUP_FAILURES.key(),
+                                    value));
+                    break;
+                case "port-range":
+                    builder.portRange(value.trim());
+                    break;
+                default:
+                    LOGGER.warn("Unrecognized element: dedicated-worker." + name);
+            }
+        }
+        return builder.build();
+    }
+
+    /**
+     * Parses the cluster section that selects the control plane and describes the quorum peers.
+     *
+     * <p>Omitted keys keep the defaults of {@link ClusterConfig}, so a deployment that never edits
+     * this section continues to run the Hazelcast control plane.
+     */
+    private ClusterConfig parseClusterConfig(Node clusterNode) {
+        ClusterConfig clusterConfig = new ClusterConfig();
+        for (Node node : childElements(clusterNode)) {
+            String name = cleanNodeName(node);
+            String value = getTextContent(node);
+            switch (name) {
+                case "backend":
+                    clusterConfig.setBackend(ClusterBackend.fromString(value));
+                    break;
+                case "name":
+                    clusterConfig.setName(value);
+                    break;
+                case "node-id":
+                    clusterConfig.setNodeId(value);
+                    break;
+                case "controller":
+                    clusterConfig.setController(parseControllerConfig(node));
+                    break;
+                case "worker":
+                    clusterConfig.setWorker(parseClusterWorkerConfig(node));
+                    break;
+                default:
+                    LOGGER.warn("Unrecognized element: cluster." + name);
+            }
+        }
+        return clusterConfig;
+    }
+
+    private ControllerConfig parseControllerConfig(Node controllerNode) {
+        ControllerConfig controllerConfig = new ControllerConfig();
+        for (Node node : childElements(controllerNode)) {
+            String name = cleanNodeName(node);
+            String value = getTextContent(node);
+            switch (name) {
+                case "voters":
+                    controllerConfig.setVoters(parseVoters(node));
+                    break;
+                case "metadata-dir":
+                    controllerConfig.setMetadataDirectory(value);
+                    break;
+                case "coordinator-eligible":
+                    controllerConfig.setCoordinatorEligible(getBooleanValue(value));
+                    break;
+                case "election-timeout":
+                    controllerConfig.setElectionTimeoutMillis(
+                            ClusterDurations.parseMillis(
+                                    value, "cluster.controller.election-timeout"));
+                    break;
+                case "rpc-port":
+                    controllerConfig.setRpcPort(
+                            getIntegerValue("cluster.controller.rpc-port", value));
+                    break;
+                default:
+                    LOGGER.warn("Unrecognized element: cluster.controller." + name);
+            }
+        }
+        return controllerConfig;
+    }
+
+    /**
+     * Reads voters from a YAML sequence or from a comma-separated scalar.
+     *
+     * <p>Sequence elements have no node name in the YAML DOM adapter, so their text content is read
+     * directly instead of going through {@code childElements}.
+     */
+    private List<ControllerVoter> parseVoters(Node votersNode) {
+        List<String> values = new ArrayList<>();
+        org.w3c.dom.NodeList children = votersNode.getChildNodes();
+        if (children.getLength() == 0) {
+            values.add(getTextContent(votersNode));
+        } else {
+            for (int i = 0; i < children.getLength(); i++) {
+                values.add(getTextContent(children.item(i)));
+            }
+        }
+        List<ControllerVoter> voters = new ArrayList<>();
+        for (String value : values) {
+            // A YAML sequence yields one entry per element; a scalar is accepted as a
+            // comma-separated list for environments that render configuration as a string.
+            for (String entry : value.split(",")) {
+                if (entry != null && !entry.trim().isEmpty()) {
+                    voters.add(ControllerVoter.parse(entry));
+                }
+            }
+        }
+        if (voters.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "cluster.controller.voters must list at least one voter");
+        }
+        return voters;
+    }
+
+    private ClusterWorkerConfig parseClusterWorkerConfig(Node workerNode) {
+        ClusterWorkerConfig workerConfig = new ClusterWorkerConfig();
+        for (Node node : childElements(workerNode)) {
+            String name = cleanNodeName(node);
+            String value = getTextContent(node);
+            switch (name) {
+                case "heartbeat-interval":
+                    workerConfig.setHeartbeatIntervalMillis(
+                            ClusterDurations.parseMillis(
+                                    value, "cluster.worker.heartbeat-interval"));
+                    break;
+                case "lease-timeout":
+                    workerConfig.setLeaseTimeoutMillis(
+                            ClusterDurations.parseMillis(value, "cluster.worker.lease-timeout"));
+                    break;
+                case "rpc-failure-threshold":
+                    workerConfig.setRpcFailureThreshold(
+                            getIntegerValue("cluster.worker.rpc-failure-threshold", value));
+                    break;
+                case "host":
+                    workerConfig.setHost(value);
+                    break;
+                case "rpc-port":
+                    workerConfig.setRpcPort(getIntegerValue("cluster.worker.rpc-port", value));
+                    break;
+                default:
+                    LOGGER.warn("Unrecognized element: cluster.worker." + name);
+            }
+        }
+        return workerConfig;
     }
 
     /**
@@ -343,8 +550,14 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                     .key()
                     .equals(name)) {
                 engineConfig.setCoordinatorServiceConfig(parseCoordinatorServiceConfig(node));
+            } else if (DedicatedWorkerOptions.WORKER_MODE.key().equals(name)) {
+                engineConfig.setWorkerMode(WorkerMode.fromString(getTextContent(node)));
+            } else if ("dedicated-worker".equals(name)) {
+                engineConfig.setDedicatedWorkerConfig(parseDedicatedWorkerConfig(node));
+            } else if ("cluster".equals(name)) {
+                engineConfig.setClusterConfig(parseClusterConfig(node));
             } else {
-                LOGGER.warning("Unrecognized element: " + name);
+                LOGGER.warn("Unrecognized element: " + name);
             }
         }
 
@@ -412,7 +625,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                     .equals(name)) {
                 checkpointConfig.setRetainAfterJobCancelled(getBooleanValue(getTextContent(node)));
             } else {
-                LOGGER.warning("Unrecognized element: " + name);
+                LOGGER.warn("Unrecognized element: " + name);
             }
         }
 
@@ -443,7 +656,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                 Map<String, String> pluginConfig = parseCheckpointPluginConfig(node);
                 checkpointStorageConfig.setStoragePluginConfig(pluginConfig);
             } else {
-                LOGGER.warning("Unrecognized element: " + name);
+                LOGGER.warn("Unrecognized element: " + name);
             }
         }
         return checkpointStorageConfig;
@@ -513,7 +726,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                 connectorJarStorageConfig.setConnectorJarHAStorageConfig(
                         parseConnectorJarHAStorageConfig(node));
             } else {
-                LOGGER.warning("Unrecognized element: " + name);
+                LOGGER.warn("Unrecognized element: " + name);
             }
         }
         return connectorJarStorageConfig;
@@ -545,7 +758,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                 connectorJarHAStorageConfig.setStoragePluginConfig(
                         connectorJarHAStoragePluginConfig);
             } else {
-                LOGGER.warning("Unrecognized element: " + name);
+                LOGGER.warn("Unrecognized element: " + name);
             }
         }
         return connectorJarHAStorageConfig;
@@ -570,7 +783,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
             } else if (ServerConfigOptions.TELEMETRY_LOGS.key().equals(name)) {
                 telemetryConfig.setLogs(parseTelemetryLogsConfig(node));
             } else {
-                LOGGER.warning("Unrecognized element: " + name);
+                LOGGER.warn("Unrecognized element: " + name);
             }
         }
 
@@ -584,7 +797,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
             if (ServerConfigOptions.TELEMETRY_METRIC_ENABLED.key().equals(name)) {
                 metricConfig.setEnabled(getBooleanValue(getTextContent(node)));
             } else {
-                LOGGER.warning("Unrecognized element: " + name);
+                LOGGER.warn("Unrecognized element: " + name);
             }
         }
 
@@ -598,7 +811,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
             if (ServerConfigOptions.TELEMETRY_LOGS_SCHEDULED_DELETION_ENABLE.key().equals(name)) {
                 logsConfig.setEnabled(getBooleanValue(getTextContent(node)));
             } else {
-                LOGGER.warning("Unrecognized element: " + name);
+                LOGGER.warn("Unrecognized element: " + name);
             }
         }
 
@@ -704,7 +917,7 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                                         .key(),
                                 getTextContent(node)));
             } else {
-                LOGGER.warning("Unrecognized element: " + name);
+                LOGGER.warn("Unrecognized element: " + name);
             }
         }
         return httpConfig;

@@ -17,8 +17,9 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
-import org.apache.seatunnel.engine.server.NodeExtension;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import io.prometheus.client.exporter.common.TextFormat;
@@ -32,11 +33,17 @@ import java.io.StringWriter;
 
 public class MetricsServlet extends BaseServlet {
 
-    private final NodeExtension nodeExtension;
+    public MetricsServlet(RestNodeContext nodeContext) {
+        super(nodeContext);
+    }
 
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public MetricsServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        nodeExtension = (NodeExtension) nodeEngine.getNode().getNodeExtension();
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     @Override
@@ -54,8 +61,7 @@ public class MetricsServlet extends BaseServlet {
             throw new IllegalArgumentException("Unsupported metrics format");
         }
         try (StringWriter stringWriter = new StringWriter()) {
-            TextFormat.writeFormat(
-                    contentType, stringWriter, nodeExtension.getMetricFamilySamples());
+            TextFormat.writeFormat(contentType, stringWriter, nodeContext.metricFamilySamples());
             write(resp, stringWriter.toString());
         }
     }

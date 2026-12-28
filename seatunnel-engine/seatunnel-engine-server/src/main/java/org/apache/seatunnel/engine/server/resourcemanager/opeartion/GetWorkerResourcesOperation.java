@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.resourcemanager.opeartion;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.diagnostic.PendingDiagnosticsCollector;
 import org.apache.seatunnel.engine.server.diagnostic.WorkerResourceSnapshot;
+import org.apache.seatunnel.engine.server.rpc.ResourceRpc;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
@@ -33,7 +34,12 @@ public class GetWorkerResourcesOperation extends Operation implements Identified
     @Override
     public void run() throws Exception {
         SeaTunnelServer server = getService();
-        snapshot = getWorkerResourceSnapshot(server);
+        snapshot =
+                ResourceRpc.decodeWorkerResourceSnapshotResponse(
+                        server.getRpcDispatcher()
+                                .invoke(
+                                        ResourceRpc.WORKER_RESOURCES,
+                                        ResourceRpc.encodeEmptyRequest()));
     }
 
     @Override

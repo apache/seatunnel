@@ -17,8 +17,9 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
@@ -43,20 +44,28 @@ public class RealtimeMetricsServlet extends BaseServlet {
     private static final long DEFAULT_WINDOW_MS = TimeUnit.MINUTES.toMillis(3);
     private static final long MAX_WINDOW_MS = TimeUnit.MINUTES.toMillis(10);
 
+    public RealtimeMetricsServlet(RestNodeContext nodeContext) {
+        super(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public RealtimeMetricsServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     /** Handles realtime metrics read endpoints under {@code /metrics/realtime}. */
     @Override
     protected void doGet(HttpServletRequest req, HttpServletResponse resp)
             throws ServletException, IOException {
-        SeaTunnelServer server = getSeaTunnelServer(true);
-        if (server == null) {
+        if (!nodeContext.isCoordinator()) {
             resp.sendError(HttpServletResponse.SC_NOT_FOUND, "Not a master node");
             return;
         }
-        RealtimeMetricsService service = server.getRealtimeMetricsService();
+        RealtimeMetricsService service = nodeContext.realtimeMetricsService();
         if (service == null) {
             resp.sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE, "Realtime metrics disabled");
             return;

@@ -17,12 +17,14 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
 import org.apache.seatunnel.shade.org.eclipse.jetty.server.Request;
 
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
 
-import com.hazelcast.internal.json.JsonArray;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 
@@ -38,9 +40,18 @@ public class RunningJobsServlet extends PageBaseServlet {
 
     private final JobInfoService jobInfoService;
 
+    public RunningJobsServlet(RestNodeContext nodeContext) {
+        super(nodeContext);
+        this.jobInfoService = new JobInfoService(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public RunningJobsServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.jobInfoService = new JobInfoService(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     @Override
@@ -64,7 +75,7 @@ public class RunningJobsServlet extends PageBaseServlet {
                         && req.getRequestURI().endsWith(RestConstant.REST_URL_RUNNING_JOBS_SUMMARY);
         boolean full = !summary || Boolean.parseBoolean(req.getParameter("full"));
 
-        JsonArray runningJobs =
+        ArrayNode runningJobs =
                 full
                         ? jobInfoService.getRunningJobsJson()
                         : jobInfoService.getRunningJobsSummaryJson();

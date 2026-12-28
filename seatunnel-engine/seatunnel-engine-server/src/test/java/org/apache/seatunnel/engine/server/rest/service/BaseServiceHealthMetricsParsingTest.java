@@ -17,12 +17,13 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.hazelcast.cluster.Address;
-import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import java.lang.reflect.Field;
@@ -51,35 +52,35 @@ public class BaseServiceHealthMetricsParsingTest {
 
     @Test
     void testParseSystemMonitoringMetricsNullInput() throws Exception {
-        JsonObject parsed =
-                (JsonObject)
+        ObjectNode parsed =
+                (ObjectNode)
                         parseSystemMonitoringMetricsMethod.invoke(baseService, null, memberAddress);
         Assertions.assertEquals(0, parsed.size());
     }
 
     @Test
     void testParseSystemMonitoringMetricsIgnoreMalformedTokens() throws Exception {
-        JsonObject parsed =
-                (JsonObject)
+        ObjectNode parsed =
+                (ObjectNode)
                         parseSystemMonitoringMetricsMethod.invoke(
                                 baseService, "a=1, broken, =x, c=", memberAddress);
-        Assertions.assertEquals("1", parsed.getString("a", null));
-        Assertions.assertEquals("", parsed.getString("c", null));
+        Assertions.assertEquals("1", parsed.path("a").asText(null));
+        Assertions.assertEquals("", parsed.path("c").asText(null));
         Assertions.assertNull(parsed.get("broken"));
         Assertions.assertEquals(2, parsed.size());
     }
 
     @Test
     void testParseSystemMonitoringMetricsKeepCommaInsideValue() throws Exception {
-        JsonObject parsed =
-                (JsonObject)
+        ObjectNode parsed =
+                (ObjectNode)
                         parseSystemMonitoringMetricsMethod.invoke(
                                 baseService,
                                 "load.process=12,34%, heap.memory.used=1,2GB, connection.count=10",
                                 memberAddress);
-        Assertions.assertEquals("12,34%", parsed.getString("load.process", null));
-        Assertions.assertEquals("1,2GB", parsed.getString("heap.memory.used", null));
-        Assertions.assertEquals("10", parsed.getString("connection.count", null));
+        Assertions.assertEquals("12,34%", parsed.path("load.process").asText(null));
+        Assertions.assertEquals("1,2GB", parsed.path("heap.memory.used").asText(null));
+        Assertions.assertEquals("10", parsed.path("connection.count").asText(null));
     }
 
     @Test

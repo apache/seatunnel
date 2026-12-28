@@ -40,8 +40,9 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.flow.SourceFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.logging.Logger;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import lombok.Getter;
 import lombok.NonNull;
 
@@ -54,7 +55,7 @@ import static org.apache.seatunnel.api.options.EnvCommonOptions.SINK_FLUSH_INTER
 
 public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunnelTask {
 
-    private static final ILogger LOGGER = Logger.getLogger(SourceSeaTunnelTask.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger(SourceSeaTunnelTask.class);
 
     private transient SeaTunnelSourceCollector<T> collector;
 
@@ -133,7 +134,7 @@ public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunne
 
         long flushIntervalMs = ReadonlyConfig.fromMap(envOption).get(SINK_FLUSH_INTERVAL);
         if (flushIntervalMs > 0 && flushIntervalMs < 100) {
-            LOGGER.warning(
+            LOGGER.warn(
                     String.format(
                             "sink.flush.interval=%dms is too small (< 100ms), "
                                     + "this may cause excessive flush overhead.",

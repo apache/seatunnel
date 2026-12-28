@@ -17,6 +17,10 @@
 
 seatunnel:
   engine:
+    # Kubernetes runs the Hazelcast control plane: the quorum controller requires a stable
+    # node id and a metadata directory per controller, which this chart does not provide.
+    cluster:
+      backend: hazelcast
     history-job-expire-minutes: 1440
     backup-count: 1
     queue-type: blockingqueue

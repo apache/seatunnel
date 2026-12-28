@@ -18,13 +18,12 @@
 package org.apache.seatunnel.engine.server.task.operation.source;
 
 import org.apache.seatunnel.api.source.SourceSplit;
-import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
+import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
-import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -36,7 +35,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class AssignSplitOperation<SplitT extends SourceSplit> extends TracingOperation
-        implements IdentifiedDataSerializable {
+        implements IdentifiedDataSerializable, RpcOperation {
 
     private List<byte[]> splits;
     private TaskLocation taskID;
@@ -51,35 +50,27 @@ public class AssignSplitOperation<SplitT extends SourceSplit> extends TracingOpe
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        RetryUtils.retryWithException(
-                () -> {
-                    SourceSeaTunnelTask<?, SplitT> task =
-                            server.getTaskExecutionService().getTask(taskID);
-                    ClassLoader taskClassLoader =
-                            server.getTaskExecutionService()
-                                    .getExecutionContext(taskID.getTaskGroupLocation())
-                                    .getClassLoader(task.getTaskID());
-                    ClassLoader mainClassLoader = Thread.currentThread().getContextClassLoader();
-                    List<SplitT> deserializeSplits = new ArrayList<>();
-                    try {
-                        Thread.currentThread().setContextClassLoader(taskClassLoader);
-                        for (byte[] split : this.splits) {
-                            deserializeSplits.add(task.getSplitSerializer().deserialize(split));
-                        }
-                    } finally {
-                        Thread.currentThread().setContextClassLoader(mainClassLoader);
-                    }
+        TaskRpc.decodeEmptyResponse(
+                server.getRpcDispatcher()
+                        .invoke(
+                                TaskRpc.ASSIGN_SPLIT,
+                                TaskRpc.encodeSplitAssignmentRequest(taskID, splits)));
+    }
 
-                    task.receivedSourceSplit(deserializeSplits);
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        exception ->
-                                exception instanceof TaskGroupContextNotFoundException
-                                        && !server.taskIsEnded(taskID.getTaskGroupLocation()),
-                        Constant.OPERATION_RETRY_SLEEP));
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.ASSIGN_SPLIT;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeSplitAssignmentRequest(taskID, splits);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        TaskRpc.decodeEmptyResponse(payload);
+        return null;
     }
 
     @Override

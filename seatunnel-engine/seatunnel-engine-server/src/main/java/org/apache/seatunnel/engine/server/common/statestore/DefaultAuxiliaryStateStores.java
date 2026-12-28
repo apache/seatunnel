@@ -18,7 +18,12 @@
 package org.apache.seatunnel.engine.server.common.statestore;
 
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.connectorjar.ConnectorJarRefCountStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobDAGInfoStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobMetricsStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 
 import java.util.Objects;
 
@@ -26,15 +31,35 @@ import java.util.Objects;
 public class DefaultAuxiliaryStateStores implements AuxiliaryStateStores {
     private final MetricsSnapshotStateStore metricsSnapshotStore;
     private final CheckpointOverviewStateStore checkpointOverviewStateStore;
+    private final StateTimestampStateStore stateTimestampStateStore;
+    private final FinishedJobStateStore finishedJobStateStore;
+    private final FinishedJobMetricsStore finishedJobMetricsStore;
+    private final FinishedJobDAGInfoStore finishedJobDAGInfoStore;
+    private final ConnectorJarRefCountStore connectorJarRefCountStore;
 
     public DefaultAuxiliaryStateStores(
             MetricsSnapshotStateStore metricsSnapshotStore,
-            CheckpointOverviewStateStore checkpointOverviewStateStore) {
+            CheckpointOverviewStateStore checkpointOverviewStateStore,
+            StateTimestampStateStore stateTimestampStateStore,
+            FinishedJobStateStore finishedJobStateStore,
+            FinishedJobMetricsStore finishedJobMetricsStore,
+            FinishedJobDAGInfoStore finishedJobDAGInfoStore,
+            ConnectorJarRefCountStore connectorJarRefCountStore) {
         this.metricsSnapshotStore =
                 Objects.requireNonNull(metricsSnapshotStore, "metricsSnapshotStore");
         this.checkpointOverviewStateStore =
                 Objects.requireNonNull(
                         checkpointOverviewStateStore, "checkpointOverviewStateStore");
+        this.stateTimestampStateStore =
+                Objects.requireNonNull(stateTimestampStateStore, "stateTimestampStateStore");
+        this.finishedJobStateStore =
+                Objects.requireNonNull(finishedJobStateStore, "finishedJobStateStore");
+        this.finishedJobMetricsStore =
+                Objects.requireNonNull(finishedJobMetricsStore, "finishedJobMetricsStore");
+        this.finishedJobDAGInfoStore =
+                Objects.requireNonNull(finishedJobDAGInfoStore, "finishedJobDAGInfoStore");
+        this.connectorJarRefCountStore =
+                Objects.requireNonNull(connectorJarRefCountStore, "connectorJarRefCountStore");
     }
 
     @Override
@@ -48,7 +73,33 @@ public class DefaultAuxiliaryStateStores implements AuxiliaryStateStores {
     }
 
     @Override
+    public StateTimestampStateStore stateTimestampStateStore() {
+        return stateTimestampStateStore;
+    }
+
+    @Override
+    public FinishedJobStateStore finishedJobStateStore() {
+        return finishedJobStateStore;
+    }
+
+    @Override
+    public FinishedJobMetricsStore finishedJobMetricsStore() {
+        return finishedJobMetricsStore;
+    }
+
+    @Override
+    public FinishedJobDAGInfoStore finishedJobDAGInfoStore() {
+        return finishedJobDAGInfoStore;
+    }
+
+    @Override
+    public ConnectorJarRefCountStore connectorJarRefCountStore() {
+        return connectorJarRefCountStore;
+    }
+
+    @Override
     public void close() {
+        closeIfPossible(stateTimestampStateStore);
         closeIfPossible(checkpointOverviewStateStore);
         closeIfPossible(metricsSnapshotStore);
     }

@@ -18,8 +18,20 @@
 package org.apache.seatunnel.engine.server.common.statestore;
 
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.connectorjar.ConnectorJarRefCountStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobDAGInfoStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobMetricsStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobinfo.JobInfoStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.slot.SlotProfileStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
+import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
+import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
+import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 
 /**
  * Top-level bundle of state stores used directly by the engine.
@@ -83,6 +95,96 @@ public interface EngineStateStores extends AutoCloseable {
      */
     default CheckpointOverviewStateStore checkpointOverviewStateStore() {
         return auxiliary().checkpointOverviewStateStore();
+    }
+
+    /**
+     * Returns the store for the timestamps at which a job and its pipelines entered a state.
+     *
+     * @return state timestamp store
+     */
+    default StateTimestampStateStore stateTimestampStateStore() {
+        return auxiliary().stateTimestampStateStore();
+    }
+
+    /**
+     * Returns the store for deferred job cleanups.
+     *
+     * @return job cleanup store
+     */
+    default CleanupStateStore<Long, JobCleanupRecord> jobCleanupStateStore() {
+        return authoritative().jobCleanupStateStore();
+    }
+
+    /**
+     * Returns the store for deferred pipeline cleanups.
+     *
+     * @return pipeline cleanup store
+     */
+    default CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pipelineCleanupStateStore() {
+        return authoritative().pipelineCleanupStateStore();
+    }
+
+    /**
+     * Returns the store for the runtime state of running jobs, pipelines and tasks.
+     *
+     * @return job state store
+     */
+    default JobStateStore jobStateStore() {
+        return authoritative().jobStateStore();
+    }
+
+    /**
+     * Returns the store for accepted job information.
+     *
+     * @return job info store
+     */
+    default JobInfoStateStore jobInfoStateStore() {
+        return authoritative().jobInfoStateStore();
+    }
+
+    /**
+     * Returns the store for the slots each pipeline owns.
+     *
+     * @return slot profile store
+     */
+    default SlotProfileStateStore slotProfileStateStore() {
+        return authoritative().slotProfileStateStore();
+    }
+
+    /**
+     * Returns the store for retained finished job states.
+     *
+     * @return finished job state store
+     */
+    default FinishedJobStateStore finishedJobStateStore() {
+        return auxiliary().finishedJobStateStore();
+    }
+
+    /**
+     * Returns the store for retained finished job metrics.
+     *
+     * @return finished job metrics store
+     */
+    default FinishedJobMetricsStore finishedJobMetricsStore() {
+        return auxiliary().finishedJobMetricsStore();
+    }
+
+    /**
+     * Returns the store for retained finished job DAG information.
+     *
+     * @return finished job DAG info store
+     */
+    default FinishedJobDAGInfoStore finishedJobDAGInfoStore() {
+        return auxiliary().finishedJobDAGInfoStore();
+    }
+
+    /**
+     * Returns the store for shared connector jar reference counters.
+     *
+     * @return connector jar reference counter store
+     */
+    default ConnectorJarRefCountStore connectorJarRefCountStore() {
+        return auxiliary().connectorJarRefCountStore();
     }
 
     /**

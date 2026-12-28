@@ -22,6 +22,7 @@ import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterBackend;
 import org.apache.seatunnel.engine.common.config.server.ApplicationOptions;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
@@ -52,6 +53,7 @@ import org.mockito.MockedStatic;
 
 import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
+import com.hazelcast.internal.serialization.Data;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -85,7 +87,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -113,7 +114,7 @@ class ApplicationLifecycleTest {
         CoordinatorService coordinator = server.getCoordinatorService();
         CompletableFuture<Void> submitted = new CompletableFuture<>();
         CompletableFuture<JobResult> nativeResult = new CompletableFuture<>();
-        when(coordinator.submitJob(eq(73L), isNull(), eq(false)))
+        when(coordinator.submitJob(eq(73L), any(byte[].class), eq(false)))
                 .thenReturn(new PassiveCompletableFuture<>(submitted));
         when(coordinator.waitForJobComplete(73L))
                 .thenReturn(new PassiveCompletableFuture<>(nativeResult));
@@ -137,7 +138,7 @@ class ApplicationLifecycleTest {
         CoordinatorService coordinator = server.getCoordinatorService();
         CompletableFuture<Void> submitted = new CompletableFuture<>();
         CompletableFuture<JobResult> nativeResult = new CompletableFuture<>();
-        when(coordinator.submitJob(eq(73L), isNull(), eq(false)))
+        when(coordinator.submitJob(eq(73L), any(byte[].class), eq(false)))
                 .thenReturn(new PassiveCompletableFuture<>(submitted));
         when(coordinator.waitForJobComplete(73L))
                 .thenReturn(new PassiveCompletableFuture<>(nativeResult));
@@ -161,7 +162,7 @@ class ApplicationLifecycleTest {
         SeaTunnelServer server = mock(SeaTunnelServer.class, RETURNS_DEEP_STUBS);
         CoordinatorService coordinator = server.getCoordinatorService();
         CompletableFuture<Void> submitted = new CompletableFuture<>();
-        when(coordinator.submitJob(eq(73L), isNull(), eq(false)))
+        when(coordinator.submitJob(eq(73L), any(byte[].class), eq(false)))
                 .thenReturn(new PassiveCompletableFuture<>(submitted));
         CompletableFuture<JobResult> execution =
                 jobEnvironment(server).execute(new CompletableFuture<>());
@@ -178,7 +179,8 @@ class ApplicationLifecycleTest {
         assertThrows(
                 CancellationException.class,
                 () -> environment.execute(CompletableFuture.completedFuture(null)));
-        verify(server.getCoordinatorService(), never()).submitJob(eq(73L), any(), eq(false));
+        verify(server.getCoordinatorService(), never())
+                .submitJob(eq(73L), any(byte[].class), eq(false));
     }
 
     private ApplicationJobExecutionEnvironment jobEnvironment(SeaTunnelServer server) {
@@ -187,8 +189,11 @@ class ApplicationLifecycleTest {
                         new ApplicationJobExecutionEnvironment(
                                 new JobConfig(), ConfigFactory.empty(), server, 73L, null));
         doReturn(mock(LogicalDag.class)).when(environment).getLogicalDag();
-        // Keep serialization outside these submission-order tests.
-        when(server.getNodeEngine().toData(any())).thenReturn(null);
+        // Keep serialization outside these submission-order tests, but still hand the coordinator
+        // the bytes a real node engine would produce.
+        Data data = mock(Data.class);
+        when(data.toByteArray()).thenReturn(new byte[0]);
+        when(server.getNodeEngine().toData(any())).thenReturn(data);
         return environment;
     }
 
@@ -703,6 +708,7 @@ class ApplicationLifecycleTest {
 
     private static SeaTunnelConfig engineConfig() {
         SeaTunnelConfig config = new SeaTunnelConfig();
+        config.getEngineConfig().getClusterConfig().setBackend(ClusterBackend.HAZELCAST);
         CheckpointStorageConfig storage = new CheckpointStorageConfig();
         storage.setStorage("localfile");
         Map<String, String> storageOptions = new HashMap<>();

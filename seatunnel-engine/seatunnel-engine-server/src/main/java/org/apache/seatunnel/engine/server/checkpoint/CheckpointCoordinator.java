@@ -29,6 +29,7 @@ import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
+import org.apache.seatunnel.engine.common.utils.Tuple2;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.Checkpoint;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointIDCounter;
@@ -43,6 +44,7 @@ import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestore
 import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskStartOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -52,9 +54,6 @@ import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.hazelcast.jet.datamodel.Tuple2;
-import com.hazelcast.map.IMap;
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.Getter;
 import lombok.NonNull;
 import lombok.SneakyThrows;
@@ -198,7 +197,7 @@ public class CheckpointCoordinator {
 
     private AtomicReference<String> errorByPhysicalVertex = new AtomicReference<>();
 
-    private final IMap<Object, Object> runningJobStateIMap;
+    private final JobStateStore runningJobStateStore;
 
     private final CheckpointMonitorService checkpointMonitorService;
 
@@ -220,7 +219,7 @@ public class CheckpointCoordinator {
             CheckpointIDCounter checkpointIdCounter,
             PipelineState pipelineState,
             ExecutorService executorService,
-            IMap<Object, Object> runningJobStateIMap,
+            JobStateStore runningJobStateStore,
             boolean isStartWithSavePoint,
             CheckpointMonitorService checkpointMonitorService) {
 
@@ -231,7 +230,7 @@ public class CheckpointCoordinator {
         this.pipelineId = plan.getPipelineId();
         this.checkpointStateImapKey = "checkpoint_state_" + jobId + "_" + pipelineId;
         this.readyToCloseImapKey = checkpointStateImapKey + "_ready_to_close";
-        this.runningJobStateIMap = runningJobStateIMap;
+        this.runningJobStateStore = runningJobStateStore;
         this.plan = plan;
         this.coordinatorConfig = checkpointConfig;
         this.checkpointMonitorService = checkpointMonitorService;
@@ -268,7 +267,7 @@ public class CheckpointCoordinator {
 
         // For job restore from master node active switch
         CheckpointCoordinatorStatus checkpointCoordinatorStatus =
-                (CheckpointCoordinatorStatus) runningJobStateIMap.get(checkpointStateImapKey);
+                (CheckpointCoordinatorStatus) runningJobStateStore.get(checkpointStateImapKey);
 
         // This is not a new job
         if (isStartWithSavePoint) {
@@ -333,12 +332,16 @@ public class CheckpointCoordinator {
      * @param operation the task status report containing task location and status
      */
     protected void reportedTask(TaskReportStatusOperation operation) {
-        pipelineTaskStatus.put(operation.getLocation().getTaskID(), operation.getStatus());
+        reportedTask(operation.getLocation(), operation.getStatus());
+    }
+
+    protected void reportedTask(TaskLocation location, SeaTunnelTaskState status) {
+        pipelineTaskStatus.put(location.getTaskID(), status);
         CompletableFuture.runAsync(
                         () -> {
-                            switch (operation.getStatus()) {
+                            switch (status) {
                                 case WAITING_RESTORE:
-                                    restoreTaskState(operation.getLocation());
+                                    restoreTaskState(location);
                                     break;
                                 case READY_START:
                                     allTaskReady();
@@ -479,8 +482,8 @@ public class CheckpointCoordinator {
             LOG.info("all task already ready, skip notify task start");
             return;
         }
-        InvocationFuture<?>[] futures = notifyTaskStart();
-        CompletableFuture.allOf(futures).join();
+        java.util.concurrent.CompletableFuture<?>[] futures = notifyTaskStart();
+        java.util.concurrent.CompletableFuture.allOf(futures).join();
         if (!notifyCompleted(latestCompletedCheckpoint)) {
             return;
         }
@@ -502,14 +505,14 @@ public class CheckpointCoordinator {
                         completedCheckpoint.getJobId(),
                         completedCheckpoint.getPipelineId(),
                         completedCheckpoint.getCheckpointId());
-                InvocationFuture<?>[] invocationFutures =
+                java.util.concurrent.CompletableFuture<?>[] invocationFutures =
                         notifyCheckpointCompleted(completedCheckpoint);
-                CompletableFuture.allOf(invocationFutures).join();
+                java.util.concurrent.CompletableFuture.allOf(invocationFutures).join();
                 // Execution to this point means that all notifyCheckpointCompleted have been
                 // completed
-                InvocationFuture<?>[] invocationFuturesForEnd =
+                java.util.concurrent.CompletableFuture<?>[] invocationFuturesForEnd =
                         notifyCheckpointEnd(completedCheckpoint);
-                CompletableFuture.allOf(invocationFuturesForEnd).join();
+                java.util.concurrent.CompletableFuture.allOf(invocationFuturesForEnd).join();
             } catch (Throwable e) {
                 handleCoordinatorError(
                         "notify checkpoint completed failed",
@@ -528,7 +531,7 @@ public class CheckpointCoordinator {
      * NotifyTaskStartOperation} for each one. The operation is then dispatched to the corresponding
      * member node via the {@code checkpointManager}.
      *
-     * <p>The start notification is sent asynchronously, and an array of {@code InvocationFuture}
+     * <p>The start notification is sent asynchronously, and an array of {@code CompletableFuture}
      * objects is returned. Each future represents the remote invocation result for a specific
      * subtask.
      *
@@ -536,14 +539,14 @@ public class CheckpointCoordinator {
      * CompletableFuture.allOf(...)}) in order to ensure that all subtasks have successfully started
      * before proceeding with further actions such as triggering checkpoints.
      *
-     * @return an array of {@code InvocationFuture} instances corresponding to the asynchronous
+     * @return an array of {@code CompletableFuture} instances corresponding to the asynchronous
      *     start operations for each pipeline subtask
      */
-    public InvocationFuture<?>[] notifyTaskStart() {
+    public java.util.concurrent.CompletableFuture<?>[] notifyTaskStart() {
         return plan.getPipelineSubtasks().stream()
                 .map(NotifyTaskStartOperation::new)
                 .map(checkpointManager::sendOperationToMemberNode)
-                .toArray(InvocationFuture[]::new);
+                .toArray(java.util.concurrent.CompletableFuture[]::new);
     }
 
     public void reportCheckpointErrorFromTask(String errorMsg) {
@@ -612,7 +615,7 @@ public class CheckpointCoordinator {
 
     private Set<TaskLocation> loadReadyToCloseStartingTask() {
         try {
-            Object stored = runningJobStateIMap.get(readyToCloseImapKey);
+            Object stored = runningJobStateStore.get(readyToCloseImapKey);
             if (stored instanceof Set) {
                 Set<TaskLocation> result = (Set<TaskLocation>) stored;
                 LOG.info(
@@ -640,7 +643,7 @@ public class CheckpointCoordinator {
         try {
             RetryUtils.retryWithException(
                     () -> {
-                        runningJobStateIMap.compute(
+                        runningJobStateStore.compute(
                                 readyToCloseImapKey,
                                 (k, exist) -> {
                                     Set<TaskLocation> merged =
@@ -759,7 +762,7 @@ public class CheckpointCoordinator {
                             .filter(
                                     group ->
                                             ExecutionState.FINISHED.equals(
-                                                    runningJobStateIMap.get(group)))
+                                                    runningJobStateStore.get(group)))
                             .collect(Collectors.toSet());
             plan.getPipelineSubtasks().stream()
                     .filter(task -> finishedGroups.contains(task.getTaskGroupLocation()))
@@ -1044,18 +1047,23 @@ public class CheckpointCoordinator {
 
                     // Trigger the barrier and wait for all tasks to ACK
                     LOG.debug("trigger checkpoint barrier {}", pendingCheckpoint.getInfo());
-                    CompletableFuture<InvocationFuture<?>[]> completableFutureArray =
-                            CompletableFuture.supplyAsync(
-                                            () ->
-                                                    new CheckpointBarrier(
-                                                            pendingCheckpoint.getCheckpointId(),
-                                                            pendingCheckpoint
-                                                                    .getCheckpointTimestamp(),
-                                                            pendingCheckpoint.getCheckpointType(),
-                                                            new HashSet<>(readyToCloseIdleTask),
-                                                            new HashSet<>(closedIdleTask)),
-                                            executorService)
-                                    .thenApplyAsync(this::triggerCheckpoint, executorService);
+                    CompletableFuture<java.util.concurrent.CompletableFuture<?>[]>
+                            completableFutureArray =
+                                    CompletableFuture.supplyAsync(
+                                                    () ->
+                                                            new CheckpointBarrier(
+                                                                    pendingCheckpoint
+                                                                            .getCheckpointId(),
+                                                                    pendingCheckpoint
+                                                                            .getCheckpointTimestamp(),
+                                                                    pendingCheckpoint
+                                                                            .getCheckpointType(),
+                                                                    new HashSet<>(
+                                                                            readyToCloseIdleTask),
+                                                                    new HashSet<>(closedIdleTask)),
+                                                    executorService)
+                                            .thenApplyAsync(
+                                                    this::triggerCheckpoint, executorService);
 
                     try {
                         CompletableFuture.allOf(completableFutureArray).get();
@@ -1232,7 +1240,8 @@ public class CheckpointCoordinator {
                                 entry -> new TaskStatistics(entry.getKey(), entry.getValue())));
     }
 
-    public InvocationFuture<?>[] triggerCheckpoint(CheckpointBarrier checkpointBarrier) {
+    public java.util.concurrent.CompletableFuture<?>[] triggerCheckpoint(
+            CheckpointBarrier checkpointBarrier) {
         return plan.getStartingSubtasks().stream()
                 .filter(
                         taskLocation ->
@@ -1243,7 +1252,7 @@ public class CheckpointCoordinator {
                                 new CheckpointBarrierTriggerOperation(
                                         checkpointBarrier, taskLocation))
                 .map(checkpointManager::sendOperationToMemberNode)
-                .toArray(InvocationFuture[]::new);
+                .toArray(java.util.concurrent.CompletableFuture[]::new);
     }
 
     /**
@@ -1314,7 +1323,7 @@ public class CheckpointCoordinator {
             // (completed/failed/cancelled). During pipeline restore or master failover, RESET
             // preserves the IMap entry so restoreCoordinator() can recover from it.
             if (closedReason != CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET) {
-                runningJobStateIMap.remove(readyToCloseImapKey);
+                runningJobStateStore.remove(readyToCloseImapKey);
             }
             scheduler.shutdownNow();
             // Non-reset cleanup leaves the scheduler shut down, so late callbacks cannot start
@@ -1352,23 +1361,30 @@ public class CheckpointCoordinator {
      *     location, and state snapshot
      */
     protected void acknowledgeTask(TaskAcknowledgeOperation ackOperation) {
-        final long checkpointId = ackOperation.getBarrier().getId();
+        acknowledgeTask(
+                ackOperation.getTaskLocation(),
+                ackOperation.getBarrier(),
+                ackOperation.getStates());
+    }
+
+    protected void acknowledgeTask(
+            TaskLocation location, CheckpointBarrier barrier, List<ActionSubtaskState> states) {
+        final long checkpointId = barrier.getId();
         final PendingCheckpoint pendingCheckpoint = pendingCheckpoints.get(checkpointId);
         if (pendingCheckpoint == null) {
             LOG.info("skip already ack checkpoint id: {}", checkpointId);
             return;
         }
-        TaskLocation location = ackOperation.getTaskLocation();
         LOG.debug(
                 "task ack, task id: {}, pipeline id: {}, job id: {}, barrier: {}",
                 location.getTaskID(),
                 location.getPipelineId(),
                 location.getJobId(),
-                ackOperation.getBarrier().toString());
+                barrier.toString());
 
         pendingCheckpoint.acknowledgeTask(
                 location,
-                ackOperation.getStates(),
+                states,
                 pendingCheckpoint.getCheckpointType().isSavepoint()
                         ? SubtaskStatus.SAVEPOINT_PREPARE_CLOSE
                         : SubtaskStatus.RUNNING);
@@ -1382,8 +1398,7 @@ public class CheckpointCoordinator {
                     pendingCheckpoint.getTotalSubtasks());
         }
 
-        if (ackOperation.getBarrier().getCheckpointType().notFinalCheckpoint()
-                && ackOperation.getBarrier().prepareClose(location)) {
+        if (barrier.getCheckpointType().notFinalCheckpoint() && barrier.prepareClose(location)) {
             completedCloseIdleTask(location);
         }
     }
@@ -1502,7 +1517,8 @@ public class CheckpointCoordinator {
         }
     }
 
-    public InvocationFuture<?>[] notifyCheckpointCompleted(CompletedCheckpoint checkpoint) {
+    public java.util.concurrent.CompletableFuture<?>[] notifyCheckpointCompleted(
+            CompletedCheckpoint checkpoint) {
         if (checkpoint.getCheckpointType().isSchemaChangeAfterCheckpoint()) {
             completeSchemaChangeAfterCheckpoint(checkpoint);
         }
@@ -1512,10 +1528,11 @@ public class CheckpointCoordinator {
                                 new CheckpointFinishedOperation(
                                         taskLocation, checkpoint.getCheckpointId(), true))
                 .map(checkpointManager::sendOperationToMemberNode)
-                .toArray(InvocationFuture[]::new);
+                .toArray(java.util.concurrent.CompletableFuture[]::new);
     }
 
-    public InvocationFuture<?>[] notifyCheckpointEnd(CompletedCheckpoint checkpoint) {
+    public java.util.concurrent.CompletableFuture<?>[] notifyCheckpointEnd(
+            CompletedCheckpoint checkpoint) {
         if (checkpoint.getCheckpointType().isSchemaChangeCheckpoint()) {
             return plan.getPipelineSubtasks().stream()
                     .map(
@@ -1523,9 +1540,9 @@ public class CheckpointCoordinator {
                                     new CheckpointEndOperation(
                                             taskLocation, checkpoint.getCheckpointId(), true))
                     .map(checkpointManager::sendOperationToMemberNode)
-                    .toArray(InvocationFuture[]::new);
+                    .toArray(java.util.concurrent.CompletableFuture[]::new);
         }
-        return new InvocationFuture[0];
+        return new java.util.concurrent.CompletableFuture[0];
     }
 
     public boolean isCompleted() {
@@ -1541,7 +1558,7 @@ public class CheckpointCoordinator {
             return false;
         }
         CheckpointCoordinatorStatus status =
-                (CheckpointCoordinatorStatus) runningJobStateIMap.get(checkpointStateImapKey);
+                (CheckpointCoordinatorStatus) runningJobStateStore.get(checkpointStateImapKey);
         return latestCompletedCheckpoint.getCheckpointType().isFinalCheckpoint()
                 && (CheckpointCoordinatorStatus.FINISHED.equals(status)
                         || CheckpointCoordinatorStatus.SUSPEND.equals(status))
@@ -1577,7 +1594,7 @@ public class CheckpointCoordinator {
         try {
             RetryUtils.retryWithException(
                     () -> {
-                        Object currentStatus = runningJobStateIMap.get(checkpointStateImapKey);
+                        Object currentStatus = runningJobStateStore.get(checkpointStateImapKey);
                         if (currentStatus == null) {
                             LOG.warn(
                                     String.format(
@@ -1590,7 +1607,7 @@ public class CheckpointCoordinator {
                                 checkpointStateImapKey,
                                 currentStatus,
                                 targetStatus);
-                        runningJobStateIMap.set(checkpointStateImapKey, targetStatus);
+                        runningJobStateStore.set(checkpointStateImapKey, targetStatus);
                         return null;
                     },
                     new RetryUtils.RetryMaterial(

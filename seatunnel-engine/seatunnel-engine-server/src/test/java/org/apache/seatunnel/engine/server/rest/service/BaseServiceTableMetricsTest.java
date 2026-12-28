@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.common.constants.PluginType;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
@@ -27,7 +29,6 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import java.lang.reflect.Method;
@@ -396,8 +397,8 @@ public class BaseServiceTableMetricsTest {
         metricsMap.put("LongValue", 123456789L);
         metricsMap.put("BigDecimalValue", new BigDecimal("6.752132322232343E7"));
 
-        JsonObject result =
-                (JsonObject) metricsToJsonObjectMethod.invoke(jobInfoService, metricsMap);
+        ObjectNode result =
+                (ObjectNode) metricsToJsonObjectMethod.invoke(jobInfoService, metricsMap);
         String jsonString = result.toString();
         Assertions.assertFalse(jsonString.contains("E"));
     }

@@ -19,18 +19,25 @@ package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
+import org.apache.seatunnel.api.common.metrics.Counter;
+import org.apache.seatunnel.api.common.metrics.Meter;
 import org.apache.seatunnel.api.common.metrics.MetricTags;
+import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
 import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.api.tracing.MDCExecutorService;
 import org.apache.seatunnel.api.tracing.MDCScheduledExecutorService;
 import org.apache.seatunnel.api.tracing.MDCTracer;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.StringFormatUtils;
+import org.apache.seatunnel.engine.cluster.exception.ClusterUnavailableException;
+import org.apache.seatunnel.engine.cluster.serialization.TaskPayloadSerializer;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
 import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
 import org.apache.seatunnel.engine.common.exception.JobRestoreInProgressException;
+import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
@@ -51,6 +58,8 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupUtils;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TaskTracker;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.rpc.CoordinatorReporter;
+import org.apache.seatunnel.engine.server.rpc.TaskRpcTransport;
 import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
@@ -60,14 +69,19 @@ import org.apache.seatunnel.engine.server.telemetry.metrics.entity.ReportMetrics
 
 import org.apache.commons.collections4.CollectionUtils;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.hazelcast.cluster.Address;
 import com.hazelcast.instance.impl.NodeState;
 import com.hazelcast.internal.metrics.DynamicMetricsProvider;
 import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.MetricsCollectionContext;
 import com.hazelcast.internal.metrics.MetricsRegistry;
+import com.hazelcast.internal.metrics.impl.DefaultMetricDescriptorSupplier;
+import com.hazelcast.internal.metrics.impl.MetricDescriptorImpl;
+import com.hazelcast.internal.metrics.impl.MetricsCompressor;
 import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.jet.impl.execution.init.CustomClassLoadedObject;
-import com.hazelcast.logging.ILogger;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
@@ -106,20 +120,22 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
-import static com.hazelcast.jet.impl.util.ExceptionUtil.withTryCatch;
-import static com.hazelcast.jet.impl.util.Util.uncheckRun;
 import static java.lang.Thread.currentThread;
 import static java.util.Collections.emptyList;
 import static java.util.concurrent.Executors.newCachedThreadPool;
 import static java.util.stream.Collectors.partitioningBy;
 import static java.util.stream.Collectors.toList;
+import static org.apache.seatunnel.api.common.metrics.MetricTags.ADDRESS;
 import static org.apache.seatunnel.api.common.metrics.MetricTags.JOB_ID;
+import static org.apache.seatunnel.api.common.metrics.MetricTags.MEMBER;
 import static org.apache.seatunnel.api.common.metrics.MetricTags.PIPELINE_ID;
 import static org.apache.seatunnel.api.common.metrics.MetricTags.TASK_GROUP_ID;
 import static org.apache.seatunnel.api.common.metrics.MetricTags.TASK_GROUP_LOCATION;
 import static org.apache.seatunnel.api.common.metrics.MetricTags.TASK_ID;
+import static org.apache.seatunnel.engine.server.utils.EngineLoggerUtils.withTryCatch;
 
 /**
  * This class is responsible for the execution of the Task.
@@ -160,8 +176,11 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     /** Service for managing class loaders for connector jars. */
     private final ClassLoaderService classLoaderService;
 
+    /** Decodes the opaque task payloads of a deployment message. */
+    private final TaskPayloadSerializer taskPayloadSerializer;
+
     /** Logger for this service. */
-    private final ILogger logger;
+    private final Logger logger;
 
     /** Flag indicating whether the service is running. */
     private volatile boolean isRunning = true;
@@ -249,6 +268,30 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     private final EventService eventService;
 
     /**
+     * Reports progress to the coordinator. When set, the data plane no longer sends Hazelcast
+     * operations for task status and metrics; the quorum assembly installs its own reporter.
+     */
+    private volatile CoordinatorReporter coordinatorReporter;
+
+    /**
+     * Carries coordinator-directed operations of deployed tasks. When set, execution contexts send
+     * their {@code RpcOperation}s through it instead of the Hazelcast operation service.
+     */
+    private volatile TaskRpcTransport taskRpcTransport;
+
+    /**
+     * Address this node advertises to other members. A transport that sends frames directly needs
+     * it when a frame names the sender; Hazelcast supplies it from the operation context instead.
+     */
+    private volatile Address localAddress;
+
+    /**
+     * Identifier this node publishes in the MEMBER metric tag. Hazelcast uses the local member
+     * uuid; a node without Hazelcast uses the id the coordinator assigned it.
+     */
+    private volatile String localMemberId;
+
+    /**
      * Creates a new TaskExecutionService.
      *
      * @param classLoaderService service for managing class loaders
@@ -259,31 +302,33 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             ClassLoaderService classLoaderService,
             NodeEngineImpl nodeEngine,
             SeaTunnelEngineContext engineContext,
-            EventService eventService) {
+            EventService eventService,
+            TaskPayloadSerializer taskPayloadSerializer) {
         seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
-        this.hzInstanceName = nodeEngine.getHazelcastInstance().getName();
+        this.hzInstanceName =
+                nodeEngine == null
+                        ? "seatunnel-quorum"
+                        : nodeEngine.getHazelcastInstance().getName();
         this.nodeEngine = nodeEngine;
         this.engineContext = engineContext;
         this.classLoaderService = classLoaderService;
-        this.logger = nodeEngine.getLoggingService().getLogger(TaskExecutionService.class);
+        this.logger = LoggerFactory.getLogger(TaskExecutionService.class);
 
-        MetricsRegistry registry = nodeEngine.getMetricsRegistry();
-        MetricDescriptor descriptor =
-                registry.newMetricDescriptor()
-                        .withTag(MetricTags.SERVICE, this.getClass().getSimpleName());
-        registry.registerStaticMetrics(descriptor, this);
+        if (nodeEngine != null) {
+            MetricsRegistry registry = nodeEngine.getMetricsRegistry();
+            MetricDescriptor descriptor =
+                    registry.newMetricDescriptor()
+                            .withTag(MetricTags.SERVICE, this.getClass().getSimpleName());
+            registry.registerStaticMetrics(descriptor, this);
+        }
 
         scheduledExecutorService = Executors.newSingleThreadScheduledExecutor();
-        scheduledExecutorService.scheduleAtFixedRate(
-                this::updateMetricsContextInImap,
-                0,
-                seaTunnelConfig.getEngineConfig().getJobMetricsBackupInterval(),
-                TimeUnit.SECONDS);
 
         serverConnectorPackageClient =
                 new ServerConnectorPackageClient(nodeEngine, seaTunnelConfig);
 
         this.eventService = eventService;
+        this.taskPayloadSerializer = taskPayloadSerializer;
 
         int timerPoolSize = seaTunnelConfig.getEngineConfig().getTimerFlushPoolSize();
         timerFlushWorker =
@@ -301,9 +346,20 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         return nodeEngine;
     }
 
-    /** Starts the task execution service by creating initial cooperative task worker threads. */
+    /**
+     * Starts the task execution service by creating initial cooperative task worker threads.
+     *
+     * <p>The periodic metrics backup starts here as well: a node without Hazelcast installs its
+     * coordinator reporter before calling this method, so the first backup never runs against a
+     * half-assembled node.
+     */
     public void start() {
         runBusWorkSupplier.runNewBusWork(false);
+        scheduledExecutorService.scheduleAtFixedRate(
+                this::updateMetricsContextInImap,
+                0,
+                seaTunnelConfig.getEngineConfig().getJobMetricsBackupInterval(),
+                TimeUnit.SECONDS);
     }
 
     /**
@@ -427,7 +483,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         // the worker yet. This would result in taskletDone() never being called for
         // a worker.
         try {
-            uncheckRun(startedLatch::await);
+            awaitStarted(startedLatch);
         } finally {
             // Early failure cleanup must not cancel a worker before run() releases startedLatch.
             // Publish the futures after startup, then honor any failure or cancellation received
@@ -446,6 +502,11 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * @return the deployment state indicating success or failure
      */
     public TaskDeployState deployTask(@NonNull Data taskImmutableInformation) {
+        if (nodeEngine == null) {
+            throw new ClusterUnavailableException(
+                    "A deployment serialized as Hazelcast Data needs the Hazelcast node; "
+                            + "the quorum transport deploys with deployTask(TaskGroupImmutableInformation)");
+        }
         TaskGroupImmutableInformation taskImmutableInfo =
                 nodeEngine.getSerializationService().toObject(taskImmutableInformation);
         return deployTask(taskImmutableInfo);
@@ -482,7 +543,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         try {
             List<Set<ConnectorJarIdentifier>> connectorJarIdentifiersList =
                     taskImmutableInfo.getConnectorJarIdentifiers();
-            List<Data> taskData = taskImmutableInfo.getTasksData();
+            List<byte[]> taskData = taskImmutableInfo.getTasksData();
             ConcurrentHashMap<Long, ClassLoader> classLoaders = new ConcurrentHashMap<>();
             List<Task> tasks = new ArrayList<>();
             ConcurrentHashMap<Long, Collection<URL>> taskJars = new ConcurrentHashMap<>();
@@ -508,13 +569,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 acquiredClassLoaderJars.add(classLoaderJars);
                 Task task;
                 if (jars.isEmpty()) {
-                    task = nodeEngine.getSerializationService().toObject(taskData.get(i));
+                    task = (Task) taskPayloadSerializer.deserialize(taskData.get(i));
                 } else {
-                    task =
-                            CustomClassLoadedObject.deserializeWithCustomClassLoader(
-                                    nodeEngine.getSerializationService(),
-                                    classLoader,
-                                    taskData.get(i));
+                    task = (Task) deserializeWithClassLoader(classLoader, taskData.get(i));
                 }
                 tasks.add(task);
                 classLoaders.put(task.getTaskID(), classLoader);
@@ -540,7 +597,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     // the worker. Return success so the master reconnects without interrupting
                     // the running task. The worker will notify the master of the terminal state
                     // via NotifyTaskStatusOperation when the task eventually completes.
-                    logger.warning(
+                    logger.warn(
                             String.format(
                                     "TaskGroupLocation %s already exists and is active, "
                                             + "skipping redeploy for master failover recovery",
@@ -578,7 +635,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         } catch (Throwable t) {
             releaseClassLoadersAfterFailedDeployment(
                     taskImmutableInfo.getJobId(), acquiredClassLoaderJars, t);
-            logger.severe(
+            logger.error(
                     String.format(
                             "TaskGroupID : %s  deploy error with Exception: %s",
                             taskGroup != null && taskGroup.getTaskGroupLocation() != null
@@ -607,7 +664,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 classLoaderService.releaseClassLoader(jobId, jars);
             } catch (Throwable cleanupFailure) {
                 deploymentFailure.addSuppressed(cleanupFailure);
-                logger.severe(
+                logger.error(
                         "Release classloader after failed task deployment failed", cleanupFailure);
             }
         }
@@ -648,7 +705,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         logger,
                         (r, s) -> {
                             if (s != null) {
-                                logger.severe(
+                                logger.error(
                                         String.format(
                                                 "Task %s complete with error %s",
                                                 taskGroup.getTaskGroupLocation(),
@@ -685,7 +742,12 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                     task -> {
                                         TaskExecutionContext taskExecutionContext =
                                                 new TaskExecutionContext(
-                                                        task, nodeEngine, engineContext, this);
+                                                        task,
+                                                        nodeEngine,
+                                                        engineContext,
+                                                        this,
+                                                        taskRpcTransport,
+                                                        localAddress);
                                         task.setTaskExecutionContext(taskExecutionContext);
                                         taskExecutionContextMap.put(
                                                 task.getTaskID(), taskExecutionContext);
@@ -741,13 +803,61 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     String.format(
                             "deploying TaskGroup %s success", taskGroup.getTaskGroupLocation()));
         } catch (Throwable t) {
-            logger.severe(ExceptionUtils.getMessage(t));
+            logger.error(ExceptionUtils.getMessage(t));
             if (!contextPublished) {
                 onFailureBeforeContextPublished.accept(t);
             }
             resultFuture.completeExceptionally(t);
         }
         return new PassiveCompletableFuture<>(resultFuture);
+    }
+
+    /**
+     * Installs the coordinator reporter, replacing the Hazelcast status and metrics paths.
+     *
+     * @param coordinatorReporter reporter owned by the caller, or {@code null} to keep the
+     *     Hazelcast paths
+     */
+    public void setCoordinatorReporter(CoordinatorReporter coordinatorReporter) {
+        this.coordinatorReporter = coordinatorReporter;
+    }
+
+    /**
+     * Installs the transport that carries coordinator-directed operations of deployed tasks.
+     *
+     * <p>It replaces the Hazelcast operation path for operations that are already engine RPC
+     * frames. A worker assembled without Hazelcast installs it before starting the service.
+     *
+     * @param taskRpcTransport transport to the coordinator, or {@code null} to keep the Hazelcast
+     *     path
+     */
+    public void setTaskRpcTransport(TaskRpcTransport taskRpcTransport) {
+        this.taskRpcTransport = taskRpcTransport;
+    }
+
+    /**
+     * Installs the address this node advertises to peers.
+     *
+     * <p>Frames that carry the sender address take it from here; the Hazelcast path ignores the
+     * value because the operation service reports the caller itself.
+     *
+     * @param localAddress advertised address of this node, or {@code null} to leave it unset
+     */
+    public void setLocalAddress(Address localAddress) {
+        this.localAddress = localAddress;
+    }
+
+    /**
+     * Installs the identifier this node publishes in the MEMBER metric tag.
+     *
+     * <p>A node without Hazelcast has no member uuid, so it publishes the id the coordinator
+     * assigned it. The Hazelcast path ignores the value: its member uuid already identifies the
+     * node.
+     *
+     * @param localMemberId member id of this node, or {@code null} to fall back to its address
+     */
+    public void setLocalMemberId(String localMemberId) {
+        this.localMemberId = localMemberId;
     }
 
     /**
@@ -759,6 +869,16 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      */
     void notifyTaskStatusToMaster(
             TaskGroupLocation taskGroupLocation, TaskExecutionState taskExecutionState) {
+        CoordinatorReporter reporter = this.coordinatorReporter;
+        if (reporter != null) {
+            reporter.reportTaskStatus(taskGroupLocation, taskExecutionState);
+            return;
+        }
+        if (nodeEngine == null) {
+            throw new ClusterUnavailableException(
+                    "Task status cannot be reported: no coordinator reporter is installed and "
+                            + "this node has no Hazelcast operation service");
+        }
         long sleepTime = 1000;
         boolean notifyStateSuccess = false;
         while (isRunning && !notifyStateSuccess) {
@@ -775,9 +895,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 invoke.get();
                 notifyStateSuccess = true;
             } catch (InterruptedException e) {
-                logger.severe("send notify task status failed", e);
+                logger.error("send notify task status failed", e);
             } catch (JobNotFoundException e) {
-                logger.warning("send notify task status failed because can't find job", e);
+                logger.warn("send notify task status failed because can't find job", e);
                 notifyStateSuccess = true;
             } catch (JobRestoreInProgressException e) {
                 logger.info(ExceptionUtils.getMessage(e));
@@ -789,15 +909,18 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     Thread.sleep(sleepTime);
                 } catch (InterruptedException ex) {
                     Thread.currentThread().interrupt();
-                    logger.severe(e);
+                    logger.error("Failed to notify the job of task status", e);
                 }
             } catch (ExecutionException e) {
-                if (e.getCause() instanceof JobNotFoundException) {
-                    logger.warning("send notify task status failed because can't find job", e);
+                // The RPC handler failure is wrapped by the transport, so classify the cause chain
+                // rather than the outermost exception.
+                Throwable failure = e.getCause();
+                if (ExceptionUtil.isCausedBy(failure, JobNotFoundException.class)) {
+                    logger.warn("send notify task status failed because can't find job", e);
                     notifyStateSuccess = true;
-                } else {
-                    logger.warning(ExceptionUtils.getMessage(e));
-                    logger.warning(
+                } else if (ExceptionUtil.isCausedBy(failure, JobRestoreInProgressException.class)) {
+                    logger.info(ExceptionUtils.getMessage(e));
+                    logger.info(
                             String.format(
                                     "notify the job of the task(%s) status failed, retry in %s millis",
                                     taskGroupLocation, sleepTime));
@@ -805,7 +928,19 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         Thread.sleep(sleepTime);
                     } catch (InterruptedException ex) {
                         Thread.currentThread().interrupt();
-                        logger.severe(e);
+                        logger.error("Failed to notify the job of task status", e);
+                    }
+                } else {
+                    logger.warn(ExceptionUtils.getMessage(e));
+                    logger.warn(
+                            String.format(
+                                    "notify the job of the task(%s) status failed, retry in %s millis",
+                                    taskGroupLocation, sleepTime));
+                    try {
+                        Thread.sleep(sleepTime);
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        logger.error("Failed to notify the job of task status", e);
                     }
                 }
             }
@@ -820,6 +955,23 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      */
     public void cancelTaskGroup(TaskGroupLocation taskGroupLocation) {
         logger.info(String.format("Task (%s) need cancel.", taskGroupLocation));
+        cancelActiveDeployment(taskGroupLocation);
+    }
+
+    /**
+     * Cancels every task group this node currently runs.
+     *
+     * <p>A worker that isolates itself calls this before the coordinator fences it: its tasks must
+     * stop instead of continuing beside the coordinator's replacements. Groups that finish while
+     * the loop runs are simply reported as already absent by {@link #cancelTaskGroup}.
+     */
+    public void cancelAllTaskGroups() {
+        for (TaskGroupLocation location : new ArrayList<>(executionContexts.keySet())) {
+            cancelTaskGroup(location);
+        }
+    }
+
+    private void cancelActiveDeployment(TaskGroupLocation taskGroupLocation) {
         TaskGroupContext context = executionContexts.get(taskGroupLocation);
         CompletableFuture<Void> cancellationFuture =
                 context == null ? null : cancellationFutures.get(context);
@@ -830,8 +982,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 // ignore
             }
         } else {
-            logger.warning(
-                    String.format("need cancel taskId : %s is not exist", taskGroupLocation));
+            logger.warn(String.format("need cancel taskId : %s is not exist", taskGroupLocation));
         }
     }
 
@@ -859,7 +1010,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         // The ID distinguishes multiple async functions owned by the same deployment and lets each
         // completion callback remove only its own future.
         String id = UUID.randomUUID().toString();
-        logger.fine("accept async execute function from " + taskGroupLocation + " with id " + id);
+        logger.debug("accept async execute function from " + taskGroupLocation + " with id " + id);
 
         // Capture the active deployment once. Never resolve taskGroupLocation again for this
         // function: a restore may publish another context at the same location while it is running.
@@ -883,7 +1034,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         future.whenComplete(
                 (r, e) -> {
                     taskGroupFutures.remove(id);
-                    logger.fine(
+                    logger.debug(
                             "remove async execute function from "
                                     + taskGroupLocation
                                     + " with id "
@@ -939,14 +1090,27 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                         });
                     });
         } catch (Throwable t) {
-            logger.warning("Dynamic metric collection failed", t);
+            logger.warn("Dynamic metric collection failed", t);
             throw t;
         }
     }
 
     private void updateMetricsContextInImap() {
+        CoordinatorReporter reporter = this.coordinatorReporter;
+        if (reporter != null) {
+            Map<TaskLocation, SeaTunnelMetricsContext> localMetricsMap = collectLocalMetricsMap();
+            reporter.reportMetrics(localMetricsMap);
+            this.printTaskExecutionRuntimeInfo();
+            return;
+        }
+        if (nodeEngine == null) {
+            logger.warn(
+                    "Skipping the metrics backup: no coordinator reporter is installed and this "
+                            + "node has no Hazelcast operation service");
+            return;
+        }
         if (!nodeEngine.getNode().getState().equals(NodeState.ACTIVE)) {
-            logger.warning(
+            logger.warn(
                     String.format(
                             "The Node is not ready yet, Node state %s,looking forward to the next "
                                     + "scheduling",
@@ -974,7 +1138,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             Thread.currentThread().interrupt();
             long elapsedMillis = elapsedMillisSince(invocationStartNanos);
             recordReportMetricsOperationInterruption(payloadTaskCount, elapsedMillis);
-            logger.severe(
+            logger.error(
                     String.format(
                             "update metrics context stopped due to thread interruption, "
                                     + "payloadTaskCount=%d, invocationLatencyMs=%d.",
@@ -983,7 +1147,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         } catch (Exception e) {
             long elapsedMillis = elapsedMillisSince(invocationStartNanos);
             recordReportMetricsOperationFailure(payloadTaskCount, elapsedMillis);
-            logger.severe(
+            logger.error(
                     String.format(
                             "failed to update metrics, payloadTaskCount=%d, "
                                     + "invocationLatencyMs=%d.",
@@ -1031,6 +1195,115 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 reportMetricsOperationMaxInvocationLatencyMs.get());
     }
 
+    /**
+     * Collects the metrics of the given task groups from this node's execution contexts.
+     *
+     * <p>The Hazelcast control plane answers the same request from its metrics registry. This
+     * method produces the identical compressed blob from the metric contexts the tasks own, so a
+     * node without Hazelcast can answer a pull-based metrics request with the payload the caller
+     * already parses. Finished task groups keep their contexts until cleanup, so metrics requested
+     * while a pipeline ends are still found.
+     *
+     * @param taskGroupLocations task groups to collect
+     * @return compressed metrics blob, empty when no task group is known here
+     */
+    public RawJobMetrics collectTaskGroupMetrics(List<TaskGroupLocation> taskGroupLocations) {
+        if (taskGroupLocations == null || taskGroupLocations.isEmpty()) {
+            return RawJobMetrics.of(new MetricsCompressor().getBlobAndReset());
+        }
+        Set<TaskGroupLocation> requested = new HashSet<>(taskGroupLocations);
+        return collectMetrics(
+                taskLocation -> requested.contains(taskLocation.getTaskGroupLocation()), null);
+    }
+
+    /**
+     * Collects the metrics of the running jobs whose names match the optional prefixes.
+     *
+     * <p>See {@link #collectTaskGroupMetrics(List)} for why this node answers the request locally.
+     *
+     * @param runningJobIds jobs the caller is interested in
+     * @param metricNamePrefixes optional metric name prefixes; {@code null} or empty keeps every
+     *     metric of those jobs
+     * @return compressed metrics blob, empty when no job of the set runs here
+     */
+    public RawJobMetrics collectJobMetrics(Set<Long> runningJobIds, String[] metricNamePrefixes) {
+        if (runningJobIds == null || runningJobIds.isEmpty()) {
+            return RawJobMetrics.of(new MetricsCompressor().getBlobAndReset());
+        }
+        return collectMetrics(
+                taskLocation -> runningJobIds.contains(taskLocation.getJobId()),
+                metricNamePrefixes);
+    }
+
+    private RawJobMetrics collectMetrics(
+            Predicate<TaskLocation> taskLocationFilter, String[] metricNamePrefixes) {
+        MetricsCompressor compressor = new MetricsCompressor();
+        collectLocalMetricsMap()
+                .forEach(
+                        (taskLocation, metricsContext) -> {
+                            if (!taskLocationFilter.test(taskLocation)) {
+                                return;
+                            }
+                            MetricDescriptor base = descriptorOf(taskLocation);
+                            metricsContext
+                                    .getMetrics()
+                                    .forEach(
+                                            (name, metric) -> {
+                                                if (!matchesPrefix(name, metricNamePrefixes)) {
+                                                    return;
+                                                }
+                                                MetricDescriptor descriptor =
+                                                        base.copy().withMetric(name);
+                                                if (metric instanceof Counter) {
+                                                    compressor.addLong(
+                                                            descriptor,
+                                                            ((Counter) metric).getCount());
+                                                } else if (metric instanceof Meter) {
+                                                    compressor.addDouble(
+                                                            descriptor, ((Meter) metric).getRate());
+                                                }
+                                            });
+                        });
+        return RawJobMetrics.of(compressor.getBlobAndReset());
+    }
+
+    private static boolean matchesPrefix(String metricName, String[] prefixes) {
+        if (prefixes == null || prefixes.length == 0) {
+            return true;
+        }
+        for (String prefix : prefixes) {
+            if (prefix != null && metricName.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Builds the descriptor of one task with the tags the Hazelcast registry attaches.
+     *
+     * @param taskLocation task whose metrics are being collected
+     * @return descriptor carrying the service, location and member tags
+     */
+    private MetricDescriptor descriptorOf(TaskLocation taskLocation) {
+        TaskGroupLocation taskGroupLocation = taskLocation.getTaskGroupLocation();
+        MetricDescriptor descriptor =
+                new MetricDescriptorImpl(
+                                DefaultMetricDescriptorSupplier.DEFAULT_DESCRIPTOR_SUPPLIER)
+                        .withTag(MetricTags.SERVICE, this.getClass().getSimpleName())
+                        .withTag(TASK_GROUP_LOCATION, taskGroupLocation.toString())
+                        .withTag(JOB_ID, String.valueOf(taskLocation.getJobId()))
+                        .withTag(PIPELINE_ID, String.valueOf(taskLocation.getPipelineId()))
+                        .withTag(TASK_GROUP_ID, String.valueOf(taskGroupLocation.getTaskGroupId()))
+                        .withTag(TASK_ID, String.valueOf(taskLocation.getTaskID()));
+        Address address = this.localAddress;
+        String addressString = address == null ? "" : address.toString();
+        String memberId = this.localMemberId;
+        descriptor.withTag(MEMBER, memberId == null ? addressString : memberId);
+        descriptor.withTag(ADDRESS, addressString);
+        return descriptor;
+    }
+
     private HashMap<TaskLocation, SeaTunnelMetricsContext> collectLocalMetricsMap() {
         Map<TaskGroupLocation, TaskGroupContext> contextMap = new HashMap<>();
         contextMap.putAll(finishedExecutionContexts);
@@ -1062,13 +1335,13 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * active count, queue size, and task counts. Only logs when fine level logging is enabled.
      */
     public void printTaskExecutionRuntimeInfo() {
-        if (logger.isFineEnabled()) {
+        if (logger.isDebugEnabled()) {
             ThreadPoolExecutor threadPoolExecutor = (ThreadPoolExecutor) executorService;
             int activeCount = threadPoolExecutor.getActiveCount();
             int taskQueueSize = threadShareTaskQueue.size();
             long completedTaskCount = threadPoolExecutor.getCompletedTaskCount();
             long taskCount = threadPoolExecutor.getTaskCount();
-            logger.fine(
+            logger.debug(
                     StringFormatUtils.formatTable(
                             "TaskExecutionServer Thread Pool Status",
                             "activeCount",
@@ -1234,16 +1507,48 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             // any references that remain in the detached bucket.
             asyncFunctionFutures.clear();
         } catch (CancellationException e) {
-            logger.warning(ExceptionUtils.getMessage(e));
+            logger.warn(ExceptionUtils.getMessage(e));
         }
-        logger.fine(
+        logger.debug(
                 String.format(
                         "Cancelled all async functions for task group %s",
                         context.getTaskGroup().getTaskGroupLocation()));
     }
 
+    /**
+     * Reports a job lifecycle event.
+     *
+     * <p>The Hazelcast plane keeps its event buffer. A node without a Hazelcast member hands the
+     * event to the coordinator reporter instead, which forwards it over the engine RPC surface.
+     *
+     * @param e event raised by a task
+     */
     public void reportEvent(Event e) {
-        eventService.reportEvent(e);
+        EventService events = eventService;
+        if (events != null) {
+            events.reportEvent(e);
+            return;
+        }
+        CoordinatorReporter reporter = this.coordinatorReporter;
+        if (reporter != null) {
+            reporter.reportEvent(e);
+            return;
+        }
+        logger.debug("Dropping event {}: this node has no event buffer or coordinator", e);
+    }
+
+    /**
+     * Answers whether a task group that ran on this node has finished executing.
+     *
+     * <p>A group that was never deployed here is not ended, so callers retrying an operation keep
+     * their normal retry budget instead of giving up on an unknown location.
+     *
+     * @param taskGroupLocation task group to inspect
+     * @return {@code true} when the group ran here and no longer executes
+     */
+    public boolean isTaskGroupEnded(TaskGroupLocation taskGroupLocation) {
+        return !executionContexts.containsKey(taskGroupLocation)
+                && finishedExecutionContexts.containsKey(taskGroupLocation);
     }
 
     /**
@@ -1306,16 +1611,16 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         && isRunning
                         && !taskGroupExecutionTracker.executionCompletedExceptionally());
             } catch (InterruptedException e) {
-                logger.warning(String.format("Interrupted task %d - %s", t.getTaskID(), t));
+                logger.warn(String.format("Interrupted task %d - %s", t.getTaskID(), t));
                 if (taskGroupExecutionTracker.executionException.get() == null
                         && !taskGroupExecutionTracker.isCancel.get()) {
                     taskGroupExecutionTracker.exception(e);
                 }
             } catch (Throwable e) {
                 if (taskGroupExecutionTracker.isCancel.get()) {
-                    logger.warning(String.format("Interrupted task %d - %s", t.getTaskID(), t));
+                    logger.warn(String.format("Interrupted task %d - %s", t.getTaskID(), t));
                 } else {
-                    logger.warning("Exception in " + t, e);
+                    logger.warn("Exception in " + t, e);
                 }
                 taskGroupExecutionTracker.exception(e);
             } finally {
@@ -1324,7 +1629,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     try {
                         tracker.task.close();
                     } catch (IOException e) {
-                        logger.severe("Close task error", e);
+                        logger.error("Close task error", e);
                     }
                 }
             }
@@ -1442,7 +1747,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         taskGroupExecutionTracker.exception(e);
                     }
                     taskGroupExecutionTracker.taskDone(taskTracker.task);
-                    logger.warning("Exception in " + taskTracker.task, e);
+                    logger.warn("Exception in " + taskTracker.task, e);
                     if (null != exclusiveTaskTracker.get()) {
                         break;
                     }
@@ -1451,7 +1756,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     taskGroupExecutionTracker.exception(e);
                     taskGroupExecutionTracker.taskDone(taskTracker.task);
                     // If it's exclusive need to end the work
-                    logger.warning("Exception in " + taskTracker.task, e);
+                    logger.warn("Exception in " + taskTracker.task, e);
                     if (null != exclusiveTaskTracker.get()) {
                         break;
                     }
@@ -1584,7 +1889,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                                     try {
                                                         task.cancel();
                                                     } catch (Throwable t) {
-                                                        logger.warning(
+                                                        logger.warn(
                                                                 String.format(
                                                                         "Cancel task %s external resources failed: %s",
                                                                         task.getTaskID(),
@@ -1595,7 +1900,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             } catch (RejectedExecutionException e) {
                 // The executor may already be shut down; never let this block the interrupt-based
                 // cancellation below.
-                logger.warning(
+                logger.warn(
                         "Submitting task external resource cancellation failed, the executor may "
                                 + "have been shut down: "
                                 + ExceptionUtils.getMessage(e));
@@ -1639,7 +1944,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 try {
                     updateMetricsContextInImap();
                 } catch (Throwable t) {
-                    logger.severe("update metrics context in imap failed", t);
+                    logger.error("update metrics context in imap failed", t);
                 }
                 if (ex == null) {
                     logger.info(
@@ -1709,7 +2014,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             cancellationFutures.remove(context);
 
             if (!activeGeneration.get()) {
-                logger.warning(
+                logger.warn(
                         String.format(
                                 "Task group %s execution %s finished after it was superseded",
                                 taskGroupLocation, context.getExecutionId()));
@@ -1717,17 +2022,17 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             try {
                 recycleClassLoader(taskGroupLocation, context);
             } catch (Throwable t) {
-                logger.severe("recycle classloader failed", t);
+                logger.error("recycle classloader failed", t);
             }
             try {
                 cancelAsyncFunctionFutures(context);
             } catch (Throwable t) {
-                logger.severe("cancel async function failed", t);
+                logger.error("cancel async function failed", t);
             }
             try {
                 cancelTimerFlushFutures(context);
             } catch (Throwable t) {
-                logger.severe("cancel timer-flush tasks failed", t);
+                logger.error("cancel timer-flush tasks failed", t);
             }
         }
 
@@ -1781,6 +2086,33 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             } finally {
                 currentThread.setName(originalName);
             }
+        }
+    }
+    /** Waits for the execution service to start, keeping the interrupt status on failure. */
+    private void awaitStarted(CountDownLatch startedLatch) {
+        try {
+            startedLatch.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new SeaTunnelEngineException(
+                    "Interrupted while waiting for the task execution service to start", e);
+        }
+    }
+
+    /**
+     * Deserializes a task with the job class loader installed as the thread context class loader.
+     *
+     * <p>Task code refers to connector classes by name, so the deserialization that reconstructs it
+     * must see the jars resolved for the job.
+     */
+    private Object deserializeWithClassLoader(ClassLoader classLoader, byte[] taskData) {
+        Thread currentThread = Thread.currentThread();
+        ClassLoader previousClassLoader = currentThread.getContextClassLoader();
+        currentThread.setContextClassLoader(classLoader);
+        try {
+            return taskPayloadSerializer.deserialize(taskData);
+        } finally {
+            currentThread.setContextClassLoader(previousClassLoader);
         }
     }
 }

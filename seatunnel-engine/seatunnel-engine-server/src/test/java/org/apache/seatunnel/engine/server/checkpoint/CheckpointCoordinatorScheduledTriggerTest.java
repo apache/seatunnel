@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointIDCounter;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 
@@ -66,7 +67,7 @@ class CheckpointCoordinatorScheduledTriggerTest {
                                 Mockito.mock(CheckpointIDCounter.class),
                                 null,
                                 executorService,
-                                runningJobStateIMap,
+                                new HazelcastJobStateStore(runningJobStateIMap),
                                 false,
                                 null));
         try {

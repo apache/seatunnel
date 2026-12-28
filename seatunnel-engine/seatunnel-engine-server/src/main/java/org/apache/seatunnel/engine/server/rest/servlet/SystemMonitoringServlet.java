@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.rest.service.SystemMonitoringService;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -32,9 +34,18 @@ import java.io.IOException;
 public class SystemMonitoringServlet extends BaseServlet {
     private final SystemMonitoringService systemMonitoringService;
 
+    public SystemMonitoringServlet(RestNodeContext nodeContext) {
+        super(nodeContext);
+        this.systemMonitoringService = new SystemMonitoringService(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public SystemMonitoringServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.systemMonitoringService = new SystemMonitoringService(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     @Override

@@ -17,7 +17,10 @@
 
 package org.apache.seatunnel.engine.core.job;
 
+import org.apache.seatunnel.engine.cluster.serialization.TaskPayloadSerializer;
 import org.apache.seatunnel.engine.common.config.JobConfig;
+import org.apache.seatunnel.engine.common.config.server.ResolvedWorkerPlan;
+import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.serializable.JobDataSerializerHook;
 
@@ -25,12 +28,14 @@ import com.hazelcast.internal.nio.BufferObjectDataInput;
 import com.hazelcast.internal.nio.IOUtil;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.serialization.SerializationService;
+import com.hazelcast.internal.serialization.impl.HeapData;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 import lombok.NonNull;
 
 import java.io.IOException;
+import java.io.Serializable;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.net.URL;
@@ -41,12 +46,19 @@ import java.util.Set;
 /**
  * Immutable job submission payload shared between the submitter and the engine master.
  *
- * <p>The serialized layout keeps the historic prefix unchanged and appends restore metadata as an
- * optional trailer. Old payloads without the trailer derive restore semantics from {@code
- * isStartWithSavePoint}; new payloads carry explicit {@link RestoreMode} and {@code
- * restoreSourceJobId} values.
+ * <p>The logical DAG and its vertices travel as opaque bytes produced by the active control plane's
+ * {@link TaskPayloadSerializer}, so building or reading the payload does not require a Hazelcast
+ * serialization service. The serialized layout keeps the historic prefix unchanged and appends
+ * restore metadata as an optional trailer; old payloads without the trailer derive restore
+ * semantics from {@code isStartWithSavePoint}.
+ *
+ * <p>The class is also Java-serializable so the quorum control plane can carry the whole job
+ * description as one opaque payload. Its own wire form remains the {@code
+ * IdentifiedDataSerializable} layout above, which keeps existing clusters compatible.
  */
-public class JobImmutableInformation implements IdentifiedDataSerializable {
+public class JobImmutableInformation implements IdentifiedDataSerializable, Serializable {
+    private static final long serialVersionUID = 1L;
+
     private long jobId;
 
     private String jobName;
@@ -59,9 +71,9 @@ public class JobImmutableInformation implements IdentifiedDataSerializable {
 
     private long createTime;
 
-    private Data logicalDag;
+    private byte[] logicalDag;
 
-    private final List<Data> logicalVertexDataList = new ArrayList<>();
+    private final List<byte[]> logicalVertexDataList = new ArrayList<>();
 
     private final List<Set<URL>> logicalVertexJarsList = new ArrayList<>();
 
@@ -81,6 +93,15 @@ public class JobImmutableInformation implements IdentifiedDataSerializable {
     // including the storage path of the Jar package on the server.
     private List<ConnectorJarIdentifier> connectorJarIdentifiers;
 
+    /**
+     * Resolved dedicated-worker plan, persisted by the first coordinator that schedules the job.
+     *
+     * <p>Absent for shared mode and for jobs submitted before dedicated mode existed. It is written
+     * as a second trailer after the restore metadata, so old payloads remain readable and old
+     * readers ignore it.
+     */
+    private ResolvedWorkerPlan resolvedWorkerPlan;
+
     public JobImmutableInformation() {}
 
     public JobImmutableInformation(
@@ -96,7 +117,7 @@ public class JobImmutableInformation implements IdentifiedDataSerializable {
                 jobName,
                 isStartWithSavePoint ? RestoreMode.SAVEPOINT : RestoreMode.NONE,
                 isStartWithSavePoint ? jobId : null,
-                serializationService,
+                codec(serializationService),
                 logicalDag,
                 pluginJarsUrls,
                 connectorJarIdentifiers);
@@ -111,23 +132,15 @@ public class JobImmutableInformation implements IdentifiedDataSerializable {
             @NonNull LogicalDag logicalDag,
             @NonNull List<URL> pluginJarsUrls,
             @NonNull List<ConnectorJarIdentifier> connectorJarIdentifiers) {
-        this.createTime = System.currentTimeMillis();
-        this.jobId = jobId;
-        this.jobName = jobName;
-        this.restoreMode = restoreMode == null ? RestoreMode.NONE : restoreMode;
-        this.restoreSourceJobId = restoreSourceJobId;
-        this.isStartWithSavePoint = this.restoreMode == RestoreMode.SAVEPOINT;
-        logicalDag
-                .getLogicalVertexMap()
-                .forEach(
-                        (k, v) -> {
-                            logicalVertexDataList.add(serializationService.toData(v));
-                            logicalVertexJarsList.add(v.getAction().getJarUrls());
-                        });
-        this.logicalDag = serializationService.toData(logicalDag);
-        this.jobConfig = logicalDag.getJobConfig();
-        this.pluginJarsUrls = pluginJarsUrls;
-        this.connectorJarIdentifiers = connectorJarIdentifiers;
+        this(
+                jobId,
+                jobName,
+                restoreMode,
+                restoreSourceJobId,
+                codec(serializationService),
+                logicalDag,
+                pluginJarsUrls,
+                connectorJarIdentifiers);
     }
 
     public JobImmutableInformation(
@@ -141,7 +154,71 @@ public class JobImmutableInformation implements IdentifiedDataSerializable {
                 jobId,
                 jobName,
                 false,
-                serializationService,
+                codec(serializationService),
+                logicalDag,
+                pluginJarsUrls,
+                connectorJarIdentifiers);
+    }
+
+    public JobImmutableInformation(
+            long jobId,
+            String jobName,
+            boolean isStartWithSavePoint,
+            TaskPayloadSerializer serializer,
+            @NonNull LogicalDag logicalDag,
+            @NonNull List<URL> pluginJarsUrls,
+            @NonNull List<ConnectorJarIdentifier> connectorJarIdentifiers) {
+        this(
+                jobId,
+                jobName,
+                isStartWithSavePoint ? RestoreMode.SAVEPOINT : RestoreMode.NONE,
+                isStartWithSavePoint ? jobId : null,
+                serializer,
+                logicalDag,
+                pluginJarsUrls,
+                connectorJarIdentifiers);
+    }
+
+    public JobImmutableInformation(
+            long jobId,
+            String jobName,
+            RestoreMode restoreMode,
+            Long restoreSourceJobId,
+            @NonNull TaskPayloadSerializer serializer,
+            @NonNull LogicalDag logicalDag,
+            @NonNull List<URL> pluginJarsUrls,
+            @NonNull List<ConnectorJarIdentifier> connectorJarIdentifiers) {
+        this.createTime = System.currentTimeMillis();
+        this.jobId = jobId;
+        this.jobName = jobName;
+        this.restoreMode = restoreMode == null ? RestoreMode.NONE : restoreMode;
+        this.restoreSourceJobId = restoreSourceJobId;
+        this.isStartWithSavePoint = this.restoreMode == RestoreMode.SAVEPOINT;
+        logicalDag
+                .getLogicalVertexMap()
+                .forEach(
+                        (k, v) -> {
+                            logicalVertexDataList.add(serializer.serialize(v));
+                            logicalVertexJarsList.add(v.getAction().getJarUrls());
+                        });
+        this.logicalDag = serializer.serialize(logicalDag);
+        this.jobConfig = logicalDag.getJobConfig();
+        this.pluginJarsUrls = pluginJarsUrls;
+        this.connectorJarIdentifiers = connectorJarIdentifiers;
+    }
+
+    public JobImmutableInformation(
+            long jobId,
+            String jobName,
+            TaskPayloadSerializer serializer,
+            @NonNull LogicalDag logicalDag,
+            @NonNull List<URL> pluginJarsUrls,
+            @NonNull List<ConnectorJarIdentifier> connectorJarIdentifiers) {
+        this(
+                jobId,
+                jobName,
+                false,
+                serializer,
                 logicalDag,
                 pluginJarsUrls,
                 connectorJarIdentifiers);
@@ -175,8 +252,22 @@ public class JobImmutableInformation implements IdentifiedDataSerializable {
         return jobName;
     }
 
-    public Data getLogicalDag() {
+    public byte[] getLogicalDag() {
         return logicalDag;
+    }
+
+    /** @return the resolved dedicated-worker plan, or null when the job does not use one */
+    public ResolvedWorkerPlan getResolvedWorkerPlan() {
+        return resolvedWorkerPlan;
+    }
+
+    /**
+     * Stores the plan the coordinator resolved for this job.
+     *
+     * @param resolvedWorkerPlan resolved plan, or null for shared mode
+     */
+    public void setResolvedWorkerPlan(ResolvedWorkerPlan resolvedWorkerPlan) {
+        this.resolvedWorkerPlan = resolvedWorkerPlan;
     }
 
     public JobConfig getJobConfig() {
@@ -191,7 +282,7 @@ public class JobImmutableInformation implements IdentifiedDataSerializable {
         return connectorJarIdentifiers;
     }
 
-    public List<Data> getLogicalVertexDataList() {
+    public List<byte[]> getLogicalVertexDataList() {
         return logicalVertexDataList;
     }
 
@@ -217,10 +308,10 @@ public class JobImmutableInformation implements IdentifiedDataSerializable {
         out.writeLong(createTime);
         out.writeInt(logicalVertexDataList.size());
         for (int i = 0; i < logicalVertexDataList.size(); i++) {
-            IOUtil.writeData(out, logicalVertexDataList.get(i));
+            IOUtil.writeData(out, toData(logicalVertexDataList.get(i)));
             out.writeObject(logicalVertexJarsList.get(i));
         }
-        IOUtil.writeData(out, logicalDag);
+        IOUtil.writeData(out, toData(logicalDag));
         out.writeObject(jobConfig);
         out.writeObject(pluginJarsUrls);
         out.writeObject(connectorJarIdentifiers);
@@ -228,6 +319,16 @@ public class JobImmutableInformation implements IdentifiedDataSerializable {
         out.writeBoolean(restoreSourceJobId != null);
         if (restoreSourceJobId != null) {
             out.writeLong(restoreSourceJobId);
+        }
+        // Second trailer: a resolved dedicated-worker plan. Older readers stop after the restore
+        // trailer and never observe these bytes.
+        out.writeBoolean(resolvedWorkerPlan != null);
+        if (resolvedWorkerPlan != null) {
+            out.writeInt(resolvedWorkerPlan.getRequiredSlots());
+            out.writeInt(resolvedWorkerPlan.getWorkerSpecification().getMemoryMb());
+            out.writeInt(resolvedWorkerPlan.getWorkerSpecification().getCpuCores());
+            out.writeInt(resolvedWorkerPlan.getWorkerSpecification().getSlots());
+            out.writeInt(resolvedWorkerPlan.getWorkerCount());
         }
     }
 
@@ -239,10 +340,10 @@ public class JobImmutableInformation implements IdentifiedDataSerializable {
         createTime = in.readLong();
         int size = in.readInt();
         for (int i = 0; i < size; i++) {
-            logicalVertexDataList.add(IOUtil.readData(in));
+            logicalVertexDataList.add(fromData(IOUtil.readData(in)));
             logicalVertexJarsList.add(in.readObject());
         }
-        logicalDag = IOUtil.readData(in);
+        logicalDag = fromData(IOUtil.readData(in));
         jobConfig = in.readObject();
         pluginJarsUrls = in.readObject();
         connectorJarIdentifiers = in.readObject();
@@ -257,6 +358,34 @@ public class JobImmutableInformation implements IdentifiedDataSerializable {
                 restoreSourceJobId = null;
             }
         }
+        if (hasRemainingBytes(in) && in.readBoolean()) {
+            int requiredSlots = in.readInt();
+            WorkerSpecification specification =
+                    new WorkerSpecification(in.readInt(), in.readInt(), in.readInt());
+            resolvedWorkerPlan = new ResolvedWorkerPlan(requiredSlots, specification, in.readInt());
+        }
+    }
+
+    private static Data toData(byte[] payload) {
+        return payload == null ? null : new HeapData(payload);
+    }
+
+    private static byte[] fromData(Data data) {
+        return data == null ? null : data.toByteArray();
+    }
+
+    private static TaskPayloadSerializer codec(SerializationService serializationService) {
+        return new TaskPayloadSerializer() {
+            @Override
+            public byte[] serialize(Object payload) {
+                return serializationService.toData(payload).toByteArray();
+            }
+
+            @Override
+            public Object deserialize(byte[] payload) {
+                return serializationService.toObject(new HeapData(payload));
+            }
+        };
     }
 
     private static boolean hasRemainingBytes(ObjectDataInput in) throws IOException {

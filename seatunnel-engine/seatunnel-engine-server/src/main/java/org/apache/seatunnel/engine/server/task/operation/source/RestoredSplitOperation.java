@@ -17,15 +17,12 @@
 
 package org.apache.seatunnel.engine.server.task.operation.source;
 
-import org.apache.seatunnel.api.source.SourceSplit;
-import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.TaskExecutionService;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
+import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
-import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -35,7 +32,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
-public class RestoredSplitOperation extends TaskOperation {
+public class RestoredSplitOperation extends TaskOperation implements RpcOperation {
 
     private List<byte[]> splits;
     private Integer subtaskIndex;
@@ -47,6 +44,22 @@ public class RestoredSplitOperation extends TaskOperation {
         super(enumeratorLocation);
         this.splits = splits;
         this.subtaskIndex = subtaskIndex;
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.RESTORED_SPLIT;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeRestoredSplitRequest(taskLocation, splits, subtaskIndex);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        TaskRpc.decodeEmptyResponse(payload);
+        return null;
     }
 
     @Override
@@ -83,35 +96,11 @@ public class RestoredSplitOperation extends TaskOperation {
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
-        RetryUtils.retryWithException(
-                () -> {
-                    SourceSplitEnumeratorTask<SourceSplit> task =
-                            taskExecutionService.getTask(taskLocation);
-                    ClassLoader taskClassLoader =
-                            taskExecutionService
-                                    .getExecutionContext(taskLocation.getTaskGroupLocation())
-                                    .getClassLoader(task.getTaskID());
-                    ClassLoader mainClassLoader = Thread.currentThread().getContextClassLoader();
-
-                    List<SourceSplit> deserializeSplits = new ArrayList<>();
-                    try {
-                        Thread.currentThread().setContextClassLoader(taskClassLoader);
-                        for (byte[] split : splits) {
-                            deserializeSplits.add(task.getSplitSerializer().deserialize(split));
-                        }
-                        task.addSplitsBack(deserializeSplits, subtaskIndex);
-                    } finally {
-                        Thread.currentThread().setContextClassLoader(mainClassLoader);
-                    }
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        exception ->
-                                exception instanceof TaskGroupContextNotFoundException
-                                        && !server.taskIsEnded(taskLocation.getTaskGroupLocation()),
-                        Constant.OPERATION_RETRY_SLEEP));
+        TaskRpc.decodeEmptyResponse(
+                server.getRpcDispatcher()
+                        .invoke(
+                                TaskRpc.RESTORED_SPLIT,
+                                TaskRpc.encodeRestoredSplitRequest(
+                                        taskLocation, splits, subtaskIndex)));
     }
 }

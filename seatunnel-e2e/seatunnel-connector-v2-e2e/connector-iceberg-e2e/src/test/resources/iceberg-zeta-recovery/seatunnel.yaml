@@ -17,6 +17,9 @@
 
 seatunnel:
   engine:
+    # These tests run the Hazelcast control plane; the default backend is raft.
+    cluster:
+      backend: hazelcast
     backup-count: 0
     queue-type: blockingqueue
     classloader-cache-mode: false

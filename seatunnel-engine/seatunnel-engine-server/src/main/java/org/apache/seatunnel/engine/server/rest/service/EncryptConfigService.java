@@ -17,26 +17,41 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigRenderOptions;
 
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.core.starter.utils.ConfigShadeUtils;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.utils.RestUtil;
 
-import com.hazelcast.internal.json.Json;
-import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
 public class EncryptConfigService extends BaseService {
-    public EncryptConfigService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+    public EncryptConfigService(RestNodeContext nodeContext) {
+        super(nodeContext);
     }
 
-    public JsonObject encryptConfig(byte[] requestBody) {
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
+    public EncryptConfigService(NodeEngineImpl nodeEngine) {
+        this(HazelcastRestNodeContext.of(nodeEngine));
+    }
+
+    public ObjectNode encryptConfig(byte[] requestBody) {
         Config config = RestUtil.buildConfig(requestHandle(requestBody));
         Config encryptConfig = ConfigShadeUtils.encryptConfig(config);
         String encryptString =
                 encryptConfig.root().render(ConfigRenderOptions.concise().setJson(true));
-        return Json.parse(encryptString).asObject();
+        try {
+            return (ObjectNode) JsonUtils.stringToJsonNode(encryptString);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Encrypted configuration is not valid JSON", e);
+        }
     }
 }

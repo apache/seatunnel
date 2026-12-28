@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.event;
 
 import org.apache.seatunnel.api.event.StainTraceEvent;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastEventBuffer;
 import org.apache.seatunnel.engine.server.trace.StainTracePayload;
 import org.apache.seatunnel.engine.server.trace.StainTraceStage;
 
@@ -83,7 +84,7 @@ class JobEventLocalFileHandlerTest {
                 new JobEventLocalFileHandler(
                         tempDir.toString(),
                         Duration.ofHours(1),
-                        ringbuffer,
+                        new HazelcastEventBuffer<>(ringbuffer),
                         10000,
                         10 * 1024 * 1024L);
 

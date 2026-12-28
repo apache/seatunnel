@@ -17,6 +17,9 @@
 
 seatunnel:
   engine:
+    # These tests run the Hazelcast control plane; the default backend is raft.
+    cluster:
+      backend: hazelcast
     history-job-expire-minutes: 1440
     backup-count: 2
     queue-type: blockingqueue

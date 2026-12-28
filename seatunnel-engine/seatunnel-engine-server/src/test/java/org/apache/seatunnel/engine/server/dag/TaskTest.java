@@ -34,6 +34,7 @@ import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.common.constants.JobMode;
 import org.apache.seatunnel.connectors.seatunnel.console.sink.ConsoleSink;
 import org.apache.seatunnel.connectors.seatunnel.fake.source.FakeSource;
+import org.apache.seatunnel.engine.cluster.hazelcast.HazelcastEngineIdGenerator;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
@@ -49,12 +50,15 @@ import org.apache.seatunnel.engine.core.dag.logical.LogicalVertex;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.TestUtils;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.hazelcast.HazelcastStateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PlanUtils;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.runtime.HazelcastCoordinatorRuntime;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -184,16 +188,19 @@ public class TaskTest extends AbstractSeaTunnelServerTest {
         PhysicalPlan physicalPlan =
                 PlanUtils.fromLogicalDAG(
                                 logicalDag,
-                                nodeEngine,
+                                new HazelcastCoordinatorRuntime(nodeEngine, server),
                                 jobImmutableInformation,
                                 System.currentTimeMillis(),
                                 Executors.newCachedThreadPool(),
                                 server.getClassLoaderService(),
-                                instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME),
-                                runningJobState,
-                                runningJobStateTimestamp,
+                                new HazelcastEngineIdGenerator(
+                                        instance.getFlakeIdGenerator(
+                                                Constant.SEATUNNEL_ID_GENERATOR_NAME)),
+                                new HazelcastJobStateStore(runningJobState),
+                                new HazelcastStateTimestampStateStore(runningJobStateTimestamp),
                                 QueueType.BLOCKINGQUEUE,
-                                new EngineConfig())
+                                new EngineConfig(),
+                                server.getTaskPayloadSerializer())
                         .f0();
 
         Assertions.assertEquals(physicalPlan.getPipelineList().size(), 1);
@@ -254,16 +261,19 @@ public class TaskTest extends AbstractSeaTunnelServerTest {
         PhysicalPlan physicalPlan =
                 PlanUtils.fromLogicalDAG(
                                 testLogicalDag,
-                                nodeEngine,
+                                new HazelcastCoordinatorRuntime(nodeEngine, server),
                                 jobImmutableInformation,
                                 System.currentTimeMillis(),
                                 Executors.newCachedThreadPool(),
                                 server.getClassLoaderService(),
-                                instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME),
-                                runningJobState,
-                                runningJobStateTimestamp,
+                                new HazelcastEngineIdGenerator(
+                                        instance.getFlakeIdGenerator(
+                                                Constant.SEATUNNEL_ID_GENERATOR_NAME)),
+                                new HazelcastJobStateStore(runningJobState),
+                                new HazelcastStateTimestampStateStore(runningJobStateTimestamp),
                                 QueueType.BLOCKINGQUEUE,
-                                new EngineConfig())
+                                new EngineConfig(),
+                                server.getTaskPayloadSerializer())
                         .f0();
         Assertions.assertEquals(2, physicalPlan.getPipelineList().size());
         for (int i = 0; i < physicalPlan.getPipelineList().size(); i++) {

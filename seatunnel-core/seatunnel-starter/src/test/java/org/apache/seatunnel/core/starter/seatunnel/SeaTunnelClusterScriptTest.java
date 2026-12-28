@@ -25,6 +25,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -122,6 +124,89 @@ public class SeaTunnelClusterScriptTest {
     }
 
     /**
+     * Verifies that the quorum controller launcher starts the controller class with the
+     * distribution configuration instead of the Hazelcast cluster entry point.
+     */
+    @Test
+    public void testQuorumControllerScriptLaunchesTheControllerClass() throws Exception {
+        Path appDirectory = createMinimalDistribution();
+        Path launcher = appDirectory.resolve("bin/seatunnel-quorum-controller.sh");
+        Files.copy(locateScript("seatunnel-quorum-controller.sh"), launcher);
+
+        Path capturedArguments = temporaryDirectory.resolve("quorum-java-args.txt");
+        Path fakeJavaDirectory = createFakeJava(capturedArguments);
+        Path configFile = appDirectory.resolve("config/seatunnel.yaml");
+        ProcessBuilder builder = new ProcessBuilder("/bin/bash", launcher.toString());
+        builder.directory(temporaryDirectory.resolve("working-dir").toFile());
+        Map<String, String> environment = builder.environment();
+        environment.put(
+                "PATH",
+                fakeJavaDirectory
+                        + System.getProperty("path.separator")
+                        + environment.getOrDefault("PATH", ""));
+        environment.put("CAPTURE_FILE", capturedArguments.toString());
+        environment.put("SEATUNNEL_CONFIG", configFile.toString());
+        environment.remove("JAVA_OPTS");
+
+        Process process = builder.start();
+        try {
+            Assertions.assertTrue(process.waitFor(10, TimeUnit.SECONDS));
+            Assertions.assertEquals(0, process.exitValue());
+        } finally {
+            process.destroyForcibly();
+        }
+
+        List<String> arguments = Files.readAllLines(capturedArguments, StandardCharsets.UTF_8);
+        Assertions.assertTrue(arguments.contains("-Dseatunnel.home=" + appDirectory));
+        Assertions.assertTrue(arguments.contains("-Dseatunnel.config=" + configFile));
+        Assertions.assertEquals(
+                "org.apache.seatunnel.core.starter.seatunnel.SeaTunnelQuorumController",
+                arguments.get(arguments.size() - 1));
+        String classpath = arguments.get(arguments.indexOf("-cp") + 1);
+        Assertions.assertTrue(
+                classpath.contains(appDirectory.resolve("lib").toString() + "/*"),
+                "The controller should see every jar in the distribution lib directory");
+        Assertions.assertTrue(
+                classpath.contains(
+                        appDirectory.resolve("starter/seatunnel-starter.jar").toString()),
+                "The controller should load its own starter classes");
+    }
+
+    /** Verifies that the controller launcher refuses to start without a configuration file. */
+    @Test
+    public void testQuorumControllerScriptRefusesAMissingConfigFile() throws Exception {
+        Path appDirectory = createMinimalDistribution();
+        Path launcher = appDirectory.resolve("bin/seatunnel-quorum-controller.sh");
+        Files.copy(locateScript("seatunnel-quorum-controller.sh"), launcher);
+        Path missingConfig = temporaryDirectory.resolve("absent-seatunnel.yaml");
+
+        ProcessBuilder builder = new ProcessBuilder("/bin/bash", launcher.toString());
+        builder.directory(temporaryDirectory.resolve("working-dir").toFile());
+        builder.redirectErrorStream(true);
+        builder.environment().put("SEATUNNEL_CONFIG", missingConfig.toString());
+        Process process = builder.start();
+        try {
+            Assertions.assertTrue(process.waitFor(10, TimeUnit.SECONDS));
+            Assertions.assertEquals(1, process.exitValue());
+            String output =
+                    new String(readAllBytes(process.getInputStream()), StandardCharsets.UTF_8);
+            Assertions.assertTrue(output.contains("does not exist"), output);
+        } finally {
+            process.destroyForcibly();
+        }
+    }
+
+    private static byte[] readAllBytes(InputStream input) throws Exception {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        byte[] chunk = new byte[1024];
+        int read;
+        while ((read = input.read(chunk)) >= 0) {
+            buffer.write(chunk, 0, read);
+        }
+        return buffer.toByteArray();
+    }
+
+    /**
      * Verifies that an externally configured SeaTunnel home is forwarded without being overwritten
      * by the script fallback.
      */
@@ -193,6 +278,37 @@ public class SeaTunnelClusterScriptTest {
                 "SeaTunnel home JVM options should be appended before later JVM options");
     }
 
+    @Test
+    public void testClusterScriptSkipsHazelcastConfigOnQuorumBackend() throws Exception {
+        Path appDirectory = createMinimalDistribution();
+        Files.write(
+                appDirectory.resolve("config/seatunnel.yaml"),
+                ("seatunnel:\n" + "  engine:\n" + "    cluster:\n" + "      backend: raft\n")
+                        .getBytes(StandardCharsets.UTF_8));
+
+        List<String> arguments = runClusterScript(appDirectory, null);
+
+        Assertions.assertFalse(
+                arguments.stream().anyMatch(a -> a.startsWith("-Dhazelcast.config=")),
+                "The quorum control plane reads seatunnel.yaml only");
+    }
+
+    @Test
+    public void testClusterScriptPassesHazelcastConfigOnHazelcastBackend() throws Exception {
+        Path appDirectory = createMinimalDistribution();
+        Files.write(
+                appDirectory.resolve("config/seatunnel.yaml"),
+                ("seatunnel:\n" + "  engine:\n" + "    cluster:\n" + "      backend: hazelcast\n")
+                        .getBytes(StandardCharsets.UTF_8));
+
+        List<String> arguments = runClusterScript(appDirectory, null);
+
+        Assertions.assertTrue(
+                arguments.contains(
+                        "-Dhazelcast.config=" + appDirectory.resolve("config/hazelcast.yaml")),
+                "The Hazelcast control plane still reads its member configuration");
+    }
+
     private List<String> runClusterScript(Path appDirectory, Path seaTunnelHome) throws Exception {
         Path capturedArguments = temporaryDirectory.resolve("java-args.txt");
         Path fakeJavaDirectory = createFakeJava(capturedArguments);
@@ -245,12 +361,16 @@ public class SeaTunnelClusterScriptTest {
         return appDirectory;
     }
 
-    private Path locateClusterScript() {
-        Path modulePath = Paths.get("src/main/bin/seatunnel-cluster.sh");
+    private Path locateScript(String name) {
+        Path modulePath = Paths.get("src/main/bin").resolve(name);
         if (Files.exists(modulePath)) {
             return modulePath;
         }
-        return Paths.get("seatunnel-core/seatunnel-starter/src/main/bin/seatunnel-cluster.sh");
+        return Paths.get("seatunnel-core/seatunnel-starter/src/main/bin").resolve(name);
+    }
+
+    private Path locateClusterScript() {
+        return locateScript("seatunnel-cluster.sh");
     }
 
     private Path locateWindowsClusterScript() {

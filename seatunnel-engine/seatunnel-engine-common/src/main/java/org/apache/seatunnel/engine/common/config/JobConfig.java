@@ -30,11 +30,14 @@ import lombok.Getter;
 import lombok.Setter;
 
 import java.io.IOException;
+import java.io.Serializable;
 import java.util.HashMap;
 import java.util.Map;
 
 @Data
-public class JobConfig implements IdentifiedDataSerializable {
+public class JobConfig implements IdentifiedDataSerializable, Serializable {
+    private static final long serialVersionUID = 1L;
+
     private String name = EnvCommonOptions.JOB_NAME.defaultValue();
     private JobContext jobContext;
 

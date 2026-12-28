@@ -21,7 +21,9 @@ import org.apache.seatunnel.core.starter.seatunnel.args.ServerCommandArgs;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterBackend;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 
 import org.junit.jupiter.api.Assertions;
@@ -42,6 +44,23 @@ public class ServerExecuteCommandTest {
     @EnabledOnJre(value = {JRE.JAVA_11, JRE.JAVA_17})
     public void testSupportedJavaVersionCheck() {
         Assertions.assertFalse(ServerExecuteCommand.isUnsupportedJavaVersion());
+    }
+
+    @Test
+    public void testQuorumDispatchOnlyForClusterRaftBackend() {
+        SeaTunnelConfig config = new SeaTunnelConfig();
+        config.getEngineConfig().getClusterConfig().setBackend(ClusterBackend.RAFT);
+
+        config.getEngineConfig().setMode(ExecutionMode.CLUSTER);
+        Assertions.assertTrue(ServerExecuteCommand.usesQuorumControlPlane(config));
+
+        // Local mode keeps its in-process Hazelcast member even with the Raft backend.
+        config.getEngineConfig().setMode(ExecutionMode.LOCAL);
+        Assertions.assertFalse(ServerExecuteCommand.usesQuorumControlPlane(config));
+
+        config.getEngineConfig().setMode(ExecutionMode.CLUSTER);
+        config.getEngineConfig().getClusterConfig().setBackend(ClusterBackend.HAZELCAST);
+        Assertions.assertFalse(ServerExecuteCommand.usesQuorumControlPlane(config));
     }
 
     @Test
@@ -86,6 +105,8 @@ public class ServerExecuteCommandTest {
     public void testMemberList() throws InterruptedException {
         String clusterName = getClusterName("ServerExecuteCommandTest");
         SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
+        // This test starts Hazelcast members; the distribution default is the quorum plane.
+        seaTunnelConfig.getEngineConfig().getClusterConfig().setBackend(ClusterBackend.HAZELCAST);
         seaTunnelConfig.getHazelcastConfig().setClusterName(clusterName);
         seaTunnelConfig.getEngineConfig().getHttpConfig().setEnableDynamicPort(true);
 

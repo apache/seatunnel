@@ -18,6 +18,8 @@
 package org.apache.seatunnel.engine.server.rest.servlet;
 
 import org.apache.seatunnel.engine.server.rest.ErrResponse;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.rest.service.OptionRulesService;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -36,9 +38,18 @@ public class OptionRulesServlet extends BaseServlet {
 
     private final OptionRulesService optionRulesService;
 
+    public OptionRulesServlet(RestNodeContext nodeContext) {
+        super(nodeContext);
+        this.optionRulesService = new OptionRulesService(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public OptionRulesServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.optionRulesService = new OptionRulesService(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     @Override

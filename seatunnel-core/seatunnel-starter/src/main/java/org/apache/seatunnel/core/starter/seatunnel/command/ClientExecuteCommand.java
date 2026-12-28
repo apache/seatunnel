@@ -37,9 +37,13 @@ import org.apache.seatunnel.engine.client.job.JobStatusRunner;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.DryRunSampleConfig;
+import org.apache.seatunnel.engine.common.config.EngineClientConfig;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterBackend;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ControllerConfig;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
@@ -59,6 +63,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -111,7 +116,7 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
                 seaTunnelConfig.getHazelcastConfig().setClusterName(clusterName);
                 clientConfig.setClusterName(clusterName);
             }
-            engineClient = new SeaTunnelClient(clientConfig);
+            engineClient = createSeaTunnelClient(seaTunnelConfig, clientConfig, isLocalMode);
             if (clientCommandArgs.isListJob()) {
                 String jobStatus = engineClient.getJobClient().listJobStatus(true);
                 System.out.println(jobStatus);
@@ -396,5 +401,37 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
                 clientJobProxy.cancelJob();
             }
         }
+    }
+
+    /**
+     * Creates the client that speaks the cluster's control-plane protocol.
+     *
+     * <p>Local mode always starts an in-process Hazelcast member, so it stays on the Hazelcast
+     * client protocol. A cluster with {@code cluster.backend=raft} is reached over the engine's own
+     * gRPC protocol, using the configured controller endpoints.
+     *
+     * @param seaTunnelConfig engine configuration read from the job's environment
+     * @param clientConfig Hazelcast client configuration
+     * @param isLocalMode whether the command starts an in-process cluster
+     * @return client for the selected control plane
+     */
+    private static SeaTunnelClient createSeaTunnelClient(
+            SeaTunnelConfig seaTunnelConfig, ClientConfig clientConfig, boolean isLocalMode) {
+        ClusterConfig cluster = seaTunnelConfig.getEngineConfig().getClusterConfig();
+        if (!isLocalMode && cluster.getBackend() == ClusterBackend.RAFT) {
+            ControllerConfig controller = cluster.getController();
+            EngineClientConfig engineClientConfig = new EngineClientConfig();
+            engineClientConfig.setClusterName(cluster.getName());
+            List<String> controllers = new ArrayList<>();
+            controller
+                    .getVoters()
+                    .forEach(
+                            voter ->
+                                    controllers.add(
+                                            voter.getHost() + ":" + controller.getRpcPort()));
+            engineClientConfig.setControllers(controllers);
+            return new SeaTunnelClient(engineClientConfig);
+        }
+        return new SeaTunnelClient(clientConfig);
     }
 }

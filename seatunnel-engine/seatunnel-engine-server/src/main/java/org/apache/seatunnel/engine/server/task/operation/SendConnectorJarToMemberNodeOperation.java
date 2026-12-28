@@ -17,11 +17,13 @@
 
 package org.apache.seatunnel.engine.server.task.operation;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.core.job.ConnectorJar;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
+import org.apache.seatunnel.engine.server.rpc.TaskRpc;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
-import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
@@ -31,7 +33,7 @@ import com.hazelcast.spi.impl.operationservice.Operation;
 import java.io.IOException;
 
 public class SendConnectorJarToMemberNodeOperation extends Operation
-        implements IdentifiedDataSerializable {
+        implements IdentifiedDataSerializable, RpcOperation {
 
     private ConnectorJar connectorJar;
     private ConnectorJarIdentifier connectorJarIdentifier;
@@ -57,13 +59,24 @@ public class SendConnectorJarToMemberNodeOperation extends Operation
     @Override
     public void run() throws Exception {
         SeaTunnelServer seaTunnelServer = getService();
-        if (seaTunnelServer.getTaskExecutionService() == null) {
-            return;
-        }
-        ServerConnectorPackageClient serverConnectorPackageClient =
-                seaTunnelServer.getTaskExecutionService().getServerConnectorPackageClient();
-        serverConnectorPackageClient.storageConnectorJarFile(
-                connectorJar.getData(), connectorJarIdentifier);
+        TaskRpc.decodeEmptyResponse(
+                seaTunnelServer.getRpcDispatcher().invoke(rpcMethod(), encodeRequest()));
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return TaskRpc.SEND_CONNECTOR_JAR;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return TaskRpc.encodeConnectorJarRequest(connectorJar, connectorJarIdentifier);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        TaskRpc.decodeEmptyResponse(payload);
+        return null;
     }
 
     @Override

@@ -20,6 +20,8 @@ package org.apache.seatunnel.engine.server.dag.physical;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.hazelcast.HazelcastStateTimestampStateStore;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 
 import org.junit.jupiter.api.Test;
@@ -123,8 +125,8 @@ class SubPlanDeploymentTest {
                 coordinators,
                 jobInformation,
                 mock(ExecutorService.class),
-                states,
-                timestamps,
+                new HazelcastJobStateStore(states),
+                new HazelcastStateTimestampStateStore(timestamps),
                 Collections.emptyMap());
     }
 

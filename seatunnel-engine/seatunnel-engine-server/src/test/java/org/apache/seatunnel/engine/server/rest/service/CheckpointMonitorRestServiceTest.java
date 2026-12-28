@@ -17,15 +17,15 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.CoordinatorHost;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
-
-import com.hazelcast.internal.json.JsonObject;
-import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import java.util.Optional;
 
@@ -45,20 +45,16 @@ public class CheckpointMonitorRestServiceTest {
     private static final long JOB_ID = 852L;
 
     /**
-     * Overrides the server lookup so the response can be built without a running cluster. {@code
-     * getSeaTunnelServer} is protected for this reason; {@code getMonitorService} below it is
-     * private and reaches the mock through it.
+     * Supplies the monitor through the node context so the response can be built without a running
+     * cluster. {@code getMonitorService} is private and reaches the mock through the context.
      */
     private static CheckpointMonitorRestService serviceReturning(
             CheckpointMonitorService monitorService) {
-        SeaTunnelServer server = mock(SeaTunnelServer.class);
-        when(server.getCheckpointMonitorService()).thenReturn(monitorService);
-        return new CheckpointMonitorRestService(mock(NodeEngineImpl.class)) {
-            @Override
-            protected SeaTunnelServer getSeaTunnelServer(boolean shouldBeMaster) {
-                return server;
-            }
-        };
+        CoordinatorHost host = mock(CoordinatorHost.class);
+        when(host.getCheckpointMonitorService()).thenReturn(monitorService);
+        RestNodeContext nodeContext = mock(RestNodeContext.class);
+        when(nodeContext.coordinatorHost(false)).thenReturn(host);
+        return new CheckpointMonitorRestService(nodeContext);
     }
 
     @Test
@@ -69,18 +65,18 @@ public class CheckpointMonitorRestServiceTest {
         when(monitorService.getOverview(JOB_ID)).thenReturn(Optional.of(overview));
 
         long before = System.currentTimeMillis();
-        JsonObject result = serviceReturning(monitorService).getOverview(JOB_ID);
+        ObjectNode result = serviceReturning(monitorService).getOverview(JOB_ID);
         long after = System.currentTimeMillis();
 
-        long generatedAt = result.getLong("generatedAt", -1L);
+        long generatedAt = result.path("generatedAt").asLong(-1L);
         Assertions.assertTrue(
                 generatedAt >= before && generatedAt <= after,
                 "generatedAt should be the response time, but was " + generatedAt);
 
         // And it must not be confused with updatedAt, which the engine only
         // advances when a checkpoint event is recorded.
-        Assertions.assertEquals(1_000L, result.getLong("updatedAt", -1L));
-        Assertions.assertNotEquals(result.getLong("updatedAt", -1L), generatedAt);
+        Assertions.assertEquals(1_000L, result.path("updatedAt").asLong(-1L));
+        Assertions.assertNotEquals(result.path("updatedAt").asLong(-1L), generatedAt);
     }
 
     @Test
@@ -91,9 +87,9 @@ public class CheckpointMonitorRestServiceTest {
         CheckpointMonitorService monitorService = mock(CheckpointMonitorService.class);
         when(monitorService.getOverview(JOB_ID)).thenReturn(Optional.empty());
 
-        JsonObject result = serviceReturning(monitorService).getOverview(JOB_ID);
+        ObjectNode result = serviceReturning(monitorService).getOverview(JOB_ID);
 
-        Assertions.assertTrue(result.getLong("generatedAt", -1L) > 0L);
+        Assertions.assertTrue(result.path("generatedAt").asLong(-1L) > 0L);
         Assertions.assertNull(result.get("pipelines"));
     }
 
@@ -102,10 +98,10 @@ public class CheckpointMonitorRestServiceTest {
         // enable-http without the monitor service running: getMonitorService()
         // returns null and the method returns early, before the branch that
         // adds updatedAt and pipelines.
-        JsonObject result = serviceReturning(null).getOverview(JOB_ID);
+        ObjectNode result = serviceReturning(null).getOverview(JOB_ID);
 
-        Assertions.assertTrue(result.getLong("generatedAt", -1L) > 0L);
-        Assertions.assertEquals(String.valueOf(JOB_ID), result.getString("jobId", null));
+        Assertions.assertTrue(result.path("generatedAt").asLong(-1L) > 0L);
+        Assertions.assertEquals(String.valueOf(JOB_ID), result.path("jobId").asText(null));
         Assertions.assertNull(result.get("updatedAt"));
     }
 }

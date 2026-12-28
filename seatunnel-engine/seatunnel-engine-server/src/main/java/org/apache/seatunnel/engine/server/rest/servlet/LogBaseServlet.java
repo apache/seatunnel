@@ -20,7 +20,9 @@ package org.apache.seatunnel.engine.server.rest.servlet;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
 import org.apache.seatunnel.engine.server.rest.LogContentReader;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
@@ -33,8 +35,17 @@ import java.io.IOException;
 @Slf4j
 public class LogBaseServlet extends BaseServlet {
 
+    public LogBaseServlet(RestNodeContext nodeContext) {
+        super(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public LogBaseServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     /**
@@ -85,8 +96,8 @@ public class LogBaseServlet extends BaseServlet {
     }
 
     private long maxLogResponseBytes() {
-        return getSeaTunnelServer(false)
-                .getSeaTunnelConfig()
+        return nodeContext
+                .seaTunnelConfig()
                 .getEngineConfig()
                 .getHttpConfig()
                 .getLogResponseMaxSizeBytes();

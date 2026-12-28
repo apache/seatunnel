@@ -19,17 +19,16 @@ package org.apache.seatunnel.engine.server.observability;
 
 import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
 import org.apache.seatunnel.common.utils.DateTimeUtils;
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.server.CoordinatorService;
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoresAccess;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 
 import com.hazelcast.internal.metrics.MetricConsumer;
 import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.impl.MetricsCompressor;
-import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 
@@ -301,9 +300,10 @@ public class RealtimeMetricsService {
         String jobName = String.valueOf(jobId);
         long createTime = System.currentTimeMillis();
         try {
-            IMap<Long, JobInfo> runningJobInfoMap =
-                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
-            JobInfo runningJobInfo = runningJobInfoMap.get(jobId);
+            JobInfo runningJobInfo =
+                    EngineStateStoresAccess.fromNodeEngine(nodeEngine)
+                            .jobInfoStateStore()
+                            .get(jobId);
             if (runningJobInfo != null && runningJobInfo.getInitializationTimestamp() != null) {
                 createTime = runningJobInfo.getInitializationTimestamp();
             }
@@ -328,17 +328,11 @@ public class RealtimeMetricsService {
         return ObservabilityConfig.disabled(jobName, createTime);
     }
 
-    @SuppressWarnings("unchecked")
     private Set<Long> getRunningJobIds() {
         try {
-            IMap<Object, Object> runningJobInfoMap =
-                    (IMap<Object, Object>)
-                            nodeEngine
-                                    .getHazelcastInstance()
-                                    .getMap(Constant.IMAP_RUNNING_JOB_INFO);
-            return runningJobInfoMap.keySet().stream()
-                    .filter(k -> k instanceof Long)
-                    .map(k -> (Long) k)
+            return EngineStateStoresAccess.fromNodeEngine(nodeEngine).jobInfoStateStore().entrySet()
+                    .stream()
+                    .map(Map.Entry::getKey)
                     .collect(Collectors.toSet());
         } catch (Exception e) {
             return Collections.emptySet();

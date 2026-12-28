@@ -18,7 +18,7 @@
 package org.apache.seatunnel.engine.server.operation;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.diagnostic.JobRuntimeDiagnostics;
+import org.apache.seatunnel.engine.server.rpc.CoordinatorRpc;
 import org.apache.seatunnel.engine.server.serializable.ClientToServerOperationDataSerializerHook;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -70,7 +70,12 @@ public class GetJobDiagnosticsOperation extends Operation
     @Override
     public void run() {
         SeaTunnelServer service = getService();
-        response = JobRuntimeDiagnostics.build(service, jobId).toString();
+        response =
+                CoordinatorRpc.decodeTextResponse(
+                        service.getRpcDispatcher()
+                                .invoke(
+                                        CoordinatorRpc.JOB_DIAGNOSTICS,
+                                        CoordinatorRpc.encodeJobStatusRequest(jobId)));
     }
 
     @Override

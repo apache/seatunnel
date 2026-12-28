@@ -19,11 +19,12 @@ package org.apache.seatunnel.engine.server.metrics;
 
 import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
 
+import org.slf4j.Logger;
+
 import com.hazelcast.cluster.Member;
 import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.collectors.MetricsCollector;
 import com.hazelcast.internal.metrics.impl.MetricsCompressor;
-import com.hazelcast.logging.ILogger;
 
 import java.util.Objects;
 import java.util.function.Predicate;
@@ -33,11 +34,11 @@ public class ZetaMetricsCollector implements MetricsCollector {
 
     private final Predicate<MetricDescriptor> metricDescriptorPredicate;
     private final MetricsCompressor compressor;
-    private final ILogger logger;
+    private final Logger logger;
     private final UnaryOperator<MetricDescriptor> addPrefixFn;
 
     public ZetaMetricsCollector(
-            Predicate<MetricDescriptor> metricDescriptorPredicate, Member member, ILogger logger) {
+            Predicate<MetricDescriptor> metricDescriptorPredicate, Member member, Logger logger) {
         Objects.requireNonNull(member, "member");
         this.logger = Objects.requireNonNull(logger, "logger");
 
@@ -63,7 +64,7 @@ public class ZetaMetricsCollector implements MetricsCollector {
     @Override
     public void collectException(MetricDescriptor descriptor, Exception e) {
         if (metricDescriptorPredicate.test(descriptor)) {
-            logger.warning("Exception when rendering job metrics: " + e, e);
+            logger.warn("Exception when rendering job metrics: " + e, e);
         }
     }
 

@@ -96,9 +96,27 @@ public class SeaTunnelContainer extends AbstractTestContainer implements Reusabl
     // for the post-job thread-leak checks, and those tools are absent from JRE-only images.
     protected static final String JDK_DOCKER_IMAGE = "eclipse-temurin:11-jdk";
     private static final String CLIENT_SHELL = "seatunnel.sh";
+    /**
+     * Log line emitted once a cluster process serves jobs.
+     *
+     * <p>The Hazelcast plane logs the first worker registration from the resource manager; the
+     * quorum plane registers workers over its own protocol and logs the process start instead.
+     */
+    private static final String SERVER_READY_LOG =
+            ".*(received new worker register:|Quorum cluster process started).*";
+
     private static final String CONNECTOR_DIRECTORY = "/tmp/seatunnel/connectors";
     private static final String RUNTIME_LIBRARY_DIRECTORY = "/tmp/seatunnel/lib";
     private static final int REST_REQUEST_TIMEOUT_MILLIS = 5_000;
+    /**
+     * Bound for a single job-status REST request. Test cleanup reads the status before it submits
+     * its bounded stop command, so a stalled response must not be able to hold the cleanup path
+     * open. The value is deliberately generous compared with {@link #REST_REQUEST_TIMEOUT_MILLIS}:
+     * a busy master may answer a legitimate status query slowly and must not fail because of this
+     * bound.
+     */
+    private static final int STATUS_REQUEST_TIMEOUT_MILLIS = 30_000;
+
     private static final int RUNNING_JOBS_TIMEOUT_SECONDS = 30;
     protected static final String SERVER_SHELL = "seatunnel-cluster.sh";
     protected static final String CONNECTOR_CHECK_SHELL = "seatunnel-connector.sh";
@@ -146,7 +164,7 @@ public class SeaTunnelContainer extends AbstractTestContainer implements Reusabl
                                 HOST_VOLUME_MOUNT_PATH,
                                 CONTAINER_VOLUME_MOUNT_PATH,
                                 BindMode.READ_WRITE)
-                        .waitingFor(Wait.forLogMessage(".*received new worker register:.*", 1));
+                        .waitingFor(Wait.forLogMessage(SERVER_READY_LOG, 1));
         copySeaTunnelStarterToContainer(server);
         server.withCopyFileToContainer(
                 MountableFile.forHostPath(
@@ -214,7 +232,7 @@ public class SeaTunnelContainer extends AbstractTestContainer implements Reusabl
                                 new Slf4jLogConsumer(
                                         DockerLoggerFactory.getLogger(
                                                 "seatunnel-engine:" + JDK_DOCKER_IMAGE)))
-                        .waitingFor(Wait.forLogMessage(".*received new worker register:.*", 1));
+                        .waitingFor(Wait.forLogMessage(SERVER_READY_LOG, 1));
         copySeaTunnelStarterToContainer(server);
 
         server.withCopyFileToContainer(
@@ -674,6 +692,12 @@ public class SeaTunnelContainer extends AbstractTestContainer implements Reusabl
                 || s.startsWith("seatunnel-coordinator-service")
                 || s.startsWith("seatunnel-metrics-fetch-")
                 || s.startsWith("pending-job-schedule-runner")
+                // Engine singleton reaper for the in-memory finished-job store. It is created
+                // lazily when the first job finishes and runs for the life of the cluster.
+                || s.startsWith("seatunnel-finished-job-expiry-")
+                // Per-controller monitor thread of the quorum control plane. Scheduled executors
+                // start their worker on first use, so it appears after the job, not before it.
+                || s.startsWith("seatunnel-quorum-controller-monitor-")
                 || s.startsWith("GC task thread")
                 || s.contains("CompilerThread")
                 || s.startsWith("SeaTunnel-CompletableFuture-Thread-")
@@ -739,7 +763,20 @@ public class SeaTunnelContainer extends AbstractTestContainer implements Reusabl
         }
     }
 
+    /**
+     * Whether the cluster in this fixture exposes the Hazelcast REST map that lists live threads
+     * with their class loaders. Clusters running on another control plane answer {@code false}, and
+     * the post-job inspection then relies on thread names alone instead of failing on the missing
+     * endpoint.
+     */
+    protected boolean hasHazelcastRestThreadMap() {
+        return true;
+    }
+
     private Map<String, String> getThreadClassLoader() throws IOException {
+        if (!hasHazelcastRestThreadMap()) {
+            return Collections.emptyMap();
+        }
         // Resolve the mapped REST endpoint at runtime so E2E clusters do not collide and remote
         // Docker hosts remain reachable.
         HttpGet get =
@@ -865,6 +902,15 @@ public class SeaTunnelContainer extends AbstractTestContainer implements Reusabl
         // The shaded GCS client's OpenCensus exporters are JVM-global daemon threads. Their names
         // are shared by other OpenCensus users, so exempt them only for the GCS E2E lifecycle.
         if (isGcsOpenCensusThreadExempt(threadName)) {
+            return true;
+        }
+        // The in-repo InMemory sink fixture intentionally keeps a daemon thread alive to pin the
+        // job classloader it was loaded from (see InMemorySinkWriter's static block): that thread
+        // is a classloader-leak probe, not a connector leak, and it outlives every job that used
+        // the sink by design. Without this exemption each CLI-driven job using the sink waits for
+        // it here and exits non-zero after the 120s retry window, which would make any test that
+        // takes a savepoint of such a job fail on the CLI exit code alone.
+        if (threadName.startsWith("InMemorySinkWriter-daemon-thread")) {
             return true;
         }
         // ClickHouse com.clickhouse.client.ClickHouseClientBuilder
@@ -1015,7 +1061,18 @@ public class SeaTunnelContainer extends AbstractTestContainer implements Reusabl
                         String.format(
                                 "http://%s:%d/job-info/%s",
                                 server.getHost(), server.getMappedPort(8080), jobId));
-        try (CloseableHttpClient client = HttpClients.createDefault()) {
+        // Bounded explicitly: test cleanup calls this before it can submit its bounded stop
+        // command, so a stalled response would otherwise hold the cleanup path open. All three
+        // stages of the request are capped so neither a dead connect, a stuck pool checkout nor
+        // an idle socket can block the caller.
+        RequestConfig requestConfig =
+                RequestConfig.custom()
+                        .setConnectTimeout(STATUS_REQUEST_TIMEOUT_MILLIS)
+                        .setConnectionRequestTimeout(STATUS_REQUEST_TIMEOUT_MILLIS)
+                        .setSocketTimeout(STATUS_REQUEST_TIMEOUT_MILLIS)
+                        .build();
+        try (CloseableHttpClient client =
+                HttpClients.custom().setDefaultRequestConfig(requestConfig).build()) {
             CloseableHttpResponse response = client.execute(get);
             if (response.getStatusLine().getStatusCode() == HttpStatus.SC_OK) {
                 String jobStatus = EntityUtils.toString(response.getEntity());

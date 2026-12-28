@@ -18,7 +18,9 @@
 package org.apache.seatunnel.engine.server.rest.servlet;
 
 import org.apache.seatunnel.engine.server.diagnostic.PendingJobsResponse;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.rest.service.PendingJobsService;
 
 import com.google.gson.Gson;
@@ -59,9 +61,18 @@ public class PendingJobsServlet extends BaseServlet {
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
     private static final Gson PRETTY_GSON = new GsonBuilder().setPrettyPrinting().create();
 
+    public PendingJobsServlet(RestNodeContext nodeContext) {
+        super(nodeContext);
+        this.pendingJobsService = new PendingJobsService(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public PendingJobsServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.pendingJobsService = new PendingJobsService(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     @Override

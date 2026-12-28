@@ -133,6 +133,31 @@ public class EnvCommonOptions {
                     .noDefaultValue()
                     .withDescription("Define the worker where the job runs by tag");
 
+    public static Option<Integer> JOB_WORKER_MEMORY_MB =
+            Options.key("job.worker.memory-mb")
+                    .intType()
+                    .noDefaultValue()
+                    .withDescription(
+                            "Total memory in MiB of one dedicated worker for this job. Ignored on "
+                                    + "a cluster that runs in shared worker mode.");
+
+    public static Option<Integer> JOB_WORKER_CPU_CORES =
+            Options.key("job.worker.cpu-cores")
+                    .intType()
+                    .noDefaultValue()
+                    .withDescription(
+                            "CPU cores of one dedicated worker for this job. Ignored on a cluster "
+                                    + "that runs in shared worker mode.");
+
+    public static Option<Integer> JOB_WORKER_SLOTS =
+            Options.key("job.worker.slots")
+                    .intType()
+                    .noDefaultValue()
+                    .withDescription(
+                            "Fixed execution slots of one dedicated worker for this job. The "
+                                    + "engine derives the worker count from the slots the job "
+                                    + "needs. Ignored on a cluster that runs in shared worker mode.");
+
     public static Option<Boolean> METALAKE_ENABLED =
             Options.key("metalake_enabled")
                     .booleanType()

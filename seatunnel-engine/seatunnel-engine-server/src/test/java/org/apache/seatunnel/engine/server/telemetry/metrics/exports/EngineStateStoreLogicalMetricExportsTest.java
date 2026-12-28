@@ -330,6 +330,9 @@ class EngineStateStoreLogicalMetricExportsTest {
         String yaml =
                 "seatunnel:\n"
                         + "  engine:\n"
+                        + "    # This test runs the Hazelcast control plane; the default backend is raft.\n"
+                        + "    cluster:\n"
+                        + "      backend: hazelcast\n"
                         + "    history-job-expire-minutes: 1\n"
                         + "    jar-storage:\n"
                         + "      enable: true\n"

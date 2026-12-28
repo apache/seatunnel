@@ -17,8 +17,11 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager.opeartion;
 
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.rpc.ResourceRpc;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
@@ -29,7 +32,8 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
 
-public class RequestSlotOperation extends TracingOperation implements IdentifiedDataSerializable {
+public class RequestSlotOperation extends TracingOperation
+        implements IdentifiedDataSerializable, RpcOperation {
 
     private ResourceProfile resourceProfile;
     private long jobID;
@@ -45,7 +49,13 @@ public class RequestSlotOperation extends TracingOperation implements Identified
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        result = server.getSlotService().requestSlot(jobID, resourceProfile);
+        result =
+                ResourceRpc.decodeSlotAndWorkerProfileResponse(
+                        server.getRpcDispatcher()
+                                .invoke(
+                                        ResourceRpc.REQUEST_SLOT,
+                                        ResourceRpc.encodeRequestSlotRequest(
+                                                jobID, resourceProfile)));
     }
 
     @Override
@@ -58,6 +68,21 @@ public class RequestSlotOperation extends TracingOperation implements Identified
     @Override
     public Object getResponse() {
         return result;
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return ResourceRpc.REQUEST_SLOT;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return ResourceRpc.encodeRequestSlotRequest(jobID, resourceProfile);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        return ResourceRpc.decodeSlotAndWorkerProfileResponse(payload);
     }
 
     @Override

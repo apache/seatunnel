@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
@@ -26,7 +29,6 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import java.util.Collections;
@@ -61,7 +63,7 @@ public class BaseServiceNullSafetyTest {
     public void testGetJobInfoJsonWithNullDAGInfo() {
         JobHistoryService.JobState jobState = buildJobState(1000L, 2000L);
 
-        JsonObject result = jobInfoService.getJobInfoJson(jobState, "{}", null);
+        ObjectNode result = jobInfoService.getJobInfoJson(jobState, "{}", null);
 
         Assertions.assertNotNull(result);
         Assertions.assertNotNull(result.get(RestConstant.JOB_DAG));
@@ -72,10 +74,11 @@ public class BaseServiceNullSafetyTest {
     public void testGetJobInfoJsonWithNonNullDAGInfo() {
         JobHistoryService.JobState jobState = buildJobState(1000L, 2000L);
         JobDAGInfo dagInfo = mock(JobDAGInfo.class);
-        com.hazelcast.internal.json.JsonObject dagJson = new JsonObject().add("key", "value");
+        ObjectNode dagJson = JsonUtils.createObjectNode();
+        dagJson.put("key", "value");
         org.mockito.Mockito.when(dagInfo.toJsonObject()).thenReturn(dagJson);
 
-        JsonObject result = jobInfoService.getJobInfoJson(jobState, "{}", dagInfo);
+        ObjectNode result = jobInfoService.getJobInfoJson(jobState, "{}", dagInfo);
 
         Assertions.assertEquals(dagJson.toString(), result.get(RestConstant.JOB_DAG).toString());
     }
@@ -84,31 +87,31 @@ public class BaseServiceNullSafetyTest {
     public void testGetJobInfoJsonWithNullStartTime() {
         JobHistoryService.JobState jobState = buildJobState(null, 2000L);
 
-        JsonObject result = jobInfoService.getJobInfoJson(jobState, "{}", null);
+        ObjectNode result = jobInfoService.getJobInfoJson(jobState, "{}", null);
 
         Assertions.assertNotNull(result);
-        Assertions.assertEquals("", result.getString(RestConstant.START_TIME, null));
+        Assertions.assertEquals("", result.path(RestConstant.START_TIME).asText(null));
     }
 
     @Test
     public void testGetJobInfoJsonWithNullFinishTime() {
         JobHistoryService.JobState jobState = buildJobState(1000L, null);
 
-        JsonObject result = jobInfoService.getJobInfoJson(jobState, "{}", null);
+        ObjectNode result = jobInfoService.getJobInfoJson(jobState, "{}", null);
 
         Assertions.assertNotNull(result);
-        Assertions.assertEquals("", result.getString(RestConstant.FINISH_TIME, null));
+        Assertions.assertEquals("", result.path(RestConstant.FINISH_TIME).asText(null));
     }
 
     @Test
     public void testGetJobInfoJsonWithBothTimestampsNull() {
         JobHistoryService.JobState jobState = buildJobState(null, null);
 
-        JsonObject result = jobInfoService.getJobInfoJson(jobState, "{}", null);
+        ObjectNode result = jobInfoService.getJobInfoJson(jobState, "{}", null);
 
         Assertions.assertNotNull(result);
-        Assertions.assertEquals("", result.getString(RestConstant.START_TIME, null));
-        Assertions.assertEquals("", result.getString(RestConstant.FINISH_TIME, null));
+        Assertions.assertEquals("", result.path(RestConstant.START_TIME).asText(null));
+        Assertions.assertEquals("", result.path(RestConstant.FINISH_TIME).asText(null));
     }
 
     @Test
@@ -116,7 +119,7 @@ public class BaseServiceNullSafetyTest {
         // 1. We create an anonymous subclass of BaseService if it's abstract,
         // or just instantiate it if it's concrete.
         // Passing null for dependencies since metricsToJsonObject doesn't rely on them.
-        BaseService baseService = new BaseService(null) {
+        BaseService baseService = new BaseService((NodeEngineImpl) null) {
                     // Dummy anonymous class in case BaseService is abstract in the codebase
                 };
 
@@ -135,18 +138,18 @@ public class BaseServiceNullSafetyTest {
         jobMetrics.put("nested_map", nestedMetrics);
 
         // 4. Execute your fixed method
-        JsonObject result = baseService.metricsToJsonObject(jobMetrics);
+        ObjectNode result = baseService.metricsToJsonObject(jobMetrics);
 
         // 5. Assert the values were parsed to strings safely without throwing an exception
-        Assertions.assertEquals("123.456", result.getString("normal_double", ""));
-        Assertions.assertEquals("78.9", result.getString("normal_float", ""));
-        Assertions.assertEquals("NaN", result.getString("nan_double", ""));
-        Assertions.assertEquals("NaN", result.getString("nan_float", ""));
-        Assertions.assertEquals("Infinity", result.getString("positive_infinity", ""));
-        Assertions.assertEquals("-Infinity", result.getString("negative_infinity", ""));
+        Assertions.assertEquals("123.456", result.path("normal_double").asText(""));
+        Assertions.assertEquals("78.9", result.path("normal_float").asText(""));
+        Assertions.assertEquals("NaN", result.path("nan_double").asText(""));
+        Assertions.assertEquals("NaN", result.path("nan_float").asText(""));
+        Assertions.assertEquals("Infinity", result.path("positive_infinity").asText(""));
+        Assertions.assertEquals("-Infinity", result.path("negative_infinity").asText(""));
 
         // Check the nested map
-        JsonObject nestedResult = result.get("nested_map").asObject();
-        Assertions.assertEquals("NaN", nestedResult.get("nested_nan").asString());
+        ObjectNode nestedResult = (ObjectNode) result.get("nested_map");
+        Assertions.assertEquals("NaN", nestedResult.get("nested_nan").asText());
     }
 }

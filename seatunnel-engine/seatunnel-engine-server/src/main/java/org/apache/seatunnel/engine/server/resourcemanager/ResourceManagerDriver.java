@@ -23,6 +23,9 @@ import org.apache.seatunnel.engine.common.runtime.ApplicationStatus;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceIDRetrievable;
 
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.function.Supplier;
@@ -72,6 +75,23 @@ public interface ResourceManagerDriver<WorkerType extends ResourceIDRetrievable>
      * @return a non-null future containing the launched worker's platform identity
      */
     CompletableFuture<WorkerType> requestWorker(WorkerSpecification specification);
+
+    /**
+     * Takes over workers launched before a coordinator change.
+     *
+     * <p>A coordinator that takes over a job rebuilds the driver, so the new instance does not know
+     * which workers the previous one started. Handing those workers to the driver lets it release
+     * them later and prevents it from launching duplicates. A driver that cannot identify workers
+     * it did not launch keeps the default and reports that it accepted none; the caller then
+     * releases them through the platform.
+     *
+     * @param workers workers already registered or reported by their platform, belonging to this
+     *     application
+     * @return the subset the driver now owns; the caller releases the rest
+     */
+    default Set<WorkerType> adoptWorkers(Collection<WorkerType> workers) {
+        return Collections.emptySet();
+    }
 
     /**
      * Releases a worker belonging to this application; repeated release must be harmless.

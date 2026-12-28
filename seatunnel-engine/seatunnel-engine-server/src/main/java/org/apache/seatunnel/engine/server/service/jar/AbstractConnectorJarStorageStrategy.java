@@ -23,29 +23,26 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelProperties;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
 import org.apache.seatunnel.engine.core.job.ConnectorJar;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.runtime.CoordinatorRuntime;
 import org.apache.seatunnel.engine.server.task.operation.DeleteConnectorJarInExecutionNode;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.hazelcast.cluster.Address;
-import com.hazelcast.cluster.Member;
-import com.hazelcast.logging.ILogger;
-import com.hazelcast.logging.Logger;
-import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Collection;
 import java.util.Optional;
 
 import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkNotNull;
 
 public abstract class AbstractConnectorJarStorageStrategy implements ConnectorJarStorageStrategy {
 
-    protected static final ILogger LOGGER =
-            Logger.getLogger(AbstractConnectorJarStorageStrategy.class);
+    protected static final Logger LOGGER =
+            LoggerFactory.getLogger(AbstractConnectorJarStorageStrategy.class);
 
     protected static final String COMMON_PLUGIN_JAR_STORAGE_PATH = "/plugins";
 
@@ -55,14 +52,19 @@ public abstract class AbstractConnectorJarStorageStrategy implements ConnectorJa
 
     protected final ConnectorJarStorageConfig connectorJarStorageConfig;
 
-    protected final SeaTunnelServer seaTunnelServer;
-
-    protected final NodeEngineImpl nodeEngine;
+    /**
+     * Control plane of the node that owns the stored files.
+     *
+     * <p>This used to be a Hazelcast {@code NodeEngine}. The strategy only needs the member view
+     * and a way to reach a member, so the same code stores and distributes jars on either control
+     * plane.
+     */
+    protected final CoordinatorRuntime coordinatorRuntime;
 
     public AbstractConnectorJarStorageStrategy(
-            ConnectorJarStorageConfig connectorJarStorageConfig, SeaTunnelServer seaTunnelServer) {
-        this.seaTunnelServer = seaTunnelServer;
-        this.nodeEngine = seaTunnelServer.getNodeEngine();
+            ConnectorJarStorageConfig connectorJarStorageConfig,
+            CoordinatorRuntime coordinatorRuntime) {
+        this.coordinatorRuntime = coordinatorRuntime;
         checkNotNull(connectorJarStorageConfig);
         this.connectorJarStorageConfig = connectorJarStorageConfig;
         this.storageDir = getConnectorJarStorageDir();
@@ -75,7 +77,7 @@ public abstract class AbstractConnectorJarStorageStrategy implements ConnectorJa
         try {
             Files.createDirectories(file.getParentFile().toPath());
         } catch (IOException e) {
-            LOGGER.warning(
+            LOGGER.warn(
                     String.format(
                             "The creation of directories : %s for the connector jar storage path has failed.",
                             file.getParentFile().toPath()));
@@ -96,14 +98,14 @@ public abstract class AbstractConnectorJarStorageStrategy implements ConnectorJa
             if (!storageFile.exists()) {
                 Files.write(storageFile.toPath(), connectorJar.getData());
             } else {
-                LOGGER.warning(
+                LOGGER.warn(
                         String.format(
                                 "File storage for an existing file %s. This may indicate a duplicate upload. Ignoring newest upload.",
                                 storageFile));
             }
             success = true;
         } catch (IOException ioe) {
-            LOGGER.warning(
+            LOGGER.warn(
                     String.format(
                             "The connector jar package file %s storage failed.", storageFile));
         } finally {
@@ -111,7 +113,7 @@ public abstract class AbstractConnectorJarStorageStrategy implements ConnectorJa
                 // delete storageFile from a failed download
                 if (!storageFile.delete() && storageFile.exists()) {
                     // An exception occurred and the file that failed to write needs to be cleared.
-                    LOGGER.warning(
+                    LOGGER.warn(
                             String.format(
                                     "Could not delete the corrupted connector jar package file %s.",
                                     storageFile));
@@ -138,22 +140,42 @@ public abstract class AbstractConnectorJarStorageStrategy implements ConnectorJa
     @Override
     public void deleteConnectorJarInternal(File storageFile) {
         if (!storageFile.delete() && storageFile.exists()) {
-            LOGGER.warning(String.format("Failed to delete connector jar file %s", storageFile));
+            LOGGER.warn(String.format("Failed to delete connector jar file %s", storageFile));
         }
     }
 
     @Override
     public void deleteConnectorJarInExecutionNode(ConnectorJarIdentifier connectorJarIdentifier) {
-        Address masterNodeAddress = nodeEngine.getMasterAddress();
-        Collection<Member> memberList = nodeEngine.getClusterService().getMembers();
-        memberList.forEach(
-                member -> {
-                    if (!member.getAddress().equals(masterNodeAddress)) {
-                        NodeEngineUtil.sendOperationToMemberNode(
-                                nodeEngine,
-                                new DeleteConnectorJarInExecutionNode(connectorJarIdentifier),
-                                member.getAddress());
-                    }
-                });
+        Address localAddress = coordinatorRuntime.localAddress();
+        for (Address address : coordinatorRuntime.members()) {
+            if (address.equals(localAddress)) {
+                continue;
+            }
+            try {
+                coordinatorRuntime
+                        .callWorker(
+                                address,
+                                new DeleteConnectorJarInExecutionNode(connectorJarIdentifier))
+                        .whenComplete(
+                                (response, failure) -> {
+                                    if (failure != null) {
+                                        // Cleanup is best effort: a worker that is gone has no
+                                        // file left to delete, and a dead node must not keep a
+                                        // finished job from being cleaned up.
+                                        LOGGER.warn(
+                                                "Failed to delete connector jar {} on member {}",
+                                                connectorJarIdentifier.getFileName(),
+                                                address,
+                                                failure);
+                                    }
+                                });
+            } catch (RuntimeException e) {
+                LOGGER.warn(
+                        "Failed to delete connector jar {} on member {}",
+                        connectorJarIdentifier.getFileName(),
+                        address,
+                        e);
+            }
+        }
     }
 }

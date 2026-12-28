@@ -24,19 +24,19 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 public class JobClientTest {
 
     private JobClient jobClient;
-    private SeaTunnelHazelcastClient hazelcastClient;
+    private EngineClient engineClient;
 
     @BeforeEach
     public void setUp() {
-        hazelcastClient = mock(SeaTunnelHazelcastClient.class);
-        jobClient = new JobClient(hazelcastClient);
+        engineClient = mock(EngineClient.class);
+        jobClient = new JobClient(engineClient);
     }
 
     @Test
@@ -48,8 +48,7 @@ public class JobClientTest {
                         + "\"SinkCommittedCount\": [{\"value\": 900, \"name\": \"sink1\"}]"
                         + "}";
 
-        when(hazelcastClient.requestOnMasterAndDecodeResponse(any(), any()))
-                .thenReturn(metricsJson);
+        when(engineClient.getJobMetrics(anyLong())).thenReturn(metricsJson);
 
         JobMetricsRunner.JobMetricsSummary summary = jobClient.getJobMetricsSummary(123456L);
 
@@ -67,8 +66,7 @@ public class JobClientTest {
                         + "\"SinkWriteCount\": [{\"value\": 950, \"name\": \"sink1\"}]"
                         + "}";
 
-        when(hazelcastClient.requestOnMasterAndDecodeResponse(any(), any()))
-                .thenReturn(metricsJson);
+        when(engineClient.getJobMetrics(anyLong())).thenReturn(metricsJson);
 
         JobMetricsRunner.JobMetricsSummary summary = jobClient.getJobMetricsSummary(123456L);
 
@@ -82,8 +80,7 @@ public class JobClientTest {
     public void testEmptyMetrics() {
         String metricsJson = "{}";
 
-        when(hazelcastClient.requestOnMasterAndDecodeResponse(any(), any()))
-                .thenReturn(metricsJson);
+        when(engineClient.getJobMetrics(anyLong())).thenReturn(metricsJson);
 
         JobMetricsRunner.JobMetricsSummary summary = jobClient.getJobMetricsSummary(123456L);
 
@@ -102,8 +99,7 @@ public class JobClientTest {
                         + "\"SinkCommittedCount\": []"
                         + "}";
 
-        when(hazelcastClient.requestOnMasterAndDecodeResponse(any(), any()))
-                .thenReturn(metricsJson);
+        when(engineClient.getJobMetrics(anyLong())).thenReturn(metricsJson);
 
         JobMetricsRunner.JobMetricsSummary summary = jobClient.getJobMetricsSummary(123456L);
 
@@ -135,8 +131,7 @@ public class JobClientTest {
                         + "]"
                         + "}";
 
-        when(hazelcastClient.requestOnMasterAndDecodeResponse(any(), any()))
-                .thenReturn(metricsJson);
+        when(engineClient.getJobMetrics(anyLong())).thenReturn(metricsJson);
 
         JobMetricsRunner.JobMetricsSummary summary = jobClient.getJobMetricsSummary(123456L);
 
@@ -155,8 +150,7 @@ public class JobClientTest {
                         + "\"SinkCommittedCount\": [{\"value\": 800, \"name\": \"sink1\"}]"
                         + "}";
 
-        when(hazelcastClient.requestOnMasterAndDecodeResponse(any(), any()))
-                .thenReturn(metricsJson);
+        when(engineClient.getJobMetrics(anyLong())).thenReturn(metricsJson);
 
         JobMetricsRunner.JobMetricsSummary summary = jobClient.getJobMetricsSummary(123456L);
 
@@ -175,8 +169,7 @@ public class JobClientTest {
                         + "\"SinkCommittedCount\": [{\"value\": 1000, \"name\": \"sink1\"}]"
                         + "}";
 
-        when(hazelcastClient.requestOnMasterAndDecodeResponse(any(), any()))
-                .thenReturn(metricsJson);
+        when(engineClient.getJobMetrics(anyLong())).thenReturn(metricsJson);
 
         JobMetricsRunner.JobMetricsSummary summary = jobClient.getJobMetricsSummary(123456L);
 
@@ -190,8 +183,7 @@ public class JobClientTest {
     public void testInvalidJson() {
         String metricsJson = "invalid json {{}";
 
-        when(hazelcastClient.requestOnMasterAndDecodeResponse(any(), any()))
-                .thenReturn(metricsJson);
+        when(engineClient.getJobMetrics(anyLong())).thenReturn(metricsJson);
 
         JobMetricsRunner.JobMetricsSummary summary = jobClient.getJobMetricsSummary(123456L);
 
@@ -203,7 +195,7 @@ public class JobClientTest {
 
     @Test
     public void testNullMetrics() {
-        when(hazelcastClient.requestOnMasterAndDecodeResponse(any(), any())).thenReturn("null");
+        when(engineClient.getJobMetrics(anyLong())).thenReturn("null");
 
         JobMetricsRunner.JobMetricsSummary summary = jobClient.getJobMetricsSummary(123456L);
 
@@ -222,8 +214,7 @@ public class JobClientTest {
                         + "\"SinkCommittedCount\": [{\"value\": 0, \"name\": \"sink1\"}]"
                         + "}";
 
-        when(hazelcastClient.requestOnMasterAndDecodeResponse(any(), any()))
-                .thenReturn(metricsJson);
+        when(engineClient.getJobMetrics(anyLong())).thenReturn(metricsJson);
 
         JobMetricsRunner.JobMetricsSummary summary = jobClient.getJobMetricsSummary(123456L);
 

@@ -17,7 +17,9 @@
 
 package org.apache.seatunnel.engine.server.operation;
 
+import org.apache.seatunnel.engine.cluster.exception.RetryableClusterException;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.serializable.ClientToServerOperationDataSerializerHook;
@@ -27,10 +29,6 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 import com.hazelcast.spi.impl.operationservice.ExceptionAction;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
-import static com.hazelcast.jet.impl.util.ExceptionUtil.isRestartableException;
-import static com.hazelcast.jet.impl.util.ExceptionUtil.peel;
-import static com.hazelcast.jet.impl.util.ExceptionUtil.stackTraceToString;
-import static com.hazelcast.jet.impl.util.ExceptionUtil.withTryCatch;
 import static com.hazelcast.spi.impl.operationservice.ExceptionAction.THROW_EXCEPTION;
 
 /**
@@ -56,7 +54,13 @@ public abstract class AsyncOperation extends Operation implements IdentifiedData
             return;
         }
         future.whenComplete(
-                withTryCatch(getLogger(), (r, f) -> doSendResponse(f != null ? peel(f) : r)));
+                (r, f) -> {
+                    try {
+                        doSendResponse(f != null ? ExceptionUtil.peel(f) : r);
+                    } catch (Throwable callbackFailure) {
+                        getLogger().severe("Exception during operation callback", callbackFailure);
+                    }
+                });
     }
 
     protected abstract PassiveCompletableFuture<?> doRun() throws Exception;
@@ -79,15 +83,14 @@ public abstract class AsyncOperation extends Operation implements IdentifiedData
             try {
                 sendResponse(value);
             } catch (Exception e) {
-                Throwable ex = peel(e);
+                Throwable ex = ExceptionUtil.peel(e);
                 if (value instanceof Throwable && ex instanceof HazelcastSerializationException) {
-                    // Sometimes exceptions are not serializable, for example on
-                    // https://github.com/hazelcast/hazelcast-jet/issues/1995.
-                    // When sending exception as a response and the serialization fails,
-                    // the response will not be sent and the operation will hang.
+                    // Some exceptions are not serializable. When sending an exception as a
+                    // response fails, the response is never sent and the operation hangs.
                     // To prevent this from happening, replace the exception with
                     // another exception that can be serialized.
-                    sendResponse(new SeaTunnelEngineException(stackTraceToString(ex)));
+                    sendResponse(
+                            new SeaTunnelEngineException(ExceptionUtil.stackTraceToString(ex)));
                 } else {
                     throw e;
                 }
@@ -97,9 +100,11 @@ public abstract class AsyncOperation extends Operation implements IdentifiedData
 
     @Override
     public ExceptionAction onInvocationException(Throwable throwable) {
-        return isRestartableException(throwable)
-                ? THROW_EXCEPTION
-                : super.onInvocationException(throwable);
+        if (ExceptionUtil.isRestartableException(throwable)
+                || throwable instanceof RetryableClusterException) {
+            return THROW_EXCEPTION;
+        }
+        return super.onInvocationException(throwable);
     }
 
     @Override

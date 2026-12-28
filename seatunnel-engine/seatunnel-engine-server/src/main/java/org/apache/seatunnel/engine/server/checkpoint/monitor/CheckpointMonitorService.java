@@ -19,6 +19,8 @@ package org.apache.seatunnel.engine.server.checkpoint.monitor;
 
 import org.apache.seatunnel.shade.com.google.common.base.Strings;
 
+import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
+import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointHistoryEntry;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointInfo;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
@@ -54,6 +56,37 @@ public class CheckpointMonitorService {
     public CheckpointMonitorService(SeaTunnelEngineContext engineContext, int maxHistorySize) {
         this.engineContext = engineContext;
         this.maxHistorySize = maxHistorySize;
+    }
+
+    /**
+     * Creates the monitor with the history size of the engine configuration.
+     *
+     * <p>Every checkpoint event rewrites the whole overview entry of its job, so a large history
+     * window costs master CPU, network and backup traffic proportional to history size times
+     * running pipelines. The warning is logged where the value is read, next to the rest of
+     * startup, on every process that hosts a coordinator.
+     *
+     * @param engineContext shared engine context of the hosting process
+     * @param checkpointConfig checkpoint configuration of the engine
+     * @return a monitor for the coordinator of this process
+     */
+    public static CheckpointMonitorService create(
+            SeaTunnelEngineContext engineContext, CheckpointConfig checkpointConfig) {
+        int monitorHistorySize = checkpointConfig.getMonitorHistorySize();
+        if (monitorHistorySize
+                > ServerConfigOptions.MasterServerConfigOptions
+                        .CHECKPOINT_MONITOR_HISTORY_SIZE_WARN_THRESHOLD) {
+            log.warn(
+                    "seatunnel.engine.checkpoint.monitor-history-size is set to {}, above the "
+                            + "recommended {}. The checkpoint overview is rewritten in full on "
+                            + "every checkpoint event, so a window this large costs master CPU, "
+                            + "network and backup traffic proportional to history size x running "
+                            + "pipelines. Lower it unless you need that much history.",
+                    monitorHistorySize,
+                    ServerConfigOptions.MasterServerConfigOptions
+                            .CHECKPOINT_MONITOR_HISTORY_SIZE_WARN_THRESHOLD);
+        }
+        return new CheckpointMonitorService(engineContext, monitorHistorySize);
     }
 
     private CheckpointOverviewStateStore getOverviewMap() {

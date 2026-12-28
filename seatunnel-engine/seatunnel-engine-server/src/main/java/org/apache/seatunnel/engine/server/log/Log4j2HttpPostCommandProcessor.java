@@ -17,13 +17,20 @@
 
 package org.apache.seatunnel.engine.server.log;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
+import org.apache.seatunnel.common.utils.JsonUtils;
+
 import org.apache.logging.log4j.Level;
 
 import com.hazelcast.internal.ascii.TextCommandService;
+import com.hazelcast.internal.ascii.rest.HttpCommand;
 import com.hazelcast.internal.ascii.rest.HttpCommandProcessor;
 import com.hazelcast.internal.ascii.rest.HttpPostCommand;
 import com.hazelcast.internal.ascii.rest.HttpPostCommandProcessor;
-import com.hazelcast.internal.json.JsonObject;
+import com.hazelcast.internal.ascii.rest.RestValue;
+
+import java.nio.charset.StandardCharsets;
 
 import static com.hazelcast.internal.ascii.rest.HttpStatusCode.SC_400;
 import static com.hazelcast.internal.ascii.rest.HttpStatusCode.SC_500;
@@ -94,7 +101,13 @@ public class Log4j2HttpPostCommandProcessor extends HttpCommandProcessor<HttpPos
                                 + LogLevels.validNames());
             } else {
                 LogLevels.apply(logger, level);
-                prepareResponse(request, new JsonObject().add("status", "SUCCESS"));
+                ObjectNode success = JsonUtils.createObjectNode();
+                success.put("status", "SUCCESS");
+                prepareResponse(
+                        request,
+                        new RestValue(
+                                success.toString().getBytes(StandardCharsets.UTF_8),
+                                HttpCommand.CONTENT_TYPE_JSON));
             }
         } catch (Throwable e) {
             prepareResponse(SC_500, request, exceptionResponse(e));

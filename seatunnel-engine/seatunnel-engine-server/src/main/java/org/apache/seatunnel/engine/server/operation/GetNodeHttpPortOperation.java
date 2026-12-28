@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.operation;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.rpc.CoordinatorRpc;
 import org.apache.seatunnel.engine.server.serializable.ClientToServerOperationDataSerializerHook;
 
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
@@ -35,7 +36,12 @@ public class GetNodeHttpPortOperation extends Operation
     @Override
     public void run() {
         SeaTunnelServer service = getService();
-        response = service.getHttpPort();
+        response =
+                CoordinatorRpc.decodeNodeHttpPortResponse(
+                        service.getRpcDispatcher()
+                                .invoke(
+                                        CoordinatorRpc.NODE_HTTP_PORT,
+                                        CoordinatorRpc.encodeNodeHttpPortRequest()));
     }
 
     @Override

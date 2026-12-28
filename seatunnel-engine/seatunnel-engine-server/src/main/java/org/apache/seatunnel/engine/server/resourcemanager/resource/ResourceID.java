@@ -19,6 +19,8 @@ package org.apache.seatunnel.engine.server.resourcemanager.resource;
 
 import org.apache.seatunnel.engine.common.utils.UUIDUtil;
 
+import java.util.Objects;
+
 public class ResourceID implements ResourceIDRetrievable, Resource {
 
     private static final long serialVersionUID = 1L;
@@ -45,5 +47,26 @@ public class ResourceID implements ResourceIDRetrievable, Resource {
 
     public static ResourceID generate() {
         return new ResourceID(UUIDUtil.generate());
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        if (this == other) {
+            return true;
+        }
+        if (!(other instanceof ResourceID)) {
+            return false;
+        }
+        return Objects.equals(resourceId, ((ResourceID) other).resourceId);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hashCode(resourceId);
+    }
+
+    @Override
+    public String toString() {
+        return resourceId;
     }
 }

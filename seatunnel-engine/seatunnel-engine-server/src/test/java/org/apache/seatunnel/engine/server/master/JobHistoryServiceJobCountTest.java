@@ -22,12 +22,17 @@ import org.apache.seatunnel.engine.common.job.JobStatusData;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.CoordinatorService;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobDAGInfoStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobMetricsStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.PendingJobInfo;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobHistoryService.JobState;
 import org.apache.seatunnel.engine.server.master.JobHistoryService.PipelineStateData;
+import org.apache.seatunnel.engine.server.runtime.HazelcastCoordinatorRuntime;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.JobCounter;
 
 import org.junit.jupiter.api.AfterAll;
@@ -37,6 +42,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.mockito.Mockito;
+import org.slf4j.LoggerFactory;
 
 import com.hazelcast.config.Config;
 import com.hazelcast.core.Hazelcast;
@@ -272,14 +278,14 @@ class JobHistoryServiceJobCountTest {
     private JobHistoryService history(IMap<Long, JobState> finished) {
         HazelcastInstanceProxy proxy = (HazelcastInstanceProxy) members.get(0);
         return new JobHistoryService(
-                proxy.getOriginal().node.nodeEngine,
-                runningStates,
-                members.get(0).getLoggingService().getLogger(JobHistoryServiceJobCountTest.class),
+                new HazelcastCoordinatorRuntime(proxy.getOriginal().node.nodeEngine),
+                new HazelcastJobStateStore(runningStates),
+                LoggerFactory.getLogger(JobHistoryServiceJobCountTest.class),
                 pendingJobs,
                 runningMasters,
-                finished,
-                newMap(),
-                newMap(),
+                new HazelcastFinishedJobStateStore(finished),
+                new HazelcastFinishedJobMetricsStore(newMap()),
+                new HazelcastFinishedJobDAGInfoStore(newMap()),
                 1440);
     }
 

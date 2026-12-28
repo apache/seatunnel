@@ -17,29 +17,43 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
-import com.hazelcast.internal.json.JsonArray;
-import com.hazelcast.internal.json.JsonObject;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
+import org.apache.seatunnel.common.utils.JsonUtils;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
+
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
 import java.util.Comparator;
 
 public class RunningThreadService extends BaseService {
-    public RunningThreadService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+    public RunningThreadService(RestNodeContext nodeContext) {
+        super(nodeContext);
     }
 
-    public JsonArray getRunningThread() {
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
+    public RunningThreadService(NodeEngineImpl nodeEngine) {
+        this(HazelcastRestNodeContext.of(nodeEngine));
+    }
+
+    public ArrayNode getRunningThread() {
         return Thread.getAllStackTraces().keySet().stream()
                 .sorted(Comparator.comparing(Thread::getName))
                 .map(
                         stackTraceElements -> {
-                            JsonObject jobInfoJson = new JsonObject();
-                            jobInfoJson.add("threadName", stackTraceElements.getName());
-                            jobInfoJson.add(
+                            ObjectNode jobInfoJson = JsonUtils.createObjectNode();
+                            jobInfoJson.put("threadName", stackTraceElements.getName());
+                            jobInfoJson.put(
                                     "classLoader",
                                     String.valueOf(stackTraceElements.getContextClassLoader()));
                             return jobInfoJson;
                         })
-                .collect(JsonArray::new, JsonArray::add, JsonArray::add);
+                .collect(JsonUtils::createArrayNode, ArrayNode::add, ArrayNode::addAll);
     }
 }

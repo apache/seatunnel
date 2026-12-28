@@ -25,6 +25,7 @@ import com.hazelcast.internal.config.YamlConfigLocator;
 import lombok.NonNull;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.util.Arrays;
 import java.util.Properties;
 
@@ -72,6 +73,11 @@ public final class ConfigProvider {
                             .setProperties(properties)
                             .build();
         }
+        // A configuration loaded from a file is validated against the Hazelcast member files next
+        // to it, so an upgraded installation does not silently split into single-node quorums.
+        File configFile = yamlConfigLocator.getConfigurationFile();
+        ClusterUpgradeGuard.rejectLegacyHazelcastJoin(
+                configFile == null ? null : configFile.toPath(), config.getEngineConfig());
         return config;
     }
 

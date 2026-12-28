@@ -30,11 +30,15 @@ import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import com.hazelcast.client.impl.protocol.ClientExceptionFactory;
 import com.hazelcast.client.impl.protocol.ClientProtocolErrorCodes;
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
+import com.hazelcast.core.MemberLeftException;
 import com.hazelcast.core.OperationTimeoutException;
 import com.hazelcast.instance.impl.OutOfMemoryErrorDispatcher;
 import com.hazelcast.spi.exception.RetryableHazelcastException;
+import com.hazelcast.spi.exception.TargetNotMemberException;
 import lombok.NonNull;
 
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.lang.reflect.InvocationTargetException;
 import java.util.Arrays;
 import java.util.List;
@@ -118,6 +122,60 @@ public final class ExceptionUtil {
             t = t.getCause();
         }
         return t;
+    }
+
+    /**
+     * Returns whether the failure or one of its causes is of the given type.
+     *
+     * <p>An RPC handler failure reaches the caller wrapped in the transport's invocation exception,
+     * so a caller that reacts to a business failure must inspect the cause chain instead of the
+     * outermost type.
+     *
+     * @param t failure to inspect
+     * @param type type to look for
+     * @return whether the chain contains an instance of {@code type}
+     */
+    public static boolean isCausedBy(Throwable t, Class<? extends Throwable> type) {
+        Throwable current = t;
+        while (current != null) {
+            if (type.isInstance(current)) {
+                return true;
+            }
+            Throwable cause = current.getCause();
+            if (cause == current) {
+                return false;
+            }
+            current = cause;
+        }
+        return false;
+    }
+
+    /**
+     * Returns true when the failure means the cluster topology changed, so the invocation should be
+     * reported instead of retried on the old member.
+     *
+     * @param t failure to inspect
+     * @return whether the failure is caused by a topology change
+     */
+    public static boolean isRestartableException(Throwable t) {
+        return t instanceof MemberLeftException
+                || t instanceof TargetNotMemberException
+                || t instanceof HazelcastInstanceNotActiveException;
+    }
+
+    /**
+     * Renders a failure with its full stack trace.
+     *
+     * <p>Used when a failure cannot be serialized as an operation response: the trace is sent as
+     * text so the caller sees the original failure instead of a hanging invocation.
+     *
+     * @param t failure to render
+     * @return stack trace text
+     */
+    public static String stackTraceToString(Throwable t) {
+        StringWriter writer = new StringWriter();
+        t.printStackTrace(new PrintWriter(writer));
+        return writer.toString();
     }
 
     /** javac hack for unchecking the checked exception. */

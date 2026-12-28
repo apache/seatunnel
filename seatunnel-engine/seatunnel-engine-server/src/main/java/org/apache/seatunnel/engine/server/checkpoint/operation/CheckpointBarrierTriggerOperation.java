@@ -17,12 +17,11 @@
 
 package org.apache.seatunnel.engine.server.checkpoint.operation;
 
-import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
-import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.CheckpointRpc;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
@@ -30,13 +29,11 @@ import org.apache.seatunnel.engine.server.task.record.Barrier;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import lombok.NoArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 
 @NoArgsConstructor
-@Slf4j
-public class CheckpointBarrierTriggerOperation extends TaskOperation {
+public class CheckpointBarrierTriggerOperation extends TaskOperation implements RpcOperation {
     protected Barrier barrier;
 
     public CheckpointBarrierTriggerOperation(Barrier barrier, TaskLocation taskLocation) {
@@ -70,38 +67,26 @@ public class CheckpointBarrierTriggerOperation extends TaskOperation {
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        RetryUtils.retryWithException(
-                () -> {
-                    Task task =
-                            server.getTaskExecutionService()
-                                    .getExecutionContext(taskLocation.getTaskGroupLocation())
-                                    .getTaskGroup()
-                                    .getTask(taskLocation.getTaskID());
-                    task.getExecutionContext()
-                            .getTaskExecutionService()
-                            .asyncExecuteFunction(
-                                    taskLocation.getTaskGroupLocation(),
-                                    () -> {
-                                        try {
-                                            log.debug(
-                                                    "CheckpointBarrierTriggerOperation [{}]",
-                                                    taskLocation);
-                                            task.triggerBarrier(barrier);
-                                        } catch (Exception e) {
-                                            task.getExecutionContext()
-                                                    .sendToMaster(
-                                                            new CheckpointErrorReportOperation(
-                                                                    taskLocation, e));
-                                        }
-                                    });
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        exception ->
-                                exception instanceof TaskGroupContextNotFoundException
-                                        && !server.taskIsEnded(taskLocation.getTaskGroupLocation()),
-                        Constant.OPERATION_RETRY_SLEEP));
+        CheckpointRpc.decodeEmptyResponse(
+                server.getRpcDispatcher()
+                        .invoke(
+                                CheckpointRpc.TRIGGER_BARRIER,
+                                CheckpointRpc.encodeTaskBarrierRequest(taskLocation, barrier)));
+    }
+
+    @Override
+    public RpcMethod rpcMethod() {
+        return CheckpointRpc.TRIGGER_BARRIER;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return CheckpointRpc.encodeTaskBarrierRequest(taskLocation, barrier);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        CheckpointRpc.decodeEmptyResponse(payload);
+        return null;
     }
 }

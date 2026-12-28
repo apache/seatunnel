@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.resourcemanager.opeartion;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.rpc.ResourceRpc;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -41,7 +42,11 @@ public class WorkerHeartbeatOperation extends Operation implements IdentifiedDat
     @Override
     public void run() throws Exception {
         SeaTunnelServer server = getService();
-        server.getCoordinatorService().getResourceManager().heartbeat(workerProfile);
+        ResourceRpc.decodeEmptyResponse(
+                server.getRpcDispatcher()
+                        .invoke(
+                                ResourceRpc.WORKER_HEARTBEAT,
+                                ResourceRpc.encodeWorkerHeartbeatRequest(workerProfile)));
     }
 
     @Override

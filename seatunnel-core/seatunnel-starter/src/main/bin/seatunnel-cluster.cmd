@@ -154,12 +154,20 @@ if defined GC_LOG_PATH (
     if defined GC_LOG_DIR if not exist "!GC_LOG_DIR!" mkdir "!GC_LOG_DIR!"
 )
 
+set "JAVA_OPTS=!JAVA_OPTS! -Dseatunnel.config=%SEATUNNEL_CONFIG%"
+REM The Hazelcast member configuration is only read on the Hazelcast control plane.
+set "BACKEND=raft"
+if exist "%SEATUNNEL_CONFIG%" (
+    findstr /R /C:^[ ]*backend:[ ]*hazelcast[ ]*$ "%SEATUNNEL_CONFIG%" >nul 2>&1
+    if not errorlevel 1 set "BACKEND=hazelcast"
+)
+if /I not "%BACKEND%"=="hazelcast" goto :seatunnel_quorum_config
 IF NOT EXIST "%HAZELCAST_CONFIG%" (
     echo Error: File %HAZELCAST_CONFIG% does not exist.
     exit /b 1
 )
-set "JAVA_OPTS=!JAVA_OPTS! -Dseatunnel.config=%SEATUNNEL_CONFIG%"
 set "JAVA_OPTS=!JAVA_OPTS! -Dhazelcast.config=%HAZELCAST_CONFIG%"
+:seatunnel_quorum_config
 set "CLASS_PATH=%APP_DIR%\lib\*;%APP_JAR%"
 
 if "%HELP%"=="false" (

@@ -20,6 +20,9 @@ package org.apache.seatunnel.engine.client;
 import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.hazelcast.client.HazelcastClient;
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.client.impl.ClientDelegatingFuture;
@@ -31,7 +34,6 @@ import com.hazelcast.client.impl.spi.impl.ClientInvocation;
 import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.internal.serialization.SerializationService;
 import com.hazelcast.internal.util.Preconditions;
-import com.hazelcast.logging.ILogger;
 import lombok.NonNull;
 
 import java.util.UUID;
@@ -61,8 +63,8 @@ public class SeaTunnelHazelcastClient {
         return hazelcastClient;
     }
 
-    public ILogger getLogger(Class<?> clazz) {
-        return hazelcastClient.getLoggingService().getLogger(clazz);
+    public Logger getLogger(Class<?> clazz) {
+        return LoggerFactory.getLogger(clazz);
     }
 
     public <S> S requestOnMasterAndDecodeResponse(

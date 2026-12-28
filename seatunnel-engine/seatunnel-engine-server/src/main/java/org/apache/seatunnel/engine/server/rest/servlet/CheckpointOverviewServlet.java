@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.rest.service.CheckpointMonitorRestService;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -31,9 +33,18 @@ public class CheckpointOverviewServlet extends BaseServlet {
 
     private final CheckpointMonitorRestService restService;
 
+    public CheckpointOverviewServlet(RestNodeContext nodeContext) {
+        super(nodeContext);
+        this.restService = new CheckpointMonitorRestService(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public CheckpointOverviewServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.restService = new CheckpointMonitorRestService(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     @Override

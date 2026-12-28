@@ -86,6 +86,16 @@ public class TaskLocation implements IdentifiedDataSerializable, Serializable {
         this.taskID = taskID;
     }
 
+    /**
+     * Sets the parallelism index of this task. Used when a location is rebuilt from a wire frame,
+     * where the identity fields are carried explicitly.
+     *
+     * @param index parallelism index inside the task group
+     */
+    public void setTaskIndex(int index) {
+        this.index = index;
+    }
+
     @Override
     public int getFactoryId() {
         return TaskDataSerializerHook.FACTORY_ID;

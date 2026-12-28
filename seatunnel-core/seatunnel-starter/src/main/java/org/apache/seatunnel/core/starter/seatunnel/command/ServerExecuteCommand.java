@@ -23,11 +23,14 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.SystemUtils;
 
 import org.apache.seatunnel.core.starter.command.Command;
+import org.apache.seatunnel.core.starter.seatunnel.QuorumClusterProcess;
 import org.apache.seatunnel.core.starter.seatunnel.args.ServerCommandArgs;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterBackend;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 
 import com.hazelcast.client.HazelcastClient;
@@ -69,8 +72,36 @@ public class ServerExecuteCommand implements Command<ServerCommandArgs> {
                     .setClusterRole(EngineConfig.ClusterRole.MASTER_AND_WORKER);
         }
 
+        if (usesQuorumControlPlane(seaTunnelConfig)) {
+            // The role flags of seatunnel-cluster.sh select the quorum component this process
+            // runs; no Hazelcast member is started on this control plane.
+            try {
+                QuorumClusterProcess.run(seaTunnelConfig);
+            } catch (Exception e) {
+                throw new SeaTunnelEngineException(
+                        "The quorum cluster process cannot start: " + e.getMessage(), e);
+            }
+            return;
+        }
+
         SeaTunnelServerStarter.createHazelcastInstance(
                 seaTunnelConfig, Thread.currentThread().getName());
+    }
+
+    /**
+     * Returns whether this server process belongs to the quorum control plane.
+     *
+     * <p>Local mode keeps its in-process Hazelcast member even when the configuration selects the
+     * Raft backend, matching the local-mode rule of the dual control-plane design.
+     *
+     * @param seaTunnelConfig parsed engine configuration
+     * @return {@code true} when the process must start quorum components instead of Hazelcast
+     */
+    @VisibleForTesting
+    static boolean usesQuorumControlPlane(SeaTunnelConfig seaTunnelConfig) {
+        EngineConfig engineConfig = seaTunnelConfig.getEngineConfig();
+        return engineConfig.getMode() != ExecutionMode.LOCAL
+                && engineConfig.getClusterConfig().getBackend() == ClusterBackend.RAFT;
     }
 
     /**

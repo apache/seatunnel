@@ -17,33 +17,35 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
+import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.common.utils.DateTimeUtils;
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.config.sql.SqlConfigBuilder;
 import org.apache.seatunnel.core.starter.utils.ConfigShadeUtils;
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.CoordinatorHost;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobDAGInfoStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.FinishedJobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobinfo.JobInfoStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
 import org.apache.seatunnel.engine.server.master.JobHistoryService.JobState;
-import org.apache.seatunnel.engine.server.operation.GetJobStatusOperation;
 import org.apache.seatunnel.engine.server.rest.ConfigFormat;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.utils.RestUtil;
 
-import com.hazelcast.internal.json.JsonArray;
-import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.internal.serialization.InternalSerializationService;
-import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 import scala.Tuple2;
@@ -53,6 +55,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -65,65 +68,58 @@ import static org.apache.seatunnel.engine.server.rest.RestConstant.CONFIG_FORMAT
 @Slf4j
 public class JobInfoService extends BaseService {
 
-    private volatile IMap<Long, JobInfo> runningJobInfoMap;
-    private volatile IMap<Object, Object> runningJobStateMap;
+    private volatile JobInfoStateStore runningJobInfoStateStore;
+    private volatile JobStateStore runningJobStateStore;
     private final ConcurrentMap<Long, JobBasicInfo> runningJobBasicInfoCache =
             new ConcurrentHashMap<>();
 
-    public JobInfoService(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
+    public JobInfoService(RestNodeContext nodeContext) {
+        super(nodeContext);
     }
 
-    public JsonObject getJobInfoJson(Long jobId) {
-        IMap<Object, Object> jobInfoMap =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
-        JobInfo jobInfo = (JobInfo) jobInfoMap.get(jobId);
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
+    public JobInfoService(NodeEngineImpl nodeEngine) {
+        this(HazelcastRestNodeContext.of(nodeEngine));
+    }
+
+    public ObjectNode getJobInfoJson(Long jobId) {
+        JobInfo jobInfo = stateStores().jobInfoStateStore().get(jobId);
 
         if (jobInfo != null) {
             return convertToJson(jobInfo, jobId);
         }
 
-        JobState finishedJobState =
-                (JobState)
-                        nodeEngine
-                                .getHazelcastInstance()
-                                .getMap(Constant.IMAP_FINISHED_JOB_STATE)
-                                .get(jobId);
+        JobState finishedJobState = stateStores().finishedJobStateStore().get(jobId);
 
         if (finishedJobState != null) {
             JobMetrics finishedJobMetrics =
-                    (JobMetrics)
-                            nodeEngine
-                                    .getHazelcastInstance()
-                                    .getMap(Constant.IMAP_FINISHED_JOB_METRICS)
-                                    .get(jobId);
+                    stateStores().finishedJobMetricsStore().getOrDefault(jobId, JobMetrics.empty());
             if (finishedJobMetrics == null) {
                 finishedJobMetrics = JobMetrics.empty();
             }
 
-            JobDAGInfo finishedJobDAGInfo =
-                    (JobDAGInfo)
-                            nodeEngine
-                                    .getHazelcastInstance()
-                                    .getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO)
-                                    .get(jobId);
+            JobDAGInfo finishedJobDAGInfo = stateStores().finishedJobDAGInfoStore().get(jobId);
 
             return getJobInfoJson(
                     finishedJobState, finishedJobMetrics.toJsonString(), finishedJobDAGInfo);
         } else {
-            return new JsonObject()
-                    .add(RestConstant.JOB_ID, jobId.toString())
-                    .add(RestConstant.FOUND, false);
+            ObjectNode notFound = JsonUtils.createObjectNode();
+            notFound.put(RestConstant.JOB_ID, jobId.toString());
+            notFound.put(RestConstant.FOUND, false);
+            return notFound;
         }
     }
 
-    public JsonArray getJobsByStateJson(String state) {
-        IMap<Long, JobDAGInfo> finishedJobDAGInfo =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO);
+    public ArrayNode getJobsByStateJson(String state) {
+        FinishedJobDAGInfoStore finishedJobDAGInfo = stateStores().finishedJobDAGInfoStore();
 
         return matchingJobStates(state).stream()
                 .map(jobState -> toJobInfoJson(jobState, finishedJobDAGInfo))
-                .collect(JsonArray::new, JsonArray::add, JsonArray::add);
+                .collect(JsonUtils::createArrayNode, ArrayNode::add, ArrayNode::addAll);
     }
 
     /**
@@ -147,25 +143,23 @@ public class JobInfoService extends BaseService {
             throw new IllegalArgumentException("rows must be greater than 0, but was: " + rows);
         }
 
-        IMap<Long, JobDAGInfo> finishedJobDAGInfo =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO);
+        FinishedJobDAGInfoStore finishedJobDAGInfo = stateStores().finishedJobDAGInfoStore();
 
         List<JobState> matches = matchingJobStates(state);
 
-        JsonArray data =
+        ArrayNode data =
                 matches.stream()
                         .skip(start)
                         .limit(rows)
                         .map(jobState -> toJobInfoJson(jobState, finishedJobDAGInfo))
-                        .collect(JsonArray::new, JsonArray::add, JsonArray::add);
+                        .collect(JsonUtils::createArrayNode, ArrayNode::add, ArrayNode::addAll);
 
         return new JobPage(data, matches.size());
     }
 
     /** Finished jobs matching {@code state} (all of them when it is empty), newest first. */
     private List<JobState> matchingJobStates(String state) {
-        IMap<Long, JobState> finishedJob =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_FINISHED_JOB_STATE);
+        FinishedJobStateStore finishedJob = stateStores().finishedJobStateStore();
 
         return finishedJob.values().stream()
                 .filter(java.util.Objects::nonNull)
@@ -183,7 +177,8 @@ public class JobInfoService extends BaseService {
                 .collect(Collectors.toList());
     }
 
-    private JsonObject toJobInfoJson(JobState jobState, IMap<Long, JobDAGInfo> finishedJobDAGInfo) {
+    private ObjectNode toJobInfoJson(
+            JobState jobState, FinishedJobDAGInfoStore finishedJobDAGInfo) {
         Long jobId = jobState.getJobId();
         return getJobInfoJson(
                 jobState,
@@ -193,15 +188,15 @@ public class JobInfoService extends BaseService {
 
     /** A page of job listings plus the number of matches before the page was taken. */
     public static final class JobPage {
-        private final JsonArray data;
+        private final ArrayNode data;
         private final int total;
 
-        public JobPage(JsonArray data, int total) {
+        public JobPage(ArrayNode data, int total) {
             this.data = data;
             this.total = total;
         }
 
-        public JsonArray getData() {
+        public ArrayNode getData() {
             return data;
         }
 
@@ -212,9 +207,8 @@ public class JobInfoService extends BaseService {
 
     private String getFinishedJobMetricsJson(Long jobId) {
         try {
-            IMap<Long, JobMetrics> finishedJobMetrics =
-                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_FINISHED_JOB_METRICS);
-            JobMetrics metrics = finishedJobMetrics.getOrDefault(jobId, JobMetrics.empty());
+            JobMetrics metrics =
+                    stateStores().finishedJobMetricsStore().getOrDefault(jobId, JobMetrics.empty());
             return metrics == null ? JobMetrics.empty().toJsonString() : metrics.toJsonString();
         } catch (Throwable t) {
             log.warn("Failed to load finished job metrics for job {}: {}", jobId, t.getMessage());
@@ -223,7 +217,7 @@ public class JobInfoService extends BaseService {
     }
 
     private JobDAGInfo getFinishedJobDAGInfo(
-            IMap<Long, JobDAGInfo> finishedJobDAGInfo, Long jobId) {
+            FinishedJobDAGInfoStore finishedJobDAGInfo, Long jobId) {
         try {
             return finishedJobDAGInfo.get(jobId);
         } catch (Throwable t) {
@@ -232,9 +226,9 @@ public class JobInfoService extends BaseService {
         }
     }
 
-    public JsonArray getRunningJobsJson() {
-        IMap<Long, JobInfo> values = getRunningJobInfoMap();
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(true);
+    public ArrayNode getRunningJobsJson() {
+        JobInfoStateStore values = getRunningJobInfoStore();
+        CoordinatorHost seaTunnelServer = nodeContext.coordinatorHost(true);
         return values.entrySet().stream()
                 .filter(entry -> shouldShowAsRunningJob(seaTunnelServer, entry.getKey()))
                 .sorted(
@@ -245,7 +239,7 @@ public class JobInfoService extends BaseService {
                         jobInfoEntry ->
                                 convertToJson(
                                         jobInfoEntry.getValue(), jobInfoEntry.getKey(), false))
-                .collect(JsonArray::new, JsonArray::add, JsonArray::add);
+                .collect(JsonUtils::createArrayNode, ArrayNode::add, ArrayNode::addAll);
     }
 
     /**
@@ -253,14 +247,14 @@ public class JobInfoService extends BaseService {
      *
      * <p>It avoids rebuilding DAG and fetching full metrics to prevent occasional long latency.
      */
-    public JsonArray getRunningJobsSummaryJson() {
+    public ArrayNode getRunningJobsSummaryJson() {
         long startNs = System.nanoTime();
-        IMap<Long, JobInfo> values = getRunningJobInfoMap();
-        IMap<Object, Object> jobStateMap = getRunningJobStateMap();
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(true);
+        JobInfoStateStore values = getRunningJobInfoStore();
+        JobStateStore jobStateStore = getRunningJobStateStore();
+        CoordinatorHost seaTunnelServer = nodeContext.coordinatorHost(true);
 
         long decodeTotalNs = 0L;
-        JsonArray out = new JsonArray();
+        ArrayNode out = JsonUtils.createArrayNode();
 
         Set<Long> jobIds = new HashSet<>();
         for (Map.Entry<Long, JobInfo> entry : values.entrySet()) {
@@ -287,7 +281,7 @@ public class JobInfoService extends BaseService {
 
             String jobStatus = JobStatus.UNKNOWABLE.toString();
             try {
-                Object state = jobStateMap == null ? null : jobStateMap.get(jobId);
+                Object state = jobStateStore == null ? null : jobStateStore.get(jobId);
                 if (state instanceof JobStatus) {
                     jobStatus = ((JobStatus) state).toString();
                 } else if (state != null) {
@@ -297,12 +291,12 @@ public class JobInfoService extends BaseService {
                 // ignore
             }
 
-            out.add(
-                    new JsonObject()
-                            .add(RestConstant.JOB_ID, String.valueOf(jobId))
-                            .add(RestConstant.JOB_NAME, jobName)
-                            .add(RestConstant.JOB_STATUS, jobStatus)
-                            .add(RestConstant.CREATE_TIME, createTime));
+            ObjectNode summary = JsonUtils.createObjectNode();
+            summary.put(RestConstant.JOB_ID, String.valueOf(jobId));
+            summary.put(RestConstant.JOB_NAME, jobName);
+            summary.put(RestConstant.JOB_STATUS, jobStatus);
+            summary.put(RestConstant.CREATE_TIME, createTime);
+            out.add(summary);
         }
 
         if (!runningJobBasicInfoCache.isEmpty() && !jobIds.isEmpty()) {
@@ -337,20 +331,20 @@ public class JobInfoService extends BaseService {
         return out;
     }
 
-    private IMap<Long, JobInfo> getRunningJobInfoMap() {
-        IMap<Long, JobInfo> local = runningJobInfoMap;
+    private JobInfoStateStore getRunningJobInfoStore() {
+        JobInfoStateStore local = runningJobInfoStateStore;
         if (local == null) {
-            local = nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
-            runningJobInfoMap = local;
+            local = stateStores().jobInfoStateStore();
+            runningJobInfoStateStore = local;
         }
         return local;
     }
 
-    private IMap<Object, Object> getRunningJobStateMap() {
-        IMap<Object, Object> local = runningJobStateMap;
+    private JobStateStore getRunningJobStateStore() {
+        JobStateStore local = runningJobStateStore;
         if (local == null) {
-            local = nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
-            runningJobStateMap = local;
+            local = stateStores().jobStateStore();
+            runningJobStateStore = local;
         }
         return local;
     }
@@ -360,33 +354,25 @@ public class JobInfoService extends BaseService {
             return null;
         }
 
-        // Fast path: only read jobName/createTime from the beginning of JobImmutableInformation.
-        // Avoid deserializing the whole JobImmutableInformation which includes LogicalDag and
-        // JobConfig (can be very large).
+        // Fast path: only read jobName/createTime from the beginning of the serialized
+        // description. Avoid deserializing the whole JobImmutableInformation which includes
+        // LogicalDag and JobConfig (can be very large). Planes whose wire format does not allow
+        // it return null and fall back to full deserialization.
         try {
-            InternalSerializationService serializationService =
-                    (InternalSerializationService) nodeEngine.getSerializationService();
-            Data data = jobInfo.getJobImmutableInformation();
-            com.hazelcast.internal.nio.BufferObjectDataInput in =
-                    serializationService.createObjectDataInput(data);
-
-            // IdentifiedDataSerializable header: factoryId + classId.
-            in.readInt();
-            in.readInt();
-            in.readLong(); // jobId
-            String jobName = in.readString();
-            in.readBoolean(); // isStartWithSavePoint
-            long createTime = in.readLong();
-            return new JobBasicInfo(jobName, createTime);
-        } catch (Throwable t) {
-            // Fallback to full deserialization for compatibility.
-            try {
-                Data data = jobInfo.getJobImmutableInformation();
-                JobImmutableInformation obj = nodeEngine.getSerializationService().toObject(data);
-                return obj == null ? null : new JobBasicInfo(obj.getJobName(), obj.getCreateTime());
-            } catch (Throwable ignored) {
-                return null;
+            RestNodeContext.JobBasicMetadata metadata =
+                    nodeContext.decodeJobBasicMetadata(jobInfo.getJobImmutableInformation());
+            if (metadata != null) {
+                return new JobBasicInfo(metadata.getJobName(), metadata.getCreateTime());
             }
+        } catch (Throwable ignored) {
+            // Fall through to full deserialization.
+        }
+        try {
+            Data data = jobInfo.getJobImmutableInformation();
+            JobImmutableInformation obj = nodeContext.deserializeJob(data);
+            return obj == null ? null : new JobBasicInfo(obj.getJobName(), obj.getCreateTime());
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
@@ -396,7 +382,7 @@ public class JobInfoService extends BaseService {
         }
         try {
             Data data = jobInfo.getJobImmutableInformation();
-            return nodeEngine.getSerializationService().toObject(data);
+            return nodeContext.deserializeJob(data);
         } catch (Exception e) {
             log.debug("Decode JobImmutableInformation failed: {}", e.getMessage());
             return null;
@@ -413,52 +399,35 @@ public class JobInfoService extends BaseService {
         }
     }
 
-    private boolean shouldShowAsRunningJob(SeaTunnelServer seaTunnelServer, long jobId) {
-        if (seaTunnelServer != null) {
-            return seaTunnelServer.getCoordinatorService().shouldShowAsRunningJob(jobId);
-        }
-        Integer statusOrdinal =
-                (Integer)
-                        NodeEngineUtil.sendOperationToMasterNode(
-                                        nodeEngine, new GetJobStatusOperation(jobId))
-                                .join();
-        JobStatus status = JobStatus.values()[statusOrdinal];
-        return !status.isEndState();
+    private boolean shouldShowAsRunningJob(CoordinatorHost host, long jobId) {
+        return nodeContext.shouldShowAsRunningJob(jobId);
     }
 
-    public JsonObject stopJob(byte[] requestBody) {
+    public ObjectNode stopJob(byte[] requestBody) {
         Map<String, Object> map = JsonUtils.toMap(requestHandle(requestBody));
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
-        handleStopJob(map, seaTunnelServer, nodeEngine.getNode());
-        return new JsonObject().add(RestConstant.JOB_ID, map.get(RestConstant.JOB_ID).toString());
+        handleStopJob(map, nodeContext.coordinatorHost(false));
+        ObjectNode result = JsonUtils.createObjectNode();
+        result.put(RestConstant.JOB_ID, map.get(RestConstant.JOB_ID).toString());
+        return result;
     }
 
-    public JsonArray stopJobs(byte[] requestBody) {
-        JsonArray jsonResponse = new JsonArray();
+    public ArrayNode stopJobs(byte[] requestBody) {
+        ArrayNode jsonResponse = JsonUtils.createArrayNode();
         List<Map> jobList = JsonUtils.toList(requestHandle(requestBody).toString(), Map.class);
 
         jobList.forEach(
                 job -> {
-                    handleStopJob(job, getSeaTunnelServer(false), nodeEngine.getNode());
-                    jsonResponse.add(
-                            new JsonObject()
-                                    .add(RestConstant.JOB_ID, (Long) job.get(RestConstant.JOB_ID)));
+                    handleStopJob(job, nodeContext.coordinatorHost(false));
+                    ObjectNode stopped = JsonUtils.createObjectNode();
+                    stopped.put(RestConstant.JOB_ID, (Long) job.get(RestConstant.JOB_ID));
+                    jsonResponse.add(stopped);
                 });
 
         return jsonResponse;
     }
 
-    public JsonObject submitJob(Map<String, String> requestParams, byte[] requestBody) {
-
-        if (requestParams.containsKey(RestConstant.DRY_RUN)
-                && requestParams.get(RestConstant.DRY_RUN) != null) {
-            throw new IllegalArgumentException("Dry-run is only supported via CLI");
-        }
-        if (Boolean.parseBoolean(requestParams.get(RestConstant.IS_START_WITH_SAVE_POINT))
-                && requestParams.get(RestConstant.JOB_ID) == null) {
-            throw new IllegalArgumentException("Please provide jobId when start with save point.");
-        }
-        validateCheckpointRestoreRequest(requestParams);
+    public ObjectNode submitJob(Map<String, String> requestParams, byte[] requestBody) {
+        validateSubmitRequestParams(requestParams);
         Config config;
         ConfigFormat configFormat = ConfigFormat.fromString(requestParams.get(CONFIG_FORMAT));
 
@@ -477,60 +446,175 @@ public class JobInfoService extends BaseService {
 
         config = ConfigShadeUtils.decryptConfig(config);
 
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
-
-        return submitJobInternal(config, requestParams, seaTunnelServer, nodeEngine.getNode());
+        return submitJobInternal(config, requestParams, nodeContext.coordinatorHost(false));
     }
 
-    public JsonObject submitJob(Map<String, String> requestParams, Config config) {
+    public ObjectNode submitJob(Map<String, String> requestParams, Config config) {
+        validateSubmitRequestParams(requestParams);
+        return submitJobInternal(config, requestParams, nodeContext.coordinatorHost(false));
+    }
+
+    // Shared by single and batch submits; this validates request parameters without starting a job.
+    private void validateSubmitRequestParams(Map<String, String> requestParams) {
         if (requestParams.containsKey(RestConstant.DRY_RUN)
                 && requestParams.get(RestConstant.DRY_RUN) != null) {
             throw new IllegalArgumentException("Dry-run is only supported via CLI");
         }
         if (Boolean.parseBoolean(requestParams.get(RestConstant.IS_START_WITH_SAVE_POINT))
-                && requestParams.get(RestConstant.JOB_ID) == null) {
+                && StringUtils.isBlank(requestParams.get(RestConstant.JOB_ID))) {
             throw new IllegalArgumentException("Please provide jobId when start with save point.");
         }
+        for (String idKey :
+                new String[] {RestConstant.JOB_ID, RestConstant.RESTORE_SOURCE_JOB_ID}) {
+            String value = requestParams.get(idKey);
+            if (StringUtils.isNotBlank(value)) {
+                try {
+                    Long.parseLong(value);
+                } catch (NumberFormatException e) {
+                    throw new IllegalArgumentException(idKey + " must be a numeric job id.", e);
+                }
+            }
+        }
         validateCheckpointRestoreRequest(requestParams);
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
-        return submitJobInternal(config, requestParams, seaTunnelServer, nodeEngine.getNode());
     }
 
-    public JsonArray submitJobs(byte[] requestBody) {
+    public ArrayNode submitJobs(byte[] requestBody) {
         List<Tuple2<Map<String, String>, Config>> configTuples =
                 RestUtil.buildConfigList(requestHandle(requestBody));
 
-        return configTuples.stream()
+        // Finish preflight for every entry before starting any job. Submission is not
+        // transactional.
+        List<Tuple2<Map<String, String>, Config>> validatedJobs =
+                configTuples.stream()
+                        .map(
+                                tuple -> {
+                                    String urlParams = mapToUrlParams(tuple._1);
+                                    Map<String, String> requestParams = new HashMap<>();
+                                    RestUtil.buildRequestParams(requestParams, urlParams);
+                                    validateSubmitRequestParams(requestParams);
+                                    return new Tuple2<>(
+                                            requestParams,
+                                            ConfigShadeUtils.decryptConfig(tuple._2));
+                                })
+                        .collect(Collectors.toList());
+
+        return validatedJobs.stream()
                 .map(
                         tuple -> {
                             String urlParams = mapToUrlParams(tuple._1);
                             Map<String, String> requestParams = new HashMap<>();
                             RestUtil.buildRequestParams(requestParams, urlParams);
-                            if (requestParams.containsKey(RestConstant.DRY_RUN)
-                                    && requestParams.get(RestConstant.DRY_RUN) != null) {
-                                throw new IllegalArgumentException(
-                                        "Dry-run is only supported via CLI");
-                            }
-                            validateCheckpointRestoreRequest(requestParams);
-                            SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
+                            validateSubmitRequestParams(requestParams);
                             Config decryptConfig = ConfigShadeUtils.decryptConfig(tuple._2);
                             return submitJobInternal(
                                     decryptConfig,
                                     requestParams,
-                                    seaTunnelServer,
-                                    nodeEngine.getNode());
+                                    nodeContext.coordinatorHost(false));
                         })
-                .collect(JsonArray::new, JsonArray::add, JsonArray::add);
+                .collect(JsonUtils::createArrayNode, ArrayNode::add, ArrayNode::addAll);
     }
 
+    /**
+     * Validates explicit and legacy restore parameters before parsing the submitted job
+     * configuration.
+     *
+     * <p>The explicit mode takes precedence; the legacy savepoint flag is the fallback when no mode
+     * is supplied.
+     *
+     * <p>A blank source ID is equivalent to an omitted source ID. Rejecting it here prevents the
+     * restore path from issuing a lookup for a null source after configuration parsing begins. The
+     * source job must also have reached an end state: see {@link
+     * #rejectRestoreFromActiveSourceJob(RestoreMode, long, JobStatus)}.
+     *
+     * @param requestParams REST query parameters.
+     */
     private void validateCheckpointRestoreRequest(Map<String, String> requestParams) {
         String restoreModeValue = requestParams.get(RestConstant.RESTORE_MODE);
-        RestoreMode restoreMode =
-                restoreModeValue == null ? RestoreMode.NONE : RestoreMode.valueOf(restoreModeValue);
-        if (restoreMode.isRestore()
-                && requestParams.get(RestConstant.RESTORE_SOURCE_JOB_ID) == null) {
+        RestoreMode restoreMode;
+        try {
+            restoreMode =
+                    restoreModeValue == null || restoreModeValue.trim().isEmpty()
+                            ? (Boolean.parseBoolean(
+                                            requestParams.get(
+                                                    RestConstant.IS_START_WITH_SAVE_POINT))
+                                    ? RestoreMode.SAVEPOINT
+                                    : RestoreMode.NONE)
+                            : RestoreMode.valueOf(restoreModeValue.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(
+                    "restoreMode must be one of NONE, SAVEPOINT, CHECKPOINT.", e);
+        }
+        if (!restoreMode.isRestore()) {
+            return;
+        }
+        String restoreSourceJobIdValue = requestParams.get(RestConstant.RESTORE_SOURCE_JOB_ID);
+        if (restoreMode == RestoreMode.SAVEPOINT && StringUtils.isBlank(restoreSourceJobIdValue)) {
+            restoreSourceJobIdValue = requestParams.get(RestConstant.JOB_ID);
+        }
+        if (restoreSourceJobIdValue == null || restoreSourceJobIdValue.trim().isEmpty()) {
             throw new IllegalArgumentException(
                     "restoreSourceJobId is required when restoreMode=" + restoreMode);
         }
+        long restoreSourceJobId;
+        try {
+            // No trimming: the submit path parses the raw value as well, so a padded ID must fail
+            // here with a clear message rather than later with a bare NumberFormatException.
+            restoreSourceJobId = Long.parseLong(restoreSourceJobIdValue);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(
+                    "restoreSourceJobId must be a numeric job id, got: " + restoreSourceJobIdValue,
+                    e);
+        }
+        JobStatus sourceJobStatus;
+        try {
+            sourceJobStatus = getRestoreSourceJobStatus(restoreSourceJobId);
+        } catch (RuntimeException e) {
+            throw new IllegalStateException(
+                    "Unable to verify restoreSourceJobId="
+                            + restoreSourceJobId
+                            + " status; retry when the cluster is healthy.",
+                    e);
+        }
+        rejectRestoreFromActiveSourceJob(restoreMode, restoreSourceJobId, sourceJobStatus);
+    }
+
+    /**
+     * Rejects a restore whose source job has not reached an end state.
+     *
+     * <p>The Web UI exposes "Restore Latest State" on the Checkpoints tab of any job, including one
+     * that is still RUNNING. Restoring from a live job would start a second job from a checkpoint
+     * that the source keeps advancing past, so the operator must stop, savepoint or cancel the
+     * source first. A source job unknown to the cluster is reported as {@link JobStatus#UNKNOWABLE}
+     * and is deliberately not rejected here: the checkpoint lookup that follows returns the
+     * dedicated "No checkpoint found" error for it.
+     *
+     * @param restoreMode requested restore mode, used only for the error message.
+     * @param restoreSourceJobId source job whose state is restored.
+     * @param sourceJobStatus current status of the source job, or {@code null} when unknown.
+     */
+    static void rejectRestoreFromActiveSourceJob(
+            RestoreMode restoreMode, long restoreSourceJobId, JobStatus sourceJobStatus) {
+        if (sourceJobStatus == null || sourceJobStatus.isEndState()) {
+            return;
+        }
+        throw new IllegalArgumentException(
+                String.format(
+                        "restoreSourceJobId=%d is still %s; stop or cancel the source job before restoring from its %s state",
+                        restoreSourceJobId,
+                        sourceJobStatus,
+                        restoreMode.name().toLowerCase(Locale.ROOT)));
+    }
+
+    /**
+     * Resolves the source job status on the master, either locally through the coordinator service
+     * or through the node context when this REST node is not the master.
+     */
+    private JobStatus getRestoreSourceJobStatus(long restoreSourceJobId) {
+        CoordinatorHost coordinatorHost = nodeContext.coordinatorHost(true);
+        if (coordinatorHost != null) {
+            return coordinatorHost.getCoordinatorService().getJobStatus(restoreSourceJobId);
+        }
+        int statusOrdinal = nodeContext.jobStatus(restoreSourceJobId);
+        return statusOrdinal < 0 ? null : JobStatus.values()[statusOrdinal];
     }
 }

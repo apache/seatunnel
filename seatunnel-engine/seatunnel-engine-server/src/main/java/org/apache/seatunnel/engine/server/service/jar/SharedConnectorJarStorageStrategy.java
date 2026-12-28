@@ -17,16 +17,14 @@
 
 package org.apache.seatunnel.engine.server.service.jar;
 
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
 import org.apache.seatunnel.engine.core.job.CommonPluginJar;
 import org.apache.seatunnel.engine.core.job.ConnectorJar;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.ConnectorJarType;
 import org.apache.seatunnel.engine.core.job.RefCount;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
-
-import com.hazelcast.map.IMap;
+import org.apache.seatunnel.engine.server.common.statestore.connectorjar.ConnectorJarRefCountStore;
+import org.apache.seatunnel.engine.server.runtime.CoordinatorRuntime;
 
 import java.io.File;
 import java.util.List;
@@ -41,7 +39,7 @@ public class SharedConnectorJarStorageStrategy extends AbstractConnectorJarStora
     /** Lock guarding concurrent file accesses. */
     private final ReadWriteLock readWriteLock;
 
-    private final IMap<ConnectorJarIdentifier, RefCount> connectorJarRefCounters;
+    private final ConnectorJarRefCountStore connectorJarRefCounters;
 
     /** Time interval (ms) to run the cleanup task; also used as the default TTL. */
     private final long cleanupInterval;
@@ -50,11 +48,11 @@ public class SharedConnectorJarStorageStrategy extends AbstractConnectorJarStora
     private final Timer cleanupTimer;
 
     public SharedConnectorJarStorageStrategy(
-            ConnectorJarStorageConfig connectorJarStorageConfig, SeaTunnelServer seaTunnelServer) {
-        super(connectorJarStorageConfig, seaTunnelServer);
+            ConnectorJarStorageConfig connectorJarStorageConfig,
+            CoordinatorRuntime coordinatorRuntime) {
+        super(connectorJarStorageConfig, coordinatorRuntime);
         this.readWriteLock = new ReentrantReadWriteLock();
-        this.connectorJarRefCounters =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_CONNECTOR_JAR_REF_COUNTERS);
+        this.connectorJarRefCounters = coordinatorRuntime.stateStores().connectorJarRefCountStore();
         // Initializing the cleanup task
         this.cleanupTimer = new Timer(true);
         this.cleanupInterval = connectorJarStorageConfig.getCleanupTaskInterval() * 1000;

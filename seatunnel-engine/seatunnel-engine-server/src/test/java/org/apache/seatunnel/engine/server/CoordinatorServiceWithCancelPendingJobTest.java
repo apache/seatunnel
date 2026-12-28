@@ -41,6 +41,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.slf4j.LoggerFactory;
 
 import com.hazelcast.config.Config;
 import com.hazelcast.internal.serialization.Data;
@@ -114,7 +115,7 @@ public class CoordinatorServiceWithCancelPendingJobTest extends AbstractSeaTunne
         instance = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
         nodeEngine = instance.node.nodeEngine;
         server = nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
-        LOGGER = nodeEngine.getLogger(AbstractSeaTunnelServerTest.class);
+        LOGGER = LoggerFactory.getLogger(AbstractSeaTunnelServerTest.class);
     }
 
     @Test

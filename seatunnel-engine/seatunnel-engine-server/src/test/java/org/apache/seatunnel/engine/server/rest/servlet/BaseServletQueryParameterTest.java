@@ -33,7 +33,8 @@ import static org.mockito.Mockito.when;
 
 class BaseServletQueryParameterTest {
 
-    private final BaseServlet servlet = new BaseServlet(null);
+    private final BaseServlet servlet =
+            new BaseServlet((com.hazelcast.spi.impl.NodeEngineImpl) null);
 
     @Test
     void testNoQueryString() {

@@ -23,11 +23,13 @@ import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.hazelcast.cluster.impl.MemberImpl;
 import com.hazelcast.instance.impl.Node;
 import com.hazelcast.internal.cluster.ClusterService;
 import com.hazelcast.internal.jmx.ManagementService;
-import com.hazelcast.logging.ILogger;
 import io.prometheus.client.Collector;
 import io.prometheus.client.GaugeMetricFamily;
 
@@ -50,8 +52,8 @@ public abstract class AbstractCollector extends Collector {
         return node;
     }
 
-    protected ILogger getLogger(Class clazz) {
-        return getNode().getLogger(clazz);
+    protected Logger getLogger(Class clazz) {
+        return LoggerFactory.getLogger(clazz);
     }
 
     protected boolean isMaster() {
@@ -81,7 +83,7 @@ public abstract class AbstractCollector extends Collector {
             return getCoordinatorService();
         } catch (SeaTunnelEngineException e) {
             getLogger(getClass())
-                    .fine(
+                    .debug(
                             "Coordinator service is unavailable while collecting metrics; skipping this scrape",
                             e);
             return null;

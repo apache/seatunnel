@@ -27,7 +27,10 @@ import org.apache.seatunnel.shade.org.eclipse.jetty.util.ssl.SslContextFactory;
 
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.rest.filter.BasicAuthFilter;
+import org.apache.seatunnel.engine.server.rest.filter.CoordinatorForwardingFilter;
 import org.apache.seatunnel.engine.server.rest.filter.ExceptionHandlingFilter;
 import org.apache.seatunnel.engine.server.rest.filter.WebUiFragmentRedirectFilter;
 import org.apache.seatunnel.engine.server.rest.servlet.AllLogNameServlet;
@@ -37,6 +40,7 @@ import org.apache.seatunnel.engine.server.rest.servlet.CheckpointOverviewServlet
 import org.apache.seatunnel.engine.server.rest.servlet.CurrentNodeLogServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.EncryptConfigServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.FinishedJobsServlet;
+import org.apache.seatunnel.engine.server.rest.servlet.HttpServiceStatusServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.JobInfoServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.LoggersServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.MetricsServlet;
@@ -53,6 +57,7 @@ import org.apache.seatunnel.engine.server.rest.servlet.SubmitJobServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.SubmitJobsServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.SystemMonitoringServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.ThreadDumpServlet;
+import org.apache.seatunnel.engine.server.rest.servlet.UpdateLocalMemberTagsServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.UpdateTagsServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.WorkerResourceServlet;
 
@@ -74,6 +79,7 @@ import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_CHEC
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_ENCRYPT_CONFIG;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_FINISHED_JOBS;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_GET_ALL_LOG_NAME;
+import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_HTTP_SERVICE_STATUS;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_JOB_INFO;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_LOG;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_LOGGERS;
@@ -95,6 +101,7 @@ import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_SUBM
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_SUBMIT_JOB_BY_UPLOAD_FILE;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_SYSTEM_MONITORING_INFORMATION;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_THREAD_DUMP;
+import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_UPDATE_LOCAL_MEMBER_TAGS;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_UPDATE_TAGS;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_WORKER_RESOURCES;
 
@@ -102,13 +109,13 @@ import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_WORK
 @Slf4j
 public class JettyService {
 
-    private NodeEngineImpl nodeEngine;
+    private RestNodeContext nodeContext;
     private SeaTunnelConfig seaTunnelConfig;
     private final ServerConnector httpConnector;
     Server server;
 
-    public JettyService(NodeEngineImpl nodeEngine, SeaTunnelConfig seaTunnelConfig) {
-        this.nodeEngine = nodeEngine;
+    public JettyService(RestNodeContext nodeContext, SeaTunnelConfig seaTunnelConfig) {
+        this.nodeContext = nodeContext;
         this.seaTunnelConfig = seaTunnelConfig;
         HttpConfig httpConfig = seaTunnelConfig.getEngineConfig().getHttpConfig();
         this.server = new Server();
@@ -131,6 +138,11 @@ public class JettyService {
             // Enable https
             enableHttps(server, seaTunnelConfig);
         }
+    }
+
+    /** Creates the REST server of a Hazelcast member. */
+    public JettyService(NodeEngineImpl nodeEngine, SeaTunnelConfig seaTunnelConfig) {
+        this(HazelcastRestNodeContext.of(nodeEngine), seaTunnelConfig);
     }
 
     /**
@@ -196,6 +208,14 @@ public class JettyService {
             context.addFilter(basicAuthFilterHolder, "/*", EnumSet.of(DispatcherType.REQUEST));
         }
 
+        if (!nodeContext.isHazelcast()) {
+            // A quorum follower forwards job reads to the leader; node-local endpoints stay here.
+            context.addFilter(
+                    new FilterHolder(new CoordinatorForwardingFilter(nodeContext, httpConfig)),
+                    "/*",
+                    EnumSet.of(DispatcherType.REQUEST));
+        }
+
         ServletHolder defaultServlet = new ServletHolder("default", DefaultServlet.class);
         URL uiResource = JettyService.class.getClassLoader().getResource("ui");
         if (uiResource != null) {
@@ -213,45 +233,51 @@ public class JettyService {
 
         context.addServlet(defaultServlet, "/");
 
-        ServletHolder overviewHolder = new ServletHolder(new OverviewServlet(nodeEngine));
-        ServletHolder runningJobsHolder = new ServletHolder(new RunningJobsServlet(nodeEngine));
-        ServletHolder pendingJobsHolder = new ServletHolder(new PendingJobsServlet(nodeEngine));
-        ServletHolder finishedJobsHolder = new ServletHolder(new FinishedJobsServlet(nodeEngine));
+        ServletHolder overviewHolder = new ServletHolder(new OverviewServlet(nodeContext));
+        ServletHolder runningJobsHolder = new ServletHolder(new RunningJobsServlet(nodeContext));
+        ServletHolder pendingJobsHolder = new ServletHolder(new PendingJobsServlet(nodeContext));
+        ServletHolder finishedJobsHolder = new ServletHolder(new FinishedJobsServlet(nodeContext));
         ServletHolder systemMonitoringHolder =
-                new ServletHolder(new SystemMonitoringServlet(nodeEngine));
+                new ServletHolder(new SystemMonitoringServlet(nodeContext));
         ServletHolder workerResourceHolder =
-                new ServletHolder(new WorkerResourceServlet(nodeEngine));
-        ServletHolder jobInfoHolder = new ServletHolder(new JobInfoServlet(nodeEngine));
-        ServletHolder threadDumpHolder = new ServletHolder(new ThreadDumpServlet(nodeEngine));
+                new ServletHolder(new WorkerResourceServlet(nodeContext));
+        ServletHolder jobInfoHolder = new ServletHolder(new JobInfoServlet(nodeContext));
+        ServletHolder threadDumpHolder = new ServletHolder(new ThreadDumpServlet(nodeContext));
 
-        ServletHolder submitJobHolder = new ServletHolder(new SubmitJobServlet(nodeEngine));
+        ServletHolder submitJobHolder = new ServletHolder(new SubmitJobServlet(nodeContext));
         ServletHolder submitJobByUploadFileHolder =
-                new ServletHolder(new SubmitJobByUploadFileServlet(nodeEngine));
+                new ServletHolder(new SubmitJobByUploadFileServlet(nodeContext));
 
-        ServletHolder submitJobsHolder = new ServletHolder(new SubmitJobsServlet(nodeEngine));
-        ServletHolder stopJobHolder = new ServletHolder(new StopJobServlet(nodeEngine));
-        ServletHolder stopJobsHolder = new ServletHolder(new StopJobsServlet(nodeEngine));
-        ServletHolder encryptConfigHolder = new ServletHolder(new EncryptConfigServlet(nodeEngine));
-        ServletHolder updateTagsHandler = new ServletHolder(new UpdateTagsServlet(nodeEngine));
+        ServletHolder submitJobsHolder = new ServletHolder(new SubmitJobsServlet(nodeContext));
+        ServletHolder stopJobHolder = new ServletHolder(new StopJobServlet(nodeContext));
+        ServletHolder stopJobsHolder = new ServletHolder(new StopJobsServlet(nodeContext));
+        ServletHolder encryptConfigHolder =
+                new ServletHolder(new EncryptConfigServlet(nodeContext));
+        ServletHolder updateTagsHandler = new ServletHolder(new UpdateTagsServlet(nodeContext));
+        ServletHolder updateLocalMemberTagsHandler =
+                new ServletHolder(new UpdateLocalMemberTagsServlet(nodeContext));
 
         ServletHolder runningThreadsHolder =
-                new ServletHolder(new RunningThreadsServlet(nodeEngine));
+                new ServletHolder(new RunningThreadsServlet(nodeContext));
 
         ServletHolder allNodeLogServletHolder =
-                new ServletHolder(new AllNodeLogServlet(nodeEngine));
+                new ServletHolder(new AllNodeLogServlet(nodeContext));
         ServletHolder currentNodeLogServlet =
-                new ServletHolder(new CurrentNodeLogServlet(nodeEngine));
-        ServletHolder allLogNameServlet = new ServletHolder(new AllLogNameServlet(nodeEngine));
-        ServletHolder loggersServlet = new ServletHolder(new LoggersServlet(nodeEngine));
+                new ServletHolder(new CurrentNodeLogServlet(nodeContext));
+        ServletHolder allLogNameServlet = new ServletHolder(new AllLogNameServlet(nodeContext));
+        ServletHolder loggersServlet = new ServletHolder(new LoggersServlet(nodeContext));
 
-        ServletHolder metricsServlet = new ServletHolder(new MetricsServlet(nodeEngine));
+        ServletHolder metricsServlet = new ServletHolder(new MetricsServlet(nodeContext));
         ServletHolder realtimeMetricsServlet =
-                new ServletHolder(new RealtimeMetricsServlet(nodeEngine));
-        ServletHolder optionRulesHolder = new ServletHolder(new OptionRulesServlet(nodeEngine));
+                new ServletHolder(new RealtimeMetricsServlet(nodeContext));
+        ServletHolder optionRulesHolder = new ServletHolder(new OptionRulesServlet(nodeContext));
         ServletHolder checkpointOverviewHolder =
-                new ServletHolder(new CheckpointOverviewServlet(nodeEngine));
+                new ServletHolder(new CheckpointOverviewServlet(nodeContext));
         ServletHolder checkpointHistoryHolder =
-                new ServletHolder(new CheckpointHistoryServlet(nodeEngine));
+                new ServletHolder(new CheckpointHistoryServlet(nodeContext));
+        ServletHolder httpServiceStatusHolder =
+                new ServletHolder(
+                        new HttpServiceStatusServlet(nodeContext, seaTunnelConfig, server));
 
         context.addServlet(overviewHolder, convertUrlToPath(REST_URL_OVERVIEW));
         context.addServlet(runningJobsHolder, convertUrlToPath(REST_URL_RUNNING_JOBS));
@@ -279,6 +305,8 @@ public class JettyService {
         context.addServlet(stopJobsHolder, convertUrlToPath(REST_URL_STOP_JOBS));
         context.addServlet(encryptConfigHolder, convertUrlToPath(REST_URL_ENCRYPT_CONFIG));
         context.addServlet(updateTagsHandler, convertUrlToPath(REST_URL_UPDATE_TAGS));
+        context.addServlet(
+                updateLocalMemberTagsHandler, convertUrlToPath(REST_URL_UPDATE_LOCAL_MEMBER_TAGS));
 
         context.addServlet(runningThreadsHolder, convertUrlToPath(REST_URL_RUNNING_THREADS));
 
@@ -293,6 +321,7 @@ public class JettyService {
         context.addServlet(
                 checkpointOverviewHolder, convertUrlToPath(REST_URL_CHECKPOINT_OVERVIEW));
         context.addServlet(checkpointHistoryHolder, convertUrlToPath(REST_URL_CHECKPOINT_HISTORY));
+        context.addServlet(httpServiceStatusHolder, convertUrlToPath(REST_URL_HTTP_SERVICE_STATUS));
 
         server.setHandler(context);
 

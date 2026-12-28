@@ -18,7 +18,6 @@
 package org.apache.seatunnel.engine.server.rest.service;
 
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.diagnostic.WorkerResourceSnapshot;
 
 import org.junit.jupiter.api.Test;
@@ -43,7 +42,7 @@ class WorkerResourceServiceTest {
     void shouldReturnUnavailableSnapshotBeforeMasterElectionCompletes() {
         NodeEngineImpl nodeEngine = mock(NodeEngineImpl.class);
         when(nodeEngine.getMasterAddress()).thenReturn(null);
-        WorkerResourceService service = new TestWorkerResourceService(nodeEngine, null, null);
+        WorkerResourceService service = new WorkerResourceService(nodeEngine);
 
         WorkerResourceSnapshot snapshot = service.getWorkerResources();
 
@@ -60,7 +59,7 @@ class WorkerResourceServiceTest {
         when(nodeEngine.getMasterAddress()).thenReturn(new Address("localhost", 5801));
         RuntimeException failure =
                 new CompletionException(new TargetNotMemberException("master left"));
-        WorkerResourceService service = new TestWorkerResourceService(nodeEngine, null, failure);
+        WorkerResourceService service = new TestWorkerResourceService(nodeEngine, failure);
 
         WorkerResourceSnapshot snapshot = service.getWorkerResources();
 
@@ -73,7 +72,7 @@ class WorkerResourceServiceTest {
         NodeEngineImpl nodeEngine = mock(NodeEngineImpl.class);
         when(nodeEngine.getMasterAddress()).thenReturn(new Address("localhost", 5801));
         RuntimeException failure = new IllegalStateException("unexpected failure");
-        WorkerResourceService service = new TestWorkerResourceService(nodeEngine, null, failure);
+        WorkerResourceService service = new TestWorkerResourceService(nodeEngine, failure);
 
         assertThrows(IllegalStateException.class, service::getWorkerResources);
     }
@@ -85,7 +84,7 @@ class WorkerResourceServiceTest {
         RuntimeException failure =
                 new CompletionException(
                         new SeaTunnelEngineException("This is not a master node now."));
-        WorkerResourceService service = new TestWorkerResourceService(nodeEngine, null, failure);
+        WorkerResourceService service = new TestWorkerResourceService(nodeEngine, failure);
 
         WorkerResourceSnapshot snapshot = service.getWorkerResources();
 
@@ -94,25 +93,16 @@ class WorkerResourceServiceTest {
     }
 
     private static class TestWorkerResourceService extends WorkerResourceService {
-        private final SeaTunnelServer seaTunnelServer;
         private final RuntimeException invocationFailure;
 
         private TestWorkerResourceService(
-                NodeEngineImpl nodeEngine,
-                SeaTunnelServer seaTunnelServer,
-                RuntimeException invocationFailure) {
+                NodeEngineImpl nodeEngine, RuntimeException invocationFailure) {
             super(nodeEngine);
-            this.seaTunnelServer = seaTunnelServer;
             this.invocationFailure = invocationFailure;
         }
 
         @Override
-        protected SeaTunnelServer getSeaTunnelServer(boolean shouldBeMaster) {
-            return seaTunnelServer;
-        }
-
-        @Override
-        protected WorkerResourceSnapshot invokeOnMaster(Address masterAddress) {
+        protected WorkerResourceSnapshot invokeWorkerResources() {
             throw invocationFailure;
         }
     }

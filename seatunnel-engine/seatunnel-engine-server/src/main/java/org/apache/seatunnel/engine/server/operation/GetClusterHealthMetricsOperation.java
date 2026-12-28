@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.operation;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.rpc.CoordinatorRpc;
 import org.apache.seatunnel.engine.server.serializable.ClientToServerOperationDataSerializerHook;
 
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
@@ -44,7 +45,12 @@ public class GetClusterHealthMetricsOperation extends Operation
     @Override
     public void run() {
         SeaTunnelServer service = getService();
-        response = service.getSeaTunnelHealthMonitor().getHealthMetrics().render();
+        response =
+                CoordinatorRpc.decodeTextResponse(
+                        service.getRpcDispatcher()
+                                .invoke(
+                                        CoordinatorRpc.HEALTH_METRICS,
+                                        CoordinatorRpc.encodeEmptyRequest()));
     }
 
     @Override

@@ -116,7 +116,7 @@ public class NodeExtension extends DefaultNodeExtension {
 
     @Override
     public void printNodeInfo() {
-        extCommon.printNodeInfo(systemLogger);
+        extCommon.printNodeInfo();
     }
 
     private static final class ConcatenatedEnumeration<T> implements Enumeration<T> {

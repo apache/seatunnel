@@ -22,12 +22,9 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.core.type.TypeReference;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 
-import org.apache.seatunnel.engine.client.SeaTunnelHazelcastClient;
+import org.apache.seatunnel.engine.client.EngineClient;
 import org.apache.seatunnel.engine.client.util.ContentFormatUtil;
-import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.job.JobStatusData;
-import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointHistoryEntry;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointStatus;
@@ -35,17 +32,6 @@ import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
-import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelCancelJobCodec;
-import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetCheckpointHistoryCodec;
-import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetCheckpointOverviewCodec;
-import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetJobCheckpointCodec;
-import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetJobDetailStatusCodec;
-import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetJobInfoCodec;
-import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetJobMetricsCodec;
-import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetJobStatusCodec;
-import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelGetRunningJobMetricsCodec;
-import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelListJobStatusCodec;
-import org.apache.seatunnel.engine.core.protocol.codec.SeaTunnelSavePointJobCodec;
 
 import lombok.NonNull;
 
@@ -54,39 +40,31 @@ import java.util.List;
 
 public class JobClient {
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
-    private final SeaTunnelHazelcastClient hazelcastClient;
+    private final EngineClient engineClient;
 
-    public JobClient(@NonNull SeaTunnelHazelcastClient hazelcastClient) {
-        this.hazelcastClient = hazelcastClient;
+    public JobClient(@NonNull EngineClient engineClient) {
+        this.engineClient = engineClient;
     }
 
     public long getNewJobId() {
-        return hazelcastClient
-                .getHazelcastInstance()
-                .getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME)
-                .newId();
+        return engineClient.getNewJobId();
     }
 
     public ClientJobProxy createJobProxy(@NonNull JobImmutableInformation jobImmutableInformation) {
-        return new ClientJobProxy(hazelcastClient, jobImmutableInformation);
+        return new ClientJobProxy(engineClient, jobImmutableInformation);
     }
 
     public ClientJobProxy getJobProxy(@NonNull Long jobId) {
-        return new ClientJobProxy(hazelcastClient, jobId);
+        return new ClientJobProxy(engineClient, jobId);
     }
 
     public String getJobDetailStatus(Long jobId) {
-        return hazelcastClient.requestOnMasterAndDecodeResponse(
-                SeaTunnelGetJobDetailStatusCodec.encodeRequest(jobId),
-                SeaTunnelGetJobDetailStatusCodec::decodeResponse);
+        return engineClient.getJobDetailStatus(jobId);
     }
 
     /** list all jobId and job status */
     public String listJobStatus(boolean format) {
-        String jobStatusStr =
-                hazelcastClient.requestOnMasterAndDecodeResponse(
-                        SeaTunnelListJobStatusCodec.encodeRequest(),
-                        SeaTunnelListJobStatusCodec::decodeResponse);
+        String jobStatusStr = engineClient.getAllJobStatus();
         if (!format) {
             return jobStatusStr;
         } else {
@@ -114,31 +92,19 @@ public class JobClient {
      * @param jobId jobId
      */
     public String getJobStatus(Long jobId) {
-        int jobStatusOrdinal =
-                hazelcastClient.requestOnMasterAndDecodeResponse(
-                        SeaTunnelGetJobStatusCodec.encodeRequest(jobId),
-                        SeaTunnelGetJobStatusCodec::decodeResponse);
-        return JobStatus.values()[jobStatusOrdinal].toString();
+        return engineClient.getJobStatus(jobId).toString();
     }
 
     public String getJobMetrics(Long jobId) {
-        return hazelcastClient.requestOnMasterAndDecodeResponse(
-                SeaTunnelGetJobMetricsCodec.encodeRequest(jobId),
-                SeaTunnelGetJobMetricsCodec::decodeResponse);
+        return engineClient.getJobMetrics(jobId);
     }
 
     public String getRunningJobMetrics() {
-        return hazelcastClient.requestOnMasterAndDecodeResponse(
-                SeaTunnelGetRunningJobMetricsCodec.encodeRequest(),
-                SeaTunnelGetRunningJobMetricsCodec::decodeResponse);
+        return engineClient.getRunningJobMetrics();
     }
 
     public void savePointJob(Long jobId) {
-        PassiveCompletableFuture<Void> cancelFuture =
-                hazelcastClient.requestOnMasterAndGetCompletableFuture(
-                        SeaTunnelSavePointJobCodec.encodeRequest(jobId));
-
-        cancelFuture.join();
+        engineClient.savePointJob(jobId);
     }
 
     public void cancelJob(Long jobId) {
@@ -146,20 +112,11 @@ public class JobClient {
     }
 
     public void cancelJob(Long jobId, boolean force) {
-        PassiveCompletableFuture<Void> cancelFuture =
-                hazelcastClient.requestOnMasterAndGetCompletableFuture(
-                        SeaTunnelCancelJobCodec.encodeRequest(jobId, force));
-
-        cancelFuture.join();
+        engineClient.cancelJob(jobId, force);
     }
 
     public JobDAGInfo getJobInfo(Long jobId) {
-        return hazelcastClient
-                .getSerializationService()
-                .toObject(
-                        hazelcastClient.requestOnMasterAndDecodeResponse(
-                                SeaTunnelGetJobInfoCodec.encodeRequest(jobId),
-                                SeaTunnelGetJobInfoCodec::decodeResponse));
+        return engineClient.getJobInfo(jobId);
     }
 
     public JobMetricsRunner.JobMetricsSummary getJobMetricsSummary(Long jobId) {
@@ -213,37 +170,17 @@ public class JobClient {
     }
 
     public List<JobPipelineCheckpointData> getCheckpointData(Long jobId, RestoreMode restoreMode) {
-        return hazelcastClient
-                .getSerializationService()
-                .toObject(
-                        hazelcastClient.requestOnMasterAndDecodeResponse(
-                                SeaTunnelGetJobCheckpointCodec.encodeRequest(
-                                        jobId, restoreMode.getCode()),
-                                SeaTunnelGetJobCheckpointCodec::decodeResponse));
+        return engineClient.getCheckpointData(jobId, restoreMode);
     }
 
     public CheckpointOverview getCheckpointOverview(Long jobId) {
-        return hazelcastClient
-                .getSerializationService()
-                .toObject(
-                        hazelcastClient.requestOnMasterAndDecodeResponse(
-                                SeaTunnelGetCheckpointOverviewCodec.encodeRequest(jobId),
-                                SeaTunnelGetCheckpointOverviewCodec::decodeResponse));
+        return engineClient.getCheckpointOverview(jobId);
     }
 
     public List<CheckpointHistoryEntry> getCheckpointHistory(
             Long jobId, Integer pipelineId, int limit, CheckpointStatus status) {
         List<CheckpointHistoryEntry> history =
-                hazelcastClient
-                        .getSerializationService()
-                        .toObject(
-                                hazelcastClient.requestOnMasterAndDecodeResponse(
-                                        SeaTunnelGetCheckpointHistoryCodec.encodeRequest(
-                                                jobId,
-                                                pipelineId,
-                                                limit,
-                                                status == null ? -1 : status.ordinal()),
-                                        SeaTunnelGetCheckpointHistoryCodec::decodeResponse));
+                engineClient.getCheckpointHistory(jobId, pipelineId, limit, status);
         return history == null ? Collections.emptyList() : history;
     }
 }

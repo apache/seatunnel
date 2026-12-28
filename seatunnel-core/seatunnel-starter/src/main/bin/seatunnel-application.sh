@@ -72,7 +72,9 @@ if [[ -f "${CONF_DIR}/seatunnel.yaml" ]]; then
 fi
 
 if [[ -f "${CONF_DIR}/hazelcast.yaml" ]]; then
-    JAVA_OPTS="${JAVA_OPTS} -Dhazelcast.config=${CONF_DIR}/hazelcast.yaml"
+    if [ -f "${CONF_DIR}/seatunnel.yaml" ] && grep -Eq '^[[:space:]]*backend:[[:space:]]*"?hazelcast"?[[:space:]]*$' "${CONF_DIR}/seatunnel.yaml"; then
+        JAVA_OPTS="${JAVA_OPTS} -Dhazelcast.config=${CONF_DIR}/hazelcast.yaml"
+    fi
 fi
 
 if [[ -f "${CONF_DIR}/log4j2_client.properties" ]]; then

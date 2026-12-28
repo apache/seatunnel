@@ -27,9 +27,15 @@ import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.TestUtils;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobDAGInfoStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobMetricsStore;
+import org.apache.seatunnel.engine.server.common.statestore.finished.hazelcast.HazelcastFinishedJobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.hazelcast.HazelcastJobStateStore;
+import org.apache.seatunnel.engine.server.runtime.HazelcastCoordinatorRuntime;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import com.hazelcast.config.Config;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
@@ -155,14 +161,17 @@ public class JobHistoryServiceListenerCleanupTest
      */
     private JobHistoryService newJobHistoryService() {
         return new JobHistoryService(
-                nodeEngine,
-                instance.getMap(Constant.IMAP_RUNNING_JOB_STATE),
-                nodeEngine.getLogger(JobHistoryServiceListenerCleanupTest.class),
+                new HazelcastCoordinatorRuntime(nodeEngine),
+                new HazelcastJobStateStore(instance.getMap(Constant.IMAP_RUNNING_JOB_STATE)),
+                LoggerFactory.getLogger(JobHistoryServiceListenerCleanupTest.class),
                 new ConcurrentHashMap<>(),
                 new ConcurrentHashMap<>(),
-                instance.getMap(Constant.IMAP_FINISHED_JOB_STATE),
-                instance.getMap(Constant.IMAP_FINISHED_JOB_METRICS),
-                instance.getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO),
+                new HazelcastFinishedJobStateStore(
+                        instance.getMap(Constant.IMAP_FINISHED_JOB_STATE)),
+                new HazelcastFinishedJobMetricsStore(
+                        instance.getMap(Constant.IMAP_FINISHED_JOB_METRICS)),
+                new HazelcastFinishedJobDAGInfoStore(
+                        instance.getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO)),
                 1);
     }
 

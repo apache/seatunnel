@@ -1,0 +1,60 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+# Single-process quorum cluster for the packaged engine E2E: one controller and one worker in the
+# launch process, which is what the distribution runs by default.
+seatunnel:
+  engine:
+    cluster:
+      backend: raft
+      name: seatunnel-e2e-quorum
+      node-id: "1"
+      controller:
+        voters: ["1@localhost:5803"]
+        metadata-dir: /tmp/seatunnel/metadata
+        election-timeout: 5s
+        rpc-port: 5804
+      worker:
+        host: localhost
+        rpc-port: 0
+        heartbeat-interval: 5s
+        lease-timeout: 60s
+        rpc-failure-threshold: 2
+    classloader-cache-mode: true
+    history-job-expire-minutes: 60
+    backup-count: 1
+    queue-type: blockingqueue
+    slot-service:
+      dynamic-slot: true
+    checkpoint:
+      interval: 10000
+      timeout: 60000
+      storage:
+        type: localfile
+        max-retained: 3
+        plugin-config:
+          namespace: /tmp/seatunnel/checkpoint
+          storage.type: localfile
+    telemetry:
+      metric:
+        enabled: false
+      logs:
+        scheduled-deletion-enable: true
+    http:
+      enable-http: true
+      port: 8080
+      enable-dynamic-port: false

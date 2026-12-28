@@ -17,18 +17,20 @@
 
 package org.apache.seatunnel.engine.server.dag.physical;
 
+import org.apache.seatunnel.engine.cluster.identity.EngineIdGenerator;
+import org.apache.seatunnel.engine.cluster.serialization.TaskPayloadSerializer;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.server.QueueType;
+import org.apache.seatunnel.engine.common.utils.Tuple2;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointPlan;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.dag.execution.ExecutionPlanGenerator;
+import org.apache.seatunnel.engine.server.runtime.CoordinatorRuntime;
 
-import com.hazelcast.flakeidgen.FlakeIdGenerator;
-import com.hazelcast.jet.datamodel.Tuple2;
-import com.hazelcast.map.IMap;
-import com.hazelcast.spi.impl.NodeEngine;
 import lombok.NonNull;
 
 import java.util.Map;
@@ -38,21 +40,22 @@ public class PlanUtils {
 
     public static Tuple2<PhysicalPlan, Map<Integer, CheckpointPlan>> fromLogicalDAG(
             @NonNull LogicalDag logicalDag,
-            @NonNull NodeEngine nodeEngine,
+            @NonNull CoordinatorRuntime coordinatorRuntime,
             @NonNull JobImmutableInformation jobImmutableInformation,
             long initializationTimestamp,
             @NonNull ExecutorService executorService,
             @NonNull ClassLoaderService classLoaderService,
-            @NonNull FlakeIdGenerator flakeIdGenerator,
-            @NonNull IMap runningJobStateIMap,
-            @NonNull IMap runningJobStateTimestampsIMap,
+            @NonNull EngineIdGenerator flakeIdGenerator,
+            @NonNull JobStateStore runningJobStateIMap,
+            @NonNull StateTimestampStateStore runningJobStateTimestampsIMap,
             @NonNull QueueType queueType,
-            @NonNull EngineConfig engineConfig) {
+            @NonNull EngineConfig engineConfig,
+            @NonNull TaskPayloadSerializer taskPayloadSerializer) {
         return new PhysicalPlanGenerator(
                         new ExecutionPlanGenerator(
                                         logicalDag, jobImmutableInformation, engineConfig)
                                 .generate(),
-                        nodeEngine,
+                        coordinatorRuntime,
                         jobImmutableInformation,
                         initializationTimestamp,
                         executorService,
@@ -60,7 +63,8 @@ public class PlanUtils {
                         flakeIdGenerator,
                         runningJobStateIMap,
                         runningJobStateTimestampsIMap,
-                        queueType)
+                        queueType,
+                        taskPayloadSerializer)
                 .generate();
     }
 }

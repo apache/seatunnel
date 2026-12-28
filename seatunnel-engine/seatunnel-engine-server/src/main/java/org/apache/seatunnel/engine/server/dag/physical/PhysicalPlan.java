@@ -31,17 +31,18 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineExecutionState;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.timestamp.StateTimestampStateStore;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 
-import com.hazelcast.map.IMap;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -59,7 +60,7 @@ public class PhysicalPlan {
 
     private final JobImmutableInformation jobImmutableInformation;
 
-    private final IMap<Object, Object> runningJobStateIMap;
+    private final JobStateStore runningJobStateStore;
 
     /**
      * Timestamps (in milliseconds) as returned by {@code System.currentTimeMillis()} when the
@@ -67,7 +68,7 @@ public class PhysicalPlan {
      * of the enum value, i.e. the timestamp when the graph went into state "RUNNING" is at {@code
      * stateTimestamps[RUNNING.ordinal()]}.
      */
-    private final IMap<Object, Long[]> runningJobStateTimestampsIMap;
+    private final StateTimestampStateStore runningJobStateTimestampsIMap;
 
     /** when job status turn to end, complete this future. */
     private CompletableFuture<JobResult> jobEndFuture;
@@ -83,8 +84,24 @@ public class PhysicalPlan {
 
     private EngineConfig engineConfig;
 
+    /**
+     * Pre-applied slot futures for this job, keyed by task group.
+     *
+     * <p>Concurrent by contract. {@code stateProcess()} is synchronized per {@link SubPlan}, but
+     * each pipeline is a different {@code SubPlan} instance, so two pipelines of the same job can
+     * restore at the same time and replace their own entries from their own threads, while {@link
+     * ResourceUtils} reads an entry for a third pipeline and {@code PendingDiagnosticsCollector}
+     * copies the whole map from a REST thread.
+     *
+     * <p>The keys are installed once, by the whole-job pre-apply before the job runs, and nothing
+     * removes them, so a restoring pipeline only ever replaces values. That makes the hazard here
+     * <em>visibility</em>, not structure: an unsynchronized {@code HashMap} gives a reader on
+     * another thread no happens-before guarantee, so it may still observe the future a restore has
+     * already replaced. That stale future carries the slot profile the restore released, so the
+     * pipeline can be handed a slot that is no longer held.
+     */
     private Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures =
-            new HashMap<>();
+            new ConcurrentHashMap<>();
 
     /** Whether we make the job end when pipeline turn to end state. */
     private boolean makeJobEndWhenPipelineEnded = true;
@@ -96,8 +113,8 @@ public class PhysicalPlan {
             @NonNull ExecutorService executorService,
             @NonNull JobImmutableInformation jobImmutableInformation,
             long initializationTimestamp,
-            @NonNull IMap<Object, Object> runningJobStateIMap,
-            @NonNull IMap runningJobStateTimestampsIMap) {
+            @NonNull JobStateStore runningJobStateStore,
+            @NonNull StateTimestampStateStore runningJobStateTimestampsIMap) {
         this.jobImmutableInformation = jobImmutableInformation;
         this.jobId = jobImmutableInformation.getJobId();
         Long[] stateTimestamps = new Long[JobStatus.values().length];
@@ -106,16 +123,16 @@ public class PhysicalPlan {
             runningJobStateTimestampsIMap.put(jobId, stateTimestamps);
         }
 
-        if (runningJobStateIMap.get(jobId) == null) {
+        if (runningJobStateStore.get(jobId) == null) {
             // We must update runningJobStateTimestampsIMap first and then can update
-            // runningJobStateIMap.
+            // runningJobStateStore.
             // Because if a new Master Node become active, we can recover ExecutionState and
             // PipelineState and JobStatus
             // from TaskExecutionService. But we can not recover stateTimestamps.
             stateTimestamps[JobStatus.CREATED.ordinal()] = System.currentTimeMillis();
             runningJobStateTimestampsIMap.put(jobId, stateTimestamps);
 
-            runningJobStateIMap.put(jobId, JobStatus.CREATED);
+            runningJobStateStore.put(jobId, JobStatus.CREATED);
         }
 
         this.pipelineList = pipelineList;
@@ -129,7 +146,7 @@ public class PhysicalPlan {
                         jobImmutableInformation.getJobConfig().getName(),
                         jobImmutableInformation.getJobId());
 
-        this.runningJobStateIMap = runningJobStateIMap;
+        this.runningJobStateStore = runningJobStateStore;
         this.runningJobStateTimestampsIMap = runningJobStateTimestampsIMap;
     }
 
@@ -204,7 +221,8 @@ public class PhysicalPlan {
             return;
         }
 
-        if (((JobStatus) runningJobStateIMap.get(jobId)).ordinal() <= JobStatus.PENDING.ordinal()) {
+        if (((JobStatus) runningJobStateStore.get(jobId)).ordinal()
+                <= JobStatus.PENDING.ordinal()) {
             // Tasks with the status 'INITIALIZING', 'CREATED', 'PENDING' need to be set directly to
             // the 'CANCELLED' state because it has not yet started running
             updateJobState(JobStatus.CANCELED);
@@ -272,8 +290,8 @@ public class PhysicalPlan {
         RetryUtils.retryWithException(
                 () -> {
                     updateStateTimestamps(targetState);
-                    if (runningJobStateIMap.get(jobId) != null) {
-                        runningJobStateIMap.set(jobId, targetState);
+                    if (runningJobStateStore.get(jobId) != null) {
+                        runningJobStateStore.set(jobId, targetState);
                     }
                     return null;
                 },
@@ -288,7 +306,7 @@ public class PhysicalPlan {
 
     private void updateStateTimestamps(@NonNull JobStatus targetState) {
         // we must update runningJobStateTimestampsIMap first and then can update
-        // runningJobStateIMap
+        // runningJobStateStore
         Long[] stateTimestamps = runningJobStateTimestampsIMap.get(jobId);
         if (stateTimestamps == null) {
             log.warn(
@@ -311,7 +329,7 @@ public class PhysicalPlan {
 
     public synchronized void updateJobState(@NonNull JobStatus targetState) {
         try {
-            JobStatus current = (JobStatus) runningJobStateIMap.get(jobId);
+            JobStatus current = (JobStatus) runningJobStateStore.get(jobId);
             if (current == null) {
                 log.warn(
                         "{} current state is null, skip transition to {}",
@@ -335,7 +353,7 @@ public class PhysicalPlan {
             }
 
             // Now do the actual state transition, we must update runningJobStateTimestampsIMap
-            // first and then can update runningJobStateIMap
+            // first and then can update runningJobStateStore
             updateStateInfo(current, targetState);
             reportJobStateEvent(targetState);
 
@@ -353,7 +371,7 @@ public class PhysicalPlan {
     }
 
     public JobStatus getJobStatus() {
-        return (JobStatus) runningJobStateIMap.get(jobId);
+        return (JobStatus) runningJobStateStore.get(jobId);
     }
 
     public String getJobFullName() {
@@ -455,6 +473,14 @@ public class PhysicalPlan {
 
     public void setPreApplyResourceFutures(
             Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures) {
-        this.preApplyResourceFutures = preApplyResourceFutures;
+        // Copied into a concurrent map rather than stored as handed over.
+        // Callers build this locally with a plain HashMap, and a pipeline that
+        // restores later merges into whatever map is stored here, from its own
+        // thread. Storing the caller's map as-is would silently put a
+        // HashMap back in place and undo the concurrency contract above.
+        this.preApplyResourceFutures =
+                preApplyResourceFutures == null
+                        ? new ConcurrentHashMap<>()
+                        : new ConcurrentHashMap<>(preApplyResourceFutures);
     }
 }

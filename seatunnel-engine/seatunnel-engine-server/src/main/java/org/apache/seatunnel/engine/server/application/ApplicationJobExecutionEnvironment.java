@@ -137,7 +137,9 @@ public final class ApplicationJobExecutionEnvironment extends AbstractJobEnviron
         CoordinatorService coordinator = server.getCoordinatorService();
         CompletableFuture<Void> submitted =
                 coordinator.submitJob(
-                        jobId, server.getNodeEngine().toData(job), job.isStartWithSavePoint());
+                        jobId,
+                        server.getNodeEngine().toData(job).toByteArray(),
+                        job.isStartWithSavePoint());
         CompletableFuture<JobResult> result =
                 new CompletableFuture<>(
                         submitted.thenCompose(ignored -> coordinator.waitForJobComplete(jobId)));

@@ -20,7 +20,7 @@ package org.apache.seatunnel.engine.server.service.jar;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageMode;
 import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.runtime.CoordinatorRuntime;
 
 public class StorageStrategyFactory {
 
@@ -29,14 +29,14 @@ public class StorageStrategyFactory {
     public static ConnectorJarStorageStrategy of(
             ConnectorJarStorageMode connectorJarStorageMode,
             ConnectorJarStorageConfig connectorJarStorageConfig,
-            SeaTunnelServer seaTunnelServer) {
+            CoordinatorRuntime coordinatorRuntime) {
         switch (connectorJarStorageMode) {
             case SHARED:
                 return new SharedConnectorJarStorageStrategy(
-                        connectorJarStorageConfig, seaTunnelServer);
+                        connectorJarStorageConfig, coordinatorRuntime);
             case ISOLATED:
                 return new IsolatedConnectorJarStorageStrategy(
-                        connectorJarStorageConfig, seaTunnelServer);
+                        connectorJarStorageConfig, coordinatorRuntime);
             default:
                 throw new IllegalArgumentException(
                         ServerConfigOptions.MasterServerConfigOptions.CONNECTOR_JAR_STORAGE_MODE

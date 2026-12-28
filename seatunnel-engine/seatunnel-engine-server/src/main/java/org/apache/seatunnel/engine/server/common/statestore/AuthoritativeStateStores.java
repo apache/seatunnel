@@ -17,7 +17,14 @@
 
 package org.apache.seatunnel.engine.server.common.statestore;
 
+import org.apache.seatunnel.engine.server.common.statestore.cleanup.CleanupStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobinfo.JobInfoStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jobstate.JobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.slot.SlotProfileStateStore;
+import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
+import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
+import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 
 /**
  * Bundle of authoritative control state that a new leader must trust during leader handoff.
@@ -46,6 +53,41 @@ public interface AuthoritativeStateStores extends AutoCloseable {
      * @return error handler counter store
      */
     CounterStateStore<String> errorHandlerCounterStore();
+
+    /**
+     * Returns the store for deferred job cleanups.
+     *
+     * @return job cleanup store
+     */
+    CleanupStateStore<Long, JobCleanupRecord> jobCleanupStateStore();
+
+    /**
+     * Returns the store for deferred pipeline cleanups.
+     *
+     * @return pipeline cleanup store
+     */
+    CleanupStateStore<PipelineLocation, PipelineCleanupRecord> pipelineCleanupStateStore();
+
+    /**
+     * Returns the store for the runtime state of running jobs, pipelines and tasks.
+     *
+     * @return job state store
+     */
+    JobStateStore jobStateStore();
+
+    /**
+     * Returns the store for accepted job information.
+     *
+     * @return job info store
+     */
+    JobInfoStateStore jobInfoStateStore();
+
+    /**
+     * Returns the store for the slots each pipeline owns.
+     *
+     * @return slot profile store
+     */
+    SlotProfileStateStore slotProfileStateStore();
 
     /**
      * Releases resources owned by authoritative stores.

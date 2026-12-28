@@ -17,10 +17,9 @@
 
 package org.apache.seatunnel.engine.server.operation;
 
-import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.rpc.CoordinatorRpc;
 import org.apache.seatunnel.engine.server.serializable.ClientToServerOperationDataSerializerHook;
-import org.apache.seatunnel.engine.server.trace.TaskMappingBuilder;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
@@ -71,7 +70,12 @@ public class GetJobTaskMappingOperation extends Operation
     @Override
     public void run() {
         SeaTunnelServer service = getService();
-        response = JsonUtils.toJsonString(TaskMappingBuilder.build(service, jobId));
+        response =
+                CoordinatorRpc.decodeTextResponse(
+                        service.getRpcDispatcher()
+                                .invoke(
+                                        CoordinatorRpc.JOB_TASK_MAPPING,
+                                        CoordinatorRpc.encodeJobStatusRequest(jobId)));
     }
 
     @Override

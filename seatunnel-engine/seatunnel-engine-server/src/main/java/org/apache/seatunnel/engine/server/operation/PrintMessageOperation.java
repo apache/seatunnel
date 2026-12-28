@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.operation;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.rpc.CoordinatorRpc;
 import org.apache.seatunnel.engine.server.serializable.ClientToServerOperationDataSerializerHook;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -65,7 +66,12 @@ public class PrintMessageOperation extends Operation
     @Override
     public void run() {
         SeaTunnelServer service = getService();
-        response = service.printMessage(message);
+        response =
+                CoordinatorRpc.decodeTextResponse(
+                        service.getRpcDispatcher()
+                                .invoke(
+                                        CoordinatorRpc.PRINT_MESSAGE,
+                                        CoordinatorRpc.encodeMessageRequest(message)));
     }
 
     @Override

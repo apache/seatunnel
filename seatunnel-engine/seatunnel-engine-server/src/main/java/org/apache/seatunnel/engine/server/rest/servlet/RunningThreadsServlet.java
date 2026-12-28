@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rest.servlet;
 
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.rest.service.RunningThreadService;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -31,9 +33,18 @@ public class RunningThreadsServlet extends BaseServlet {
 
     private final RunningThreadService runningThreadService;
 
+    public RunningThreadsServlet(RestNodeContext nodeContext) {
+        super(nodeContext);
+        this.runningThreadService = new RunningThreadService(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public RunningThreadsServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.runningThreadService = new RunningThreadService(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     @Override

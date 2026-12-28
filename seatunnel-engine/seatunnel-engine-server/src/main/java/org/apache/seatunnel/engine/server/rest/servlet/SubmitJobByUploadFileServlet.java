@@ -25,6 +25,8 @@ import org.apache.seatunnel.shade.com.typesafe.config.ConfigSyntax;
 import org.apache.seatunnel.config.sql.SqlConfigBuilder;
 import org.apache.seatunnel.core.starter.utils.ConfigShadeUtils;
 import org.apache.seatunnel.engine.server.rest.ConfigFormat;
+import org.apache.seatunnel.engine.server.rest.HazelcastRestNodeContext;
+import org.apache.seatunnel.engine.server.rest.RestNodeContext;
 import org.apache.seatunnel.engine.server.rest.service.JobInfoService;
 
 import org.apache.commons.io.IOUtils;
@@ -44,9 +46,18 @@ import java.nio.charset.StandardCharsets;
 public class SubmitJobByUploadFileServlet extends BaseServlet {
     private final JobInfoService jobInfoService;
 
+    public SubmitJobByUploadFileServlet(RestNodeContext nodeContext) {
+        super(nodeContext);
+        this.jobInfoService = new JobInfoService(nodeContext);
+    }
+
+    /**
+     * Creates the component on a Hazelcast member.
+     *
+     * @param nodeEngine node engine of the member
+     */
     public SubmitJobByUploadFileServlet(NodeEngineImpl nodeEngine) {
-        super(nodeEngine);
-        this.jobInfoService = new JobInfoService(nodeEngine);
+        this(HazelcastRestNodeContext.of(nodeEngine));
     }
 
     @Override

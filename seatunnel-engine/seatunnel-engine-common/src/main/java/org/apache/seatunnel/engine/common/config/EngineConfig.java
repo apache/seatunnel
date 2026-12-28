@@ -18,9 +18,12 @@
 package org.apache.seatunnel.engine.common.config;
 
 import org.apache.seatunnel.api.metadata.MetadataConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
 import org.apache.seatunnel.engine.common.config.server.CoordinatorServiceConfig;
+import org.apache.seatunnel.engine.common.config.server.DedicatedWorkerConfig;
+import org.apache.seatunnel.engine.common.config.server.DedicatedWorkerOptions;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
@@ -28,6 +31,8 @@ import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.config.server.TelemetryConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
+import org.apache.seatunnel.engine.common.config.server.WorkerMode;
+import org.apache.seatunnel.engine.common.runtime.ControlPlaneCapabilities;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 
 import lombok.Data;
@@ -136,6 +141,33 @@ public class EngineConfig {
             ServerConfigOptions.STAIN_TRACE_FILE_FLUSH_INTERVAL_SECONDS.defaultValue();
 
     private MetadataConfig metadataConfig = ServerConfigOptions.METADATA.defaultValue();
+
+    /** Cluster-wide worker assignment; defaults to the existing shared behaviour. */
+    private WorkerMode workerMode = DedicatedWorkerOptions.WORKER_MODE.defaultValue();
+
+    /** Defaults and limits used to resolve workers for one job in dedicated mode. */
+    private DedicatedWorkerConfig dedicatedWorkerConfig = new DedicatedWorkerConfig();
+
+    /**
+     * Capabilities of the active control plane.
+     *
+     * <p>It always mirrors {@link #clusterConfig}, so selecting a backend in {@code seatunnel.yaml}
+     * is the only place a deployment changes the control plane; engine code reads the capabilities.
+     */
+    private ControlPlaneCapabilities controlPlaneCapabilities = ControlPlaneCapabilities.RAFT;
+
+    /** Control-plane selection and quorum settings from the {@code cluster} section. */
+    private ClusterConfig clusterConfig = new ClusterConfig();
+
+    /**
+     * Replaces the cluster section and updates the capabilities it implies.
+     *
+     * @param clusterConfig parsed cluster configuration
+     */
+    public void setClusterConfig(ClusterConfig clusterConfig) {
+        this.clusterConfig = clusterConfig;
+        this.controlPlaneCapabilities = clusterConfig.capabilities();
+    }
 
     public void setBackupCount(int newBackupCount) {
         checkBackupCount(newBackupCount, 0);

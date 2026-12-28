@@ -46,6 +46,8 @@ header:
     - '**/com/typesafe/config/**'
     # Archived serialization bytes; ASF license and provenance are in the adjacent README.md.
     - 'seatunnel-transforms-v2/src/test/resources/llm/legacy-boolean-wrapper.base64'
+    # Archived checkpoint samples decoded with Base64.getMimeDecoder(), which cannot skip a header.
+    - '**/*.ser.b64'
     - 'seatunnel-engine/seatunnel-engine-common/src/main/java/org/apache/seatunnel/engine/common/config/ConfigProvider.java'
     - 'seatunnel-engine/seatunnel-engine-common/src/main/java/org/apache/seatunnel/engine/common/config/SeaTunnelConfigSections.java'
     - 'seatunnel-engine/seatunnel-engine-common/src/main/java/org/apache/seatunnel/engine/common/config/YamlSeaTunnelConfigBuilder.java'

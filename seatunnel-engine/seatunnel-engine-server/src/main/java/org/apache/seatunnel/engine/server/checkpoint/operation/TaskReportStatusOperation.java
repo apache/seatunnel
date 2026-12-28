@@ -17,11 +17,11 @@
 
 package org.apache.seatunnel.engine.server.checkpoint.operation;
 
-import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.server.CoordinatorService;
+import org.apache.seatunnel.engine.cluster.rpc.RpcMethod;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.rpc.CheckpointRpc;
+import org.apache.seatunnel.engine.server.rpc.RpcOperation;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
@@ -39,7 +39,7 @@ import java.io.IOException;
 @NoArgsConstructor
 @AllArgsConstructor
 public class TaskReportStatusOperation extends TracingOperation
-        implements IdentifiedDataSerializable {
+        implements IdentifiedDataSerializable, RpcOperation {
 
     private TaskLocation location;
     private SeaTunnelTaskState status;
@@ -69,21 +69,24 @@ public class TaskReportStatusOperation extends TracingOperation
     }
 
     @Override
+    public RpcMethod rpcMethod() {
+        return CheckpointRpc.TASK_REPORT_STATUS;
+    }
+
+    @Override
+    public byte[] encodeRequest() {
+        return CheckpointRpc.encodeTaskStatusRequest(location, status);
+    }
+
+    @Override
+    public Object decodeResponse(byte[] payload) {
+        CheckpointRpc.decodeEmptyResponse(payload);
+        return null;
+    }
+
+    @Override
     public void runInternal() throws Exception {
-        CoordinatorService coordinatorService =
-                ((SeaTunnelServer) getService()).getCoordinatorService();
-        RetryUtils.retryWithException(
-                () -> {
-                    coordinatorService
-                            .getJobMaster(location.getJobId())
-                            .getCheckpointManager()
-                            .reportedTask(this);
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        e -> true,
-                        Constant.OPERATION_RETRY_SLEEP));
+        SeaTunnelServer server = getService();
+        decodeResponse(server.getRpcDispatcher().invoke(rpcMethod(), encodeRequest()));
     }
 }

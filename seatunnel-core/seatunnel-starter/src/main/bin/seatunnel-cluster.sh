@@ -133,12 +133,17 @@ else
   exit 1
 fi
 
-if [ ! -f "$HAZELCAST_CONFIG" ]; then
-    echo "Error: File $HAZELCAST_CONFIG does not exist."
-    exit 1
-fi
 JAVA_OPTS="${JAVA_OPTS} -Dseatunnel.config=${SEATUNNEL_CONFIG}"
-JAVA_OPTS="${JAVA_OPTS} -Dhazelcast.config=${HAZELCAST_CONFIG}"
+# The Hazelcast member configuration is only read on the Hazelcast control plane. The quorum
+# control plane reads seatunnel.yaml alone, so an installation that never edited hazelcast*.yaml
+# must start without it.
+if [ -f "$SEATUNNEL_CONFIG" ] && grep -Eq '^[[:space:]]*backend:[[:space:]]*"?hazelcast"?[[:space:]]*$' "$SEATUNNEL_CONFIG"; then
+  if [ ! -f "$HAZELCAST_CONFIG" ]; then
+      echo "Error: File $HAZELCAST_CONFIG does not exist."
+      exit 1
+  fi
+  JAVA_OPTS="${JAVA_OPTS} -Dhazelcast.config=${HAZELCAST_CONFIG}"
+fi
 # Server Debug Config
 # Usage instructions:
 # If you need to debug your code in cluster mode, please enable this configuration option and listen to the specified

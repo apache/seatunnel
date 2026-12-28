@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.operation;
 
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.cluster.ClusterBackend;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.JettyService;
@@ -82,6 +83,7 @@ public class GetNodeHttpPortOperationTest
     @Test
     public void testConfiguredPortFallbackBeforeStartup() {
         SeaTunnelConfig config = new SeaTunnelConfig();
+        config.getEngineConfig().getClusterConfig().setBackend(ClusterBackend.HAZELCAST);
         config.getEngineConfig().setHttpConfig(new HttpConfig());
         config.getEngineConfig().getHttpConfig().setPort(18085);
         Assertions.assertEquals(18085, new SeaTunnelServer(config).getHttpPort());

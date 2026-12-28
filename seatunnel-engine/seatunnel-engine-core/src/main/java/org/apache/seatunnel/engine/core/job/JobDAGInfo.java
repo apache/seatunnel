@@ -17,11 +17,12 @@
 
 package org.apache.seatunnel.engine.core.job;
 
-import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 
-import com.hazelcast.internal.json.JsonArray;
-import com.hazelcast.internal.json.JsonObject;
-import com.hazelcast.internal.util.JsonUtil;
+import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.common.utils.JsonUtils;
+
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -44,40 +45,44 @@ public class JobDAGInfo implements Serializable {
     ExecutionAddress master;
     Set<ExecutionAddress> historyExecutionPlan;
 
-    public JsonObject toJsonObject() {
-        JsonObject pipelineEdgesJsonObject = new JsonObject();
+    public ObjectNode toJsonObject() {
+        ObjectNode pipelineEdgesJsonObject = JsonUtils.createObjectNode();
 
         for (Map.Entry<Integer, List<Edge>> entry : pipelineEdges.entrySet()) {
-            JsonArray jsonArray = new JsonArray();
+            ArrayNode jsonArray = JsonUtils.createArrayNode();
             for (Edge edge : entry.getValue()) {
-                JsonObject edgeJsonObject = new JsonObject();
-                edgeJsonObject.add("inputVertexId", edge.getInputVertexId().toString());
-                edgeJsonObject.add("targetVertexId", edge.getTargetVertexId().toString());
+                ObjectNode edgeJsonObject = JsonUtils.createObjectNode();
+                edgeJsonObject.put("inputVertexId", edge.getInputVertexId().toString());
+                edgeJsonObject.put("targetVertexId", edge.getTargetVertexId().toString());
                 jsonArray.add(edgeJsonObject);
             }
-            pipelineEdgesJsonObject.add(entry.getKey().toString(), jsonArray);
+            pipelineEdgesJsonObject.set(entry.getKey().toString(), jsonArray);
         }
 
-        JsonObject jsonObject = new JsonObject();
-        jsonObject.add("jobId", jobId.toString());
-        jsonObject.add("pipelineEdges", pipelineEdgesJsonObject);
-        jsonObject.add("envOptions", JsonUtil.toJsonObject(envOptions));
+        ObjectNode jsonObject = JsonUtils.createObjectNode();
+        jsonObject.put("jobId", jobId.toString());
+        jsonObject.set("pipelineEdges", pipelineEdgesJsonObject);
+        // The former Hazelcast JsonUtil rendered every environment value as its string form, so the
+        // shape of this payload is unchanged.
+        ObjectNode envOptionsJsonObject = JsonUtils.createObjectNode();
+        envOptions.forEach((key, value) -> envOptionsJsonObject.put(key, value.toString()));
+        jsonObject.set("envOptions", envOptionsJsonObject);
 
-        JsonArray vertexInfoMapString = new JsonArray();
+        ArrayNode vertexInfoMapString = JsonUtils.createArrayNode();
         for (Map.Entry<Long, VertexInfo> entry : vertexInfoMap.entrySet()) {
-            JsonObject vertexInfoJsonObj = new JsonObject();
+            ObjectNode vertexInfoJsonObj = JsonUtils.createObjectNode();
             VertexInfo vertexInfo = entry.getValue();
-            vertexInfoJsonObj.add("vertexId", vertexInfo.getVertexId());
-            vertexInfoJsonObj.add("type", vertexInfo.getType().getType());
-            vertexInfoJsonObj.add("vertexName", vertexInfo.getConnectorType());
-            JsonArray tablePaths = new JsonArray();
+            vertexInfoJsonObj.put("vertexId", vertexInfo.getVertexId());
+            vertexInfoJsonObj.put("type", vertexInfo.getType().getType());
+            vertexInfoJsonObj.put("vertexName", vertexInfo.getConnectorType());
+            ArrayNode tablePaths = JsonUtils.createArrayNode();
             for (TablePath tablePath : vertexInfo.getTablePaths()) {
                 tablePaths.add(tablePath.toString());
             }
-            vertexInfoJsonObj.add("tablePaths", tablePaths);
+            vertexInfoJsonObj.set("tablePaths", tablePaths);
             vertexInfoMapString.add(vertexInfoJsonObj);
         }
-        jsonObject.add("vertexInfoMap", vertexInfoMapString);
+        jsonObject.set("vertexInfoMap", vertexInfoMapString);
         return jsonObject;
     }
 }
