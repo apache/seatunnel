@@ -27,7 +27,7 @@ import java.util.regex.Pattern;
 public class CreateTableParser {
 
     private static final Pattern COLUMN_PATTERN =
-            Pattern.compile("(?:`([^`]+)`|(\\w+))\\s*([\\w|\\W]*)");
+            Pattern.compile("(?:`((?:[^`]|``)+)`|(\\w+))\\s*([\\w|\\W]*)");
 
     /**
      * Parses the column definitions between the first {@code (} of a create table template and the
@@ -43,9 +43,10 @@ public class CreateTableParser {
      * <p>SQL comments, {@code -- ...} up to the end of the line and {@code /* ... *}{@code /}, are
      * kept as is too, and quotes, commas and parentheses in them are ignored.
      *
-     * <p>A column name in backticks is read whole, so {@code `p,q`} gives the name {@code p,q}. The
-     * start and end index of each {@link ColumnInfo} are offsets of the column name in the original
-     * template.
+     * <p>A column name in backticks is read whole, so {@code `p,q`} gives the name {@code p,q}, and
+     * a doubled backtick in it stands for one, so {@code `a``b`} gives the name {@code a`b}. The
+     * start and end index of each {@link ColumnInfo} are offsets of the column name as written in
+     * the original template, so for {@code `a``b`} they span {@code a``b}.
      *
      * @throws IllegalArgumentException if a quote or a {@code /*} comment is not closed before the
      *     end of the template
@@ -113,7 +114,8 @@ public class CreateTableParser {
             String columnString, Map<String, ColumnInfo> columnList, int suffixIndex) {
         Matcher matcher = COLUMN_PATTERN.matcher(columnString.trim());
         if (matcher.matches()) {
-            String columnName = matcher.group(1) != null ? matcher.group(1) : matcher.group(2);
+            String writtenName = matcher.group(1) != null ? matcher.group(1) : matcher.group(2);
+            String columnName = writtenName.replace("``", "`");
             String otherInfo = matcher.group(3).trim();
             StringBuilder columnBuilder =
                     new StringBuilder(columnName).append(" ").append(otherInfo);
@@ -125,10 +127,12 @@ public class CreateTableParser {
                     suffixIndex
                             - columnString
                                     .substring(
-                                            columnString.indexOf(columnName) + columnName.length())
+                                            columnString.indexOf(writtenName)
+                                                    + writtenName.length())
                                     .length();
             int startIndex =
-                    suffixIndex - columnString.substring(columnString.indexOf(columnName)).length();
+                    suffixIndex
+                            - columnString.substring(columnString.indexOf(writtenName)).length();
             columnList.put(columnName, new ColumnInfo(columnName, otherInfo, startIndex, endIndex));
         }
     }

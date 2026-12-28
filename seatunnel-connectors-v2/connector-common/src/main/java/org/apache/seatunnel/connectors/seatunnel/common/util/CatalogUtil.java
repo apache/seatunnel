@@ -151,7 +151,9 @@ public abstract class CatalogUtil {
                         offset--;
                     }
                     template = prefix + newCol + suffix;
-                    offset += newCol.length() - columnInfo.getName().length();
+                    offset +=
+                            newCol.length()
+                                    - (columnInfo.getEndIndex() - columnInfo.getStartIndex());
                 } else {
                     throw new IllegalArgumentException("Can't find column " + col + " in table.");
                 }

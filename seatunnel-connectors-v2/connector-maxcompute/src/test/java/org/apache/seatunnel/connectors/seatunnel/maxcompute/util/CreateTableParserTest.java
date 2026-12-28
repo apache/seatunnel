@@ -67,6 +67,7 @@ public class CreateTableParserTest {
                         + "`note` STRING COMMENT 'it''s, a',\n"
                         + "`p,q` INT,\n"
                         + "`path\\` INT,\n"
+                        + "`a``b`,\n"
                         + "`creator`,\n"
                         + "${rowtype_fields}\n"
                         + ") ENGINE=OLAP";
@@ -77,12 +78,16 @@ public class CreateTableParserTest {
         Assertions.assertEquals("STRING COMMENT \"low,medium)\"", columns.get("level").getInfo());
         Assertions.assertEquals("STRING COMMENT 'it''s, a'", columns.get("note").getInfo());
         Assertions.assertEquals(
-                new HashSet<>(Arrays.asList("level", "note", "p,q", "path\\", "creator")),
+                new HashSet<>(Arrays.asList("level", "note", "p,q", "path\\", "a`b", "creator")),
                 columns.keySet());
 
         CreateTableParser.ColumnInfo pq = columns.get("p,q");
         Assertions.assertEquals("p,q", template.substring(pq.getStartIndex(), pq.getEndIndex()));
         Assertions.assertEquals("INT", pq.getInfo());
+
+        CreateTableParser.ColumnInfo ab = columns.get("a`b");
+        Assertions.assertEquals("a``b", template.substring(ab.getStartIndex(), ab.getEndIndex()));
+        Assertions.assertEquals("", ab.getInfo());
 
         CreateTableParser.ColumnInfo creator = columns.get("creator");
         Assertions.assertEquals(
