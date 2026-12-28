@@ -70,8 +70,9 @@ public class EmailSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
     private final StringBuilder stringBuffer;
     /**
      * Temporary file owned exclusively by this writer: created on the first spill or {@link
-     * #createFile()}, and cleared after deletion in {@link #close()} or after a failed spill. A
-     * null value means the writer currently owns no temporary file.
+     * #createFile()}, and cleared only after cleanup successfully deletes it. If deletion fails the
+     * path is retained for a later cleanup attempt. A null value means the writer currently owns no
+     * temporary file.
      */
     private Path tempAttachmentFile;
 
@@ -232,9 +233,10 @@ public class EmailSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
 
     /**
      * Spills buffered rows into this writer's temporary file. Ownership of the file begins when it
-     * is created and is released when cleanup deletes it. The buffer is cleared only after the
-     * buffered writer closes without an exception; on failure the owned file is removed, {@link
-     * #writeFailed} disables email delivery in {@link #close()}, and the buffer is left intact.
+     * is created and is released only when cleanup deletes it; if deletion fails, the path is
+     * retained for a later cleanup attempt. The buffer is cleared only after the buffered writer
+     * closes without an exception; on failure {@link #writeFailed} disables email delivery in
+     * {@link #close()}, and the buffer is left intact.
      */
     private void flushBuffer(boolean createEmptyFile, String operation) {
         boolean nothingToFlush = stringBuffer.length() == 0;
@@ -282,13 +284,15 @@ public class EmailSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
         }
         try {
             Files.deleteIfExists(path);
+            tempAttachmentFile = null;
         } catch (IOException e) {
             if (failure != null) {
                 failure.addSuppressed(e);
             }
-            log.warn("Failed to delete email temporary attachment file {}", path, e);
-        } finally {
-            tempAttachmentFile = null;
+            log.warn(
+                    "Failed to delete email temporary attachment file {}; retaining path for a later cleanup attempt",
+                    path,
+                    e);
         }
     }
 

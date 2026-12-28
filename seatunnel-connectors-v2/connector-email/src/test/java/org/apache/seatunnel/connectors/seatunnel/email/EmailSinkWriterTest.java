@@ -433,6 +433,58 @@ public class EmailSinkWriterTest {
     }
 
     @Test
+    void testFlushFailureRetainsTempPathWhenCleanupDeleteFails(@TempDir Path tempDir)
+            throws Exception {
+        Set<Path> tempFilesBefore = tempEmailFiles();
+        try (FakeSmtpServer server = new FakeSmtpServer()) {
+            EmailSinkWriter writer =
+                    new EmailSinkWriter(
+                            rowType(),
+                            sinkConfig(
+                                    baseConfig(
+                                            "cleanup-retry.csv",
+                                            "127.0.0.1",
+                                            server.port(),
+                                            false,
+                                            "smtp",
+                                            ",")));
+            // A directory cannot be opened for appending and a non-empty directory cannot be
+            // deleted, deterministically failing both the spill and its immediate cleanup.
+            Path failingTempFile = Files.createDirectory(tempDir.resolve("cleanup-retry.tmp"));
+            Path keptChild = failingTempFile.resolve("keep.tmp");
+            Files.writeString(keptChild, "keep", StandardCharsets.UTF_8);
+            setTempAttachmentFile(writer, failingTempFile);
+
+            String payload = "payload-".repeat(10000);
+            String expectedBuffer = "value1," + payload + ",value3\n";
+            Assertions.assertThrows(
+                    SeaTunnelRuntimeException.class,
+                    () ->
+                            writer.write(
+                                    new SeaTunnelRow(new Object[] {"value1", payload, "value3"})));
+
+            Assertions.assertTrue(writeFailed(writer));
+            Assertions.assertEquals(expectedBuffer, bufferedContent(writer));
+            Assertions.assertEquals(
+                    failingTempFile,
+                    tempAttachmentFile(writer),
+                    "Failed deletion must keep the temp path for later cleanup");
+            Assertions.assertTrue(Files.exists(failingTempFile));
+
+            Files.delete(keptChild);
+            Assertions.assertDoesNotThrow(writer::close);
+            Assertions.assertFalse(
+                    Files.exists(failingTempFile),
+                    "close() must retry cleanup for a retained temp path");
+            Assertions.assertNull(tempAttachmentFile(writer));
+            Assertions.assertEquals(
+                    0, server.messageCount(), "close() must not send email after a flush failure");
+            Assertions.assertEquals(expectedBuffer, bufferedContent(writer));
+        }
+        assertNoNewTempEmailFiles(tempFilesBefore);
+    }
+
+    @Test
     void testSendFailureCleansTempFileAndPreservesConnectorException() throws Exception {
         Set<Path> tempFilesBefore = tempEmailFiles();
         try (FakeSmtpServer server = FakeSmtpServer.rejectingDelivery()) {
