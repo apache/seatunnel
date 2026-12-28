@@ -375,11 +375,40 @@ public class CheckpointCoordinator {
         checkpointCoordinatorFuture.complete(
                 new CheckpointCoordinatorState(
                         CheckpointCoordinatorStatus.FAILED, errorByPhysicalVertex.get()));
-        checkpointManager.handleCheckpointError(pipelineId, false);
-        // we should wait the checkpoint manager handle the error to cancel other task by use
-        // checkpoint coordinator thread pool. So we killed the thread pool at the end of this
-        // method to avoid the thread be interrupted before handle checkpoint error finished.
+        if (Thread.holdsLock(this)) {
+            // The caller is inside completePendingCheckpoint/notifyCompleted while holding this
+            // coordinator's monitor. The pipeline callback can hold the SubPlan monitor at the
+            // same time while it needs this monitor: a concurrent cancellation enters through
+            // SubPlan#cancelPipeline -> cancelCheckpoint, an automatic pipeline restore enters
+            // through SubPlan#updatePipelineState -> restoreCoordinator, and both block in
+            // updateStatus. Running the pipeline-level cancellation inline from here would leave
+            // those two threads permanently deadlocked (apache/seatunnel#14366, #14370), so hand
+            // it to the job executor and let this monitor go first. The pipeline still reaches
+            // its canceling state, only driven from another thread.
+            try {
+                executorService.execute(this::notifyPipelineCheckpointError);
+            } catch (RejectedExecutionException rejected) {
+                LOG.warn(
+                        "Job executor rejected the pipeline checkpoint error handling, run it"
+                                + " inline for pipeline {}",
+                        pipelineId);
+                checkpointManager.handleCheckpointError(pipelineId, false);
+            }
+        } else {
+            // we should wait the checkpoint manager handle the error to cancel other task by use
+            // checkpoint coordinator thread pool. So we killed the thread pool at the end of this
+            // method to avoid the thread be interrupted before handle checkpoint error finished.
+            checkpointManager.handleCheckpointError(pipelineId, false);
+        }
         cleanPendingCheckpoint(reason);
+    }
+
+    private void notifyPipelineCheckpointError() {
+        try {
+            checkpointManager.handleCheckpointError(pipelineId, false);
+        } catch (Throwable t) {
+            LOG.error("Handle checkpoint error for pipeline {} failed", pipelineId, t);
+        }
     }
 
     /**
