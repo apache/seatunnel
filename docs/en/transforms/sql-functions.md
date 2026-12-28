@@ -801,11 +801,12 @@ DATEDIFF(T1.CREATED, T2.CREATED, 'MONTH')
 
 ```DATE_TRUNC(dateAndTime, datetimeFieldString) -> dateAndTime (same type)```
 
-Truncates the specified date-time value to the specified field.
+Truncates the specified date or timestamp value to the specified field, returning a `DATE` for `DATE` input and a `TIMESTAMP` for `TIMESTAMP` input.
 
 Example:
 
 DATE_TRUNC(CREATED, 'DAY')
+DATE_TRUNC(BIRTH_DATE, 'MONTH')
 
 ### DAYNAME
 

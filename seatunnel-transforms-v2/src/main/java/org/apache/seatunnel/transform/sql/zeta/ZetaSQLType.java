@@ -512,7 +512,17 @@ public class ZetaSQLType {
             case ZetaSQLFunction.SPLIT:
                 return ArrayType.STRING_ARRAY_TYPE;
             case ZetaSQLFunction.NOW:
+                return LocalTimeType.LOCAL_DATE_TIME_TYPE;
             case ZetaSQLFunction.DATE_TRUNC:
+                if (function.getParameters() != null
+                        && function.getParameters().getExpressions() != null
+                        && !function.getParameters().getExpressions().isEmpty()) {
+                    SeaTunnelDataType<?> dateTruncArgType =
+                            getExpressionType(function.getParameters().getExpressions().get(0));
+                    if (LocalTimeType.LOCAL_DATE_TYPE.equals(dateTruncArgType)) {
+                        return LocalTimeType.LOCAL_DATE_TYPE;
+                    }
+                }
                 return LocalTimeType.LOCAL_DATE_TIME_TYPE;
             case ZetaSQLFunction.PARSEDATETIME:
             case ZetaSQLFunction.TO_DATE:

@@ -411,6 +411,65 @@ public class SQLDateTimeFunctionsTest {
     }
 
     @Test
+    public void testDateTruncPreservesDateTypeAndTruncatesDateAndNull() {
+        SeaTunnelRowType dateRowType =
+                new SeaTunnelRowType(
+                        new String[] {"d"},
+                        new SeaTunnelDataType<?>[] {LocalTimeType.LOCAL_DATE_TYPE});
+
+        String dateQuery =
+                "SELECT DATE_TRUNC(d, 'YEAR') AS y,"
+                        + " DATE_TRUNC(d, 'MONTH') AS m,"
+                        + " DATE_TRUNC(d, 'DAY') AS d_day"
+                        + " FROM dual";
+
+        CatalogTable dateTable = CatalogTableUtil.getCatalogTable("test", dateRowType);
+        SQLTransform dateTransform =
+                new SQLTransform(
+                        ReadonlyConfig.fromMap(Collections.singletonMap("query", dateQuery)),
+                        dateTable);
+        SeaTunnelRowType producedDateSchema =
+                dateTransform.getProducedCatalogTable().getSeaTunnelRowType();
+        Assertions.assertEquals(LocalTimeType.LOCAL_DATE_TYPE, producedDateSchema.getFieldType(0));
+        Assertions.assertEquals(LocalTimeType.LOCAL_DATE_TYPE, producedDateSchema.getFieldType(1));
+        Assertions.assertEquals(LocalTimeType.LOCAL_DATE_TYPE, producedDateSchema.getFieldType(2));
+
+        List<SeaTunnelRow> dateOut =
+                dateTransform.transformRow(
+                        new SeaTunnelRow(new Object[] {LocalDate.of(2023, 12, 31)}));
+        Assertions.assertEquals(1, dateOut.size());
+        Assertions.assertEquals(LocalDate.of(2023, 1, 1), dateOut.get(0).getField(0));
+        Assertions.assertEquals(LocalDate.of(2023, 12, 1), dateOut.get(0).getField(1));
+        Assertions.assertEquals(LocalDate.of(2023, 12, 31), dateOut.get(0).getField(2));
+
+        List<SeaTunnelRow> nullOut =
+                dateTransform.transformRow(new SeaTunnelRow(new Object[] {null}));
+        Assertions.assertEquals(1, nullOut.size());
+        Assertions.assertNull(nullOut.get(0).getField(0));
+        Assertions.assertNull(nullOut.get(0).getField(1));
+        Assertions.assertNull(nullOut.get(0).getField(2));
+
+        SeaTunnelRowType tsRowType =
+                new SeaTunnelRowType(
+                        new String[] {"ts"},
+                        new SeaTunnelDataType<?>[] {LocalTimeType.LOCAL_DATE_TIME_TYPE});
+        CatalogTable tsTable = CatalogTableUtil.getCatalogTable("test", tsRowType);
+        SQLTransform tsTransform =
+                new SQLTransform(
+                        ReadonlyConfig.fromMap(
+                                Collections.singletonMap(
+                                        "query", "SELECT DATE_TRUNC(ts, 'MONTH') AS m FROM dual")),
+                        tsTable);
+        Assertions.assertEquals(
+                LocalTimeType.LOCAL_DATE_TIME_TYPE,
+                tsTransform.getProducedCatalogTable().getSeaTunnelRowType().getFieldType(0));
+        List<SeaTunnelRow> tsOut =
+                tsTransform.transformRow(
+                        new SeaTunnelRow(new Object[] {LocalDateTime.of(2023, 12, 31, 10, 30, 0)}));
+        Assertions.assertEquals(LocalDateTime.of(2023, 12, 1, 0, 0, 0), tsOut.get(0).getField(0));
+    }
+
+    @Test
     public void testFromUnixTimeWithZone() {
         SeaTunnelRowType rowType =
                 new SeaTunnelRowType(
