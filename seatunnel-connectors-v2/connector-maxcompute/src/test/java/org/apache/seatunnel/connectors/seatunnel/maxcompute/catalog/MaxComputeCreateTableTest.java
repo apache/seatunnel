@@ -130,4 +130,43 @@ public class MaxComputeCreateTableTest {
                         + "\"disable_auto_compaction\" = \"false\"\n"
                         + ") COMMENT 'comment';");
     }
+
+    @Test
+    public void testNameOnlyDoubledBacktickColumnInTemplate() {
+        List<Column> columns = new ArrayList<>();
+
+        columns.add(PhysicalColumn.of("id", BasicType.LONG_TYPE, (Long) null, false, null, ""));
+        columns.add(PhysicalColumn.of("a`b", BasicType.STRING_TYPE, (Long) null, true, null, ""));
+        columns.add(PhysicalColumn.of("name", BasicType.STRING_TYPE, (Long) null, true, null, ""));
+        columns.add(PhysicalColumn.of("score", BasicType.INT_TYPE, (Long) null, true, null, ""));
+
+        String result =
+                MaxComputeCatalogUtil.getCreateTableStatement(
+                        "CREATE TABLE IF NOT EXISTS `${database}`.`${table}` (\n"
+                                + "`id` BIGINT NOT NULL,\n"
+                                + "`a``b`,\n"
+                                + "`name`,\n"
+                                + "${rowtype_fields}\n"
+                                + ") COMMENT '${comment}';",
+                        TablePath.of("test1.test2"),
+                        CatalogTable.of(
+                                TableIdentifier.of("test", "test1", "test2"),
+                                TableSchema.builder()
+                                        .primaryKey(
+                                                PrimaryKey.of("", Collections.singletonList("id")))
+                                        .columns(columns)
+                                        .build(),
+                                Collections.emptyMap(),
+                                Collections.emptyList(),
+                                "comment"));
+
+        Assertions.assertEquals(
+                "CREATE TABLE IF NOT EXISTS `test1`.`test2` (\n"
+                        + "`id` BIGINT NOT NULL,\n"
+                        + "`a``b` STRING NULL ,\n"
+                        + "`name` STRING NULL ,\n"
+                        + "`score` INT NULL \n"
+                        + ") COMMENT 'comment';",
+                result);
+    }
 }

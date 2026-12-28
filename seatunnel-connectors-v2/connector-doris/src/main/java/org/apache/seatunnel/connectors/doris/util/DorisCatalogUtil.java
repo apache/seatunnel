@@ -257,6 +257,15 @@ public class DorisCatalogUtil {
                 if (columnMap.containsKey(col)) {
                     Column column = columnMap.get(col);
                     String newCol = columnToDorisType(column, typeConverter);
+                    String writtenName =
+                            template.substring(
+                                    columnInfo.getStartIndex() + offset,
+                                    columnInfo.getEndIndex() + offset);
+                    String formattedName = "`" + col + "`";
+                    if (!writtenName.equals(col) && newCol.startsWith(formattedName)) {
+                        // Keep a name such as `a``b` as written, the formatter gives `a`b`.
+                        newCol = "`" + writtenName + "`" + newCol.substring(formattedName.length());
+                    }
                     String prefix = template.substring(0, columnInfo.getStartIndex() + offset);
                     String suffix = template.substring(offset + columnInfo.getEndIndex());
                     if (prefix.endsWith("`")) {
