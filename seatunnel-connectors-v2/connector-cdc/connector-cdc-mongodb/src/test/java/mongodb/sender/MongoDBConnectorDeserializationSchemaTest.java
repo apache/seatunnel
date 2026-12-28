@@ -218,6 +218,93 @@ public class MongoDBConnectorDeserializationSchemaTest {
     }
 
     @Test
+    public void throwDecimalOverflowWhenChangeEventDeserialized() {
+        TableSchema decimalTable =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.of(
+                                        "amount", new DecimalType(5, 2), 5L, 2, true, null, ""))
+                        .build();
+        CatalogTable overflowTable =
+                CatalogTable.of(
+                        TableIdentifier.of("catalog", "database", "decimal_overflow"),
+                        decimalTable,
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        "");
+        MongoDBConnectorDeserializationSchema schema =
+                new MongoDBConnectorDeserializationSchema(Collections.singletonList(overflowTable));
+
+        // the change event carries the stored document through the exact runtime
+        // entry the CDC source invokes per event; deserialization must fail loudly
+        MongodbConnectorException failure =
+                Assertions.assertThrows(
+                        MongodbConnectorException.class,
+                        () ->
+                                schema.deserialize(
+                                        createDecimalOverflowChangeEvent(),
+                                        new ListCollector(new ArrayList<>())));
+        Assertions.assertTrue(failure.getMessage().contains("DECIMAL(5, 2)"));
+        // the routine failure message must not copy the stored document value
+        Assertions.assertFalse(failure.getMessage().contains("999.995"));
+    }
+
+    private SourceRecord createDecimalOverflowChangeEvent() {
+        BsonInt64 documentId = new BsonInt64(10000000000001L);
+        BsonDocument documentKey = new BsonDocument(ID_FIELD, documentId);
+        BsonDocument fullDocument =
+                new BsonDocument("amount", new BsonDecimal128(Decimal128.parse("999.995")));
+        Schema keySchema =
+                SchemaBuilder.struct().name("key").field(ID_FIELD, Schema.STRING_SCHEMA).build();
+        Struct key = new Struct(keySchema).put(ID_FIELD, documentKey.toJson());
+        Schema sourceSchema =
+                SchemaBuilder.struct()
+                        .name("source")
+                        .field(TS_MS_FIELD, Schema.INT64_SCHEMA)
+                        .field(SNAPSHOT_FIELD, Schema.OPTIONAL_STRING_SCHEMA)
+                        .build();
+        Schema nsSchema =
+                SchemaBuilder.struct()
+                        .name("ns")
+                        .field(DB_FIELD, Schema.STRING_SCHEMA)
+                        .field(COLL_FIELD, Schema.OPTIONAL_STRING_SCHEMA)
+                        .build();
+        Schema valueSchema =
+                SchemaBuilder.struct()
+                        .name("decimal_overflow_change_event")
+                        .field(ID_FIELD, Schema.STRING_SCHEMA)
+                        .field(OPERATION_TYPE, Schema.OPTIONAL_STRING_SCHEMA)
+                        .field(FULL_DOCUMENT, Schema.OPTIONAL_STRING_SCHEMA)
+                        .field(SOURCE_FIELD, sourceSchema)
+                        .field(TS_MS_FIELD, Schema.OPTIONAL_INT64_SCHEMA)
+                        .field(NS_FIELD, nsSchema)
+                        .field(DOCUMENT_KEY, Schema.OPTIONAL_STRING_SCHEMA)
+                        .build();
+        Struct source =
+                new Struct(sourceSchema).put(TS_MS_FIELD, 0L).put(SNAPSHOT_FIELD, SNAPSHOT_TRUE);
+        Struct ns =
+                new Struct(nsSchema).put(DB_FIELD, "database").put(COLL_FIELD, "decimal_overflow");
+        Struct value =
+                new Struct(valueSchema)
+                        .put(ID_FIELD, documentKey.toJson())
+                        .put(OPERATION_TYPE, OPERATION_TYPE_INSERT)
+                        .put(FULL_DOCUMENT, fullDocument.toJson())
+                        .put(SOURCE_FIELD, source)
+                        .put(TS_MS_FIELD, System.currentTimeMillis())
+                        .put(NS_FIELD, ns)
+                        .put(DOCUMENT_KEY, documentKey.toJson());
+        return new SourceRecord(
+                MongodbRecordUtils.createPartitionMap(
+                        "localhost:27017", "database", "decimal_overflow"),
+                createSourceOffsetMap(documentKey, true),
+                "database.decimal_overflow",
+                keySchema,
+                key,
+                valueSchema,
+                value);
+    }
+
+    @Test
     public void testBsonConvert() {
         MongoDBConnectorDeserializationSchema schema =
                 new MongoDBConnectorDeserializationSchema(Collections.singletonList(catalogTable));
@@ -264,6 +351,27 @@ public class MongoDBConnectorDeserializationSchemaTest {
                 new BigDecimal("3.14"),
                 schema.convertToObject(
                         getDataType("decimal"), new BsonDecimal128(Decimal128.parse("3.1415926"))));
+        // a value that only overflows because of rounding must not become a null amount
+        MongodbConnectorException roundedOverflow =
+                Assertions.assertThrows(
+                        MongodbConnectorException.class,
+                        () ->
+                                schema.convertToObject(
+                                        new DecimalType(5, 2),
+                                        new BsonDecimal128(Decimal128.parse("999.995"))));
+        Assertions.assertTrue(roundedOverflow.getMessage().contains("DECIMAL(5, 2)"));
+        // the routine failure message must not copy the stored document value
+        Assertions.assertFalse(roundedOverflow.getMessage().contains("999.995"));
+        Assertions.assertThrows(
+                MongodbConnectorException.class,
+                () ->
+                        schema.convertToObject(
+                                new DecimalType(5, 2),
+                                new BsonDecimal128(Decimal128.parse("1000.00"))));
+        Assertions.assertEquals(
+                new BigDecimal("999.99"),
+                schema.convertToObject(
+                        new DecimalType(5, 2), new BsonDecimal128(Decimal128.parse("999.994"))));
         // check string
         Assertions.assertEquals(
                 "123456", schema.convertToObject(getDataType("string"), new BsonString("123456")));

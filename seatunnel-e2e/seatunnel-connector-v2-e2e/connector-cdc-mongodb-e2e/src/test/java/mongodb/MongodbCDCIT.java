@@ -18,8 +18,18 @@
 package mongodb;
 
 import org.apache.seatunnel.api.serialization.DefaultSerializer;
+import org.apache.seatunnel.api.source.Collector;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.type.DecimalType;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.utils.FileUtils;
 import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
+import org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.exception.MongodbConnectorException;
+import org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.sender.MongoDBConnectorDeserializationSchema;
+import org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.utils.MongodbRecordUtils;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.testutils.MySqlContainer;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.testutils.MySqlVersion;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.testutils.UniqueDatabase;
@@ -39,12 +49,23 @@ import org.apache.seatunnel.engine.server.checkpoint.ActionState;
 import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
 import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
 
+import org.apache.kafka.connect.data.Schema;
+import org.apache.kafka.connect.data.SchemaBuilder;
+import org.apache.kafka.connect.data.Struct;
+import org.apache.kafka.connect.source.SourceRecord;
+
+import org.bson.BsonDocument;
+import org.bson.BsonInt64;
+import org.bson.BsonNull;
 import org.bson.Document;
+import org.bson.types.Decimal128;
 import org.bson.types.ObjectId;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.testcontainers.containers.Container;
@@ -85,6 +106,18 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.config.MongodbSourceConstants.COLL_FIELD;
+import static org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.config.MongodbSourceConstants.DB_FIELD;
+import static org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.config.MongodbSourceConstants.DOCUMENT_KEY;
+import static org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.config.MongodbSourceConstants.FULL_DOCUMENT;
+import static org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.config.MongodbSourceConstants.ID_FIELD;
+import static org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.config.MongodbSourceConstants.NS_FIELD;
+import static org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.config.MongodbSourceConstants.OPERATION_TYPE;
+import static org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.config.MongodbSourceConstants.OPERATION_TYPE_INSERT;
+import static org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.config.MongodbSourceConstants.SNAPSHOT_FIELD;
+import static org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.config.MongodbSourceConstants.SNAPSHOT_TRUE;
+import static org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.config.MongodbSourceConstants.SOURCE_FIELD;
+import static org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.config.MongodbSourceConstants.TS_MS_FIELD;
 import static org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.utils.MongodbUtils.getCurrentClusterTime;
 import static org.testcontainers.shaded.org.awaitility.Awaitility.await;
 import static org.testcontainers.shaded.org.awaitility.Awaitility.with;
@@ -172,6 +205,139 @@ public class MongodbCDCIT extends TestSuiteBase implements TestResource {
         mongodbContainer.executeCommandFileInSeparateDatabase(MONGODB_DATABASE);
         initConnection();
         log.info("Mongodb Container are started");
+    }
+
+    @Test
+    @Timeout(60)
+    public void testDecimalOverflowAfterRounding() {
+        String collectionName = "decimal_overflow_after_rounding";
+        MongoCollection<Document> amounts =
+                client.getDatabase(MONGODB_DATABASE).getCollection(collectionName);
+        amounts.insertOne(new Document("amount", Decimal128.parse("999.995")));
+        try {
+            BsonDocument document = amounts.withDocumentClass(BsonDocument.class).find().first();
+            Assertions.assertNotNull(document);
+            CatalogTable table =
+                    CatalogTable.of(
+                            TableIdentifier.of("mongodb", MONGODB_DATABASE, collectionName),
+                            TableSchema.builder()
+                                    .column(
+                                            new PhysicalColumn(
+                                                    "amount",
+                                                    new DecimalType(5, 2),
+                                                    5L,
+                                                    2,
+                                                    true,
+                                                    null,
+                                                    ""))
+                                    .build(),
+                            Collections.emptyMap(),
+                            Collections.emptyList(),
+                            "");
+            List<CatalogTable> tables = Collections.singletonList(table);
+            MongoDBConnectorDeserializationSchema schema =
+                    new MongoDBConnectorDeserializationSchema(tables);
+            MongoDBConnectorDeserializationSchema.DeserializationRuntimeConverter converter =
+                    schema.createConverter(tables).get(table.getTablePath().toString());
+            Assertions.assertNotNull(converter);
+
+            MongodbConnectorException overflow =
+                    Assertions.assertThrows(
+                            MongodbConnectorException.class, () -> converter.convert(document));
+            Assertions.assertTrue(overflow.getMessage().contains("DECIMAL(5, 2)"));
+            // the routine failure message must not copy the stored document value
+            Assertions.assertFalse(overflow.getMessage().contains("999.995"));
+
+            // a true BSON null keeps the declared null semantics of the CDC adapter
+            Assertions.assertNull(
+                    ((SeaTunnelRow) converter.convert(new BsonDocument("amount", BsonNull.VALUE)))
+                            .getField(0));
+
+            // the same overflow must surface through the runtime entry the CDC
+            // source invokes for every change event, so a failing value kills the
+            // job with the readable DECIMAL(p, s) message instead of flowing on
+            SourceRecord changeEvent = buildDecimalOverflowChangeEvent(collectionName, document);
+            MongodbConnectorException jobVisible =
+                    Assertions.assertThrows(
+                            MongodbConnectorException.class,
+                            () -> schema.deserialize(changeEvent, new RowCollector()));
+            Assertions.assertTrue(jobVisible.getMessage().contains("DECIMAL(5, 2)"));
+            Assertions.assertFalse(jobVisible.getMessage().contains("999.995"));
+        } finally {
+            amounts.drop();
+        }
+    }
+
+    /** Builds a real-shaped MongoDB change-event record carrying the overflow value. */
+    private SourceRecord buildDecimalOverflowChangeEvent(
+            String collectionName, BsonDocument originalDocument) {
+        BsonInt64 documentId = new BsonInt64(10000000000001L);
+        BsonDocument documentKey = new BsonDocument(ID_FIELD, documentId);
+        Schema keySchema =
+                SchemaBuilder.struct().name("key").field(ID_FIELD, Schema.STRING_SCHEMA).build();
+        Struct key = new Struct(keySchema).put(ID_FIELD, documentKey.toJson());
+        Schema sourceSchema =
+                SchemaBuilder.struct()
+                        .name("source")
+                        .field(TS_MS_FIELD, Schema.INT64_SCHEMA)
+                        .field(SNAPSHOT_FIELD, Schema.OPTIONAL_STRING_SCHEMA)
+                        .build();
+        Schema nsSchema =
+                SchemaBuilder.struct()
+                        .name("ns")
+                        .field(DB_FIELD, Schema.STRING_SCHEMA)
+                        .field(COLL_FIELD, Schema.OPTIONAL_STRING_SCHEMA)
+                        .build();
+        Schema valueSchema =
+                SchemaBuilder.struct()
+                        .name("decimal_overflow_change_event")
+                        .field(ID_FIELD, Schema.STRING_SCHEMA)
+                        .field(OPERATION_TYPE, Schema.OPTIONAL_STRING_SCHEMA)
+                        .field(FULL_DOCUMENT, Schema.OPTIONAL_STRING_SCHEMA)
+                        .field(SOURCE_FIELD, sourceSchema)
+                        .field(TS_MS_FIELD, Schema.OPTIONAL_INT64_SCHEMA)
+                        .field(NS_FIELD, nsSchema)
+                        .field(DOCUMENT_KEY, Schema.OPTIONAL_STRING_SCHEMA)
+                        .build();
+        Struct source =
+                new Struct(sourceSchema).put(TS_MS_FIELD, 0L).put(SNAPSHOT_FIELD, SNAPSHOT_TRUE);
+        Struct ns =
+                new Struct(nsSchema)
+                        .put(DB_FIELD, MONGODB_DATABASE)
+                        .put(COLL_FIELD, collectionName);
+        // the full document of the change event is the document actually stored in
+        // the collection, carrying the overflowing Decimal128 under "amount"
+        BsonDocument fullDocument = originalDocument;
+        Struct value =
+                new Struct(valueSchema)
+                        .put(ID_FIELD, documentKey.toJson())
+                        .put(OPERATION_TYPE, OPERATION_TYPE_INSERT)
+                        .put(FULL_DOCUMENT, fullDocument.toJson())
+                        .put(SOURCE_FIELD, source)
+                        .put(TS_MS_FIELD, System.currentTimeMillis())
+                        .put(NS_FIELD, ns)
+                        .put(DOCUMENT_KEY, documentKey.toJson());
+        return new SourceRecord(
+                MongodbRecordUtils.createPartitionMap(
+                        "localhost:27017", MONGODB_DATABASE, collectionName),
+                MongodbRecordUtils.createSourceOffsetMap(documentKey, true),
+                MONGODB_DATABASE + "." + collectionName,
+                keySchema,
+                key,
+                valueSchema,
+                value);
+    }
+
+    private static final class RowCollector implements Collector<SeaTunnelRow> {
+        @Override
+        public void collect(SeaTunnelRow record) {
+            // no row is expected: the change event must fail before emitting
+        }
+
+        @Override
+        public Object getCheckpointLock() {
+            return this;
+        }
     }
 
     @TestTemplate
