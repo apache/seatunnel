@@ -814,8 +814,8 @@ public class SplitClusterTerminalZombieJobMasterSwitchIT {
             PipelineLocation finishedPipeline = new PipelineLocation(jobId, 1);
             PipelineLocation runningPipeline = new PipelineLocation(jobId, 2);
 
-            // Wait until pipeline 1 finishes and publishes its 20 rows while pipeline 2 is parked
-            // RUNNING on the progress gate.
+            // Wait until pipeline 1 finishes, publishes its 20 rows, and releases its 3 slots while
+            // pipeline 2 stays parked RUNNING on its 2 fixed slots.
             Awaitility.await()
                     .atMost(120, TimeUnit.SECONDS)
                     .pollInterval(200, TimeUnit.MILLISECONDS)
@@ -834,13 +834,27 @@ public class SplitClusterTerminalZombieJobMasterSwitchIT {
                                 Assertions.assertEquals(
                                         1L, PipelineFinishSlotReleaseGate.permitWaiting(slowGate));
                                 Assertions.assertEquals(20L, countOutputLines(p1OutputDir));
+                                Assertions.assertFalse(
+                                        ownedSlotProfilesIMap.containsKey(finishedPipeline));
+                                Assertions.assertTrue(
+                                        ownedSlotProfilesIMap.containsKey(runningPipeline));
+                                Assertions.assertEquals(
+                                        runningPipelineSlots,
+                                        workerServer
+                                                .getSlotService()
+                                                .getWorkerProfile()
+                                                .getAssignedSlots()
+                                                .length);
+                                Assertions.assertEquals(
+                                        finishedPipelineSlots,
+                                        workerServer
+                                                .getSlotService()
+                                                .getWorkerProfile()
+                                                .getUnassignedSlots()
+                                                .length);
                             });
             List<Path> publishedFilesBeforeSwitch = listRegularFiles(p1OutputDir);
             Assertions.assertFalse(publishedFilesBeforeSwitch.isEmpty());
-            Assertions.assertTrue(ownedSlotProfilesIMap.containsKey(runningPipeline));
-            Assertions.assertEquals(
-                    runningPipelineSlots,
-                    workerServer.getSlotService().getWorkerProfile().getAssignedSlots().length);
 
             // Re-pin pipeline 1's 3 fixed slots in ownedSlotProfilesIMap to recreate the crash
             // window where pipeline 1 persisted FINISHED before releasing its slots on the worker.
