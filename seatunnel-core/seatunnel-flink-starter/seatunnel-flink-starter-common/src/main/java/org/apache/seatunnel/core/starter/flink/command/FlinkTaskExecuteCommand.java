@@ -49,9 +49,8 @@ public class FlinkTaskExecuteCommand implements Command<FlinkCommandArgs> {
     public void execute() throws CommandExecuteException {
         Path configFile = FileUtils.getConfigPath(flinkCommandArgs);
         checkConfigExist(configFile);
-        Config config =
-                MetalakeConfigUtils.getMetalakeConfig(
-                        ConfigBuilder.of(configFile, flinkCommandArgs.getVariables()));
+        Config submittedConfig = ConfigBuilder.of(configFile, flinkCommandArgs.getVariables());
+        Config config = MetalakeConfigUtils.getMetalakeConfig(submittedConfig);
         // if user specified job name using command line arguments, override config option
         if (!flinkCommandArgs.getJobName().equals(Constants.LOGO)) {
             config =
@@ -59,7 +58,7 @@ public class FlinkTaskExecuteCommand implements Command<FlinkCommandArgs> {
                             ConfigUtil.joinPath("env", "job.name"),
                             ConfigValueFactory.fromAnyRef(flinkCommandArgs.getJobName()));
         }
-        FlinkExecution seaTunnelTaskExecution = new FlinkExecution(config);
+        FlinkExecution seaTunnelTaskExecution = new FlinkExecution(config, submittedConfig);
         try {
             seaTunnelTaskExecution.execute();
         } catch (Exception e) {

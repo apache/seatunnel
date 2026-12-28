@@ -150,6 +150,46 @@ public void prepare(Config pluginConfig) {
 }
 ```
 
+## Reading submitted settings during processing
+
+On Zeta, Flink and Spark, Source, Transform and Sink plugins can override
+`SeaTunnelJobAware.setRuntimeJobConfig`. The engine calls it during graph construction.
+Keep the view in a non-transient field and pass it to readers and writers on both creation
+and restore. A transform can look up a route using a table name from a row.
+
+```java
+private RuntimeJobConfig submitted;
+
+@Override
+public void setRuntimeJobConfig(RuntimeJobConfig config) {
+    this.submitted = config;
+}
+
+private Object routeFor(String table) {
+    RuntimeJobConfig route = submitted.get("env").get("custom_parameters").get(table);
+    return route.isMissing() ? "default" : route.scalar();
+}
+```
+
+Import `org.apache.seatunnel.api.configuration.RuntimeJobConfig`. Use one literal key per
+`get(String)` and a zero-based `get(int)` for arrays. A dot inside a key stays literal.
+`keys()` enumerates object keys and `size()` counts entries. Missing keys and out-of-range
+non-negative indices return a missing node. An explicit null has `isNull() == true`.
+`scalar()` returns the parsed string, number, boolean or null and rejects containers and
+missing nodes. Existing option defaults and conversions still belong to the plugin's options.
+
+The tree contains the whole submitted job after the entry point's normal variable and
+decryption handling, before metadata providers expand settings. It excludes later CLI name
+overrides. For example, a Metalake placeholder can differ from the value the factory uses.
+Only run trusted plugins. The view can contain credentials from other connectors. Protect
+deployment data and keep these values out of diagnostics, records and checkpoint state.
+
+Plugins that retain the view increase deployment size. Reads are local and the engine adds
+nothing to rows. An execution retry reuses the deployed settings. Editing the file has no live
+effect. Wait for the old execution to stop and submit the updated job with the appropriate
+restore options. The new settings take effect when the new plan runs. A duplicate submission
+can be acknowledged while the old job is still active. Existing state compatibility rules apply.
+
 ## Validation Flow
 
 At a high level, configuration flows through the system like this:

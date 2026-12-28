@@ -17,8 +17,11 @@
 
 package org.apache.seatunnel.api.common;
 
+import org.apache.seatunnel.api.configuration.RuntimeJobConfig;
+import org.apache.seatunnel.api.source.SeaTunnelJobAware;
 import org.apache.seatunnel.common.constants.JobMode;
 
+import lombok.AccessLevel;
 import lombok.Getter;
 
 import java.io.Serializable;
@@ -34,12 +37,33 @@ public final class JobContext implements Serializable {
     private boolean enableCheckpoint;
     private final String jobId;
 
+    // Only plugins that explicitly retain the view should ship it to workers.
+    @Getter(AccessLevel.NONE)
+    private final transient RuntimeJobConfig runtimeJobConfig;
+
+    /** Creates the shared context for processors building a new job graph. */
+    public static JobContext forSubmission(RuntimeJobConfig runtimeJobConfig) {
+        return new JobContext(UUID.randomUUID().toString().replace("-", ""), runtimeJobConfig);
+    }
+
+    /** Supplies the view before the plugin is serialized, leaving legacy contexts unchanged. */
+    public void bindRuntimeJobConfig(SeaTunnelJobAware plugin) {
+        if (runtimeJobConfig != null) {
+            plugin.setRuntimeJobConfig(runtimeJobConfig);
+        }
+    }
+
     public JobContext() {
-        this.jobId = UUID.randomUUID().toString().replace("-", "");
+        this(UUID.randomUUID().toString().replace("-", ""), null);
     }
 
     public JobContext(Long jobId) {
-        this.jobId = jobId + "";
+        this(String.valueOf(jobId), null);
+    }
+
+    private JobContext(String jobId, RuntimeJobConfig runtimeJobConfig) {
+        this.jobId = jobId;
+        this.runtimeJobConfig = runtimeJobConfig;
     }
 
     public JobContext setJobMode(JobMode jobMode) {

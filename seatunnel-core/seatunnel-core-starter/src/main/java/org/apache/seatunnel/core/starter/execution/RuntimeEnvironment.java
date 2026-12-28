@@ -19,6 +19,8 @@ package org.apache.seatunnel.core.starter.execution;
 
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 
+import org.apache.seatunnel.api.common.JobContext;
+import org.apache.seatunnel.api.configuration.RuntimeJobConfig;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.common.config.CheckResult;
 import org.apache.seatunnel.common.constants.JobMode;
@@ -47,6 +49,13 @@ public interface RuntimeEnvironment {
 
     default void initialize(Config config) {
         this.setConfig(config.getConfig("env")).setJobMode(getJobMode(config)).prepare();
+    }
+
+    /** Flink and Spark use effective engine settings but expose only the submitted tree. */
+    static JobContext createJobContext(Config config, Config submittedConfig) {
+        return JobContext.forSubmission(RuntimeJobConfig.fromConfig(submittedConfig))
+                .setJobMode(getJobMode(config))
+                .setEnableCheckpoint(getEnableCheckpoint(config));
     }
 
     static JobMode getJobMode(Config config) {

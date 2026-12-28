@@ -17,9 +17,12 @@
 
 package org.apache.seatunnel.transform.common;
 
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
+
 import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.configuration.RuntimeJobConfig;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.catalog.Column;
@@ -82,6 +85,31 @@ class AbstractMultiCatalogTransformTest {
                     .booleanType()
                     .defaultValue(false)
                     .withDescription("Fail if a schema-change event reaches this rule");
+
+    @Test
+    void allRulesCanReadTheSubmittedConfiguration() {
+        CatalogTable table = catalogTable();
+        String path = tablePath(table);
+        ReadonlyConfig options =
+                config(
+                        TransformCommonOptions.RuleMatchMode.ALL_MATCH,
+                        tableRule(path, "first"),
+                        tableRule(path, "second"));
+        RuntimeJobConfig submitted =
+                RuntimeJobConfig.fromConfig(
+                        ConfigFactory.parseString("routes { first = east, second = west }"));
+        TestMapMultiCatalogTransform map =
+                new TestMapMultiCatalogTransform(Collections.singletonList(table), options);
+        TestFlatMapMultiCatalogTransform flatMap =
+                new TestFlatMapMultiCatalogTransform(Collections.singletonList(table), options);
+        map.setRuntimeJobConfig(submitted);
+        flatMap.setRuntimeJobConfig(submitted);
+        for (SeaTunnelRow result :
+                Arrays.asList(map.map(row(path)), flatMap.flatMap(row(path)).get(0))) {
+            Assertions.assertEquals("east", result.getField(1));
+            Assertions.assertEquals("west", result.getField(2));
+        }
+    }
 
     @Test
     void defaultModeRejectsDuplicateExactTablePathRules() {
@@ -605,6 +633,13 @@ class AbstractMultiCatalogTransformTest {
 
     private static class AppendFieldMapTransform extends AbstractCatalogSupportMapTransform {
 
+        private RuntimeJobConfig routes;
+
+        @Override
+        public void setRuntimeJobConfig(RuntimeJobConfig config) {
+            routes = config.get("routes");
+        }
+
         private final String fieldName;
 
         private final boolean filterSchemaChangeEvent;
@@ -626,7 +661,8 @@ class AbstractMultiCatalogTransformTest {
 
         @Override
         protected SeaTunnelRow transformRow(SeaTunnelRow inputRow) {
-            return appendField(inputRow, fieldName);
+            return appendField(
+                    inputRow, routes == null ? fieldName : (String) routes.get(fieldName).scalar());
         }
 
         @Override
@@ -654,6 +690,13 @@ class AbstractMultiCatalogTransformTest {
     private static class AppendFieldFlatMapTransform
             extends AbstractCatalogSupportFlatMapTransform {
 
+        private RuntimeJobConfig routes;
+
+        @Override
+        public void setRuntimeJobConfig(RuntimeJobConfig config) {
+            routes = config.get("routes");
+        }
+
         private final String fieldName;
 
         private final boolean filterSchemaChangeEvent;
@@ -675,7 +718,10 @@ class AbstractMultiCatalogTransformTest {
 
         @Override
         protected List<SeaTunnelRow> transformRow(SeaTunnelRow inputRow) {
-            return Collections.singletonList(appendField(inputRow, fieldName));
+            return Collections.singletonList(
+                    appendField(
+                            inputRow,
+                            routes == null ? fieldName : (String) routes.get(fieldName).scalar()));
         }
 
         @Override

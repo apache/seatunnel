@@ -55,9 +55,8 @@ public class SparkTaskExecuteCommand implements Command<SparkCommandArgs> {
     public void execute() throws CommandExecuteException {
         Path configFile = resolveConfigPath(sparkCommandArgs, SparkFiles::get);
         checkConfigExist(configFile);
-        Config config =
-                MetalakeConfigUtils.getMetalakeConfig(
-                        ConfigBuilder.of(configFile, sparkCommandArgs.getVariables()));
+        Config submittedConfig = ConfigBuilder.of(configFile, sparkCommandArgs.getVariables());
+        Config config = MetalakeConfigUtils.getMetalakeConfig(submittedConfig);
         if (!sparkCommandArgs.getJobName().equals(Constants.LOGO)) {
             config =
                     config.withValue(
@@ -65,7 +64,7 @@ public class SparkTaskExecuteCommand implements Command<SparkCommandArgs> {
                             ConfigValueFactory.fromAnyRef(sparkCommandArgs.getJobName()));
         }
         try {
-            SparkExecution seaTunnelTaskExecution = new SparkExecution(config);
+            SparkExecution seaTunnelTaskExecution = new SparkExecution(config, submittedConfig);
             seaTunnelTaskExecution.execute();
         } catch (Exception e) {
             throw new CommandExecuteException("Run SeaTunnel on spark failed", e);
