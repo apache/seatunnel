@@ -80,6 +80,67 @@ public class RealtimeMetricsServiceTest {
         Assertions.assertEquals(4, buckets.size());
     }
 
+    @Test
+    public void testCurrentBucketSurvivesShortRetentionWindow() throws Exception {
+        long bucketMs = 120_000L;
+        long baseMs = (1_000_000_000_000L / bucketMs) * bucketMs;
+        Object store = newJobStore(bucketMs, 1);
+        long queueId = 101L;
+        long vertexId = 202L;
+
+        for (int i = 0; i <= 13; i++) {
+            Object jobAgg = newJobAgg();
+            invokeAggAdd(getField(jobAgg, "queuePutBlockedNs", Object.class), queueId, i * 100L);
+            invokeAggAdd(getField(jobAgg, "sourceReadNs", Object.class), vertexId, i * 100L);
+            invokeUpdate(store, baseMs + i * 5_000L, jobAgg);
+        }
+
+        Deque<?> buckets = getField(store, "buckets", Deque.class);
+        Assertions.assertEquals(1, buckets.size());
+        Assertions.assertEquals(1_300L, latestEdgeBucketLong(store, queueId, "emitBlockedNs"));
+        Assertions.assertEquals(1_300L, latestVertexBucketLong(store, vertexId, "sourceReadNs"));
+
+        Object nextJobAgg = newJobAgg();
+        invokeAggAdd(getField(nextJobAgg, "queuePutBlockedNs", Object.class), queueId, 1_400L);
+        invokeAggAdd(getField(nextJobAgg, "sourceReadNs", Object.class), vertexId, 1_400L);
+        invokeUpdate(store, baseMs + 70_000L, nextJobAgg);
+        Assertions.assertEquals(1_400L, latestEdgeBucketLong(store, queueId, "emitBlockedNs"));
+        Assertions.assertEquals(1_400L, latestVertexBucketLong(store, vertexId, "sourceReadNs"));
+
+        for (int i = 15; i <= 23; i++) {
+            Object jobAgg = newJobAgg();
+            invokeAggAdd(getField(jobAgg, "queuePutBlockedNs", Object.class), queueId, i * 100L);
+            invokeAggAdd(getField(jobAgg, "sourceReadNs", Object.class), vertexId, i * 100L);
+            invokeUpdate(store, baseMs + i * 5_000L, jobAgg);
+        }
+        Assertions.assertEquals(2_300L, latestEdgeBucketLong(store, queueId, "emitBlockedNs"));
+        Assertions.assertEquals(2_300L, latestVertexBucketLong(store, vertexId, "sourceReadNs"));
+
+        Method edgesResponse =
+                store.getClass().getDeclaredMethod("toEdgesResponse", long.class, long.class);
+        edgesResponse.setAccessible(true);
+        Map<?, ?> edges = (Map<?, ?>) edgesResponse.invoke(store, 60_000L, baseMs + 65_000L);
+        Assertions.assertFalse(((java.util.List<?>) edges.get("edges")).isEmpty());
+
+        Method verticesResponse =
+                store.getClass().getDeclaredMethod("toVerticesResponse", long.class, long.class);
+        verticesResponse.setAccessible(true);
+        Map<?, ?> vertices = (Map<?, ?>) verticesResponse.invoke(store, 60_000L, baseMs + 65_000L);
+        Assertions.assertFalse(((java.util.List<?>) vertices.get("vertices")).isEmpty());
+
+        Object newBucketJobAgg = newJobAgg();
+        invokeAggAdd(getField(newBucketJobAgg, "queuePutBlockedNs", Object.class), queueId, 2_400L);
+        invokeAggAdd(getField(newBucketJobAgg, "sourceReadNs", Object.class), vertexId, 2_400L);
+        invokeUpdate(store, baseMs + bucketMs, newBucketJobAgg);
+
+        Assertions.assertEquals(1, buckets.size());
+        Object latestBucket = buckets.peekLast();
+        Assertions.assertEquals(
+                baseMs + bucketMs, getField(latestBucket, "bucketStartMs", long.class));
+        Assertions.assertEquals(100L, latestEdgeBucketLong(store, queueId, "emitBlockedNs"));
+        Assertions.assertEquals(100L, latestVertexBucketLong(store, vertexId, "sourceReadNs"));
+    }
+
     private static Object newJobStore(long bucketMs, int retentionMinutes) throws Exception {
         Class<?> cls = Class.forName(RealtimeMetricsService.class.getName() + "$JobStore");
         Constructor<?> c = cls.getDeclaredConstructor(long.class, int.class);
