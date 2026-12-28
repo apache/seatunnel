@@ -288,6 +288,10 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                     .key()
                     .equals(name)) {
                 engineConfig.setJobProcessMemoryMb(getIntegerValue(name, getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_MAX_HEAP_MB
+                    .key()
+                    .equals(name)) {
+                engineConfig.setJobProcessMaxHeapMb(getIntegerValue(name, getTextContent(node)));
             } else if (ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_HEAP_MB
                     .key()
                     .equals(name)) {

@@ -63,9 +63,9 @@ final class JobProcessCgroup {
         if (!path.isAbsolute()
                 || config.getJobProcessLimit() <= 0
                 || cpu < 10
-                || memory <= config.getJobProcessHeapMb()) {
+                || memory <= config.jobProcessHeapLimitMb()) {
             throw new IllegalArgumentException(
-                    "Hard limits require an absolute job-process-cgroup-root, positive job-process-limit, job-process-cpu-millis >= 10 and job-process-memory-mb > job-process-heap-mb");
+                    "Hard limits require an absolute job-process-cgroup-root, positive job-process-limit, job-process-cpu-millis >= 10 and job-process-memory-mb > job-process-heap-mb and job-process-max-heap-mb");
         }
         try {
             Path root = path.toRealPath();

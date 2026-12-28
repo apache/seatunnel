@@ -604,6 +604,7 @@ seatunnel:
 | --- | --- | --- | --- |
 | `job-process-limit` | Integer | `0` | 每台 Worker 的并发作业子进程上限。设为零时使用线程模式，不能为负数。 |
 | `job-process-heap-mb` | Integer | `512` | 每个子进程的 JVM 最大堆内存（`-Xmx`），单位为 MiB，必须为正数。 |
+| `job-process-max-heap-mb` | Integer | `0` | 作业可申请的最大堆内存，单位 MiB。零表示沿用 `job-process-heap-mb`。 |
 | `job-process-cgroup-root` | String | `""` | 已委派给 Worker 的 Linux cgroup v2 子树绝对路径。空值表示不启用硬限制。 |
 | `job-process-cpu-millis` | Integer | `0` | 每个子进程的 CPU 配额，单位为毫核，启用时至少为 10。 |
 | `job-process-memory-mb` | Integer | `0` | 每个子进程的内存上限，单位为 MiB，启用时必须大于堆上限。 |
@@ -611,6 +612,30 @@ seatunnel:
 | `job-process-total-cpu-millis` | Integer | `0` | 全部子进程的 CPU 预算，单位毫核。正数需配套启用 cgroup。 |
 | `job-process-max-concurrent-starts` | Integer | `0` | 从首个 Slot 预留到首次部署成功期间，允许并发启动的 JVM 数量。 |
 | `job-process-max-slots` | Integer | `0` | 同一作业在本 Worker 上最多分配的 Slot 数。 |
+
+**按作业指定堆内存**
+
+在作业的 `env` 中设置正整数 `job.process.heap.mb`，单位为 MiB。下例中 Worker 默认堆大小为 512 MiB，允许申请的上限为 2048 MiB。此作业在每台参与执行的进程模式 Worker 上使用一个 `-Xmx1024m` 的 JVM，同一台 Worker 上的所有该作业 Slot 共享这个 JVM。线程模式忽略此选项。
+
+```yaml
+# seatunnel.yaml
+seatunnel:
+  engine:
+    job-process-limit: 2
+    job-process-heap-mb: 512
+    job-process-max-heap-mb: 2048
+```
+
+```hocon
+# job.conf
+env {
+  job.process.heap.mb = 1024
+}
+```
+
+作业未指定时沿用 Worker 默认值。申请值超过上限时，Worker 会在启动 JVM 前拒绝部署。非零上限不能小于默认值。请确保候选 Worker 的上限均能满足作业需求。未启用 cgroup 时，负载保护按上限为新进程预留内存，直到采样反映实际用量。启用 cgroup 时，单进程内存限制必须大于堆上限，总预算按单进程内存限制扣减。
+
+恢复时，子进程在向 Master 请求状态前限制同时恢复的数据任务数，根据堆大小允许 1 到 8 个任务并行恢复。枚举器和提交器可独立初始化。请为单份最大状态及序列化副本预留足够内存。
 
 **进程模式下的 Worker 保护**
 

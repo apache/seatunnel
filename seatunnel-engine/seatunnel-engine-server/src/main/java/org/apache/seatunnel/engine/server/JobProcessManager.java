@@ -17,10 +17,14 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.common.utils.function.SupplierWithException;
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
+import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointEndOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointFinishedOperation;
@@ -637,6 +641,44 @@ public final class JobProcessManager implements AutoCloseable {
         }
         pending.ready.completeExceptionally(stopError);
         return failed;
+    }
+
+    /** Read the submitted job options once per launch, outside the registry lock. */
+    private int jobHeapMb(long jobId) {
+        JobInfo job =
+                node.getHazelcastInstance()
+                        .<Long, JobInfo>getMap(Constant.IMAP_RUNNING_JOB_INFO)
+                        .get(jobId);
+        if (job == null) {
+            // Direct deployments have no master-side JobInfo.
+            return config.getJobProcessHeapMb();
+        }
+        JobImmutableInformation info =
+                node.getSerializationService().toObject(job.getJobImmutableInformation());
+        return jobHeapMb(config, info.getJobConfig().getEnvOptions());
+    }
+
+    static int jobHeapMb(EngineConfig config, Map<String, Object> options) {
+        String key = EnvCommonOptions.JOB_PROCESS_HEAP_MB.key();
+        if (!options.containsKey(key)) {
+            return config.getJobProcessHeapMb();
+        }
+        int requested;
+        try {
+            requested = Integer.parseInt(String.valueOf(options.get(key)));
+        } catch (NumberFormatException invalid) {
+            throw new IllegalArgumentException(key + " must be an integer in MiB", invalid);
+        }
+        int limit = config.jobProcessHeapLimitMb();
+        if (requested <= 0 || requested > limit) {
+            throw new IllegalArgumentException(
+                    key
+                            + " must be between 1 and "
+                            + limit
+                            + " MiB on this worker, got "
+                            + requested);
+        }
+        return requested;
     }
 
     private void checkLaunchMemory(Generation pending) throws IOException {
@@ -1258,6 +1300,7 @@ public final class JobProcessManager implements AutoCloseable {
             SupplierWithException<InputStream, IOException> replies =
                     launcher.launch(
                             config,
+                            jobHeapMb(jobId),
                             node.getThisAddress().getPort(),
                             haltMillis,
                             limits,

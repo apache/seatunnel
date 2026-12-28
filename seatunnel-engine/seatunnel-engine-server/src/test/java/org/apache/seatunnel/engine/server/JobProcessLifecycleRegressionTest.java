@@ -22,6 +22,7 @@ import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.api.common.metrics.Measurement;
 import org.apache.seatunnel.api.common.metrics.MetricTags;
 import org.apache.seatunnel.api.source.SourceEvent;
+import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.common.constants.JobMode;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.Constant;
@@ -2550,6 +2551,103 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         }
     }
 
+    /** Fail after acquiring the only permit, before the master can respond. */
+    public static final class FailingRestoreTask extends SourceSeaTunnelTask<Object, SourceSplit> {
+        public FailingRestoreTask(long jobId, TaskGroupLocation group) {
+            super(jobId, new TaskLocation(group, 1L, 0), 0, null, Map.of());
+        }
+
+        @Override
+        public void init() {
+            restoreComplete = new CompletableFuture<>();
+            currState = SeaTunnelTaskState.INIT;
+        }
+
+        @Override
+        protected void reportTaskStatus(SeaTunnelTaskState status) {
+            throw new IllegalStateException(status + " pid=" + ProcessHandle.current().pid());
+        }
+    }
+
+    @Test
+    void failedCooperativeRestoreReleasesPermitInSameChild() throws Exception {
+        long job = 71135L;
+        EngineConfig config = new EngineConfig();
+        config.setJobProcessLimit(1);
+        config.setJobProcessHeapMb(192);
+        config.setTaskExecutionThreadShareMode(ThreadShareMode.ALL);
+        TaskExecutionService owner = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(owner.getNodeEngine())
+                .thenReturn(server.getTaskExecutionService().getNodeEngine());
+        EngineStateStores stores =
+                Mockito.mock(EngineStateStores.class, Mockito.RETURNS_DEEP_STUBS);
+        CompletableFuture<Long> pid = new CompletableFuture<>();
+        Mockito.when(
+                        stores.errorHandlerCounterStore()
+                                .addAndGet(Mockito.eq(probeKey(job, "sibling")), Mockito.anyLong()))
+                .thenAnswer(
+                        call -> {
+                            pid.complete(call.getArgument(1));
+                            return 1L;
+                        });
+        try (JobProcessManager manager =
+                new JobProcessManager(owner, config, stores, CompletableFuture.EXECUTOR, null)) {
+            TaskGroupLocation sibling = new TaskGroupLocation(job, 1, 1L);
+            assertTrue(
+                    manager.deploy(
+                                    singleTaskInfo(
+                                            job,
+                                            1L,
+                                            sibling,
+                                            new PidReportingTask(1L, probeKey(job, "sibling"))))
+                            .isSuccess());
+            String marker = "WAITING_RESTORE pid=" + pid.get(15, TimeUnit.SECONDS);
+            // Both tasks must reach WAITING_RESTORE in the JVM kept alive by the sibling.
+            for (long id = 2; id <= 3; id++) {
+                TaskGroupLocation group = new TaskGroupLocation(job, 1, id);
+                assertTrue(
+                        manager.deploy(
+                                        singleTaskInfo(
+                                                job, id, group, new FailingRestoreTask(job, group)))
+                                .isSuccess());
+                Mockito.verify(owner, Mockito.timeout(10000))
+                        .notifyTaskStatusToMaster(
+                                Mockito.eq(group),
+                                Mockito.argThat(
+                                        state ->
+                                                state.getExecutionState() == ExecutionState.FAILED
+                                                        && state.getThrowableMsg()
+                                                                .contains(marker)));
+            }
+        }
+    }
+
+    @Test
+    void jobHeapRespectsWorkerAndCgroupLimitsWithoutChangingDefaults() {
+        EngineConfig config = new EngineConfig();
+        String key = "job.process.heap.mb";
+        assertEquals(512, JobProcessManager.jobHeapMb(config, Map.of()));
+        assertEquals(192, JobProcessManager.jobHeapMb(config, Map.of(key, 192)));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> JobProcessManager.jobHeapMb(config, Map.of(key, 513)));
+        config.setJobProcessMaxHeapMb(1024);
+        assertEquals(1024, JobProcessManager.jobHeapMb(config, Map.of(key, "1024")));
+        assertEquals(512, JobProcessManager.jobHeapMb(config, Map.of()));
+        for (Object value : List.of(0, -1, 1025, "2g", 1.5, 4294967297L)) {
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> JobProcessManager.jobHeapMb(config, Map.of(key, value)));
+        }
+        config.setJobProcessLimit(1);
+        config.setJobProcessCpuMillis(500);
+        config.setJobProcessCgroupRoot("/sys/fs/cgroup/jobs");
+        config.setJobProcessMemoryMb(1024);
+        assertThrows(IllegalArgumentException.class, () -> JobProcessCgroup.from(config));
+        config.setJobProcessMaxHeapMb(256);
+        assertThrows(IllegalArgumentException.class, config::jobProcessHeapLimitMb);
+    }
+
     @Test
     void processMetricsFenceOldReportsAndClearBothViewsOnReplacement() {
         JobProcessMetrics metrics = new JobProcessMetrics();
@@ -2747,7 +2845,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
     }
 
     private TaskGroupImmutableInformation singleTaskInfo(
-            long jobId, long executionId, TaskGroupLocation group, TestTask task) {
+            long jobId, long executionId, TaskGroupLocation group, Task task) {
         return new TaskGroupImmutableInformation(
                 jobId,
                 executionId,

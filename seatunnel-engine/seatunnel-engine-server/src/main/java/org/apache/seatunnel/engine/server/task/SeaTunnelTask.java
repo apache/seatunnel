@@ -281,6 +281,14 @@ public abstract class SeaTunnelTask extends AbstractTask {
     protected void stateProcess() throws Exception {
         switch (currState) {
             case INIT:
+                // Yield instead of occupying the task thread needed to initialize the enumerator.
+                if (operations(getExecutionContext()) != getExecutionContext()
+                        && !getExecutionContext()
+                                .getTaskExecutionService()
+                                .tryStartProcessRestore(restoreComplete)) {
+                    Thread.sleep(10);
+                    break;
+                }
                 currState = WAITING_RESTORE;
                 reportTaskStatus(WAITING_RESTORE);
                 break;
@@ -633,6 +641,13 @@ public abstract class SeaTunnelTask extends AbstractTask {
                 .filter(cycle -> cycle instanceof InternalCheckpointListener)
                 .map(cycle -> (InternalCheckpointListener) cycle)
                 .forEach(listener -> sneaky(consumer, listener));
+    }
+
+    /** Release this deployment's restore permit even if its task failed before receiving state. */
+    public void cancelPendingRestore() {
+        if (restoreComplete != null && !restoreComplete.isDone()) {
+            restoreComplete.cancel(false);
+        }
     }
 
     @Override

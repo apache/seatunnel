@@ -609,6 +609,7 @@ seatunnel:
 | --- | --- | --- | --- |
 | `job-process-limit` | Integer | `0` | Maximum live job JVMs per worker. Zero keeps thread execution. Negative values are invalid. |
 | `job-process-heap-mb` | Integer | `512` | Positive maximum Java heap in MiB per child JVM (`-Xmx`). |
+| `job-process-max-heap-mb` | Integer | `0` | Maximum job heap request in MiB. Zero uses `job-process-heap-mb`. |
 | `job-process-cgroup-root` | String | `""` | Absolute path to a delegated Linux cgroup v2 subtree. Empty disables hard limits. |
 | `job-process-cpu-millis` | Integer | `0` | CPU quota per child in millicores. Use at least 10 when enabled. |
 | `job-process-memory-mb` | Integer | `0` | Memory ceiling per child in MiB. Must exceed the configured heap when enabled. |
@@ -616,6 +617,39 @@ seatunnel:
 | `job-process-total-cpu-millis` | Integer | `0` | Total child CPU budget in millicores. Requires the cgroup settings when positive. |
 | `job-process-max-concurrent-starts` | Integer | `0` | Limit cold starts from slot reservation to the first successful deployment. |
 | `job-process-max-slots` | Integer | `0` | Maximum assigned slots per job on this worker. |
+
+**Per-job heap**
+
+Set `job.process.heap.mb` in the job's `env` to request a positive integer number of MiB.
+For example, on workers with a 512 MiB default and a 2048 MiB ceiling, the following job
+uses `-Xmx1024m` on each participating process worker. All of its slots on that worker
+share the same JVM. Thread workers ignore this option.
+
+```yaml
+# seatunnel.yaml
+seatunnel:
+  engine:
+    job-process-limit: 2
+    job-process-heap-mb: 512
+    job-process-max-heap-mb: 2048
+```
+
+```hocon
+# job.conf
+env {
+  job.process.heap.mb = 1024
+}
+```
+
+Omit the job option to use the worker default. The worker rejects a request above its
+ceiling before starting the JVM. A nonzero ceiling must be at least the default. Configure
+compatible limits on all eligible workers. Without cgroups, load protection reserves the
+ceiling for a new process until it can sample its usage. With cgroups, the per-process
+memory limit must exceed the ceiling and the full memory limit counts against the total budget.
+
+During recovery, each child limits concurrent data task restores before asking the master for
+state. The limit is one to eight tasks depending on heap size. Enumerators and committers can
+initialize independently. Allow room for the largest individual state and its serialized copies.
 
 **Worker admission for isolated jobs**
 

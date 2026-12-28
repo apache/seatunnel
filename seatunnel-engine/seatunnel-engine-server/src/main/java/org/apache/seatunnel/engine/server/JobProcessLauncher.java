@@ -41,12 +41,13 @@ final class JobProcessLauncher {
 
     SupplierWithException<InputStream, IOException> launch(
             EngineConfig config,
+            int heapMb,
             int port,
             long haltMillis,
             JobProcessCgroup limits,
             MemoryCheck check)
             throws IOException {
-        ProcessBuilder builder = command(config, port, haltMillis);
+        ProcessBuilder builder = command(heapMb, port, haltMillis);
         if (limits != null) {
             leaf =
                     limits.prepare(
@@ -97,11 +98,11 @@ final class JobProcessLauncher {
         return group == null || JobProcessCgroup.remove(group);
     }
 
-    private ProcessBuilder command(EngineConfig config, int port, long haltMillis) {
+    private ProcessBuilder command(int heapMb, int port, long haltMillis) {
         ProcessBuilder builder =
                 new ProcessBuilder(
                         Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                        "-Xmx" + config.getJobProcessHeapMb() + "m",
+                        "-Xmx" + heapMb + "m",
                         "-XX:+ExitOnOutOfMemoryError",
                         "-Dseatunnel.logs.file_name=worker-process-" + port + "-" + jobId,
                         "-cp",

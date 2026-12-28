@@ -38,6 +38,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Path;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Semaphore;
 
 /**
  * Runs one job's task groups without starting a Hazelcast member. Only the parent invokes cluster
@@ -45,6 +46,18 @@ import java.util.concurrent.CountDownLatch;
  */
 final class JobProcessRunner implements CounterStateStore<String> {
     final JobProcessChannel channel;
+    // WAITING_RESTORE pulls the state from the master before we know its size. Allow for a
+    // full frame, its deserialized state and nested split RPCs, with at least one slot for
+    // progress. The enumerator and committer do not consume these permits.
+    final Semaphore restores =
+            new Semaphore(
+                    (int)
+                            Math.max(
+                                    1,
+                                    Math.min(
+                                            8,
+                                            Runtime.getRuntime().maxMemory()
+                                                    / (4L * JobProcessChannel.MAX_FRAME))));
     private final long jobId;
     private final String leaf;
     private final TaskExecutionService tasks;

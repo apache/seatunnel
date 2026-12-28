@@ -140,6 +140,7 @@ public class JobCheckpointIsolationIT {
     private static final Path ARM_MARKER = PROBE_DIR.resolve("arm-faulty-checkpoint");
     private static final Path SPLIT_REQUESTS = PROBE_DIR.resolve("split-requests.events");
     private static final Path RESTORE_SPLITS = PROBE_DIR.resolve("restore-splits.events");
+    private static final int RESTORE_HEAP_MB = 192;
     private static final int RESTORING_READERS = 33;
     private static final int CONCURRENT_READERS = 32;
 
@@ -401,6 +402,11 @@ public class JobCheckpointIsolationIT {
         verifyWorkerLoss(1, LargeState.PARALLEL_READERS);
     }
 
+    @Test
+    public void parallelReadersRestoreInThreadMode() throws Exception {
+        verifyWorkerLoss(0, LargeState.PARALLEL_READERS);
+    }
+
     private enum LargeState {
         NONE,
         WRITER,
@@ -415,10 +421,12 @@ public class JobCheckpointIsolationIT {
         boolean parallel = largeState == LargeState.PARALLEL_READERS;
         if (parallel) {
             Files.createFile(RESTORE_SPLITS);
+            Files.createFile(PROBE_DIR.resolve("driver-" + ProcessHandle.current().pid()));
             String config =
                     Files.readString(sourceConfig)
                             .replace("FakeSource {", "LargeSplitProbe {")
                             .replace("parallelism = 1", "parallelism = " + RESTORING_READERS)
+                            .replace("env {", "env {\n  job.process.heap.mb = " + RESTORE_HEAP_MB)
                             .replace("job.retry.times = 3", "job.retry.times = 1")
                             .replace("checkpoint.interval = 1000", "checkpoint.interval = 5000");
             sourceConfig = Files.writeString(PROBE_DIR.resolve("restore-splits.conf"), config);
@@ -466,7 +474,7 @@ public class JobCheckpointIsolationIT {
                             .getCheckpointId();
             awaitClusterSize(master, 2);
             if (parallel) {
-                verifyReturnedSplits(job, server, checkpointId);
+                verifyReturnedSplits(job, server, checkpointId, processLimit);
             } else {
                 verifyRestoredState(job, largeState, checkpointId);
             }
@@ -512,7 +520,8 @@ public class JobCheckpointIsolationIT {
         }
     }
 
-    private void verifyReturnedSplits(ClientJobProxy job, SeaTunnelServer server, long checkpointId)
+    private void verifyReturnedSplits(
+            ClientJobProxy job, SeaTunnelServer server, long checkpointId, int processLimit)
             throws Exception {
         String jobId = Long.toString(job.getJobId());
         // A new durable checkpoint proves the replacement made progress beyond registration.
@@ -526,6 +535,14 @@ public class JobCheckpointIsolationIT {
                                                 .anyMatch(
                                                         cp -> cp.getCheckpointId() > checkpointId));
         Assertions.assertEquals(JobStatus.RUNNING, job.getJobStatus());
+        String heap =
+                events(RESTORE_SPLITS).stream()
+                        .filter(e -> e.is("HEAP"))
+                        .findFirst()
+                        .orElseThrow()
+                        .getDetail();
+        Assertions.assertEquals(
+                processLimit == 0 ? "thread" : "-Xmx" + RESTORE_HEAP_MB + "m", heap);
         Assertions.assertEquals(
                 IntStream.range(0, RESTORING_READERS).boxed().collect(Collectors.toList()),
                 events(RESTORE_SPLITS).stream()
@@ -612,7 +629,7 @@ public class JobCheckpointIsolationIT {
     }
 
     private static final class LargeSplitSource extends FakeSource {
-        private static final int STATE_BYTES = 40 * 1024 * 1024;
+        private final int stateBytes = (Files.exists(RESTORE_SPLITS) ? 2 : 40) * 1024 * 1024;
         private final MultipleTableFakeSourceConfig config;
 
         LargeSplitSource(ReadonlyConfig options) {
@@ -663,6 +680,21 @@ public class JobCheckpointIsolationIT {
             return new FakeSourceSplitEnumerator(context, config, state.getAssignedSplits()) {
                 @Override
                 public void open() {
+                    String heap =
+                            java.lang.management.ManagementFactory.getRuntimeMXBean()
+                                    .getInputArguments().stream()
+                                    .filter(arg -> arg.startsWith("-Xmx"))
+                                    .findFirst()
+                                    .orElse("unset");
+                    CheckpointIsolationProbeLog.append(
+                            RESTORE_SPLITS,
+                            "HEAP",
+                            -1,
+                            Files.exists(
+                                            PROBE_DIR.resolve(
+                                                    "driver-" + ProcessHandle.current().pid()))
+                                    ? "thread"
+                                    : heap);
                     // Simulate table discovery while the readers return their pending splits.
                     try {
                         Thread.sleep(5000);
@@ -687,9 +719,6 @@ public class JobCheckpointIsolationIT {
         @Override
         public SourceReader<SeaTunnelRow, FakeSourceSplit> createReader(
                 SourceReader.Context readerContext) {
-            if (Files.exists(RESTORE_SPLITS)) {
-                return super.createReader(readerContext);
-            }
             if (Files.exists(SPLIT_REQUESTS)) {
                 return new FakeSourceReader(readerContext, config, "split-requests") {
                     private boolean requested;
@@ -774,10 +803,10 @@ public class JobCheckpointIsolationIT {
                 public byte[] serialize(FakeSourceSplit split) throws IOException {
                     byte[] bytes = super.serialize(split);
                     if (split instanceof CheckpointSplit) {
-                        bytes = Arrays.copyOf(bytes, STATE_BYTES);
+                        bytes = Arrays.copyOf(bytes, stateBytes);
                         ByteBuffer.wrap(bytes)
                                 .putLong(
-                                        STATE_BYTES - Long.BYTES,
+                                        stateBytes - Long.BYTES,
                                         ((CheckpointSplit) split).checkpointId);
                     }
                     return bytes;
@@ -787,8 +816,8 @@ public class JobCheckpointIsolationIT {
                 public FakeSourceSplit deserialize(byte[] bytes) throws IOException {
                     FakeSourceSplit split = super.deserialize(bytes);
                     if (split instanceof CheckpointSplit
-                            && (bytes.length != STATE_BYTES
-                                    || ByteBuffer.wrap(bytes).getLong(STATE_BYTES - Long.BYTES)
+                            && (bytes.length != stateBytes
+                                    || ByteBuffer.wrap(bytes).getLong(stateBytes - Long.BYTES)
                                             != ((CheckpointSplit) split).checkpointId)) {
                         throw new IOException("Incomplete reader split " + split.splitId());
                     }

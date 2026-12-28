@@ -77,8 +77,9 @@ final class WorkerLoadProtection {
         this.config = config;
         this.memory =
                 config.isWorkerLoadEnabled() ? new SystemInfo().getHardware().getMemory() : null;
+        // A slot reservation precedes deployment. Charge the largest allowed job once per JVM.
         this.perProcess =
-                Math.max(config.getJobProcessMemoryMb(), config.getJobProcessHeapMb()) * MIB;
+                Math.max(config.getJobProcessMemoryMb(), config.jobProcessHeapLimitMb()) * MIB;
     }
 
     /** Aggregate budgets use full per-process cgroup limits, never heap or free slot counts. */

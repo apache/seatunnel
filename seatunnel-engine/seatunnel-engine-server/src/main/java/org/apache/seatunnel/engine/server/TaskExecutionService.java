@@ -372,6 +372,22 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         return runner == null ? null : runner.channel;
     }
 
+    /**
+     * Reserve before the master sends a data task its state. Keep the permit through the
+     * asynchronous restore, including the wait for the enumerator. Task termination also cancels a
+     * pending restore if it cannot complete normally.
+     */
+    public boolean tryStartProcessRestore(CompletableFuture<Void> restored) {
+        if (runner == null) {
+            return true;
+        }
+        if (!runner.restores.tryAcquire()) {
+            return false;
+        }
+        restored.whenComplete((ignored, error) -> runner.restores.release());
+        return true;
+    }
+
     /** Restore the previous metrics snapshot through the owning worker. */
     public SeaTunnelMetricsContext loadProcessMetrics(TaskLocation location) {
         return runner.channel.<SeaTunnelMetricsContext>request("metrics", location).join();
@@ -1904,6 +1920,10 @@ public class TaskExecutionService implements DynamicMetricsProvider {
          * @param task the task that completed
          */
         void taskDone(Task task) {
+            // Cooperative workers may skip close() on failure or cancellation.
+            if (runner != null && task instanceof SeaTunnelTask) {
+                ((SeaTunnelTask) task).cancelPendingRestore();
+            }
             TaskGroupLocation taskGroupLocation = taskGroup.getTaskGroupLocation();
             logger.info(
                     String.format(

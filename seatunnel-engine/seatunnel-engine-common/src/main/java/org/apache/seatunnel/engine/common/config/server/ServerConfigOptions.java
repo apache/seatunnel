@@ -671,6 +671,13 @@ public class ServerConfigOptions {
                         .defaultValue(512)
                         .withDescription("Maximum Java heap in MiB for each job process.");
 
+        public static final Option<Integer> JOB_PROCESS_MAX_HEAP_MB =
+                Options.key("job-process-max-heap-mb")
+                        .intType()
+                        .defaultValue(0)
+                        .withDescription(
+                                "Upper bound for per-job heap requests in MiB. Zero uses job-process-heap-mb.");
+
         public static final Option<String> JOB_PROCESS_CGROUP_ROOT =
                 Options.key("job-process-cgroup-root")
                         .stringType()

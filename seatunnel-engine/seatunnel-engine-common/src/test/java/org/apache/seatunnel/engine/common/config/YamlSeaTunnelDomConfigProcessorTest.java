@@ -40,12 +40,14 @@ public class YamlSeaTunnelDomConfigProcessorTest {
         assertEquals(0, defaults.getJobProcessCpuMillis());
         assertEquals(0, defaults.getJobProcessMemoryMb());
         assertEquals(0, defaults.getJobProcessLimit());
+        assertEquals(512, defaults.jobProcessHeapLimitMb());
         assertEquals(512, defaults.getJobProcessHeapMb());
         assertThrows(IllegalArgumentException.class, () -> defaults.setJobProcessLimit(-1));
         assertThrows(IllegalArgumentException.class, () -> defaults.setJobProcessHeapMb(0));
 
         String yaml =
                 "seatunnel:\n  engine:\n    job-process-limit: 2\n    job-process-heap-mb: 384\n"
+                        + "    job-process-max-heap-mb: 640\n"
                         + "    job-process-cgroup-root: /sys/fs/cgroup/jobs\n"
                         + "    job-process-cpu-millis: 750\n    job-process-memory-mb: 768\n"
                         + "    job-process-total-memory-mb: 1536\n    job-process-total-cpu-millis: 1500\n"
@@ -60,6 +62,7 @@ public class YamlSeaTunnelDomConfigProcessorTest {
                         .build()
                         .getEngineConfig();
         assertEquals(2, parsed.getJobProcessLimit());
+        assertEquals(640, parsed.jobProcessHeapLimitMb());
         assertEquals(384, parsed.getJobProcessHeapMb());
         assertEquals("/sys/fs/cgroup/jobs", parsed.getJobProcessCgroupRoot());
         assertEquals(750, parsed.getJobProcessCpuMillis());

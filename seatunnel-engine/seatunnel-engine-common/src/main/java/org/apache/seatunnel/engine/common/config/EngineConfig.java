@@ -129,6 +129,8 @@ public class EngineConfig {
     private int workerLoadMinAvailableMemoryMb =
             ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MIN_AVAILABLE_MEMORY_MB
                     .defaultValue();
+    private int jobProcessMaxHeapMb =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_MAX_HEAP_MB.defaultValue();
     private int jobProcessHeapMb =
             ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_HEAP_MB.defaultValue();
 
@@ -288,6 +290,18 @@ public class EngineConfig {
             throw new IllegalArgumentException("job-process-limit must be non-negative");
         }
         this.jobProcessLimit = limit;
+    }
+
+    /** Existing workers keep their configured heap as the admission ceiling until opted in. */
+    public int jobProcessHeapLimitMb() {
+        if (jobProcessMaxHeapMb == 0) {
+            return jobProcessHeapMb;
+        }
+        if (jobProcessMaxHeapMb < jobProcessHeapMb) {
+            throw new IllegalArgumentException(
+                    "job-process-max-heap-mb must be zero or at least job-process-heap-mb");
+        }
+        return jobProcessMaxHeapMb;
     }
 
     public void setJobProcessHeapMb(int heap) {
