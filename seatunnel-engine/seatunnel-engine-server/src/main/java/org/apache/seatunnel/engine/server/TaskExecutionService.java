@@ -1707,6 +1707,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         timer.timerStop();
                     }
                 } catch (InterruptedException e) {
+                    taskGroupExecutionTracker.currRunningTaskFuture.remove(
+                            taskTracker.task.getTaskID());
                     if (taskGroupExecutionTracker.executionException.get() == null
                             && !taskGroupExecutionTracker.isCancel.get()) {
                         taskGroupExecutionTracker.exception(e);
@@ -1718,6 +1720,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     }
                 } catch (Throwable e) {
                     // task Failure and complete
+                    taskGroupExecutionTracker.currRunningTaskFuture.remove(
+                            taskTracker.task.getTaskID());
                     taskGroupExecutionTracker.exception(e);
                     taskGroupExecutionTracker.taskDone(taskTracker.task);
                     // If it's exclusive need to end the work
@@ -1730,6 +1734,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     timer.timerStop();
                     taskGroupExecutionTracker.currRunningTaskFuture.remove(
                             taskTracker.task.getTaskID());
+                    if (null == exclusiveTaskTracker.get() && keep.get() && isRunning) {
+                        Thread.interrupted();
+                    }
                 }
                 // task call finished
                 if (null != call) {
