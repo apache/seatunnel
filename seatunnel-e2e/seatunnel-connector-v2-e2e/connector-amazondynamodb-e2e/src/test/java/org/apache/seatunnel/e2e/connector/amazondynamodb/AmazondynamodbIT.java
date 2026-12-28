@@ -336,9 +336,7 @@ public class AmazondynamodbIT extends TestSuiteBase implements TestResource {
         }
         switch (measurementsType) {
             case N:
-                return AttributeValue.builder()
-                        .n(Integer.toString(((Number) value).intValue()))
-                        .build();
+                return AttributeValue.builder().n(value.toString()).build();
             case S:
                 return AttributeValue.builder().s(String.valueOf(value)).build();
             case BOOL:
