@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.util.Locale;
 
@@ -36,11 +37,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * dependent conversion maps "i" to a dotted capital "I" in a Turkish or Azerbaijani locale, so the
  * converted value no longer matches the enum constant.
  */
+@ResourceLock("java.util.Locale")
 public class RestServiceLocaleTest {
 
     @Test
     public void testParseRestoreModeIsIndependentOfDefaultLocale() {
-        Locale defaultLocale = Locale.getDefault();
+        Locale base = Locale.getDefault();
+        Locale display = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale format = Locale.getDefault(Locale.Category.FORMAT);
         try {
             // "checkpoint" upper-cases to "CHECKPOİNT" in a Turkish locale, which is
             // not a RestoreMode constant.
@@ -49,13 +53,17 @@ public class RestServiceLocaleTest {
             assertEquals(RestoreMode.SAVEPOINT, BaseService.parseRestoreMode("savepoint"));
             assertEquals(RestoreMode.NONE, BaseService.parseRestoreMode("none"));
         } finally {
-            Locale.setDefault(defaultLocale);
+            Locale.setDefault(base);
+            Locale.setDefault(Locale.Category.DISPLAY, display);
+            Locale.setDefault(Locale.Category.FORMAT, format);
         }
     }
 
     @Test
     public void testMatchesJobStatusIsIndependentOfDefaultLocale() {
-        Locale defaultLocale = Locale.getDefault();
+        Locale base = Locale.getDefault();
+        Locale display = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale format = Locale.getDefault(Locale.Category.FORMAT);
         try {
             // "running" upper-cases to "RUNNİNG" in a Turkish locale, which is not a
             // JobStatus constant, so the finished job would not be listed.
@@ -64,7 +72,9 @@ public class RestServiceLocaleTest {
             assertTrue(JobInfoService.matchesJobStatus(JobStatus.FINISHED, "finished"));
             assertFalse(JobInfoService.matchesJobStatus(JobStatus.RUNNING, "finished"));
         } finally {
-            Locale.setDefault(defaultLocale);
+            Locale.setDefault(base);
+            Locale.setDefault(Locale.Category.DISPLAY, display);
+            Locale.setDefault(Locale.Category.FORMAT, format);
         }
     }
 }

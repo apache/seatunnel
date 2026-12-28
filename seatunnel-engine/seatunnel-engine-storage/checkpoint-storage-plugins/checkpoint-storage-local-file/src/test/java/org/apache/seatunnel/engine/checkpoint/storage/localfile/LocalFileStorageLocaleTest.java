@@ -18,6 +18,8 @@
 package org.apache.seatunnel.engine.checkpoint.storage.localfile;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
 import java.util.Locale;
 
@@ -30,11 +32,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * dependent conversion maps an upper-case "I" to a dotless small "ı" in a Turkish or Azerbaijani
  * locale, so the converted name would no longer contain "windows".
  */
+@ResourceLock("java.util.Locale")
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 public class LocalFileStorageLocaleTest {
 
     @Test
     public void testDefaultStorageNamespaceIsIndependentOfDefaultLocale() {
-        Locale defaultLocale = Locale.getDefault();
+        Locale base = Locale.getDefault();
+        Locale display = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale format = Locale.getDefault(Locale.Category.FORMAT);
         String osName = System.getProperty("os.name");
         try {
             // A Turkish locale must not change the way the operating system name is
@@ -46,8 +52,14 @@ public class LocalFileStorageLocaleTest {
                     storage.getStorageParentDirectory().startsWith("C:\\ProgramData\\seatunnel"),
                     "unexpected storage namespace: " + storage.getStorageParentDirectory());
         } finally {
-            System.setProperty("os.name", osName);
-            Locale.setDefault(defaultLocale);
+            if (osName == null) {
+                System.clearProperty("os.name");
+            } else {
+                System.setProperty("os.name", osName);
+            }
+            Locale.setDefault(base);
+            Locale.setDefault(Locale.Category.DISPLAY, display);
+            Locale.setDefault(Locale.Category.FORMAT, format);
         }
     }
 }

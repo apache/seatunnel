@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.imap.storage.file.wal.reader.DefaultReader;
 import org.apache.seatunnel.engine.imap.storage.file.wal.writer.S3Writer;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.util.Locale;
 
@@ -33,28 +34,37 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * dependent conversion maps "i" to a dotted capital "I" in a Turkish or Azerbaijani locale, so the
  * converted value no longer matches the enum constant.
  */
+@ResourceLock("java.util.Locale")
 public class DiscoveryWalFileFactoryLocaleTest {
 
     @Test
     public void testGetReaderIsIndependentOfDefaultLocale() {
-        Locale defaultLocale = Locale.getDefault();
+        Locale base = Locale.getDefault();
+        Locale display = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale format = Locale.getDefault(Locale.Category.FORMAT);
         try {
             Locale.setDefault(Locale.forLanguageTag("tr-TR"));
             assertTrue(DiscoveryWalFileFactory.getReader("hdfs") instanceof DefaultReader);
             assertTrue(DiscoveryWalFileFactory.getReader("s3") instanceof DefaultReader);
         } finally {
-            Locale.setDefault(defaultLocale);
+            Locale.setDefault(base);
+            Locale.setDefault(Locale.Category.DISPLAY, display);
+            Locale.setDefault(Locale.Category.FORMAT, format);
         }
     }
 
     @Test
     public void testGetWriterIsIndependentOfDefaultLocale() {
-        Locale defaultLocale = Locale.getDefault();
+        Locale base = Locale.getDefault();
+        Locale display = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale format = Locale.getDefault(Locale.Category.FORMAT);
         try {
             Locale.setDefault(Locale.forLanguageTag("tr-TR"));
             assertTrue(DiscoveryWalFileFactory.getWriter("s3") instanceof S3Writer);
         } finally {
-            Locale.setDefault(defaultLocale);
+            Locale.setDefault(base);
+            Locale.setDefault(Locale.Category.DISPLAY, display);
+            Locale.setDefault(Locale.Category.FORMAT, format);
         }
     }
 }

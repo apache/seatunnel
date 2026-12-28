@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageMode;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.FileInputStream;
 import java.nio.file.Paths;
@@ -35,11 +36,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * the enum constants. A locale dependent conversion maps "i" to a dotted capital "I" in a Turkish
  * or Azerbaijani locale, so the converted value no longer matches the enum constant.
  */
+@ResourceLock("java.util.Locale")
 public class YamlSeaTunnelDomConfigProcessorLocaleTest {
 
     @Test
     public void testConnectorJarStorageModeIsIndependentOfDefaultLocale() throws Exception {
-        Locale defaultLocale = Locale.getDefault();
+        Locale base = Locale.getDefault();
+        Locale display = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale format = Locale.getDefault(Locale.Category.FORMAT);
         try {
             // "isolated" upper-cases to "İSOLATED" in a Turkish locale, which is
             // not a ConnectorJarStorageMode constant.
@@ -49,13 +53,17 @@ public class YamlSeaTunnelDomConfigProcessorLocaleTest {
                     ConnectorJarStorageMode.ISOLATED,
                     config.getEngineConfig().getConnectorJarStorageConfig().getStorageMode());
         } finally {
-            Locale.setDefault(defaultLocale);
+            Locale.setDefault(base);
+            Locale.setDefault(Locale.Category.DISPLAY, display);
+            Locale.setDefault(Locale.Category.FORMAT, format);
         }
     }
 
     @Test
     public void testSlotAllocateStrategyIsIndependentOfDefaultLocale() throws Exception {
-        Locale defaultLocale = Locale.getDefault();
+        Locale base = Locale.getDefault();
+        Locale display = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale format = Locale.getDefault(Locale.Category.FORMAT);
         try {
             // "slot_ratio" upper-cases to "SLOT_RATİO" in a Turkish locale, which is
             // not an AllocateStrategy constant.
@@ -65,7 +73,9 @@ public class YamlSeaTunnelDomConfigProcessorLocaleTest {
                     AllocateStrategy.SLOT_RATIO,
                     config.getEngineConfig().getSlotServiceConfig().getAllocateStrategy());
         } finally {
-            Locale.setDefault(defaultLocale);
+            Locale.setDefault(base);
+            Locale.setDefault(Locale.Category.DISPLAY, display);
+            Locale.setDefault(Locale.Category.FORMAT, format);
         }
     }
 

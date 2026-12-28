@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.log;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.util.Locale;
 
@@ -30,11 +31,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * dependent conversion maps "i" to a dotted capital "I" in a Turkish or Azerbaijani locale, so the
  * converted value no longer matches the enum constant.
  */
+@ResourceLock("java.util.Locale")
 public class FormatTypeLocaleTest {
 
     @Test
     public void testFromStringIsIndependentOfDefaultLocale() {
-        Locale defaultLocale = Locale.getDefault();
+        Locale base = Locale.getDefault();
+        Locale display = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale format = Locale.getDefault(Locale.Category.FORMAT);
         try {
             Locale.setDefault(Locale.forLanguageTag("tr-TR"));
             assertEquals(FormatType.JSON, FormatType.fromString("json"));
@@ -42,7 +46,9 @@ public class FormatTypeLocaleTest {
             // An unsupported format still falls back to the default one.
             assertEquals(FormatType.HTML, FormatType.fromString("unknown"));
         } finally {
-            Locale.setDefault(defaultLocale);
+            Locale.setDefault(base);
+            Locale.setDefault(Locale.Category.DISPLAY, display);
+            Locale.setDefault(Locale.Category.FORMAT, format);
         }
     }
 }
