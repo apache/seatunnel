@@ -182,6 +182,7 @@ public class SchemaChangeCheckpointTimeoutIT {
                             + beforeCheckpointId);
 
             AtomicLong expiredTriggerTimestamp = new AtomicLong(Long.MAX_VALUE);
+            AtomicLong expiredAtTimestamp = new AtomicLong(Long.MAX_VALUE);
             Awaitility.await()
                     .atMost(TIMEOUT_OBSERVATION_MILLIS, TimeUnit.MILLISECONDS)
                     .pollInterval(200L, TimeUnit.MILLISECONDS)
@@ -212,15 +213,20 @@ public class SchemaChangeCheckpointTimeoutIT {
                                         "Expected CHECKPOINT_EXPIRED, but got: "
                                                 + latestFailed.getFailureReason());
                                 expiredTriggerTimestamp.set(latestFailed.getTriggerTimestamp());
+                                expiredAtTimestamp.set(latestFailed.getCompletedTimestamp());
                             });
-            // Measure the expiry on the coordinator's own clock: the failed checkpoint carries its
-            // trigger timestamp, so the comparison is not inflated by how long this observer took
-            // to schedule the checkpoint, to reach the held barrier or to poll the status.
-            long observationMillis = System.currentTimeMillis();
-            long coordinatorElapsedMillis = observationMillis - expiredTriggerTimestamp.get();
             Assertions.assertTrue(
                     expiredTriggerTimestamp.get() < Long.MAX_VALUE,
                     "The failed checkpoint did not report its coordinator trigger timestamp");
+            Assertions.assertTrue(
+                    expiredAtTimestamp.get() < Long.MAX_VALUE,
+                    "The failed checkpoint did not report the monitor-side expiry timestamp");
+            // Measure the expiry from the two monitor-side timestamps of the event itself:
+            // trigger and failure. A delayed observer only delays when it learns about the
+            // expiry, it can no longer make a correct 4-second expiry look later than the
+            // 12-second ordinary timeout (PR #14369 review issue 1).
+            long coordinatorElapsedMillis =
+                    expiredAtTimestamp.get() - expiredTriggerTimestamp.get();
             Assertions.assertTrue(
                     expiredTriggerTimestamp.get() >= armedAtMillis - CLOCK_SLACK_MILLIS,
                     "The reported trigger timestamp predates the checkpoint this test armed: "
