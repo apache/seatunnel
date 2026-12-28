@@ -77,9 +77,24 @@ public class LocalModeIT {
 
             Config hazelcastConfig = seaTunnelConfig.getHazelcastConfig();
             hazelcastConfig.setClusterName(cluster_name).getNetworkConfig().setPort(9999);
+            int firstNodeThreads =
+                    seaTunnelConfig
+                            .getEngineConfig()
+                            .getCoordinatorServiceConfig()
+                            .getCoreThreadNum();
             SeaTunnelConfig updatedConfig = new SeaTunnelConfig();
             updatedConfig.setHazelcastConfig(hazelcastConfig);
+            updatedConfig
+                    .getEngineConfig()
+                    .getCoordinatorServiceConfig()
+                    .setCoreThreadNum(firstNodeThreads + 1);
             node2 = SeaTunnelServerStarter.createHazelcastInstance(updatedConfig);
+            Assertions.assertEquals(
+                    firstNodeThreads,
+                    seaTunnelConfig
+                            .getEngineConfig()
+                            .getCoordinatorServiceConfig()
+                            .getCoreThreadNum());
 
             ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
             clientConfig.setClusterName(cluster_name);

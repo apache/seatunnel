@@ -28,11 +28,65 @@ import org.junit.jupiter.api.Test;
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.client.config.YamlClientConfigBuilder;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 
 import static com.hazelcast.internal.config.DeclarativeConfigUtil.YAML_ACCEPTED_SUFFIXES;
 
 public class YamlSeaTunnelConfigParserTest {
+
+    @Test
+    public void testEngineDefaultsAreIsolatedAcrossInstancesAndYamlLoads() {
+        EngineConfig first = new SeaTunnelConfig().getEngineConfig();
+        EngineConfig existing = new SeaTunnelConfig().getEngineConfig();
+        first.getSlotServiceConfig().setSlotNum(1);
+        first.getSlotServiceConfig().setDynamicSlot(false);
+        first.getCheckpointConfig().setCheckpointInterval(5000);
+        first.getCheckpointConfig().getStorage().setMaxRetainedCheckpoints(2);
+
+        String yaml = "seatunnel:\n  engine:\n    backup-count: 1\n";
+        EngineConfig loaded =
+                new YamlSeaTunnelConfigBuilder(
+                                new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)))
+                        .setProperties(null)
+                        .build()
+                        .getEngineConfig();
+        for (EngineConfig config :
+                new EngineConfig[] {existing, new SeaTunnelConfig().getEngineConfig(), loaded}) {
+            Assertions.assertEquals(
+                    Runtime.getRuntime().availableProcessors() * 2,
+                    config.getSlotServiceConfig().getSlotNum());
+            Assertions.assertTrue(config.getSlotServiceConfig().isDynamicSlot());
+            Assertions.assertEquals(300000L, config.getCheckpointConfig().getCheckpointInterval());
+            Assertions.assertEquals(
+                    20, config.getCheckpointConfig().getStorage().getMaxRetainedCheckpoints());
+        }
+    }
+
+    @Test
+    public void testNestedConfigDefaultsAreIndependent() {
+        EngineConfig first = new EngineConfig();
+        EngineConfig second = new EngineConfig();
+        first.getHttpConfig().setPort(18080);
+        first.getMetadataConfig().getProperties().put("key", "value");
+        first.getConnectorJarStorageConfig()
+                .getConnectorJarHAStorageConfig()
+                .getStoragePluginConfig()
+                .put("namespace", "/first");
+        first.getTelemetryConfig().getMetric().setEnabled(true);
+        first.getTelemetryConfig().getLogs().setEnabled(false);
+
+        Assertions.assertEquals(8080, second.getHttpConfig().getPort());
+        Assertions.assertTrue(second.getMetadataConfig().getProperties().isEmpty());
+        Assertions.assertTrue(
+                second.getConnectorJarStorageConfig()
+                        .getConnectorJarHAStorageConfig()
+                        .getStoragePluginConfig()
+                        .isEmpty());
+        Assertions.assertFalse(second.getTelemetryConfig().getMetric().isEnabled());
+        Assertions.assertTrue(second.getTelemetryConfig().getLogs().isEnabled());
+    }
 
     @Test
     public void testSeaTunnelConfig() {

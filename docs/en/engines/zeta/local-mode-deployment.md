@@ -18,6 +18,8 @@ In local mode, there is no need to deploy a SeaTunnel Engine cluster. You only n
 
 In this mode, you only need to copy the downloaded and created installation package to the server where you need to run it. If you need to adjust the JVM parameters for job execution, you can modify the `$SEATUNNEL_HOME/config/jvm_client_options` file.
 
+When embedding multiple local engines in one JVM, create a separate `SeaTunnelConfig` for each engine. Each instance has its own slot and checkpoint settings. If you omit these sections from a new YAML configuration, the engine uses the default values.
+
 ## Submitting Jobs
 
 ```shell
