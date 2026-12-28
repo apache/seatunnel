@@ -28,6 +28,8 @@ import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.offset.BinlogO
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import io.debezium.config.Configuration;
 import io.debezium.connector.mysql.MySqlConnectorConfig;
@@ -197,8 +199,28 @@ public class MySqlIncrementalSourceStartupConfigTest {
         Assertions.assertTrue(exception.getMessage().contains("startup.specific-offset.*"));
     }
 
-    @Test
-    public void testCreateStartupConfigRejectsMalformedGtidSet() {
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "bad-gtid",
+                "1-2-3-4-5:1",
+                GTID_SET + ":10-x",
+                GTID_SET + ":blue",
+                GTID_SET + ":blue:green:1",
+                GTID_SET + "::1",
+                GTID_SET + ":",
+                GTID_SET + ",",
+                GTID_SET + ":0",
+                GTID_SET + ":30-20",
+                GTID_SET + ":1-2-3",
+                GTID_SET + ":blue:1-",
+                GTID_SET + ":9tag:2",
+                GTID_SET + ":abcdefghijklmnopqrstuvwxyz1234567:1",
+                GTID_SET + ":9223372036854775807",
+                GTID_SET + ":9223372036854775808",
+                "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:blue"
+            })
+    public void testCreateStartupConfigRejectsMalformedGtidSet(String invalid) {
         IllegalArgumentException exception =
                 Assertions.assertThrows(
                         IllegalArgumentException.class,
@@ -214,9 +236,30 @@ public class MySqlIncrementalSourceStartupConfigTest {
                                                 MySqlIncrementalSourceOptions
                                                         .STARTUP_SPECIFIC_OFFSET_GTID_SET
                                                         .key(),
-                                                "bad-gtid")));
+                                                invalid)));
 
         Assertions.assertTrue(exception.getMessage().contains("Invalid"));
+    }
+
+    @Test
+    public void testStartupAcceptsTaggedAndUntaggedIntervals() {
+        String first = GTID_SET + ":12:blue:1-2:5-7:green:1-9";
+        String second = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee:_tag2:9223372036854775806";
+        StartupConfig config =
+                MySqlIncrementalSource.createStartupConfig(
+                        config(
+                                SourceOptions.STARTUP_MODE_KEY,
+                                "specific",
+                                SourceOptions.STARTUP_SPECIFIC_OFFSET_FILE.key(),
+                                "mysql-bin.000123",
+                                SourceOptions.STARTUP_SPECIFIC_OFFSET_POS.key(),
+                                456789L,
+                                MySqlIncrementalSourceOptions.STARTUP_SPECIFIC_OFFSET_GTID_SET
+                                        .key(),
+                                first + ",\n" + second));
+        Offset offset = config.getStartupOffset(new TestOffsetFactory());
+        Assertions.assertEquals(
+                first + "," + second, offset.getOffset().get(BinlogOffset.GTID_SET_KEY));
     }
 
     @Test

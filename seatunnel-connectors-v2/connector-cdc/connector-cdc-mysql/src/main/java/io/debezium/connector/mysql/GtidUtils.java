@@ -17,10 +17,15 @@
 
 package io.debezium.connector.mysql;
 
+import com.github.shyiko.mysql.binlog.GtidSet.UUIDSet;
+
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
@@ -29,7 +34,43 @@ import java.util.regex.Pattern;
  */
 public class GtidUtils {
 
-    private static final Pattern TAG = Pattern.compile(":[a-zA-Z_][a-zA-Z_0-9]{0,31}:");
+    private static final Pattern TAG_NAME = Pattern.compile("[a-zA-Z_][a-zA-Z_0-9]{0,31}");
+    private static final Pattern TAG = Pattern.compile(":" + TAG_NAME.pattern() + ":");
+    private static final Pattern INTERVAL = Pattern.compile("[0-9]+(?:-[0-9]+)?");
+
+    /**
+     * The binlog client treats non-numeric tokens as tags and can silently drop a malformed
+     * trailing interval. Validate the entire configured position before accepting it.
+     */
+    public static void validateStartupGtidSet(String value) {
+        for (String entry : value.split(",", -1)) {
+            String[] parts = entry.split(":", -1);
+            if (!UUID.fromString(parts[0]).toString().equalsIgnoreCase(parts[0])) {
+                throw new IllegalArgumentException("Invalid GTID server UUID");
+            }
+            boolean needsInterval = true;
+            for (int i = 1; i < parts.length; i++) {
+                String part = parts[i];
+                if (TAG_NAME.matcher(part).matches() && (i == 1 || !needsInterval)) {
+                    needsInterval = true;
+                    continue;
+                }
+                if (!INTERVAL.matcher(part).matches()) {
+                    throw new IllegalArgumentException("Invalid GTID interval");
+                }
+                int dash = part.indexOf('-');
+                long start = Long.parseLong(dash < 0 ? part : part.substring(0, dash));
+                long end = dash < 0 ? start : Long.parseLong(part.substring(dash + 1));
+                if (start == 0 || end < start || end == Long.MAX_VALUE) {
+                    throw new IllegalArgumentException("GTID interval out of range");
+                }
+                needsInterval = false;
+            }
+            if (needsInterval) {
+                throw new IllegalArgumentException("Missing GTID interval");
+            }
+        }
+    }
 
     public static boolean hasTag(String set) {
         return set != null && TAG.matcher(set).find();
@@ -54,21 +95,19 @@ public class GtidUtils {
                 new com.github.shyiko.mysql.binlog.GtidSet(purged);
         com.github.shyiko.mysql.binlog.GtidSet resume =
                 new com.github.shyiko.mysql.binlog.GtidSet("");
-        for (com.github.shyiko.mysql.binlog.GtidSet.UUIDSet stream : restored.getUUIDSets()) {
+        Set<UUID> restoredServers = new HashSet<>();
+        for (UUIDSet stream : restored.getUUIDSets()) {
             if (sourceFilter == null || sourceFilter.test(stream.getUUID())) {
+                restoredServers.add(stream.getServerId());
                 resume.putUUIDSet(stream);
             }
         }
         if (!resume.isContainedWithin(executed)) {
             throw new IllegalStateException("The server is missing checkpoint GTIDs");
         }
-        for (com.github.shyiko.mysql.binlog.GtidSet.UUIDSet stream : executed.getUUIDSets()) {
-            String uuid = stream.getUUID();
-            boolean excluded = sourceFilter != null && !sourceFilter.test(uuid);
-            if (excluded
-                    || (!earliest
-                            && restored.getUUIDSets().stream()
-                                    .noneMatch(saved -> saved.getUUID().equals(uuid)))) {
+        for (UUIDSet stream : executed.getUUIDSets()) {
+            boolean excluded = sourceFilter != null && !sourceFilter.test(stream.getUUID());
+            if (excluded || (!earliest && !restoredServers.contains(stream.getServerId()))) {
                 resume.putUUIDSet(stream);
             }
         }

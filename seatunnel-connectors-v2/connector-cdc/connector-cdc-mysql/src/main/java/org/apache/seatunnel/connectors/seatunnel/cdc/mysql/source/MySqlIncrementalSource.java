@@ -51,7 +51,7 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcCommonOptions;
 
 import org.apache.kafka.connect.data.Struct;
 
-import io.debezium.connector.mysql.GtidSet;
+import io.debezium.connector.mysql.GtidUtils;
 import io.debezium.jdbc.JdbcConnection;
 import io.debezium.relational.TableId;
 import io.debezium.relational.history.TableChanges;
@@ -157,7 +157,7 @@ public class MySqlIncrementalSource<T> extends IncrementalSource<T, JdbcSourceCo
             return Optional.empty();
         }
 
-        String gtidSet = configuredGtidSet.get().trim();
+        String gtidSet = configuredGtidSet.get().trim().replaceAll(",\\s+", ",");
         if (StringUtils.isBlank(gtidSet)) {
             throw new IllegalArgumentException(
                     String.format(
@@ -166,8 +166,8 @@ public class MySqlIncrementalSource<T> extends IncrementalSource<T, JdbcSourceCo
         }
 
         try {
-            new GtidSet(gtidSet);
-        } catch (Exception e) {
+            GtidUtils.validateStartupGtidSet(gtidSet);
+        } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException(
                     String.format(
                             "Invalid '%s' value '%s'.",
