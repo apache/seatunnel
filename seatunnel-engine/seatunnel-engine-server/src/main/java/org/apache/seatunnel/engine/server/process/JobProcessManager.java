@@ -31,6 +31,7 @@ import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointEndOper
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointFinishedOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestoreOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskStartOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeAfterCheckpointOperation;
@@ -960,8 +961,10 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         if (child == null) {
             throw new IllegalStateException("No process for " + target);
         }
-        // Restore the same state that the child acknowledged on the checkpoint channel.
+        // Restore and start fan out to all subtasks. Share the bounded checkpoint path so a
+        // burst of start notifications cannot exhaust the ordinary handlers needed by task RPCs.
         if (operation instanceof NotifyTaskRestoreOperation
+                || operation instanceof NotifyTaskStartOperation
                 || operation instanceof CheckpointFinishedOperation
                 || operation instanceof CheckpointEndOperation) {
             try {

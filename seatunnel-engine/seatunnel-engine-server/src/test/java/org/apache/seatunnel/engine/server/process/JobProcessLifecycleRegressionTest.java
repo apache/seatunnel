@@ -38,6 +38,7 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
+import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
@@ -136,6 +137,7 @@ import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.lang.management.ManagementFactory;
 import java.lang.reflect.Modifier;
+import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -152,6 +154,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -905,6 +908,101 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             assertEquals(33, new HashSet<>(callbacks).size());
         } finally {
             finish.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    /** Hold the first start while the worker forwards the rest of a recovery burst. */
+    public static final class StartProbeTask extends AbstractTask {
+        public StartProbeTask(long job, TaskLocation location) {
+            super(job, location);
+        }
+
+        @Override
+        public synchronized void startCall() {
+            executionContext.errorCounters().addAndGet(probeKey(jobID, "start"), 1L);
+            super.startCall();
+        }
+
+        @Override
+        public ProgressState call() throws InterruptedException {
+            Thread.sleep(50);
+            return ProgressState.MADE_PROGRESS;
+        }
+
+        @Override
+        public Set<URL> getJarsUrl() {
+            return emptySet();
+        }
+
+        @Override
+        public Set<ConnectorJarIdentifier> getConnectorPluginJars() {
+            return emptySet();
+        }
+    }
+
+    @Test
+    @Timeout(45)
+    void startNotificationsSurviveConcurrentFanOut() throws Exception {
+        long job = 71126L;
+        TaskGroupLocation group = new TaskGroupLocation(job, 1, 1L);
+        TaskLocation location = new TaskLocation(group, 1L, 0);
+        EngineConfig config = new EngineConfig();
+        config.setJobProcessLimit(1);
+        EngineStateStores stores =
+                Mockito.mock(EngineStateStores.class, Mockito.RETURNS_DEEP_STUBS);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger started = new AtomicInteger();
+        Mockito.when(stores.errorHandlerCounterStore().addAndGet(probeKey(job, "start"), 1L))
+                .thenAnswer(
+                        call -> {
+                            entered.countDown();
+                            assertTrue(release.await(15, TimeUnit.SECONDS));
+                            return (long) started.incrementAndGet();
+                        });
+        // Use a single task to isolate IPC admission from task scheduling and state size.
+        int count = JobProcessChannel.RESERVED_CHECKPOINT_PENDING + 1;
+        var pool = Executors.newFixedThreadPool(count);
+        var replies = new ExecutorCompletionService<Void>(pool);
+        CountDownLatch submitted = new CountDownLatch(count);
+        try (JobProcessManager manager =
+                new JobProcessManager(
+                        server.getTaskExecutionService(),
+                        config,
+                        stores,
+                        CompletableFuture.EXECUTOR,
+                        null)) {
+            assertTrue(
+                    manager.deploy(
+                                    singleTaskInfo(
+                                            job, 1L, group, new StartProbeTask(job, location)))
+                            .isSuccess());
+            try {
+                for (int i = 0; i < count; i++) {
+                    replies.submit(
+                            () -> {
+                                submitted.countDown();
+                                manager.invoke(location, new NotifyTaskStartOperation(location));
+                                return null;
+                            });
+                }
+                assertTrue(submitted.await(5, TimeUnit.SECONDS));
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                // A BUSY reply would complete early, before the task can accept any start.
+                Future<Void> early = replies.poll(500, TimeUnit.MILLISECONDS);
+                if (early != null) {
+                    early.get();
+                }
+                assertNull(early, "Start acknowledged before the task was released");
+            } finally {
+                release.countDown();
+            }
+            for (int i = 0; i < count; i++) {
+                replies.take().get();
+            }
+            assertEquals(count, started.get());
+        } finally {
             pool.shutdownNow();
         }
     }

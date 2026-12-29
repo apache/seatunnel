@@ -578,6 +578,11 @@ public class JobCheckpointIsolationIT {
                                                 .anyMatch(
                                                         cp -> cp.getCheckpointId() > checkpointId));
         Assertions.assertEquals(JobStatus.RUNNING, job.getJobStatus());
+        // Returning splits alone does not prove that the replacement received the start burst.
+        Assertions.assertEquals(
+                RESTORING_READERS,
+                count(events(NEIGHBOUR_PROBE), CheckpointIsolationProbeLog.RESTORED));
+        Assertions.assertTrue(snapshotsAfterLast(NEIGHBOUR_PROBE) >= RESTORING_READERS);
         String heap =
                 events(RESTORE_SPLITS).stream()
                         .filter(e -> e.is("HEAP"))
