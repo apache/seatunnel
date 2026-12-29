@@ -48,6 +48,13 @@ public class ClickhouseSourceOptions {
                     .withDescription(
                             "The maximum rows of data that can be obtained by reading from Clickhouse once.");
 
+    public static final Option<Boolean> READ_TIMESTAMP_TZ =
+            Options.key("read_timestamp_tz")
+                    .booleanType()
+                    .defaultValue(false)
+                    .withDescription(
+                            "Read explicitly zoned scalar DateTime64 columns as UTC TIMESTAMP_TZ.");
+
     public static final Option<String> SQL =
             Options.key("sql")
                     .stringType()

@@ -22,6 +22,7 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.tuple.Pair;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated;
 import org.apache.seatunnel.transform.exception.TransformException;
+import org.apache.seatunnel.transform.sql.zeta.functions.NumericFunction;
 
 import net.sf.jsqlparser.expression.Expression;
 import net.sf.jsqlparser.expression.Function;
@@ -41,6 +42,7 @@ import net.sf.jsqlparser.expression.operators.relational.NotEqualsTo;
 import net.sf.jsqlparser.expression.operators.relational.ParenthesedExpressionList;
 import net.sf.jsqlparser.schema.Column;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -147,30 +149,20 @@ public class ZetaSQLFilter {
         ParenthesedExpressionList<Expression> itemsList =
                 (ParenthesedExpressionList) inExpression.getRightExpression();
         Object leftValue = zetaSQLFunction.computeForValue(leftExpr, inputFields);
+        if (leftValue == null) {
+            return false;
+        }
+        boolean hasNullItem = false;
         for (Expression exprItem : itemsList.getExpressions()) {
             Object rightValue = zetaSQLFunction.computeForValue(exprItem, inputFields);
-            if (leftValue == null && rightValue == null) {
-                return true;
-            }
-            if (leftValue != null) {
-                if (leftValue instanceof Number && rightValue instanceof Number) {
-                    if (((Number) leftValue).doubleValue() == ((Number) rightValue).doubleValue()) {
-                        return !inExpression.isNot();
-                    }
-                } else if (leftValue instanceof OffsetDateTime
-                        && rightValue instanceof OffsetDateTime) {
-                    if (((OffsetDateTime) leftValue).isEqual((OffsetDateTime) rightValue)) {
-                        return !inExpression.isNot();
-                    }
-                } else if (leftValue.equals(rightValue)) {
-                    return !inExpression.isNot();
-                }
-
-            } else {
-                return false;
+            if (rightValue == null) {
+                hasNullItem = true;
+            } else if (equalsToExpr(Pair.of(leftValue, rightValue))) {
+                return !inExpression.isNot();
             }
         }
-        return inExpression.isNot(); // if all not in return true
+        // Without a match, a NULL item makes the result unknown, so the row is dropped.
+        return inExpression.isNot() && !hasNullItem;
     }
 
     /**
@@ -277,7 +269,9 @@ public class ZetaSQLFilter {
             return false;
         }
         if (leftVal instanceof Number && rightVal instanceof Number) {
-            return ((Number) leftVal).doubleValue() == ((Number) rightVal).doubleValue();
+            return areExactNumbers(leftVal, rightVal)
+                    ? compareExactNumbers((Number) leftVal, (Number) rightVal) == 0
+                    : ((Number) leftVal).doubleValue() == ((Number) rightVal).doubleValue();
         }
         if (leftVal instanceof OffsetDateTime && rightVal instanceof OffsetDateTime) {
             return ((OffsetDateTime) leftVal).isEqual((OffsetDateTime) rightVal);
@@ -288,11 +282,13 @@ public class ZetaSQLFilter {
     private boolean notEqualsToExpr(Pair<Object, Object> pair) {
         Object leftVal = pair.getLeft();
         Object rightVal = pair.getRight();
-        if (leftVal == null) {
-            return rightVal != null;
+        if (leftVal == null || rightVal == null) {
+            return false;
         }
         if (leftVal instanceof Number && rightVal instanceof Number) {
-            return ((Number) leftVal).doubleValue() != ((Number) rightVal).doubleValue();
+            return areExactNumbers(leftVal, rightVal)
+                    ? compareExactNumbers((Number) leftVal, (Number) rightVal) != 0
+                    : ((Number) leftVal).doubleValue() != ((Number) rightVal).doubleValue();
         }
         if (leftVal instanceof OffsetDateTime && rightVal instanceof OffsetDateTime) {
             return !((OffsetDateTime) leftVal).isEqual((OffsetDateTime) rightVal);
@@ -307,7 +303,9 @@ public class ZetaSQLFilter {
             return false;
         }
         if (leftVal instanceof Number && rightVal instanceof Number) {
-            return ((Number) leftVal).doubleValue() > ((Number) rightVal).doubleValue();
+            return areExactNumbers(leftVal, rightVal)
+                    ? compareExactNumbers((Number) leftVal, (Number) rightVal) > 0
+                    : ((Number) leftVal).doubleValue() > ((Number) rightVal).doubleValue();
         }
         if (leftVal instanceof String && rightVal instanceof String) {
             return ((String) leftVal).compareTo((String) rightVal) > 0;
@@ -338,7 +336,9 @@ public class ZetaSQLFilter {
             return false;
         }
         if (leftVal instanceof Number && rightVal instanceof Number) {
-            return ((Number) leftVal).doubleValue() >= ((Number) rightVal).doubleValue();
+            return areExactNumbers(leftVal, rightVal)
+                    ? compareExactNumbers((Number) leftVal, (Number) rightVal) >= 0
+                    : ((Number) leftVal).doubleValue() >= ((Number) rightVal).doubleValue();
         }
         if (leftVal instanceof String && rightVal instanceof String) {
             return ((String) leftVal).compareTo((String) rightVal) >= 0;
@@ -384,7 +384,9 @@ public class ZetaSQLFilter {
             return ((LocalTime) leftVal).isBefore((LocalTime) rightVal);
         }
         if (leftVal instanceof Number && rightVal instanceof Number) {
-            return ((Number) leftVal).doubleValue() < ((Number) rightVal).doubleValue();
+            return areExactNumbers(leftVal, rightVal)
+                    ? compareExactNumbers((Number) leftVal, (Number) rightVal) < 0
+                    : ((Number) leftVal).doubleValue() < ((Number) rightVal).doubleValue();
         }
         if (leftVal instanceof String && rightVal instanceof String) {
             return ((String) leftVal).compareTo((String) rightVal) < 0;
@@ -418,7 +420,9 @@ public class ZetaSQLFilter {
             return ((LocalTime) leftVal).isBefore((LocalTime) rightVal) || leftVal.equals(rightVal);
         }
         if (leftVal instanceof Number && rightVal instanceof Number) {
-            return ((Number) leftVal).doubleValue() <= ((Number) rightVal).doubleValue();
+            return areExactNumbers(leftVal, rightVal)
+                    ? compareExactNumbers((Number) leftVal, (Number) rightVal) <= 0
+                    : ((Number) leftVal).doubleValue() <= ((Number) rightVal).doubleValue();
         }
         if (leftVal instanceof String && rightVal instanceof String) {
             return ((String) leftVal).compareTo((String) rightVal) <= 0;
@@ -428,6 +432,34 @@ public class ZetaSQLFilter {
                 String.format(
                         "Filed types not matched, left is: %s, right is: %s ",
                         leftVal.getClass().getSimpleName(), rightVal.getClass().getSimpleName()));
+    }
+
+    private static boolean areExactNumbers(Object left, Object right) {
+        return isExactNumber(left) && isExactNumber(right);
+    }
+
+    /**
+     * Recognizes integral wrappers and BigDecimal. Float/Double and other Number subtypes
+     * (including BigInteger) retain the legacy double path. Callers use native floating operators,
+     * not Double.compare, to preserve NaN, infinity and signed-zero behavior.
+     */
+    private static boolean isExactNumber(Object value) {
+        return value instanceof Byte
+                || value instanceof Short
+                || value instanceof Integer
+                || value instanceof Long
+                || value instanceof BigDecimal;
+    }
+
+    /** Compares exact operands; callers must first establish {@link #areExactNumbers}. */
+    private static int compareExactNumbers(Number left, Number right) {
+        // Integral pairs need no allocation. Mixed decimal/integral pairs may allocate a BigDecimal
+        // per comparison (including each IN item) to preserve precision instead of using double.
+        if (left instanceof BigDecimal || right instanceof BigDecimal) {
+            return NumericFunction.toBigDecimal(left)
+                    .compareTo(NumericFunction.toBigDecimal(right));
+        }
+        return Long.compare(left.longValue(), right.longValue());
     }
 
     private boolean andExpr(AndExpression andExpression, Object[] inputFields) {

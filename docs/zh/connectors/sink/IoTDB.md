@@ -53,15 +53,15 @@ import ChangeLog from '../changelog/connector-iotdb.md';
 | key_timestamp               | String  | 否    | processing time                | 在SeaTunnelRow中指定 IoTDB 时间戳的字段名。如果未指定，则使用处理时间作为时间戳                            |
 | key_measurement_fields      | Array   | 否    | 排除设备和时间字段                       | 在 SeaTunnelRow 中指定 IoTDB 测点字段列表。未配置时，会写入除 `key_device` 和 `key_timestamp` 对应字段外的其他字段 |
 | storage_group               | String  | 否    | -                              | 指定设备存储组（路径前缀） <br/> 例如: deviceId = \${storage_group} + "." +  \${key_device} |
-| batch_size                  | Integer | 否    | 1024                           | 批量写入时，当缓存行数达到 `batch_size`，数据会刷新到 IoTDB 中                                      |
+| batch_size                  | Integer | 否    | 1024（见说明）                     | 批量写入时，当缓存行数达到 `batch_size`，数据会刷新到 IoTDB 中。注意：省略该选项时内置默认值实际不会生效——不配置时仅在 checkpoint/关闭时刷新；需要按行数刷新请显式配置 `batch_size`。 |
 | max_retries                 | Integer | 否    | -                              | 写入失败后的最大重试次数                                                                 |
 | retry_backoff_multiplier_ms | Integer | 否    | -                              | 用作生成下一个退避延迟的乘数                                                               |
 | max_retry_backoff_ms        | Integer | 否    | -                              | 尝试重试对 IoTDB 的请求之前等待的时间量                                                      |
 | default_thrift_buffer_size  | Integer | 否    | -                              | IoTDB 客户端的初始化 Thrift 缓冲区大小                                                   |
 | max_thrift_frame_size       | Integer | 否    | -                              | IoTDB 客户端的最大 Thrift 帧大小                                                       |
-| zone_id                     | string  | 否    | -                              | IoTDB 客户端使用的 `java.time.ZoneId`                                                |
+| zone_id                     | string  | 否    | -                              | 用于时间戳转换和 IoTDB 客户端的 `java.time.ZoneId`，例如 `Asia/Shanghai`。                     |
 | enable_rpc_compression      | Boolean | 否    | -                              | 在 IoTDB 客户端中启用rpc压缩                                                          |
-| connection_timeout_in_ms    | Integer | 否    | -                              | 连接到 IoTDB 时等待的最长时间（毫秒）                                                       |
+| connection_timeout_in_ms    | Integer | 否    | -                              | 连接到 IoTDB 时等待的最长时间（毫秒）。注意：该选项必须与 `enable_rpc_compression` 一起配置，仅配置它而不配置 `enable_rpc_compression` 会导致配置加载失败。 |
 | common-options              |         | 否    | -                              | Sink 插件通用参数，详见 [Sink 通用选项](../common-options/sink-common-options.md)              |
 
 ## 写入规则
@@ -71,6 +71,12 @@ import ChangeLog from '../changelog/connector-iotdb.md';
 - `key_timestamp` 可以指定 `STRING`、`BIGINT` 或 `TIMESTAMP` 类型字段。未配置时，连接器会使用当前处理时间。
 - 未配置 `key_measurement_fields` 时，会把除 `key_device` 和 `key_timestamp` 之外的所有字段写为测点。
 - sink 支持写入 `STRING`、`BOOLEAN`、`TINYINT`、`SMALLINT`、`INT`、`BIGINT`、`FLOAT` 和 `DOUBLE` 类型测点。
+
+`key_timestamp` 指向 `TIMESTAMP`（`LocalDateTime`）字段时，`zone_id` 决定如何将其转换为纪元毫秒值。例如，配置 `zone_id = "Asia/Shanghai"` 时，`1970-01-01T08:00:00` 写为纪元毫秒值 `0`。此选项也会设置 IoTDB 客户端会话的时区。未配置时，时间戳转换仍使用 UTC，客户端保留原有默认时区。`BIGINT` 和数字 `STRING` 类型的时间戳键已经表示纪元毫秒值，写入时保持不变。
+
+本地时间存在多个有效偏移量（夏令时回拨导致的重叠）或没有有效偏移量（夏令时跳时导致的空缺）时，Sink 会拒绝该时间戳，不会自动选择偏移量或调整不存在的时间。例如，在 `America/New_York` 时区，`2024-11-03T01:30:00` 存在歧义，`2024-03-10T02:30:00` 则不存在。
+
+对于使用 `TIMESTAMP` 的 IoTDB Source 到 Sink 作业，请在两端配置相同的 `zone_id`，使无歧义本地时间的转换规则保持一致。需要在夏令时切换期间保留每一个时间点时，请在整个作业中使用 `BIGINT` 纪元毫秒时间戳键，或在两端都配置 `zone_id = "UTC"`。已有作业如果为 Sink 显式配置了非 UTC 的 `zone_id`，请查看[迁移指南](../../introduction/concepts/incompatible-changes.md)，因为此选项现在也会影响时间戳转换。
 
 ## 示例
 
@@ -207,7 +213,7 @@ IoTDB> SELECT * FROM root.test_group.* align by device;
 
 ### 案例4：显式批量刷写的流式写入
 
-对于长时间运行的流式作业，可以调大 `batch_size` 减少单行 RPC 开销。连接器在缓冲行数达到 `batch_size` 或 checkpoint 完成时刷新缓冲。配合 `max_retries` 和 `max_retry_backoff_ms` 可以让任务在 RPC 抖动时保持稳定。
+对于长时间运行的流式作业，可以调大 `batch_size` 减少单行 RPC 开销。显式配置 `batch_size` 时，连接器在缓冲行数达到 `batch_size` 或 checkpoint 完成时刷新缓冲；若未配置 `batch_size`，则仅在 checkpoint/关闭时刷新。配合 `max_retries` 和 `max_retry_backoff_ms` 可以让任务在 RPC 抖动时保持稳定。
 
 ```hocon
 env {
@@ -231,7 +237,7 @@ sink {
 }
 ```
 
-`node_urls` 支持传入多个 IoTDB 节点。Sink 会为每个任务选择一个活跃写入节点，并在活跃节点失败时切换到其它节点。
+`node_urls` 支持传入多个 IoTDB 节点，这些节点会作为候选主机传给 IoTDB session 客户端。Sink 会为每个任务创建单个 session；写入失败时会在同一 session 上重试，候选主机之间的端点重连由 IoTDB 客户端自身处理。服务端或语句错误并非在所有失败场景下都能恢复成功。
 
 ## 变更日志
 
