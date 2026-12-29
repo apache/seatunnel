@@ -34,6 +34,8 @@ seatunnel:
     http:
       enable-http: true
       port: 8081
+      context-path: /st
+      public-url: https://logs.example.org/gateway/
       enable-dynamic-port: false
     telemetry:
       metric:

@@ -79,11 +79,12 @@ public class HttpConfig implements Serializable {
             ServerConfigOptions.MasterServerConfigOptions.BASIC_AUTH_PASSWORD.defaultValue();
 
     /**
-     * The public base URL for the HTTP server, used when the server is behind a reverse proxy or
-     * Ingress.
+     * Optional external base for returned log links, excluding the HTTP context path. Member
+     * discovery always uses the internal address.
      */
     private String publicUrl =
             ServerConfigOptions.MasterServerConfigOptions.PUBLIC_URL.defaultValue();
+
     /** The maximum size in MB of a single uploaded file. A value <= 0 means unlimited. */
     private int uploadMaxFileSizeMb =
             ServerConfigOptions.MasterServerConfigOptions.UPLOAD_MAX_FILE_SIZE_MB.defaultValue();

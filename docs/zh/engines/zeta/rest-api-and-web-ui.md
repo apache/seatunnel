@@ -41,6 +41,7 @@ seatunnel:
 生产环境常用的可选配置包括：
 
 - `context-path`：给所有 HTTP 接口加统一前缀
+- `public-url` 指定 `/logs` 返回的 HTML 和 JSON 日志链接所用的外部地址。默认使用各成员自己的地址和 HTTP 端口。例如，配置 `public-url: https://logs.example.org/gateway/` 和 `context-path: /st` 后，日志链接前缀为 `https://logs.example.org/gateway/st/logs/`。不要在 `public-url` 中重复填写上下文路径。服务端仍逐个访问集群成员获取文件列表。多个成员的同名文件无法靠统一地址区分。仅在代理能定位正确文件时配置此项，否则保留默认的逐节点链接。
 - `enable-dynamic-port`：当指定端口被占用时自动探测可用端口
 - `enable-https`：开启 HTTPS
 - `enable-basic-auth`：使用 HTTP Basic 认证保护接口

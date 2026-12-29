@@ -64,17 +64,16 @@ public class StartRocksSourceSplitEnumerator
         this.sourceConfig = sourceConfig;
         this.starRocksQueryPlanReadClient = new StarRocksQueryPlanReadClient(sourceConfig);
 
-        List<String> tables =
-                sourceConfig.getTableConfigList().stream()
-                        .map(StarRocksSourceTableConfig::getTable)
-                        .collect(Collectors.toList());
-
         this.context = context;
         this.pendingSplit = new HashMap<>();
-        this.pendingTables = new ConcurrentLinkedQueue<>(tables);
-        if (sourceState != null) {
+        if (sourceState == null) {
+            this.pendingTables =
+                    sourceConfig.getTableConfigList().stream()
+                            .map(StarRocksSourceTableConfig::getTable)
+                            .collect(Collectors.toCollection(ConcurrentLinkedQueue::new));
+        } else {
             this.pendingSplit.putAll(sourceState.getPendingSplit());
-            this.pendingTables.addAll(sourceState.getPendingTables());
+            this.pendingTables = new ConcurrentLinkedQueue<>(sourceState.getPendingTables());
             this.assignCount.set(sourceState.getAssignCount());
         }
     }
@@ -105,7 +104,11 @@ public class StartRocksSourceSplitEnumerator
         log.debug("Add back splits {} to StartRocksSourceSplitEnumerator.", splits);
         if (!splits.isEmpty()) {
             addPendingSplit(splits, subtaskId);
-            assignSplit(Collections.singletonList(subtaskId));
+            if (context.registeredReaders().contains(subtaskId)) {
+                assignSplit(Collections.singletonList(subtaskId));
+            } else {
+                log.warn("Reader {} is not registered; returned splits remain pending.", subtaskId);
+            }
         }
     }
 
@@ -190,6 +193,7 @@ public class StartRocksSourceSplitEnumerator
                             reader,
                             e);
                     pendingSplit.put(reader, assignmentForReader);
+                    throw e;
                 }
             }
         }

@@ -141,7 +141,7 @@ public class JobLogUrlPortIT extends SeaTunnelEngineContainer {
                                             "-c",
                                             "curl -sf 'http://localhost:"
                                                     + MASTER_HTTP_PORT
-                                                    + "/logs?format=JSON'");
+                                                    + "/st/logs?format=JSON'");
                             Assertions.assertEquals(
                                     0,
                                     logsResult.getExitCode(),
@@ -171,6 +171,27 @@ public class JobLogUrlPortIT extends SeaTunnelEngineContainer {
             Assertions.assertEquals(
                     "200", curlResult.getStdout(), "logLink not reachable (wrong port?): " + link);
         }
+
+        // The worker advertises an external base that is deliberately unreachable inside the
+        // cluster. Its listing must still come from both members and preserve their identities.
+        Container.ExecResult external =
+                workerServer.execInContainer(
+                        "curl",
+                        "-sf",
+                        "http://localhost:" + WORKER_HTTP_PORT + "/st/logs?format=JSON");
+        Assertions.assertEquals(0, external.getExitCode(), external.getStderr());
+        Set<String> memberIds = new HashSet<>();
+        for (JsonNode entry : logArray) {
+            memberIds.add(entry.get("node").asText());
+        }
+        Set<String> externalIds = new HashSet<>();
+        for (JsonNode entry : JsonUtils.parseArray(external.getStdout())) {
+            externalIds.add(entry.get("node").asText());
+            Assertions.assertEquals(
+                    "https://logs.example.org/gateway/st/logs/" + entry.get("logName").asText(),
+                    entry.get("logLink").asText());
+        }
+        Assertions.assertEquals(memberIds, externalIds);
     }
 
     private GenericContainer<?> createServer(String networkAlias, String seatunnelYamlRelPath)
