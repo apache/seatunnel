@@ -114,11 +114,6 @@ public class ValidatingDirtyRecordCollector implements DirtyRecordCollector {
         delegate.init(config);
     }
 
-    @Override
-    public void init(Config config, CatalogTable catalogTable) throws Exception {
-        delegate.init(config, catalogTable);
-    }
-
     /**
      * Closes both owned components while retaining the first failure as the primary exception.
      * Collector closure still runs after a validator failure, with its failure suppressed.
@@ -151,10 +146,5 @@ public class ValidatingDirtyRecordCollector implements DirtyRecordCollector {
     @Override
     public long getDirtyRecordCount() {
         return delegate.getDirtyRecordCount();
-    }
-
-    @Override
-    public void checkThreshold() throws Exception {
-        delegate.checkThreshold();
     }
 }
