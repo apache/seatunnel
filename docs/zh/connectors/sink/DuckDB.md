@@ -134,12 +134,15 @@ sink {
   Jdbc {
     url = "jdbc:duckdb:/tmp/test.db"
     driver = "org.duckdb.DuckDBDriver"
-    table = "sink_table"
+    query = "insert into sink_table(id, name, age, email) values(?, ?, ?, ?)"
     username = "duckdb"
     password = ""
   }
 }
 ```
+
+> 注意：在默认的 `generate_sink_sql = false` 下，`query` 是必填项。如果希望连接器自动生成
+> INSERT 语句，请改用 `generate_sink_sql = true` 并配置 `database` 与 `table`。
 
 ### CDC（变更数据捕获）事件
 

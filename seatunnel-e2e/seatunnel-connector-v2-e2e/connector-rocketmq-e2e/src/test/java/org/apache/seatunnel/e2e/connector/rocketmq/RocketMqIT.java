@@ -55,6 +55,7 @@ import org.apache.rocketmq.client.exception.MQBrokerException;
 import org.apache.rocketmq.client.exception.MQClientException;
 import org.apache.rocketmq.client.producer.DefaultMQProducer;
 import org.apache.rocketmq.common.admin.TopicOffset;
+import org.apache.rocketmq.common.consumer.ConsumeFromWhere;
 import org.apache.rocketmq.common.message.Message;
 import org.apache.rocketmq.common.message.MessageExt;
 import org.apache.rocketmq.common.message.MessageQueue;
@@ -1064,7 +1065,7 @@ public class RocketMqIT extends TestSuiteBase implements TestResource {
                         + expectedTotal
                         + ", actual: "
                         + finalSinkOffset);
-        List<String> allSinkMessages = pollMessagesFromOffset(sinkTopic, 0);
+        List<String> allSinkMessages = pollAllMessages(sinkTopic);
         Assertions.assertEquals(
                 expectedTotal,
                 allSinkMessages.size(),
@@ -1089,8 +1090,7 @@ public class RocketMqIT extends TestSuiteBase implements TestResource {
     }
 
     /**
-     * Reads every message stored in the topic from {@code fromOffset}, counting each stored message
-     * exactly once.
+     * Reads every message stored in the topic, counting each stored message exactly once.
      *
      * <p>Messages are keyed by their physical position (broker, queue id, queue offset) because
      * {@code DefaultLitePullConsumer} in rocketmq-client 4.9.4 can hand the same stored message to
@@ -1102,15 +1102,24 @@ public class RocketMqIT extends TestSuiteBase implements TestResource {
      * exactly the expected number of messages. A duplicate really written by the connector occupies
      * its own queue offset, so it is still counted here.
      *
+     * <p>The same race can also lose the seek: the old task can take the seek offset and then stop
+     * on its cancellation check, so the replacement task finds no seek offset and, as no offset is
+     * committed on the single-use topic, starts from the consumer's {@code consumeFromWhere}. The
+     * default {@code CONSUME_FROM_LAST_OFFSET} starts at the queue's max offset, so that whole
+     * queue was never read and the restore test reported fewer messages than the sink topic held.
+     * The consumer therefore starts from the first offset, where the seek points on a topic that
+     * starts at offset 0, and the read ends only once every stored message has been seen, not at
+     * the first empty poll.
+     *
      * @param topicName topic to read
-     * @param fromOffset lowest queue offset to read from, clamped to each queue's min offset
      * @return message bodies in first-seen order, one entry per stored message
      */
-    private List<String> pollMessagesFromOffset(String topicName, long fromOffset) {
+    private List<String> pollAllMessages(String topicName) {
         Map<String, String> bodyByPosition = new LinkedHashMap<>();
         try {
             DefaultLitePullConsumer consumer =
                     RocketMqAdminUtil.initDefaultLitePullConsumer(newConfiguration(), false);
+            consumer.setConsumeFromWhere(ConsumeFromWhere.CONSUME_FROM_FIRST_OFFSET);
             consumer.start();
             Map<MessageQueue, TopicOffset> queueOffsets =
                     RetryUtils.retryWithException(
@@ -1125,17 +1134,16 @@ public class RocketMqIT extends TestSuiteBase implements TestResource {
                                     exception -> exception instanceof RocketMqConnectorException,
                                     Constant.OPERATION_RETRY_SLEEP));
             consumer.assign(queueOffsets.keySet());
+            long storedMessages = 0;
             for (MessageQueue mq : queueOffsets.keySet()) {
-                long seekTo = Math.max(fromOffset, queueOffsets.get(mq).getMinOffset());
-                consumer.seek(mq, seekTo);
+                TopicOffset offset = queueOffsets.get(mq);
+                consumer.seek(mq, offset.getMinOffset());
+                storedMessages += offset.getMaxOffset() - offset.getMinOffset();
             }
-            long deadline = System.currentTimeMillis() + 15_000;
-            while (System.currentTimeMillis() < deadline) {
-                List<MessageExt> messages = consumer.poll(5000);
-                if (messages.isEmpty()) {
-                    break;
-                }
-                for (MessageExt msg : messages) {
+            long deadline = System.currentTimeMillis() + 30_000;
+            while (bodyByPosition.size() < storedMessages
+                    && System.currentTimeMillis() < deadline) {
+                for (MessageExt msg : consumer.poll(1000)) {
                     String position =
                             msg.getBrokerName()
                                     + "#"

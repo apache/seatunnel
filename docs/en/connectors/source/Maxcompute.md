@@ -38,8 +38,8 @@ for parallel reads.
 | schema_name     | string | no                                | -             | MaxCompute schema name (namespace between project and table). Required only when the table is in a non-default schema. |
 | partition_spec  | string | no                                | -             | Partition spec for a MaxCompute partitioned table, for example `ds='20220101'`.                                     |
 | split_row       | int    | no                                | 10000         | Number of rows per split.                                                                                            |
-| read_columns    | Array  | no                                | -             | Columns to read. When not set, all columns are read, for example `["col1", "col2"]`.                                |
-| table_list      | Array  | no                                | -             | List of tables to read. Use this instead of `table_name` to read multiple MaxCompute tables in one job.              |
+| read_columns    | Array  | no                                | -             | Columns to read, for example `["col1", "col2"]`. Applies only when no inline `schema` is declared: when omitted for a catalog-discovery read, all columns are read, while an entry with an inline `schema` outputs the schema's fields. |
+| table_list      | Array  | yes when `table_name` is not set  | -             | List of tables to read. Use this instead of `table_name` to read multiple MaxCompute tables in one job.              |
 | tunnel_endpoint | string | no                                | -             | Custom endpoint URL for the MaxCompute Tunnel service. When not set, the endpoint is auto-inferred from the region. |
 | tunnel_name     | string | no                                | -             | Tunnel Quota name used for exclusive resource groups. Requires both `endpoint` and `tunnel_endpoint` to be VPC endpoints. |
 | connect_timeout_ms        | long | no | 10000  | HTTP connect timeout for the ODPS REST client (metadata/catalog calls) in ms. Default 10000 (10s).     |
@@ -48,7 +48,7 @@ for parallel reads.
 | tunnel_connect_timeout_ms | long | no | 180000 | HTTP connect timeout for the Tunnel client (data download) in ms. Default 180000 (180s).               |
 | tunnel_read_timeout_ms    | long | no | 300000 | HTTP read timeout for the Tunnel client (data download) in ms. Default 300000 (300s).                  |
 | tunnel_retry_times        | int  | no | 4      | Max retry times for the Tunnel client. Default 4.                                                       |
-| schema          | config | no                                | -             | Schema of the source table. When `read_columns` is not set, all schema fields are read.                             |
+| schema          | config | no                                | -             | Schema of the source table. A declared inline schema supplies the output field list; `read_columns` is not applied to it.                             |
 | common-options  |        | no                                | -             | Source plugin common parameters, such as `plugin_output`.                                                           |
 
 ### accessId [string]
@@ -108,13 +108,16 @@ Default: not set (uses the project default schema).
 
 ### read_columns [Array]
 
-`read_columns` The columns to be read, if not set, all columns will be read. e.g. ["col1", "col2"]
+`read_columns` The columns to be read, e.g. ["col1", "col2"]. For a table read through catalog
+discovery (no inline `schema` is declared), if `read_columns` is not set, all columns of the table
+are read. For a table whose entry declares its own inline `schema`, the schema's fields are the
+output field list, and `read_columns` is not applied to it.
 
 ### table_list [Array]
 
 The list of tables to be read, you can use this configuration instead of `table_name`.
 
-Each table item must contain `table_name`. It can also override `project`, `schema_name`, `partition_spec`, `split_row`, and `read_columns`. If an item does not set `project`, `schema_name`, `partition_spec`, or `split_row`, the connector uses the top-level value. The `split_row` fallback has one exception: an item that carries its own inline `schema` uses only its own `split_row` and does not inherit the top-level `split_row`; when such an item omits `split_row`, the option default (10000) applies. Note that `read_columns` is the exception: it must be set inside each `table_list` item, and a top-level `read_columns` is not applied to `table_list` entries.
+Each table item must contain `table_name`. It can also override `project`, `schema_name`, `partition_spec`, `split_row`, and `read_columns`. If an item does not set `project`, `schema_name`, `partition_spec`, or `split_row`, the connector uses the top-level value. The `split_row` fallback has one exception: an item that carries its own inline `schema` uses only its own `split_row` and does not inherit the top-level `split_row`; when such an item omits `split_row`, the option default (10000) applies. Note that `read_columns` is the exception to the fallback: a top-level `read_columns` is not applied to `table_list` entries. Each item may set its own `read_columns`, which only takes effect for an item without an inline `schema`; when an item that relies on catalog discovery omits `read_columns`, all columns of that table are read, while an item with its own inline `schema` outputs the schema's fields.
 
 This mode is useful when one job needs to read several MaxCompute tables with the same account, endpoint, and default project.
 

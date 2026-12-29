@@ -125,6 +125,8 @@ the client never falls back to a fresh run from offset zero. The same fail-fast 
 by the REST and application submission paths (see
 [REST API job lifecycle](rest-api-job-lifecycle.md)).
 
+For a savepoint-based upgrade of an entire Zeta cluster from one version to another, see [Upgrade SeaTunnel (Zeta)](upgrade.md).
+
 ### Restoring from the latest completed checkpoint
 
 ```bash

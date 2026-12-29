@@ -155,15 +155,21 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
         Container.ExecResult execResult =
                 container.executeJob("/easysearch/easysearch_source_and_sink.conf");
         Assertions.assertEquals(0, execResult.getExitCode());
-        // for DSL is: {"range":{"c_int":{"gte":10,"lte":20}}}
+        List<String> expected = mapTestDatasetForDSL();
         Awaitility.given()
                 .ignoreExceptions()
                 .pollInterval(1L, TimeUnit.SECONDS)
                 .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .untilAsserted(
-                        () ->
-                                Assertions.assertIterableEquals(
-                                        mapTestDatasetForDSL(), readSinkData()));
+                        () -> {
+                            Assertions.assertEquals(
+                                    (long) expected.size(),
+                                    easysearchClient
+                                            .getIndexDocsCount("st_index2")
+                                            .get(0)
+                                            .getDocsCount());
+                            Assertions.assertIterableEquals(expected, readSinkData());
+                        });
     }
 
     @TestTemplate
