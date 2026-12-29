@@ -15,7 +15,7 @@
 
 * 安装 [Git](https://git-scm.com/book/en/v2/Getting-Started-Installing-Git)。
 * 安装 [Java](https://www.java.com/en/download/) (目前只支持 JDK11/JDK17) 并且设置 `JAVA_HOME` 环境变量。
-* 安装 [Scala](https://www.scala-lang.org/download/2.11.12.html) (目前只支持 scala 2.11.12)。
+* 安装 [Scala](https://www.scala-lang.org/download/2.12.15.html) (项目构建使用 scala 2.12.15)。
 * 安装 [JetBrains IDEA](https://www.jetbrains.com/idea/)。
 
 ## 设置
@@ -73,6 +73,20 @@ Apache SeaTunnel 使用 `Spotless` 来统一代码风格和格式检查。可以
 ```
 
 拷贝 `pre-commit hook` 文件 `/tools/spotless_check/pre-commit.sh` 到你项目的 `.git/hooks/` 目录， 这样每次你使用 `git commit` 提交代码的时候会自动调用 `Spotless` 修复格式问题。
+
+### 架构检查
+
+在仓库根目录使用 JDK 17 和 Python 3 执行下面的命令。脚本默认先用 Maven 全量构建并安装模块，再检查引擎依赖、插件注册、多表 Writer 和连接器打包。
+
+```shell
+bash tools/architecture/check_architecture.sh
+```
+
+如果已经在当前工作目录执行过 `./mvnw clean install -DskipTests`，可以直接复用编译产物。只修改检查规则时，可以反复运行下面的命令。修改了生产代码或依赖时，请先重新构建受影响的模块。
+
+```shell
+bash tools/architecture/check_architecture.sh --skip-build
+```
 
 ## 运行一个简单的示例
 

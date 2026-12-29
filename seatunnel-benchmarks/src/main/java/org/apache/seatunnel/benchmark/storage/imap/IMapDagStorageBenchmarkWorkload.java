@@ -57,6 +57,7 @@ public class IMapDagStorageBenchmarkWorkload {
     private final AtomicLong sequence = new AtomicLong();
 
     private IMap<Long, JobDAGInfo> finishedJobDagMap;
+    private IMapStoreLoader finishedJobDagLoader;
     private JobDAGInfo finishedJobDag;
     private int historyJobExpireMinutes;
     private long[] storeKeys;
@@ -75,6 +76,10 @@ public class IMapDagStorageBenchmarkWorkload {
                         .getNodeEngine()
                         .getHazelcastInstance()
                         .getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO);
+        finishedJobDagLoader =
+                new IMapStoreLoader(
+                        environment.getServer().getNodeEngine(),
+                        Constant.IMAP_FINISHED_JOB_VERTEX_INFO);
         finishedJobDag = JobDagFixtureFactory.create(pipelineCount);
         historyJobExpireMinutes =
                 environment.storageConfig().getEngineConfig().getHistoryJobExpireMinutes();
@@ -149,7 +154,7 @@ public class IMapDagStorageBenchmarkWorkload {
     }
 
     public void loadFinishedJobDag() {
-        finishedJobDagMap.loadAll(Collections.singleton(LOAD_KEY), true);
+        finishedJobDagLoader.loadKeys(Collections.singleton(LOAD_KEY));
         loadExecuted = true;
     }
 
