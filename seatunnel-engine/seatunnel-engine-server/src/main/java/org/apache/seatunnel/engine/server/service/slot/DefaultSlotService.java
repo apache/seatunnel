@@ -193,10 +193,10 @@ public class DefaultSlotService implements SlotService {
     }
 
     @Override
-    public SlotContext getSlotContext(SlotProfile slotProfile) {
-        if (!contexts.containsKey(slotProfile.getSlotID())) {
-            throw new WrongTargetSlotException(
-                    "Unknown slot in slot service, slot profile: " + slotProfile);
+    public synchronized SlotContext getSlotContext(SlotProfile slotProfile) {
+        // A restored job can reuse the same slot ID with a different allocation sequence.
+        if (!slotProfile.equals(assignedSlots.get(slotProfile.getSlotID()))) {
+            throw new WrongTargetSlotException("Expired slot allocation " + slotProfile);
         }
         return contexts.get(slotProfile.getSlotID());
     }

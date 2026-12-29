@@ -17,7 +17,11 @@
 
 package org.apache.seatunnel.resource.process.task;
 
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointEndOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointFinishedOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestoreOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskStartOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeAfterCheckpointOperation;
@@ -33,12 +37,37 @@ import org.apache.seatunnel.engine.server.task.operation.source.LastCheckpointNo
 import org.apache.seatunnel.engine.server.task.operation.source.RequestSplitOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.SourceNoMoreElementOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.SourceRegisterOperation;
+import org.apache.seatunnel.resource.process.ipc.protocol.IpcCommand;
+import org.apache.seatunnel.resource.process.task.message.OperationCall;
 
 import com.hazelcast.spi.impl.operationservice.Operation;
 
+import java.util.Set;
+
 /** Resolve recipients from operation payloads and restrict each executor to its own job. */
 public final class TaskOperationRouting {
+    private static final Set<Class<? extends TaskOperation>> CHECKPOINT_CALLBACKS =
+            Set.of(
+                    NotifyTaskRestoreOperation.class,
+                    NotifyTaskStartOperation.class,
+                    CheckpointFinishedOperation.class,
+                    CheckpointEndOperation.class);
+
     private TaskOperationRouting() {}
+
+    /**
+     * Route startup and completion callbacks through the bounded checkpoint queue. Leave normal
+     * handlers free for nested task calls, including calls back into the same worker.
+     *
+     * @param operation operation addressed to a task in the executor
+     * @return the command for both remote and local worker calls
+     */
+    public static IpcCommand<OperationCall, Object> workerCommand(Operation operation) {
+        if (CHECKPOINT_CALLBACKS.contains(operation.getClass())) {
+            return TaskCommands.CHECKPOINT_CALLBACK;
+        }
+        return TaskCommands.INVOKE;
+    }
 
     /**
      * Allows only the concrete master operations used by the task runtime. Job ownership is read

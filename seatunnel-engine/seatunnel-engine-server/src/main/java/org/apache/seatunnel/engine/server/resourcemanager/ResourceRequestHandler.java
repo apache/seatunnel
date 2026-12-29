@@ -122,94 +122,60 @@ public class ResourceRequestHandler {
     }
 
     public CompletableFuture<List<SlotProfile>> request(Map<String, String> tags) {
-        // An empty request has to be completed here, because the only code that
-        // completes this future is addSlotToCacheMap(), and that runs once per
-        // arriving slot result. With nothing requested it never runs: the
-        // retry round resolves immediately, stillNeedRequestIndexes() is empty
-        // so no further attempt is made, and the future is left pending
-        // forever with no error and no log. Anything joining it -- including
-        // the pending-job scheduler through
-        // ResourceManager#applyResources -- would block indefinitely.
+        // No slot reply will arrive to complete an empty request.
         if (resourceProfile.isEmpty()) {
             if (completionStarted.compareAndSet(false, true)) {
                 completableFuture.complete(Collections.emptyList());
             }
             return completableFuture;
         }
-        List<Integer> requestIndexes = new ArrayList<>();
-        for (int i = 0; i < resourceProfile.size(); i++) {
-            requestIndexes.add(i);
-        }
-        requestSlotWithRetry(requestIndexes, MAX_RETRY_TIMES, tags);
+        requestSlotWithRetry(stillNeedRequestIndexes(), MAX_RETRY_TIMES, tags);
         return completableFuture;
     }
 
-    private CompletableFuture<SlotAndWorkerProfile> requestSlotWithRetry(
-            List<Integer> requestIndexes, int retryTimes, Map<String, String> tags) {
-        if (retryTimes <= 0) {
-            LOGGER.fine("can't apply resource request with retry times: " + MAX_RETRY_TIMES);
-            return CompletableFuture.supplyAsync(
-                    () -> {
-                        throw new NoEnoughResourceException(
-                                "can't apply resource request with retry times: "
-                                        + MAX_RETRY_TIMES);
-                    });
-        }
-        List<CompletableFuture<SlotAndWorkerProfile>> allRequestFuture =
-                requestSlotsWithStaleSnapshotRefresh(requestIndexes);
-        // all resource preCheck done, also had sent request to worker
-        return getAllOfFuture(allRequestFuture)
+    /** Continue on the last reply. Never block a response thread waiting for its own retry. */
+    private void requestSlotWithRetry(
+            List<Integer> indexes, int attemptsLeft, Map<String, String> tags) {
+        List<CompletableFuture<SlotAndWorkerProfile>> replies =
+                requestSlotsWithStaleSnapshotRefresh(indexes);
+        getAllOfFuture(replies)
                 .whenComplete(
-                        withTryCatch(
-                                LOGGER,
-                                (unused, error) -> {
-                                    if (error != null) {
-                                        completeRequestWithException(toExternalException(error));
-                                        return;
-                                    } else {
-                                        List<Integer> needRequestIndexes =
-                                                stillNeedRequestIndexes();
-                                        if (!needRequestIndexes.isEmpty()) {
-                                            Exception requestSlotWithRetryError = null;
-                                            try {
-                                                requestSlotWithRetry(
-                                                                needRequestIndexes,
-                                                                retryTimes - 1,
-                                                                tags)
-                                                        .get();
-                                            } catch (Exception e) {
-                                                LOGGER.warning(
-                                                        "request slot with retry error: "
-                                                                + e.getMessage());
-                                                requestSlotWithRetryError = e;
-                                            }
-                                            if (requestSlotWithRetryError != null) {
-                                                // meaning have some slot not request success
-                                                if (resourceManager.supportDynamicWorker()) {
-                                                    applyByDynamicWorker(tags);
-                                                } else {
-                                                    int failedIndex =
-                                                            findNullIndexInResultSlotProfiles();
-                                                    String failureMessage =
-                                                            String.format(
-                                                                    "Apply resource not success for job: %d, required: %d slots, obtained: %d slots, "
-                                                                            + "first unassigned resource at index %d: %s",
-                                                                    jobId,
-                                                                    resourceProfile.size(),
-                                                                    resultSlotProfiles.size(),
-                                                                    failedIndex,
-                                                                    resourceProfile.get(
-                                                                            failedIndex));
-                                                    LOGGER.warning(failureMessage);
-                                                    completeRequestWithException(
-                                                            toExternalException(
-                                                                    failureMessage,
-                                                                    requestSlotWithRetryError));
-                                                }
-                                            }
+                        (ignored, failure) -> {
+                            if (failure != null) {
+                                completeRequestWithException(toExternalException(failure));
+                                return;
+                            }
+                            List<Integer> missing = stillNeedRequestIndexes();
+                            if (missing.isEmpty()) {
+                                return;
+                            }
+                            try {
+                                if (attemptsLeft > 1) {
+                                    requestSlotWithRetry(missing, attemptsLeft - 1, tags);
+                                } else if (resourceManager.supportDynamicWorker()) {
+                                    applyByDynamicWorker(missing, tags);
+                                } else {
+                                    String message =
+                                            "can't apply resource request with retry times: "
+                                                    + MAX_RETRY_TIMES;
+                                    for (WorkerProfile worker : candidateWorkers) {
+                                        if (!worker.accepts(jobId)) {
+                                            message +=
+                                                    ", worker "
+                                                            + worker.getAddress()
+                                                            + ": "
+                                                            + worker.processRejection();
+                                            break;
                                         }
                                     }
-                                }));
+                                    LOGGER.warning(message + ". " + buildFailureMessage());
+                                    completeRequestWithException(
+                                            new NoEnoughResourceException(message));
+                                }
+                            } catch (RuntimeException error) {
+                                completeRequestWithException(toExternalException(error));
+                            }
+                        });
     }
 
     private List<Integer> stillNeedRequestIndexes() {
@@ -471,15 +437,9 @@ public class ResourceRequestHandler {
      * third-party resource management to create a new worker, and then complete the resource
      * application
      */
-    private void applyByDynamicWorker(Map<String, String> tags) {
-        List<ResourceProfile> needApplyResource = new ArrayList<>();
-        List<Integer> needApplyIndex = new ArrayList<>();
-        for (int i = 0; i < resourceProfile.size(); i++) {
-            if (!resultSlotProfiles.containsKey(i)) {
-                needApplyResource.add(resourceProfile.get(i));
-                needApplyIndex.add(i);
-            }
-        }
+    private void applyByDynamicWorker(List<Integer> needApplyIndex, Map<String, String> tags) {
+        List<ResourceProfile> needApplyResource =
+                needApplyIndex.stream().map(resourceProfile::get).collect(Collectors.toList());
         resourceManager.findNewWorker(needApplyResource, tags);
         resourceManager
                 .applyResources(jobId, needApplyResource, tags)
@@ -573,15 +533,11 @@ public class ResourceRequestHandler {
     }
 
     private NoEnoughResourceException toExternalException(Throwable error) {
-        return toExternalException(buildFailureMessage(), error);
-    }
-
-    private NoEnoughResourceException toExternalException(String message, Throwable error) {
         Throwable root = unwrapCompletionException(error);
         if (root instanceof NoEnoughResourceException) {
             return (NoEnoughResourceException) root;
         }
-        return new NoEnoughResourceException(message, root);
+        return new NoEnoughResourceException(buildFailureMessage(), root);
     }
 
     private String buildFailureMessage() {
@@ -611,9 +567,9 @@ public class ResourceRequestHandler {
         return current;
     }
 
-    private <T> CompletableFuture<T> getAllOfFuture(List<CompletableFuture<T>> allRequestFuture) {
-        return (CompletableFuture<T>)
-                CompletableFuture.allOf(allRequestFuture.toArray(new CompletableFuture[0]));
+    private static CompletableFuture<Void> getAllOfFuture(
+            List<? extends CompletableFuture<?>> futures) {
+        return CompletableFuture.allOf(futures.toArray(new CompletableFuture<?>[0]));
     }
 
     private static final class WorkerSelection {

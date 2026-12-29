@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.task.operation.source;
 
 import org.apache.seatunnel.common.utils.RetryUtils;
+import org.apache.seatunnel.common.utils.TemporaryClassLoaderContext;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
@@ -55,12 +56,12 @@ public class SourceNoMoreElementOperation extends TracingOperation
                             server.getTaskExecutionService()
                                     .getExecutionContext(enumeratorTaskID.getTaskGroupLocation())
                                     .getClassLoader(enumeratorTaskID.getTaskID());
-                    ClassLoader oldClassLoader = Thread.currentThread().getContextClassLoader();
-                    Thread.currentThread().setContextClassLoader(classLoader);
-                    SourceSplitEnumeratorTask<?> task =
-                            server.getTaskExecutionService().getTask(enumeratorTaskID);
-                    task.readerFinished(currentTaskID);
-                    Thread.currentThread().setContextClassLoader(oldClassLoader);
+                    try (TemporaryClassLoaderContext ignored =
+                            TemporaryClassLoaderContext.of(classLoader)) {
+                        SourceSplitEnumeratorTask<?> task =
+                                server.getTaskExecutionService().getTask(enumeratorTaskID);
+                        task.readerFinished(currentTaskID);
+                    }
                     return null;
                 },
                 new RetryUtils.RetryMaterial(

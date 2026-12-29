@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.common.statestore;
 
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.checkpoint.FinalCheckpointStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 
@@ -54,6 +55,16 @@ public interface EngineStateStores extends AutoCloseable {
      */
     default MetricsSnapshotStateStore metricsSnapshotStore() {
         return auxiliary().metricsSnapshotStore();
+    }
+
+    /** Returns the authoritative state used for final checkpoint handover. */
+    default FinalCheckpointStateStore finalCheckpointStore() {
+        return authoritative()
+                .finalCheckpointStore()
+                .orElseThrow(
+                        () ->
+                                new IllegalStateException(
+                                        "Process workers require final checkpoint state"));
     }
 
     /**

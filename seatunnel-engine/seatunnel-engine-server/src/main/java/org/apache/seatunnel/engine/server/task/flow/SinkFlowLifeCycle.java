@@ -128,7 +128,8 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
 
     private Optional<SinkCommitter<CommitInfoT>> committer;
 
-    private Optional<CommitInfoT> lastCommitInfo;
+    // Published by the writer before ACK. Both completion and abort run on RPC threads.
+    private volatile PreparedCommit pendingCommit;
 
     private final boolean containAggCommitter;
 
@@ -240,7 +241,6 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
         this.commitInfoSerializer = sinkAction.getSink().getCommitInfoSerializer();
         this.writerStateSerializer = sinkAction.getSink().getWriterStateSerializer();
         this.committer = lease.acquire(sinkAction.getSink()).createCommitter();
-        this.lastCommitInfo = Optional.empty();
     }
 
     /**
@@ -345,15 +345,51 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
         }
     }
 
+    /** Serialize duplicate decisions only for the same transaction, never on the task lock. */
+    private final class PreparedCommit {
+        private final long checkpointId;
+        private final CommitInfoT info;
+        private Exception failure;
+        private boolean resolved;
+
+        private PreparedCommit(long checkpointId, CommitInfoT info) {
+            this.checkpointId = checkpointId;
+            this.info = info;
+        }
+
+        private synchronized void resolve(boolean commit) throws Exception {
+            if (failure != null) {
+                throw failure;
+            }
+            if (resolved) {
+                return;
+            }
+            boolean measure = runningTask != null && runningTask.isObservabilityEnabled();
+            long start = measure ? System.nanoTime() : 0L;
+            try {
+                if (commit) {
+                    activeCommitter().commit(Collections.singletonList(info));
+                } else {
+                    activeCommitter().abort(Collections.singletonList(info));
+                }
+                resolved = true;
+            } catch (Exception error) {
+                // Retrying an uncertain external write can duplicate it. Propagate the first
+                // result.
+                failure = error;
+                throw error;
+            }
+            if (measure) {
+                (commit ? sinkCommitNs : sinkAbortNs).inc(System.nanoTime() - start);
+            }
+        }
+    }
+
     @Override
     public void notifyCheckpointComplete(long checkpointId) throws Exception {
-        if (committer.isPresent() && lastCommitInfo.isPresent()) {
-            boolean metricsEnabled = runningTask != null && runningTask.isObservabilityEnabled();
-            long commitStartNs = metricsEnabled ? System.nanoTime() : 0L;
-            activeCommitter().commit(Collections.singletonList(lastCommitInfo.get()));
-            if (metricsEnabled) {
-                sinkCommitNs.inc(System.nanoTime() - commitStartNs);
-            }
+        PreparedCommit prepared = pendingCommit;
+        if (prepared != null && prepared.checkpointId == checkpointId) {
+            prepared.resolve(true);
         }
         connectorMetricsCalcContext.commitPendingMetrics(checkpointId);
         if (stageErrorHandler != null) {
@@ -363,13 +399,9 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
 
     @Override
     public void notifyCheckpointAborted(long checkpointId) throws Exception {
-        if (committer.isPresent() && lastCommitInfo.isPresent()) {
-            boolean metricsEnabled = runningTask != null && runningTask.isObservabilityEnabled();
-            long abortStartNs = metricsEnabled ? System.nanoTime() : 0L;
-            activeCommitter().abort(Collections.singletonList(lastCommitInfo.get()));
-            if (metricsEnabled) {
-                sinkAbortNs.inc(System.nanoTime() - abortStartNs);
-            }
+        PreparedCommit prepared = pendingCommit;
+        if (prepared != null && prepared.checkpointId == checkpointId) {
+            prepared.resolve(false);
         }
         connectorMetricsCalcContext.abortPendingMetrics(checkpointId);
         if (stageErrorHandler != null) {
@@ -806,18 +838,20 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
     private void processCheckpointBarrier(Barrier barrier) throws IOException {
         boolean metricsEnabled = runningTask != null && runningTask.isObservabilityEnabled();
         long startTime = System.currentTimeMillis();
+        // The final barrier has a fixed ID. A replay must not replace a prepared transaction.
+        if (prepareClose && barrier.getId() == Barrier.PREPARE_CLOSE_BARRIER_ID) {
+            return;
+        }
         if (barrier.prepareClose(this.taskLocation)) {
             prepareClose = true;
         }
         if (barrier.snapshot()) {
-            boolean prepared = false;
             try {
                 long prepareStartNs = metricsEnabled ? System.nanoTime() : 0L;
-                lastCommitInfo = activeWriter().prepareCommit(barrier.getId());
+                Optional<CommitInfoT> info = activeWriter().prepareCommit(barrier.getId());
                 drainCollectedTerminalWriteOutcomes();
                 flushDeferredTerminalWriteOutcomes();
                 connectorMetricsCalcContext.sealCheckpointMetrics(barrier.getId());
-                prepared = true;
                 if (metricsEnabled) {
                     sinkPrepareCommitNs.inc(System.nanoTime() - prepareStartNs);
                 }
@@ -833,28 +867,27 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                             serializeStates(writerStateSerializer.get(), states));
                 }
                 if (containAggCommitter) {
-                    CommitInfoT commitInfoT = null;
-                    if (lastCommitInfo.isPresent()) {
-                        commitInfoT = lastCommitInfo.get();
+                    byte[] serializedCommit = null;
+                    if (commitInfoSerializer.isPresent()) {
+                        serializedCommit = commitInfoSerializer.get().serialize(info.orElse(null));
                     }
                     runningTask
                             .getExecutionContext()
                             .getOperations()
                             .sendToMember(
                                     new SinkPrepareCommitOperation<CommitInfoT>(
-                                            barrier,
-                                            committerTaskLocation,
-                                            commitInfoSerializer.isPresent()
-                                                    ? commitInfoSerializer
-                                                            .get()
-                                                            .serialize(commitInfoT)
-                                                    : null),
+                                            barrier, committerTaskLocation, serializedCommit),
                                     committerTaskAddress)
                             .toCompletableFuture()
                             .join();
                 }
+                if (committer.isPresent() && info.isPresent()) {
+                    pendingCommit = new PreparedCommit(barrier.getId(), info.get());
+                } else {
+                    pendingCommit = null;
+                }
             } catch (Exception e) {
-                abortPreparedWriter(prepared, e);
+                abortPreparedWriter(e);
                 throw e;
             }
         } else {
@@ -878,14 +911,11 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                 taskLocation);
     }
 
-    private void abortPreparedWriter(boolean prepared, Exception originalException) {
+    private void abortPreparedWriter(Exception originalException) {
         try {
             activeWriter().abortPrepare();
         } catch (RuntimeException abortException) {
             originalException.addSuppressed(abortException);
-        }
-        if (prepared) {
-            lastCommitInfo = Optional.empty();
         }
     }
 

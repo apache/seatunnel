@@ -38,6 +38,8 @@ import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusO
 import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeAfterCheckpointOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeBeforeCheckpointOperation;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
+import org.apache.seatunnel.engine.server.common.statestore.checkpoint.FinalCheckpointStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.dag.execution.Pipeline;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
@@ -60,7 +62,9 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ExecutorService;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -75,6 +79,7 @@ public class CheckpointManager {
 
     private final Long jobId;
 
+    private final EngineStateStores stateStores;
     private final NodeEngine nodeEngine;
 
     /**
@@ -147,12 +152,12 @@ public class CheckpointManager {
             CheckpointMonitorService checkpointMonitorService) {
         this.jobId = jobId;
         this.nodeEngine = nodeEngine;
+        this.stateStores = engineContext.getStateStores();
         this.jobMaster = jobMaster;
         this.checkpointStorage = checkpointStorage;
         this.checkpointConfig = checkpointConfig;
         this.checkpointMonitorService = checkpointMonitorService;
-        CounterStateStore<String> checkpointCounterStore =
-                engineContext.getStateStores().checkpointCounterStore();
+        CounterStateStore<String> checkpointCounterStore = stateStores.checkpointCounterStore();
 
         this.coordinatorMap =
                 MDCTracer.tracing(checkpointPlanMap.values().parallelStream())
@@ -266,6 +271,16 @@ public class CheckpointManager {
                 .toArray(PassiveCompletableFuture[]::new);
     }
 
+    /** Resolve the control store only when a pipeline needs final checkpoint ownership. */
+    Optional<FinalCheckpointStateStore> getFinalCheckpointStore() {
+        return stateStores.authoritative().finalCheckpointStore();
+    }
+
+    boolean isCurrentMaster() {
+        return nodeEngine.isRunning()
+                && nodeEngine.getThisAddress().equals(nodeEngine.getMasterAddress());
+    }
+
     public void reportedPipelineRunning(int pipelineId, boolean alreadyStarted) {
         log.debug(
                 "reported pipeline running stack: {}",
@@ -278,6 +293,11 @@ public class CheckpointManager {
 
     protected void handleCheckpointError(int pipelineId, boolean neverRestore) {
         jobMaster.handleCheckpointError(pipelineId, neverRestore);
+    }
+
+    // The pipeline transition lock protects the check and the cancellation decision together.
+    void handleCheckpointError(int pipelineId, BooleanSupplier sameAttempt) {
+        jobMaster.handleCheckpointError(pipelineId, false, sameAttempt);
     }
 
     private CheckpointCoordinator getCheckpointCoordinator(TaskLocation taskLocation) {

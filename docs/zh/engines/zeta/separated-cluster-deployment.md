@@ -478,7 +478,7 @@ seatunnel:
 在高并发竞争的情况下，增加分区数量可能会提高并行度；但如果设置过大，会引入额外的分布与合并开销，从而降低整体性能。
 分区数量应在作业启动前进行配置。如果在作业已启动后更改，可能导致指标键不匹配，因此建议在修改此选项后重启 SeaTunnel。
 
-### 4.10 按作业使用子 JVM（实验性功能）
+### 4.10 按作业使用子 JVM（实验性）
 
 `worker-resource-manager` 默认为 `standalone`，任务在 Worker 进程内以线程方式执行。如需按作业隔离，请确认 `resource-managers/seatunnel-worker-process` 目录中有当前版本的 `seatunnel-resource-manager-process` JAR（标准发行包已包含），修改 `config/seatunnel.yaml` 并重启 Worker。
 

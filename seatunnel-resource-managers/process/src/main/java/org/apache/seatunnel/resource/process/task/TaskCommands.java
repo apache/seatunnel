@@ -27,6 +27,7 @@ import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcCommand;
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcMessage;
 import org.apache.seatunnel.resource.process.task.message.CounterUpdate;
+import org.apache.seatunnel.resource.process.task.message.FinalBarrierRequest;
 import org.apache.seatunnel.resource.process.task.message.OperationCall;
 import org.apache.seatunnel.resource.process.task.message.TaskAttemptId;
 import org.apache.seatunnel.resource.process.task.message.TaskMetricsReport;
@@ -103,6 +104,13 @@ public final class TaskCommands {
                     Void.class);
     public static final IpcCommand<TaskGroupLocation, Boolean> ENDED =
             IpcCommand.single(IpcMessage.ENDED, TaskGroupLocation.class, Boolean.class);
+
+    public static final IpcCommand<FinalBarrierRequest, Boolean> FINAL_BARRIER =
+            new IpcCommand<>(
+                    IpcMessage.FINAL_BARRIER,
+                    FinalBarrierRequest::writeTo,
+                    FinalBarrierRequest::readFrom,
+                    Boolean.class);
 
     // State owned by the parent and accessed through the task context.
     public static final IpcCommand<TaskLocation, SeaTunnelMetricsContext> METRICS =

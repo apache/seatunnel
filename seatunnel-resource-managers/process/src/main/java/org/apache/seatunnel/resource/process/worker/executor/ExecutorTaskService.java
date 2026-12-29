@@ -31,6 +31,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.policy.TaskExecutionLease;
 import org.apache.seatunnel.engine.server.execution.policy.TaskExecutionPolicy;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
+import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.resource.process.task.message.TaskMetricsReport;
 
@@ -45,6 +46,7 @@ import java.util.concurrent.ConcurrentHashMap;
 final class ExecutorTaskService extends TaskExecutionService {
     private final InternalSerializationService serializer;
     private final TaskExecutionPolicy policy;
+    private final TaskRestoreLimiter stateTransfers;
     private final TaskIpcClient client;
     private final Map<TaskGroupLocation, TaskGroupExecution> groups = new ConcurrentHashMap<>();
 
@@ -59,8 +61,12 @@ final class ExecutorTaskService extends TaskExecutionService {
                         config.getEngineConfig().isClassloaderCacheMode(), null),
                 "job-" + ProcessHandle.current().pid());
         this.serializer = serializer;
-        TaskRestoreLimiter restores = new TaskRestoreLimiter(Runtime.getRuntime().maxMemory());
-        this.policy = new TaskExecutionPolicy(restores::tryAcquire, lease);
+        this.stateTransfers = new TaskRestoreLimiter(Runtime.getRuntime().maxMemory());
+        this.policy =
+                new TaskExecutionPolicy(
+                        stateTransfers::tryAcquire,
+                        lease,
+                        client.getStateStores()::acceptsFinalBarrier);
         this.client = client;
     }
 
@@ -141,6 +147,22 @@ final class ExecutorTaskService extends TaskExecutionService {
             Thread.interrupted();
             complete.run();
         }
+    }
+
+    /** Limit reader snapshots before they allocate buffers. Nested callbacks must stay runnable. */
+    @Override
+    public void asyncExecuteBarrier(TaskGroupContext context, Task task, Runnable trigger) {
+        if (task instanceof SourceSeaTunnelTask) {
+            asyncExecuteFunction(context, () -> stateTransfers.runSnapshot(trigger));
+        } else {
+            super.asyncExecuteBarrier(context, task, trigger);
+        }
+    }
+
+    /** Release queued reader work immediately, including snapshots blocked on a permit. */
+    @Override
+    protected boolean interruptAsyncTasksOnCancel() {
+        return true;
     }
 
     /** Creates a task context whose cluster-facing calls use the parent connection. */

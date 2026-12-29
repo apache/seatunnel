@@ -22,11 +22,14 @@ import org.apache.seatunnel.api.common.error.RowErrorPhase;
 import org.apache.seatunnel.api.common.metrics.ThreadSafeCounter;
 import org.apache.seatunnel.api.signal.FlushSignal;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
+import org.apache.seatunnel.api.sink.SinkCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
@@ -40,6 +43,7 @@ import org.apache.seatunnel.engine.server.task.error.ErrorHandlingSinkWriter;
 import org.apache.seatunnel.engine.server.task.error.ErrorSinkRowWriter;
 import org.apache.seatunnel.engine.server.task.error.RowErrorContext;
 import org.apache.seatunnel.engine.server.task.error.StageErrorConfig;
+import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.trace.StainTraceConstants;
 import org.apache.seatunnel.engine.server.trace.StainTracePayload;
 import org.apache.seatunnel.engine.server.trace.StainTraceStage;
@@ -66,6 +70,53 @@ class SinkFlowLifeCycleErrorOutcomeTest {
 
     private static final TaskLocation TASK_LOCATION =
             new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 2L, 0);
+
+    @Test
+    void lateNotificationCannotCommitAnotherCheckpointsTransaction() throws Exception {
+        SinkWriter<SeaTunnelRow, String, String> writer = Mockito.mock(SinkWriter.class);
+        Mockito.when(writer.prepareCommit(11L)).thenReturn(Optional.of("transaction-11"));
+        SinkCommitter<String> committer = Mockito.mock(SinkCommitter.class);
+        SinkFlowLifeCycle<SeaTunnelRow, String, String, String> flow =
+                createFlow(new SeaTunnelMetricsContext(), writer, null);
+        flow.init();
+        setField(flow, "committer", Optional.of(committer));
+        Barrier barrier = Mockito.mock(Barrier.class);
+        Mockito.when(barrier.getId()).thenReturn(11L);
+        Mockito.when(barrier.snapshot()).thenReturn(true);
+        flow.received(new Record<>(barrier));
+
+        flow.notifyCheckpointComplete(10L);
+        flow.notifyCheckpointAborted(10L);
+        Mockito.verifyNoInteractions(committer);
+        flow.notifyCheckpointComplete(11L);
+        flow.notifyCheckpointComplete(11L);
+        Mockito.verify(committer).commit(List.of("transaction-11"));
+        Mockito.verifyNoMoreInteractions(committer);
+    }
+
+    @Test
+    void delayedFinalBarrierCannotReplacePreparedTransaction() throws Exception {
+        long id = Barrier.PREPARE_CLOSE_BARRIER_ID;
+        SinkWriter<SeaTunnelRow, String, String> writer = Mockito.mock(SinkWriter.class);
+        Mockito.when(writer.prepareCommit(id))
+                .thenReturn(Optional.of("current"), Optional.of("duplicate"));
+        SinkCommitter<String> committer = Mockito.mock(SinkCommitter.class);
+        SinkFlowLifeCycle<SeaTunnelRow, String, String, String> flow =
+                createFlow(new SeaTunnelMetricsContext(), writer, null);
+        flow.init();
+        setField(flow, "committer", Optional.of(committer));
+        CheckpointBarrier current =
+                new CheckpointBarrier(id, 101L, CheckpointType.COMPLETED_POINT_TYPE);
+        CheckpointBarrier late =
+                new CheckpointBarrier(id, 100L, CheckpointType.COMPLETED_POINT_TYPE);
+        flow.received(new Record<>(current));
+        flow.received(new Record<>(late));
+        flow.received(new Record<>(current));
+        flow.notifyCheckpointComplete(id);
+        Mockito.verify(writer).prepareCommit(id);
+        Mockito.verify(committer).commit(List.of("current"));
+        Mockito.verifyNoMoreInteractions(committer);
+    }
 
     @Test
     void fallbackCloseSkipsMissingWriterAndNeverRetriesACloseSideCommit() throws Exception {

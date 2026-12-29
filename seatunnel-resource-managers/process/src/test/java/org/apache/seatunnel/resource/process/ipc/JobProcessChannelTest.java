@@ -415,6 +415,29 @@ class JobProcessChannelTest {
     }
 
     @Test
+    void disconnectFailureStillCompletesEveryInflightRequest() throws Exception {
+        try (PipedInputStream input = new PipedInputStream();
+                PipedOutputStream peer = new PipedOutputStream(input);
+                JobProcessChannel channel =
+                        new JobProcessChannel(
+                                serializer,
+                                input,
+                                OutputStream.nullOutputStream(),
+                                failure -> {
+                                    throw new IllegalStateException("termination failed");
+                                })) {
+            channel.start(handlers -> {});
+            CompletableFuture<Long> first = channel.request(INVOKE, 41L);
+            CompletableFuture<Long> second = channel.request(INVOKE, 42L);
+            assertFalse(first.isDone());
+            assertFalse(second.isDone());
+            assertThrows(IllegalStateException.class, channel::close);
+            assertTrue(first.isCompletedExceptionally());
+            assertTrue(second.isCompletedExceptionally());
+        }
+    }
+
+    @Test
     void cancellingTheCallerDoesNotConsumeReservedCheckpointOrControlCapacity() throws Exception {
         try (PipedInputStream input = new PipedInputStream();
                 PipedOutputStream peer = new PipedOutputStream(input);

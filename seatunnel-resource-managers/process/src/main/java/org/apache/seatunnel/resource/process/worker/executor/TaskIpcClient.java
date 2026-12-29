@@ -21,7 +21,6 @@ import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
-import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -50,7 +49,7 @@ import java.util.concurrent.CompletionException;
 @Slf4j
 final class TaskIpcClient implements TaskOperationGateway {
     private final JobProcessChannel channel;
-    private final EngineStateStores stores;
+    private final TaskStateStores stores;
 
     public TaskIpcClient(JobProcessChannel channel) {
         this.channel = channel;
@@ -77,7 +76,7 @@ final class TaskIpcClient implements TaskOperationGateway {
     }
 
     /** Returns the job-scoped proxy for state exposed to task code. */
-    public EngineStateStores getStateStores() {
+    public TaskStateStores getStateStores() {
         return stores;
     }
 

@@ -446,9 +446,23 @@ final class ProcessResourceManager extends AbstractResourceManager
     }
 
     /** Drops an acknowledged task context and retires the job if it no longer owns any slots. */
+    CompletableFuture<Void> cleanAsync(TaskGroupLocation group) {
+        JobAllocation job = lookup(group.getJobId());
+        if (job == null) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return CompletableFuture.runAsync(() -> clean(job, group), ioExecutor);
+    }
+
     void clean(TaskGroupLocation group) {
         JobAllocation job = lookup(group.getJobId());
-        if (job != null && job.clean(group)) {
+        if (job != null) {
+            clean(job, group);
+        }
+    }
+
+    private void clean(JobAllocation job, TaskGroupLocation group) {
+        if (job.clean(group)) {
             retire(job, "Task executor released after cleanup");
         }
     }

@@ -101,6 +101,11 @@ public class WorkerProfile implements IdentifiedDataSerializable {
         address = new Address();
     }
 
+    /** True when the worker grants job-scoped JVM capacity alongside its slots. */
+    public boolean isProcessWorker() {
+        return admission != null;
+    }
+
     /** Records capacity without a global refusal reason. */
     public void setProcessCapacity(int free, Set<Long> jobs, Set<Long> reusable) {
         setProcessCapacity(free, jobs, reusable, null);

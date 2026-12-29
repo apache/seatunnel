@@ -35,6 +35,7 @@ import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.CooperativeTaskCalls;
@@ -86,9 +87,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CountDownLatch;
@@ -96,6 +97,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
@@ -211,8 +213,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * task group and is reused by every restore generation, whereas a {@link TaskGroupContext}
      * identifies one concrete deployment. A stale deployment must only cancel its own operations.
      */
-    private final ConcurrentMap<TaskGroupContext, Map<String, CompletableFuture<?>>>
-            taskAsyncFunctionFuture = new ConcurrentHashMap<>();
+    private final ConcurrentMap<TaskGroupContext, Set<Future<?>>> asyncTasks =
+            new ConcurrentHashMap<>();
 
     /**
      * Cancellation signal for each concrete task-group deployment.
@@ -449,6 +451,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     continue;
                 } catch (Exception failure) {
                     group.exception(failure);
+                    closeTask(task);
                 }
             }
             group.taskDone(task);
@@ -819,7 +822,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             // No service-wide lock is required: publication is one-way, and cleanup uses the
             // context's execution ID rather than TaskGroupLocation to address the exact deployment.
             cancellationFutures.put(context, cancellationFuture);
-            taskAsyncFunctionFuture.put(context, new ConcurrentHashMap<>());
+            asyncTasks.put(context, ConcurrentHashMap.newKeySet());
             timerFlushFutures.put(context, new ConcurrentHashMap<>());
             executionContexts.put(taskGroupLocation, context);
             contextPublished = true;
@@ -946,39 +949,72 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * @throws TaskGroupContextNotFoundException if the task group has no active deployment
      */
     public void asyncExecuteFunction(TaskGroupLocation taskGroupLocation, Runnable task) {
-        // The ID distinguishes multiple async functions owned by the same deployment and lets each
-        // completion callback remove only its own future.
-        String id = UUID.randomUUID().toString();
-        logger.fine("accept async execute function from " + taskGroupLocation + " with id " + id);
+        asyncExecuteFunction(getActiveExecutionContext(taskGroupLocation), task);
+    }
 
-        // Capture the active deployment once. Never resolve taskGroupLocation again for this
-        // function: a restore may publish another context at the same location while it is running.
-        TaskGroupContext context = getActiveExecutionContext(taskGroupLocation);
-        Map<String, CompletableFuture<?>> taskGroupFutures = taskAsyncFunctionFuture.get(context);
-        if (taskGroupFutures == null) {
-            // Deployment publishes this bucket before publishing the active context. A missing
-            // bucket therefore means cleanup has already claimed this execution; recreating it
-            // here would leave the function outside the tracker's cancellation lifecycle.
-            throw new TaskGroupContextNotFoundException(
-                    String.format(
-                            "Async-function resources for task group %s execution %s not found.",
-                            taskGroupLocation, context.getExecutionId()));
+    /**
+     * Schedules the barrier on this deployment. Isolated executors can limit reader snapshots here.
+     */
+    public void asyncExecuteBarrier(TaskGroupContext context, Task task, Runnable trigger) {
+        asyncExecuteFunction(context, trigger);
+    }
+
+    /** A cancellation detaches its async tasks before interrupting any running snapshot. */
+    public boolean isActiveExecution(TaskGroupContext context) {
+        return executionContexts.get(context.getTaskGroup().getTaskGroupLocation()) == context
+                && asyncTasks.containsKey(context);
+    }
+
+    /** The error RPC identifies only a location. Drop callbacks from detached executions. */
+    public void reportCheckpointErrorIfActive(
+            TaskGroupContext context, TaskLocation location, Throwable failure) {
+        if (isActiveExecution(context)) {
+            Task task = context.getTaskGroup().getTask(location.getTaskID());
+            task.getExecutionContext()
+                    .getOperations()
+                    .sendToMaster(new CheckpointErrorReportOperation(location, failure));
         }
-        CompletableFuture<?> future =
-                CompletableFuture.runAsync(task, MDCTracer.tracing(executorService));
-        taskGroupFutures.put(id, future);
+    }
 
-        // Capture taskGroupFutures in the callback. Looking up the bucket by location here could
-        // remove a future from a newer deployment after restore.
-        future.whenComplete(
-                (r, e) -> {
-                    taskGroupFutures.remove(id);
-                    logger.fine(
-                            "remove async execute function from "
-                                    + taskGroupLocation
-                                    + " with id "
-                                    + id);
-                });
+    /** Register before submitting so cancellation can always reach the thread doing the work. */
+    public void asyncExecuteFunction(TaskGroupContext context, Runnable task) {
+        Set<Future<?>> pending = asyncTasks.get(context);
+        if (pending == null) {
+            throw new TaskGroupContextNotFoundException(
+                    "No active async tasks for "
+                            + context.getTaskGroup().getTaskGroupLocation()
+                            + " execution "
+                            + context.getExecutionId());
+        }
+        // CompletableFuture.cancel does not interrupt an already running reader. FutureTask
+        // interrupts the actual callable, while its finally block still owns the memory permit.
+        FutureTask<Void> work =
+                new FutureTask<Void>(task, null) {
+                    @Override
+                    protected void done() {
+                        pending.remove(this);
+                    }
+                };
+        pending.add(work);
+        if (asyncTasks.get(context) != pending) {
+            work.cancel(false);
+            return;
+        }
+        try {
+            MDCTracer.tracing(executorService).execute(work);
+        } catch (RuntimeException rejected) {
+            work.cancel(false);
+            throw rejected;
+        }
+    }
+
+    /**
+     * Acknowledge cleanup after the task runtime has released the retained context. Workers with
+     * external resources may finish this step asynchronously.
+     */
+    public CompletionStage<Void> cleanTaskGroupContextAsync(TaskGroupLocation group) {
+        notifyCleanTaskGroupContext(group);
+        return CompletableFuture.completedFuture(null);
     }
 
     /**
@@ -1295,51 +1331,18 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         context.getTaskGroup().getTaskGroupLocation()));
     }
 
-    /**
-     * Detaches and cancels asynchronous-function futures owned by one concrete deployment.
-     *
-     * <p>The outer map is keyed by {@link TaskGroupContext}, whose identity is the immutable
-     * execution ID, rather than by the reusable {@link TaskGroupLocation}. It is therefore safe for
-     * a stale tracker to call this method after a newer deployment has become active: removing the
-     * stale context's bucket cannot remove the newer context's futures.
-     *
-     * <p>The bucket is removed from the outer map before its futures are cancelled. This first
-     * makes the execution undiscoverable to new registrations; {@link #asyncExecuteFunction}
-     * rejects a missing bucket instead of recreating one after cleanup. Completion callbacks may
-     * still remove their own entries from the detached bucket, which is safe because the bucket is
-     * a {@link ConcurrentHashMap} created during deployment.
-     *
-     * <p>Calling this method more than once is safe. After the first call claims the bucket, later
-     * calls find no entry and return. Cancellation is requested only for futures that are not
-     * already complete or cancelled, and clearing the detached bucket releases its remaining
-     * references. Code running inside an async function must not rely on cancellation causing an
-     * immediate thread interruption; it must still cooperate with its own shutdown mechanism.
-     *
-     * @param context deployment whose asynchronous futures should be cleaned
-     */
+    /** Release the deployment's own callbacks before admitting a replacement. */
     private void cancelAsyncFunctionFutures(TaskGroupContext context) {
-        // Removing first transfers this deployment's bucket from the service to this cleanup path.
-        Map<String, CompletableFuture<?>> asyncFunctionFutures =
-                taskAsyncFunctionFuture.remove(context);
-        if (asyncFunctionFutures == null) {
-            // The bucket was never published or has already been claimed by another cleanup path.
-            return;
+        Set<Future<?>> pending = asyncTasks.remove(context);
+        if (pending != null) {
+            boolean interrupt = interruptAsyncTasksOnCancel();
+            pending.forEach(task -> task.cancel(interrupt));
         }
-        try {
-            asyncFunctionFutures.values().stream()
-                    .filter(f -> !f.isDone())
-                    .filter(f -> !f.isCancelled())
-                    .forEach(f -> f.cancel(true));
-            // Completion callbacks remove individual entries, while deployment cleanup releases
-            // any references that remain in the detached bucket.
-            asyncFunctionFutures.clear();
-        } catch (CancellationException e) {
-            logger.warning(ExceptionUtils.getMessage(e));
-        }
-        logger.fine(
-                String.format(
-                        "Cancelled all async functions for task group %s",
-                        context.getTaskGroup().getTaskGroupLocation()));
+    }
+
+    /** Member tasks retain non-interrupting cancellation on the shared executor. */
+    protected boolean interruptAsyncTasksOnCancel() {
+        return false;
     }
 
     public void reportEvent(Event e) {
@@ -1389,10 +1392,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             TaskExecutionService.TaskGroupExecutionTracker taskGroupExecutionTracker =
                     tracker.taskGroupExecutionTracker;
             ClassLoader classLoader =
-                    executionContexts
-                            .get(taskGroupExecutionTracker.taskGroup.getTaskGroupLocation())
-                            .getClassLoaders()
-                            .get(tracker.task.getTaskID());
+                    taskGroupExecutionTracker.context.getClassLoader(tracker.task.getTaskID());
             ClassLoader oldClassLoader = Thread.currentThread().getContextClassLoader();
             Thread.currentThread().setContextClassLoader(classLoader);
             final Task t = tracker.task;
@@ -1419,13 +1419,16 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 }
                 taskGroupExecutionTracker.exception(e);
             } finally {
-                if (result != null && result.isDone()) {
-                    taskGroupExecutionTracker.taskDone(t);
-                } else {
-                    finishStoppedTask(t, false, () -> taskGroupExecutionTracker.taskDone(t));
+                try {
+                    if (result != null && result.isDone()) {
+                        taskGroupExecutionTracker.taskDone(t);
+                    } else {
+                        finishStoppedTask(t, false, () -> taskGroupExecutionTracker.taskDone(t));
+                    }
+                } finally {
+                    Thread.currentThread().setContextClassLoader(oldClassLoader);
                 }
             }
-            Thread.currentThread().setContextClassLoader(oldClassLoader);
         }
     }
 
@@ -1520,6 +1523,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     timer.timerStart(tracker);
                 }
             }
+            ClassLoader previous = currentThread().getContextClassLoader();
             try {
                 boolean done = false;
                 try {
@@ -1542,6 +1546,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 }
                 return false;
             } finally {
+                currentThread().setContextClassLoader(previous);
                 synchronized (timer) {
                     timer.timerStop();
                 }
@@ -1703,8 +1708,10 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     String.format(
                             "taskDone, taskId = %d, taskGroup = %s",
                             task.getTaskID(), taskGroupLocation));
+            int remaining = completionLatch.decrementAndGet();
+            // Read after the decrement so the last task observes any sibling failure.
             Throwable ex = executionException.get();
-            if (completionLatch.decrementAndGet() == 0) {
+            if (remaining == 0) {
                 finishExecution(taskGroupLocation);
                 try {
                     reportFinalMetrics(context);

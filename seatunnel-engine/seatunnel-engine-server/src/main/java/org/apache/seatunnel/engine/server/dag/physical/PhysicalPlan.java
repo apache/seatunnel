@@ -384,6 +384,13 @@ public class PhysicalPlan {
     public synchronized void startJob() {
         isRunning = true;
         log.info("{} state process is start", getJobFullName());
+        if (getJobStatus() == JobStatus.CANCELING) {
+            // Resume the existing cancellation before any deployment or vertex callback.
+            jobMaster.neverNeedRestore();
+            pipelineList.forEach(SubPlan::markCancelRequested);
+            pipelineList.forEach(SubPlan::resumeCancellation);
+            return;
+        }
         updateJobState(JobStatus.SCHEDULED);
         stateProcess();
     }

@@ -17,7 +17,10 @@
 
 package org.apache.seatunnel.engine.server.common.statestore;
 
+import org.apache.seatunnel.engine.server.common.statestore.checkpoint.FinalCheckpointStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+
+import java.util.Optional;
 
 /**
  * Bundle of authoritative control state that a new leader must trust during leader handoff.
@@ -27,6 +30,11 @@ import org.apache.seatunnel.engine.server.common.statestore.counter.CounterState
  * authoritative belongs more strongly to this group.
  */
 public interface AuthoritativeStateStores extends AutoCloseable {
+
+    /** Existing providers can continue to serve thread workers without a handover store. */
+    default Optional<FinalCheckpointStateStore> finalCheckpointStore() {
+        return Optional.empty();
+    }
 
     /**
      * Returns the checkpoint ID counter store.

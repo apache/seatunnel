@@ -15,7 +15,7 @@
   limitations under the License.
 -->
 
-# 配置 Worker 作业进程隔离（实验性功能）
+# 配置 Worker 作业进程隔离（实验性）
 
 在 `config/seatunnel.yaml` 中启用进程模式并重启 Worker。默认的 `standalone` 在 Worker 内用线程执行任务。`process` 让同一 Worker 上同一作业的所有任务组共享一个子 JVM。子 JVM 不注册为集群成员，Master 仍向父 Worker 申请 slot。架构图、调用时序和故障恢复见[进程模式运行架构](../../architecture/engine/process-resource-manager.md)。
 

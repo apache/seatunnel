@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.engine.server.execution;
 
+import org.apache.seatunnel.common.utils.TemporaryClassLoaderContext;
+import org.apache.seatunnel.common.utils.function.ConsumerWithException;
+
 import lombok.Getter;
 import lombok.Setter;
 
@@ -85,6 +88,20 @@ public class TaskGroupContext {
         this.taskGroup = taskGroup;
         this.classLoaders = classLoaders;
         this.jars = jars;
+    }
+
+    /**
+     * Runs a connector callback against this execution, restoring the caller's class loader even
+     * when the connector fails. A delayed callback must not look up a new deployment by location.
+     *
+     * @param taskId task in this group
+     * @param action operation to perform with the task's connector class loader
+     */
+    public void runWithTask(long taskId, ConsumerWithException<Task> action) throws Exception {
+        try (TemporaryClassLoaderContext ignored =
+                TemporaryClassLoaderContext.of(getClassLoader(taskId))) {
+            action.accept(taskGroup.getTask(taskId));
+        }
     }
 
     public ClassLoader getClassLoader(long taskId) {

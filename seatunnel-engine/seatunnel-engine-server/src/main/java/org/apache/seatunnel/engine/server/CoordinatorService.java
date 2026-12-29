@@ -531,38 +531,43 @@ public class CoordinatorService {
             // jobMaster in the runningJobMasterMap
             runningJobMasterMap.put(jobId, jobMaster);
             pendingJobQueue.remove(pendingJobInfo);
-            PendingSourceState pendingSourceState = pendingJobInfo.getPendingSourceState();
-            MDCExecutorService mdcExecutorService = MDCTracer.tracing(jobId, executorService);
-            mdcExecutorService.submit(
-                    () -> {
-                        try {
-                            String jobFullName = jobMaster.getPhysicalPlan().getJobFullName();
-                            JobStatus jobStatus = (JobStatus) runningJobStateIMap.get(jobId);
-                            if (pendingSourceState == PendingSourceState.RESTORE
-                                    && !jobStatus.isEndState()) {
-                                jobMaster.getPhysicalPlan().getPipelineList().stream()
-                                        // A never-started pipeline must consume its first grant in
-                                        // startJob, not cancel and request a second set of slots.
-                                        .filter(
-                                                pipeline ->
-                                                        pipeline.getPipelineState()
-                                                                != PipelineStatus.CREATED)
-                                        .forEach(SubPlan::restorePipelineState);
-                            }
-                            logger.info(
-                                    String.format(
-                                            "The %s %s is in %s state, restore pipeline and take over this job running",
-                                            pendingSourceState, jobFullName, jobStatus));
-                            jobMaster.run();
-                        } finally {
-                            if (jobMasterCompletedSuccessfully(jobMaster, pendingSourceState)) {
-                                runningJobMasterMap.remove(jobId);
-                            }
-                        }
-                    });
+            submitJobMaster(jobId, jobMaster, pendingJobInfo.getPendingSourceState());
         } finally {
             releasePendingJobInfo(pendingJobInfo);
         }
+    }
+
+    private void submitJobMaster(
+            long jobId, JobMaster jobMaster, PendingSourceState pendingSourceState) {
+        MDCExecutorService mdcExecutorService = MDCTracer.tracing(jobId, executorService);
+        mdcExecutorService.submit(
+                () -> {
+                    try {
+                        String jobFullName = jobMaster.getPhysicalPlan().getJobFullName();
+                        JobStatus jobStatus = (JobStatus) runningJobStateIMap.get(jobId);
+                        if (pendingSourceState == PendingSourceState.RESTORE
+                                && jobStatus != JobStatus.CANCELING
+                                && !jobStatus.isEndState()) {
+                            jobMaster.getPhysicalPlan().getPipelineList().stream()
+                                    // A never-started pipeline must consume its first grant in
+                                    // startJob, not cancel and request a second set of slots.
+                                    .filter(
+                                            pipeline ->
+                                                    pipeline.getPipelineState()
+                                                            != PipelineStatus.CREATED)
+                                    .forEach(SubPlan::restorePipelineState);
+                        }
+                        logger.info(
+                                String.format(
+                                        "The %s %s is in %s state, restore pipeline and take over this job running",
+                                        pendingSourceState, jobFullName, jobStatus));
+                        jobMaster.run();
+                    } finally {
+                        if (jobMasterCompletedSuccessfully(jobMaster, pendingSourceState)) {
+                            runningJobMasterMap.remove(jobId, jobMaster);
+                        }
+                    }
+                });
     }
 
     /**
@@ -1021,6 +1026,22 @@ public class CoordinatorService {
     }
 
     private void cleanupPendingJobStateMaps(JobCleanupRecord record) {
+        // Clear handover state before discarding the pipeline keys needed by a retried cleanup.
+        engineContext
+                .getStateStores()
+                .authoritative()
+                .finalCheckpointStore()
+                .ifPresent(
+                        store ->
+                                record.getStateKeys().stream()
+                                        .filter(PipelineLocation.class::isInstance)
+                                        .map(PipelineLocation.class::cast)
+                                        .forEach(
+                                                pipeline ->
+                                                        store.removeIfOwned(
+                                                                pipeline,
+                                                                record
+                                                                        .getOwnerInitializationTimestamp())));
         removeKeys(runningJobStateIMap, record.getStateKeys());
         removeKeys(runningJobStateTimestampsIMap, record.getTimestampKeys());
     }
@@ -1222,6 +1243,18 @@ public class CoordinatorService {
             throw new SeaTunnelEngineException(String.format("Job id %s init failed", jobId), e);
         }
 
+        // A cancellation already owns any slots it needs to release. Queuing it behind
+        // resource requests can deadlock a full cluster and PENDING would erase user intent.
+        if (jobState == JobStatus.CANCELING) {
+            if (!isActive || !nodeEngine.getThisAddress().equals(nodeEngine.getMasterAddress())) {
+                jobMaster.interrupt();
+                return;
+            }
+            jobMaster.neverNeedRestore();
+            runningJobMasterMap.put(jobId, jobMaster);
+            submitJobMaster(jobId, jobMaster, PendingSourceState.RESTORE);
+            return;
+        }
         PendingJobInfo pendingJobInfo = new PendingJobInfo(PendingSourceState.RESTORE, jobMaster);
         try {
             pendingJobQueue.put(pendingJobInfo);
@@ -1245,8 +1278,7 @@ public class CoordinatorService {
     }
 
     private void cleanupPendingJobStateForRestore(long jobId, JobCleanupRecord record) {
-        removeKeys(runningJobStateIMap, record.getStateKeys());
-        removeKeys(runningJobStateTimestampsIMap, record.getTimestampKeys());
+        cleanupPendingJobStateMaps(record);
         removePendingJobCleanupRecord(jobId, record);
         runningJobInfoIMap.remove(jobId);
     }

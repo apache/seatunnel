@@ -18,10 +18,12 @@
 package org.apache.seatunnel.engine.server.task.operation.source;
 
 import org.apache.seatunnel.common.utils.RetryUtils;
+import org.apache.seatunnel.common.utils.TemporaryClassLoaderContext;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
@@ -55,36 +57,26 @@ public class SourceRegisterOperation extends TracingOperation
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
+        TaskExecutionService tasks = server.getTaskExecutionService();
         Address readerAddress = getCallerAddress();
         RetryUtils.retryWithException(
                 () -> {
-                    ClassLoader classLoader =
-                            server.getTaskExecutionService()
-                                    .getExecutionContext(enumeratorTaskID.getTaskGroupLocation())
-                                    .getClassLoader(enumeratorTaskID.getTaskID());
-                    ClassLoader oldClassLoader = Thread.currentThread().getContextClassLoader();
-                    SourceSplitEnumeratorTask<?> task =
-                            server.getTaskExecutionService().getTask(enumeratorTaskID);
-                    task.getExecutionContext()
-                            .getTaskExecutionService()
-                            .asyncExecuteFunction(
-                                    enumeratorTaskID.getTaskGroupLocation(),
-                                    () -> {
-                                        try {
-                                            Thread.currentThread()
-                                                    .setContextClassLoader(classLoader);
-                                            task.receivedReader(readerTaskID, readerAddress);
-                                        } catch (Exception e) {
-                                            task.getExecutionContext()
-                                                    .getOperations()
-                                                    .sendToMaster(
-                                                            new CheckpointErrorReportOperation(
-                                                                    enumeratorTaskID, e));
-                                        } finally {
-                                            Thread.currentThread()
-                                                    .setContextClassLoader(oldClassLoader);
-                                        }
-                                    });
+                    TaskGroupContext group =
+                            tasks.getActiveExecutionContext(
+                                    enumeratorTaskID.getTaskGroupLocation());
+                    long taskId = enumeratorTaskID.getTaskID();
+                    ClassLoader classLoader = group.getClassLoader(taskId);
+                    SourceSplitEnumeratorTask<?> task = group.getTaskGroup().getTask(taskId);
+                    tasks.asyncExecuteFunction(
+                            group,
+                            () -> {
+                                try (TemporaryClassLoaderContext ignored =
+                                        TemporaryClassLoaderContext.of(classLoader)) {
+                                    task.receivedReader(readerTaskID, readerAddress);
+                                } catch (Exception e) {
+                                    tasks.reportCheckpointErrorIfActive(group, enumeratorTaskID, e);
+                                }
+                            });
                     return null;
                 },
                 new RetryUtils.RetryMaterial(

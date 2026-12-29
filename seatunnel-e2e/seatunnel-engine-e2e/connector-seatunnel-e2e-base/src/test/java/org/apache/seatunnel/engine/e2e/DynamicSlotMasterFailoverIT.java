@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.e2e;
 
+import org.apache.seatunnel.api.common.metrics.JobMetrics;
+import org.apache.seatunnel.api.common.metrics.MetricNames;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
@@ -27,30 +29,51 @@ import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
 import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
+import org.apache.seatunnel.engine.e2e.jobisolation.CheckpointIsolationProbeLog;
+import org.apache.seatunnel.engine.e2e.jobisolation.CheckpointIsolationProbeLog.Event;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
+import org.apache.seatunnel.engine.server.checkpoint.handover.FinalCheckpointStatus;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
+import org.apache.seatunnel.engine.server.execution.ExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.task.record.Barrier;
+import org.apache.seatunnel.resource.process.SeaTunnelProcessWorker;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.AdditionalAnswers;
+import org.mockito.Mockito;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.map.IMap;
 import lombok.extern.slf4j.Slf4j;
 
+import java.lang.reflect.Field;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * End-to-end guard for the lifecycle of dynamically created slots across a master failover.
@@ -110,6 +133,73 @@ public class DynamicSlotMasterFailoverIT {
 
     @Test
     public void testDynamicSlotsAreReusedAcrossMasterFailover() throws Exception {
+        verifyFailover(false, FailoverPoint.RUNNING, null);
+    }
+
+    @Test
+    public void jobProcessReusesDynamicSlotsAcrossMasterFailover() throws Exception {
+        verifyFailover(true, FailoverPoint.RUNNING, null);
+    }
+
+    @Test
+    public void finalCheckpointSurvivesDelayedProcessReports(@TempDir Path dir) throws Exception {
+        Path batch = dir.resolve("batch.conf");
+        Path probe = dir.resolve("transactions.log");
+        List<Integer> ids = IntStream.range(0, 30).boxed().collect(Collectors.toList());
+        String rows =
+                ids.stream()
+                        .map(id -> "{kind = \"INSERT\", fields = [" + id + "]}")
+                        .collect(Collectors.joining(", ", "rows = [", "]"));
+        Files.writeString(
+                batch,
+                Files.readString(Path.of(TestUtils.getResource(CONF_FILE)))
+                        .replace("STREAMING", "BATCH")
+                        .replace("row.num = 1000", rows)
+                        .replace("Console {", "CheckpointIsolationProbe {")
+                        .replace(
+                                "log.print.data = false",
+                                "probe_file = \"" + probe.toUri().getPath() + "\""));
+        verifyFailover(true, FailoverPoint.FINAL_REPORTS, batch);
+        List<Event> events = CheckpointIsolationProbeLog.read(probe);
+        Assertions.assertEquals(
+                1, events.stream().filter(e -> e.is(CheckpointIsolationProbeLog.WRITER)).count());
+        Assertions.assertEquals(
+                1,
+                events.stream()
+                        .filter(
+                                e ->
+                                        e.is(CheckpointIsolationProbeLog.SNAPSHOT)
+                                                && e.getCheckpointId()
+                                                        == Barrier.PREPARE_CLOSE_BARRIER_ID)
+                        .count());
+        Assertions.assertEquals(
+                List.of("writer=1 rows=30 ids=" + ids),
+                events.stream()
+                        .filter(e -> e.is(CheckpointIsolationProbeLog.COMMIT))
+                        .map(Event::getDetail)
+                        .collect(Collectors.toList()),
+                events::toString);
+    }
+
+    private enum FailoverPoint {
+        RUNNING,
+        CANCELING,
+        FINAL_REPORTS
+    }
+
+    @Test
+    void resumedCancellationReleasesThreadSlots() throws Exception {
+        verifyFailover(false, FailoverPoint.CANCELING, null);
+    }
+
+    @Test
+    void resumedCancellationReleasesProcessSlots() throws Exception {
+        verifyFailover(true, FailoverPoint.CANCELING, null);
+    }
+
+    private void verifyFailover(boolean process, FailoverPoint point, Path batch) throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        Queue<TaskExecutionState> held = new ConcurrentLinkedQueue<>();
         String testClusterName = "DynamicSlotMasterFailoverIT_" + System.currentTimeMillis();
 
         HazelcastInstanceImpl masterNode1 = null;
@@ -123,9 +213,13 @@ public class DynamicSlotMasterFailoverIT {
             masterNode2 =
                     SeaTunnelServerStarter.createMasterHazelcastInstance(
                             newSeaTunnelConfig(testClusterName));
-            workerNode =
-                    SeaTunnelServerStarter.createWorkerHazelcastInstance(
-                            newSeaTunnelConfig(testClusterName));
+            SeaTunnelConfig workerConfig = newSeaTunnelConfig(testClusterName);
+            if (process) {
+                workerConfig
+                        .getEngineConfig()
+                        .setWorkerResourceManager(WorkerExecutionMode.PROCESS);
+            }
+            workerNode = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerConfig);
 
             awaitClusterSize(masterNode1, 3);
             HazelcastInstanceImpl activeMaster = awaitActiveMaster(masterNode1, masterNode2);
@@ -133,6 +227,11 @@ public class DynamicSlotMasterFailoverIT {
                     activeMaster == masterNode1 ? masterNode2 : masterNode1;
             SeaTunnelServer workerServer = getServer(workerNode);
             awaitWorkerRegistered(activeMaster);
+            TaskExecutionService tasks = workerServer.getTaskExecutionService();
+            Assertions.assertEquals(process, workerServer instanceof SeaTunnelProcessWorker);
+            if (point == FailoverPoint.FINAL_REPORTS) {
+                holdTerminalReports(workerServer, held, release);
+            }
 
             Common.setDeployMode(DeployMode.CLIENT);
             JobConfig jobConfig = new JobConfig();
@@ -141,26 +240,78 @@ public class DynamicSlotMasterFailoverIT {
             ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
             clientConfig.setClusterName(TestUtils.getClusterName(testClusterName));
             engineClient = new SeaTunnelClient(clientConfig);
+            String jobFile = batch == null ? TestUtils.getResource(CONF_FILE) : batch.toString();
             ClientJobProxy jobProxy =
                     engineClient
                             .createExecutionContext(
-                                    TestUtils.getResource(CONF_FILE),
-                                    jobConfig,
-                                    newSeaTunnelConfig(testClusterName))
+                                    jobFile, jobConfig, newSeaTunnelConfig(testClusterName))
                             .execute();
             long jobId = jobProxy.getJobId();
+            if (point == FailoverPoint.FINAL_REPORTS) {
+                awaitFinalHandover(activeMaster, standbyMaster, jobProxy, tasks, held, release);
+                awaitNoAssignedSlots(workerServer);
+                awaitNoOwnershipRecord(workerNode, jobId);
+                awaitJobMasterReleased(standbyMaster, jobId);
+                Awaitility.await()
+                        .atMost(SLOT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                        .untilAsserted(
+                                () ->
+                                        Assertions.assertEquals(
+                                                "0",
+                                                workerServer
+                                                        .getSlotService()
+                                                        .getWorkerProfile()
+                                                        .processSummary()
+                                                        .get("reserved")));
+                JobMetrics metrics =
+                        getServer(standbyMaster)
+                                .getCoordinatorService()
+                                .getJobHistoryService()
+                                .getJobMetrics(jobId);
+                Assertions.assertEquals(
+                        30L,
+                        metrics.get(MetricNames.SINK_WRITE_COUNT).stream()
+                                .mapToLong(metric -> ((Number) metric.value()).longValue())
+                                .sum());
+                return;
+            }
             log.warn("Submitted job {} for dynamic-slot master-failover guard", jobId);
 
             awaitJobStatus(jobProxy, JobStatus.RUNNING);
             // Two completed checkpoints make the pre-failover state unambiguous: the coordinator
             // has stored a checkpoint, and the slots are already serving acknowledged barriers.
             long checkpointBeforeFailover = awaitCheckpointAtLeast(activeMaster, jobId, 2L);
+            PipelineLocation pipeline = new PipelineLocation(jobId, 1);
+            Assertions.assertEquals(
+                    process,
+                    workerServer
+                                    .getEngineContext()
+                                    .getStateStores()
+                                    .finalCheckpointStore()
+                                    .get(pipeline)
+                            != null,
+                    "Only a process allocation should publish final checkpoint ownership");
 
             Set<Integer> slotsBeforeFailover =
                     awaitAssignedDynamicSlots(workerServer, jobId, EXPECTED_TASK_GROUP_SLOTS);
             assertNoFixedSlots(workerServer);
             assertOwnedSlots(workerNode, workerServer, jobId, slotsBeforeFailover);
             log.warn("Job {} owns dynamic slots {} before failover", jobId, slotsBeforeFailover);
+
+            if (point == FailoverPoint.CANCELING) {
+                // Freeze the exact crash boundary after persisting user intent and before the
+                // first cancel RPC. The promoted master must not require another slot grant.
+                IMap<Object, Object> states = activeMaster.getMap(Constant.IMAP_RUNNING_JOB_STATE);
+                Assertions.assertTrue(
+                        states.replace(jobId, JobStatus.RUNNING, JobStatus.CANCELING));
+                activeMaster.shutdown();
+                awaitCoordinatorActive(standbyMaster, 60);
+                awaitJobStatus(jobProxy, JobStatus.CANCELED);
+                awaitNoAssignedSlots(workerServer);
+                awaitNoOwnershipRecord(workerNode, jobId);
+                awaitJobMasterReleased(standbyMaster, jobId);
+                return;
+            }
 
             // Kill the active master while the worker keeps the job's tasks and slots running.
             activeMaster.shutdown();
@@ -191,6 +342,15 @@ public class DynamicSlotMasterFailoverIT {
 
             // A second checkpoint after the observation makes sure the adopted tasks keep running
             // through the slots, rather than the identity matching only in the restore window.
+            Assertions.assertEquals(
+                    process,
+                    getServer(standbyMaster)
+                                    .getEngineContext()
+                                    .getStateStores()
+                                    .finalCheckpointStore()
+                                    .get(pipeline)
+                            != null,
+                    "Master failover must preserve the original worker execution policy");
             awaitCheckpointAbove(standbyMaster, jobId, checkpointAfterFailover);
 
             jobProxy.cancelJob();
@@ -200,6 +360,7 @@ public class DynamicSlotMasterFailoverIT {
             awaitJobMasterReleased(standbyMaster, jobId);
             assertNoFixedSlots(workerServer);
         } finally {
+            release.countDown();
             try {
                 if (engineClient != null) {
                     engineClient.close();
@@ -216,6 +377,88 @@ public class DynamicSlotMasterFailoverIT {
                 }
             }
         }
+    }
+
+    /** Delay only the Worker-to-Master call. Real tasks, IPC, checkpoint and probe remain live. */
+    private static void holdTerminalReports(
+            SeaTunnelServer worker, Queue<TaskExecutionState> held, CountDownLatch release)
+            throws Exception {
+        TaskExecutionService tasks = worker.getTaskExecutionService();
+        TaskExecutionService relay =
+                Mockito.mock(TaskExecutionService.class, AdditionalAnswers.delegatesTo(tasks));
+        Mockito.doAnswer(
+                        call -> {
+                            TaskExecutionState state = call.getArgument(1);
+                            if (state.getExecutionState() == ExecutionState.FINISHED) {
+                                held.add(state);
+                                Assertions.assertTrue(
+                                        release.await(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                            }
+                            tasks.notifyTaskStatusToMaster(call.getArgument(0), state);
+                            return null;
+                        })
+                .when(relay)
+                .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
+        Field owner = SeaTunnelServer.class.getDeclaredField("taskExecutionService");
+        owner.setAccessible(true);
+        owner.set(worker, relay);
+    }
+
+    private static void awaitFinalHandover(
+            HazelcastInstanceImpl active,
+            HazelcastInstanceImpl standby,
+            ClientJobProxy job,
+            TaskExecutionService tasks,
+            Queue<TaskExecutionState> held,
+            CountDownLatch release)
+            throws Exception {
+        long id = job.getJobId();
+        Awaitility.await()
+                .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .until(() -> held.size() >= EXPECTED_TASK_GROUP_SLOTS);
+        Map<TaskGroupLocation, Long> original =
+                held.stream()
+                        .collect(
+                                Collectors.toMap(
+                                        TaskExecutionState::getTaskGroupLocation,
+                                        TaskExecutionState::getExecutionId));
+        JobMaster old = getServer(active).getCoordinatorService().getJobMaster(id);
+        Assertions.assertEquals(
+                CheckpointCoordinatorStatus.FINISHED,
+                old.getCheckpointManager()
+                        .waitCheckpointCoordinatorComplete(1)
+                        .get(30, TimeUnit.SECONDS)
+                        .getCheckpointCoordinatorStatus());
+        PipelineLocation pipeline = new PipelineLocation(id, 1);
+        Assertions.assertEquals(
+                FinalCheckpointStatus.CONFIRMED,
+                getServer(active)
+                        .getEngineContext()
+                        .getStateStores()
+                        .finalCheckpointStore()
+                        .get(pipeline)
+                        .getStatus());
+        active.shutdown();
+        awaitCoordinatorActive(standby, 60);
+        Awaitility.await()
+                .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .ignoreExceptions()
+                .until(
+                        () -> {
+                            JobMaster current =
+                                    getServer(standby).getCoordinatorService().getJobMaster(id);
+                            return current.getCheckpointManager()
+                                    .getCheckpointCoordinator(1)
+                                    .isCompleted();
+                        });
+        Assertions.assertEquals(JobStatus.RUNNING, job.getJobStatus());
+        original.forEach(
+                (group, execution) ->
+                        Assertions.assertEquals(execution, tasks.probeTaskGroup(group)));
+        release.countDown();
+        awaitJobStatus(job, JobStatus.FINISHED);
+        // Retries inside notifyTaskStatusToMaster are legal. A second handoff is not.
+        Assertions.assertEquals(EXPECTED_TASK_GROUP_SLOTS, held.size(), held::toString);
     }
 
     /**
@@ -346,24 +589,7 @@ public class DynamicSlotMasterFailoverIT {
 
     private static long awaitCheckpointAbove(
             HazelcastInstanceImpl masterNode, long jobId, long checkpointId) {
-        long[] observed = new long[1];
-        Awaitility.await()
-                .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .pollInterval(200, TimeUnit.MILLISECONDS)
-                .ignoreExceptions()
-                .untilAsserted(
-                        () -> {
-                            observed[0] = latestCompletedCheckpointId(masterNode, jobId);
-                            Assertions.assertTrue(
-                                    observed[0] > checkpointId,
-                                    "job "
-                                            + jobId
-                                            + " must complete a checkpoint after "
-                                            + checkpointId
-                                            + ", latest is "
-                                            + observed[0]);
-                        });
-        return observed[0];
+        return awaitCheckpointAtLeast(masterNode, jobId, checkpointId + 1);
     }
 
     private static long latestCompletedCheckpointId(HazelcastInstanceImpl masterNode, long jobId) {

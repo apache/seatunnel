@@ -42,6 +42,7 @@ public enum IpcMessage {
     REPORT(0x25),
     ENDED(0x26),
     FINAL_METRICS(0x27, IpcLane.CONTROL),
+    FINAL_BARRIER(0x28, IpcLane.CHECKPOINT),
 
     METRICS(0x30),
     INITIALIZE(0x31),

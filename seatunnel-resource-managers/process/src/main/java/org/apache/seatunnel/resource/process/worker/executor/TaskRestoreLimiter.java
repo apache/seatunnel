@@ -23,18 +23,39 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Semaphore;
 
 /**
- * Bounds simultaneous data task restores in one job JVM. Reserve room for the IPC frame, decoded
- * state and nested split transfers. Enumerators and committers can always initialize independently.
+ * Bounds concurrent restores and reader snapshots in one job JVM. Reserve room for the IPC frame,
+ * decoded state and nested split transfers. Enumerators and committers can always initialize
+ * independently.
  */
 final class TaskRestoreLimiter {
     private static final int MAX_CONCURRENT_RESTORES = 8;
     private static final long BYTES_PER_RESTORE = 4L * IpcFrameHeader.MAX_PAYLOAD;
     private final Semaphore permits;
+    private final Semaphore snapshots;
 
     TaskRestoreLimiter(long heapBytes) {
         long capacity =
                 Math.max(1, Math.min(MAX_CONCURRENT_RESTORES, heapBytes / BYTES_PER_RESTORE));
         this.permits = new Semaphore((int) capacity);
+        this.snapshots = new Semaphore((int) capacity, true);
+    }
+
+    /**
+     * Bound reader state before serialization. A restore may be waiting for another pipeline's
+     * snapshot, so each direction has a separate budget. Only a running call returns its permit.
+     */
+    void runSnapshot(Runnable snapshot) {
+        try {
+            snapshots.acquire();
+        } catch (InterruptedException cancelled) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        try {
+            snapshot.run();
+        } finally {
+            snapshots.release();
+        }
     }
 
     /**

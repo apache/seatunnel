@@ -17,10 +17,9 @@
 
 package org.apache.seatunnel.resource.process.worker;
 
+import org.apache.seatunnel.engine.server.execution.gateway.MemberTaskOperationGateway;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
-import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import org.apache.seatunnel.resource.process.ipc.JobProcessChannel;
-import org.apache.seatunnel.resource.process.task.TaskCommands;
 import org.apache.seatunnel.resource.process.task.TaskOperationRouting;
 import org.apache.seatunnel.resource.process.task.message.OperationCall;
 
@@ -33,12 +32,14 @@ import java.util.concurrent.TimeUnit;
 /** Routes cluster calls after verifying the operation belongs to this job. */
 final class WorkerOperationHandler {
     private final long jobId;
-    private final NodeEngineImpl node;
+    private final Address localAddress;
+    private final MemberTaskOperationGateway gateway;
     private final JobProcessChannel channel;
 
     WorkerOperationHandler(long jobId, NodeEngineImpl node, JobProcessChannel channel) {
         this.jobId = jobId;
-        this.node = node;
+        this.localAddress = node.getThisAddress();
+        this.gateway = new MemberTaskOperationGateway(node);
         this.channel = channel;
     }
 
@@ -50,8 +51,7 @@ final class WorkerOperationHandler {
         if (!TaskOperationRouting.permitsMasterOperation(masterOperation, jobId)) {
             throw new IOException("Unsupported master operation for job " + jobId);
         }
-        return NodeEngineUtil.sendOperationToMasterNode(node, masterOperation)
-                .get(55, TimeUnit.SECONDS);
+        return gateway.sendToMaster(masterOperation).get(55, TimeUnit.SECONDS);
     }
 
     /**
@@ -67,13 +67,10 @@ final class WorkerOperationHandler {
         // A split request can synchronously assign a split whose reader sends an
         // event back to the enumerator. Re-entering Hazelcast for each local hop
         // would pin one generic operation thread per nested call.
-        if (node.getThisAddress().equals(member)) {
-            return channel.request(
-                            TaskCommands.INVOKE,
-                            new OperationCall(operation, node.getThisAddress()))
+        if (localAddress.equals(member)) {
+            return channel.request(TaskOperationRouting.workerCommand(operation), call)
                     .get(55, TimeUnit.SECONDS);
         }
-        return NodeEngineUtil.sendOperationToMemberNode(node, operation, member)
-                .get(55, TimeUnit.SECONDS);
+        return gateway.sendToMember(operation, member).get(55, TimeUnit.SECONDS);
     }
 }

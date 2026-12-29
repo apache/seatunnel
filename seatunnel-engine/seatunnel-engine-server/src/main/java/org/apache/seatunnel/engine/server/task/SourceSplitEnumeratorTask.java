@@ -147,6 +147,11 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
         long startTime = System.currentTimeMillis();
 
         log.debug("split enumer trigger barrier [{}]", barrier);
+        // A delayed close request carries a location, not an execution ID.
+        if (barrier.getId() == Barrier.PREPARE_CLOSE_BARRIER_ID && !prepareCloseStatus) {
+            throw new IllegalStateException(
+                    "Final checkpoint before source completion: " + taskLocation);
+        }
         if (barrier.prepareClose(this.taskLocation)) {
             this.prepareCloseTriggered = true;
             this.prepareCloseBarrierId.set(barrier.getId());

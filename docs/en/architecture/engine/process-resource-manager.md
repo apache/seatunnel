@@ -3,6 +3,8 @@ sidebar_position: 4
 title: Job process isolation
 ---
 
+# Zeta job process isolation (experimental)
+
 <!--
   Licensed to the Apache Software Foundation (ASF) under one or more
   contributor license agreements.  See the NOTICE file distributed with
@@ -19,8 +21,6 @@ title: Job process isolation
   See the License for the specific language governing permissions and
   limitations under the License.
 -->
-
-# Zeta job process isolation (experimental)
 
 ## 1. Resource model
 
@@ -173,7 +173,9 @@ CREATED → DEPLOYING → RUNNING → FINISHED
 - **Restore concurrency** is limited to one data task per 256 MiB of maximum child heap, with a minimum of one and a maximum of eight. Tasks stay in INIT until a permit is available, before requesting state from the master. Success, failure and cancellation release the permit. Enumerators and committers initialize independently.
 - **Cooperative cancellation** interrupts only calls that still belong to that deployment. A late cancellation cannot follow the shared thread into its next task.
 - **Failure cleanup** starts with a FAILING report. The parent preserves the first error and waits for a terminal report. If connector cleanup exceeds 30 seconds, the parent rejects the next lease renewal. It reclaims capacity after process exit and reports the original error.
-- **Barrier concurrency** depends on the job JVM's heap. Both endpoints allow one concurrent reader barrier per 192 MiB, with a minimum of one and a maximum of 16. This bounds the number of readers creating snapshots before IPC can charge their payloads.
+- **Reader snapshots** use a separate budget from restores. The child acquires a permit before allocating reader state, with one permit per 256 MiB of heap, a minimum of one and a maximum of eight. Cancellation interrupts queued work. A running snapshot holds its permit until it exits. IPC also limits ordinary barriers in flight to one per 192 MiB, up to 16, with independent handling for nested commit callbacks.
+- **Final checkpoint handover** applies only to pipelines assigned at least one slot on a process worker. The master records the execution IDs, barrier timestamp and commit phase. Thread-only pipelines, regular checkpoints and savepoints keep their existing storage and notification paths. The child validates the barrier with its parent through `FINAL_BARRIER` before preparing a transaction. A new master can accept a confirmed checkpoint for the same executions and wait for delayed terminal reports. If the sink may have committed and the outcome is unknown, the job fails without an automatic retry. Check the external sink before restarting.
+- **Cancellation during master failover** retains `CANCELING`. The new master resumes cancellation and releases the existing slots without requesting another grant.
 - **Final metrics** cover just the completing group. They use the control lane before the terminal status. The parent ignores older samples for that execution and flushes the counters to the master before the job moves to history.
 - **Master takeover** uses the execution ID persisted by `PhysicalVertex`. The worker retains each terminal report until the master acknowledges it, even if the child has exited. A recovering master waits only for the matching execution. A delayed report cannot release a replacement's slot. With `WAIT`, a restoring job that already holds slots can resume behind a blocked request without changing the queue order.
 
@@ -231,6 +233,7 @@ The sender and the handler share an `IpcCommand<RequestT, ResponseT>` from `Task
 | `STATUS` | `TaskStatusReport` | `Void` | Parent worker |
 | `REPORT` | `TaskMetricsReport` | `Void` | Parent worker |
 | `FINAL_METRICS` | `TaskMetricsReport` | `Void` | Parent worker |
+| `FINAL_BARRIER` | `FinalBarrierRequest` | `Boolean` | Parent worker |
 | `ENDED` | `TaskGroupLocation` | `Boolean` | Parent worker |
 | `LEASE` | `Void` | `Boolean` | Parent worker |
 

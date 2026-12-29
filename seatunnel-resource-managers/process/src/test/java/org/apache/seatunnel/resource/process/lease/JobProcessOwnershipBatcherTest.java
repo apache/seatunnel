@@ -63,6 +63,8 @@ class JobProcessOwnershipBatcherTest {
                         },
                         5000);
         CompletableFuture<Map<OwnershipClaim, Byte>> a = batcher.enqueue(Set.of(first));
+        // Cancellation before the tick removes just this waiter, even with another live request.
+        assertTrue(batcher.enqueue(Set.of(claim(3L, 1, 1L))).cancel(false));
         CompletableFuture<Map<OwnershipClaim, Byte>> b = batcher.enqueue(Set.of(second));
         assertTrue(requests.isEmpty());
         batcher.flush();

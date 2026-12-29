@@ -17,8 +17,12 @@
 
 package org.apache.seatunnel.engine.server.execution.policy;
 
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
+
 import java.util.Objects;
 import java.util.concurrent.CompletionStage;
+import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 
 /**
@@ -31,10 +35,20 @@ public final class TaskExecutionPolicy {
             new TaskExecutionPolicy(restored -> true, TaskExecutionLease.UNRESTRICTED);
 
     private final Predicate<CompletionStage<Void>> restoreAdmission;
+    private final BiPredicate<TaskGroupContext, CheckpointBarrier> finalBarrierAdmission;
     private final TaskExecutionLease lease;
 
     public TaskExecutionPolicy(
             Predicate<CompletionStage<Void>> restoreAdmission, TaskExecutionLease lease) {
+        this(restoreAdmission, lease, (group, barrier) -> true);
+    }
+
+    /** Process workers validate the final barrier through their parent before preparing writes. */
+    public TaskExecutionPolicy(
+            Predicate<CompletionStage<Void>> restoreAdmission,
+            TaskExecutionLease lease,
+            BiPredicate<TaskGroupContext, CheckpointBarrier> finalBarrierAdmission) {
+        this.finalBarrierAdmission = Objects.requireNonNull(finalBarrierAdmission);
         this.restoreAdmission = Objects.requireNonNull(restoreAdmission);
         this.lease = Objects.requireNonNull(lease);
     }
@@ -47,6 +61,11 @@ public final class TaskExecutionPolicy {
      */
     public boolean tryStartRestore(CompletionStage<Void> restored) {
         return restoreAdmission.test(restored);
+    }
+
+    /** Ordinary workers admit barriers locally. An isolated task must still own the execution. */
+    public boolean acceptsFinalBarrier(TaskGroupContext group, CheckpointBarrier barrier) {
+        return finalBarrierAdmission.test(group, barrier);
     }
 
     /** Returns the same write guard for the task, its timers and its asynchronous writers. */

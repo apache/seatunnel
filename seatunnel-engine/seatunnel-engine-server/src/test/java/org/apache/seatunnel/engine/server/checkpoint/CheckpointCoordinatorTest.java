@@ -22,20 +22,30 @@ import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointIDCounter;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
+import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.checkpoint.handover.FinalCheckpointHandover;
+import org.apache.seatunnel.engine.server.checkpoint.handover.FinalCheckpointRecord;
+import org.apache.seatunnel.engine.server.checkpoint.handover.FinalCheckpointRecovery;
+import org.apache.seatunnel.engine.server.checkpoint.handover.FinalCheckpointStatus;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
 import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestoreOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
+import org.apache.seatunnel.engine.server.common.statestore.checkpoint.FinalCheckpointStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.checkpoint.hazelcast.HazelcastFinalCheckpointStateStore;
+import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
+import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
-import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
@@ -48,6 +58,7 @@ import org.mockito.Mockito;
 import com.hazelcast.jet.datamodel.Tuple2;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
+import com.hazelcast.spi.impl.operationservice.Operation;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.nio.charset.StandardCharsets;
@@ -59,6 +70,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -73,12 +85,622 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.engine.common.Constant.IMAP_RUNNING_JOB_STATE;
 
 public class CheckpointCoordinatorTest
         extends AbstractSeaTunnelServerTest<CheckpointCoordinatorTest> {
+
+    private static final PipelineLocation PIPELINE = new PipelineLocation(1L, 1);
+
+    private FinalCheckpointStateStore finalCheckpoints() {
+        return server.getEngineContext().getStateStores().finalCheckpointStore();
+    }
+
+    private CheckpointCoordinator takeoverCoordinator(
+            FinalCheckpointStateStore checkpoints,
+            IMap<Object, Object> map,
+            SubPlan pipeline,
+            TaskLocation source,
+            ExecutorService executor) {
+        CheckpointConfig config = new CheckpointConfig();
+        config.setStorage(new CheckpointStorageConfig());
+        CheckpointManager manager = Mockito.mock(CheckpointManager.class);
+        Mockito.when(manager.isCurrentMaster()).thenReturn(true);
+        Mockito.when(manager.getFinalCheckpointStore()).thenReturn(Optional.of(checkpoints));
+        CheckpointPlan plan =
+                CheckpointPlan.builder()
+                        .pipelineId(1)
+                        .pipelineSubtasks(Set.of(source))
+                        .startingSubtasks(Set.of(source))
+                        .build();
+        CheckpointCoordinator coordinator =
+                Mockito.spy(
+                        new CheckpointCoordinator(
+                                manager,
+                                Mockito.mock(CheckpointStorage.class),
+                                config,
+                                1L,
+                                plan,
+                                Mockito.mock(CheckpointIDCounter.class),
+                                null,
+                                executor,
+                                map,
+                                false,
+                                null));
+        Mockito.when(pipeline.getPipelineLocation()).thenReturn(PIPELINE);
+        Mockito.when(pipeline.getRunningJobStateIMap()).thenReturn(map);
+        Mockito.doCallRealMethod().when(pipeline).recoverFinalCheckpoint(coordinator);
+        coordinator.getFinalCheckpoint().prepare(pipeline);
+        return coordinator;
+    }
+
+    @Test
+    void legacyStoresCanRestoreThreadPipelinesWithoutFinalCheckpointSupport() {
+        FinalCheckpointRecovery recovery =
+                new FinalCheckpointRecovery(PIPELINE, Optional.empty(), () -> true);
+        SubPlan pipeline = Mockito.mock(SubPlan.class);
+        recovery.prepare(pipeline);
+        Assertions.assertFalse(recovery.isRecovering());
+        Assertions.assertFalse(recovery.preventsRetry());
+        Assertions.assertTrue(recovery.canTrigger());
+        Assertions.assertThrows(IllegalStateException.class, () -> recovery.enable(pipeline, 1L));
+    }
+
+    @Test
+    void onlyTheTrackedEndMarkerWaitsForCommitBeforePublishing() {
+        FinalCheckpointRecovery recovery =
+                new FinalCheckpointRecovery(PIPELINE, Optional.of(finalCheckpoints()), () -> true);
+        SubPlan pipeline = Mockito.mock(SubPlan.class);
+        Mockito.when(pipeline.finalCheckpointExecutions()).thenReturn(Map.of(1L, 22L));
+        recovery.enable(pipeline, 1L);
+        try {
+            recovery.started(recovery.owner());
+            for (CheckpointType type :
+                    List.of(CheckpointType.CHECKPOINT_TYPE, CheckpointType.SAVEPOINT_TYPE)) {
+                Assertions.assertNull(recovery.ownerFor(type));
+                PendingCheckpoint regular =
+                        new PendingCheckpoint(
+                                1L,
+                                1,
+                                1L,
+                                100L,
+                                type,
+                                new HashSet<>(),
+                                new HashMap<>(),
+                                new HashMap<>());
+                List<String> events = new ArrayList<>();
+                Assertions.assertTrue(
+                        regular.complete(() -> events.add("stored"), () -> events.add("notified")));
+                Assertions.assertEquals(List.of("stored", "notified"), events);
+            }
+            CheckpointPlan plan =
+                    CheckpointPlan.builder().pipelineId(1).pipelineSubtasks(Set.of()).build();
+            PendingCheckpoint end =
+                    recovery.begin(
+                            recovery.ownerFor(CheckpointType.COMPLETED_POINT_TYPE),
+                            100L,
+                            plan,
+                            Set.of(),
+                            Map.of(),
+                            Map.of());
+            List<String> events = new ArrayList<>();
+            Assertions.assertTrue(
+                    end.complete(() -> events.add("published"), () -> events.add("notified")));
+            Assertions.assertFalse(
+                    end.complete(() -> events.add("duplicate"), () -> events.add("replayed")));
+            Assertions.assertEquals(List.of("notified", "published"), events);
+            Assertions.assertEquals(
+                    FinalCheckpointStatus.CONFIRMED, finalCheckpoints().get(PIPELINE).getStatus());
+        } finally {
+            finalCheckpoints().removeIfOwned(PIPELINE, 1L);
+        }
+    }
+
+    @Test
+    void finalReadyReportDuringRestoreIsMergedBeforeTrigger() throws Exception {
+        ExecutorService executor = Executors.newCachedThreadPool();
+        IMap<Object, Object> map =
+                nodeEngine.getHazelcastInstance().getMap("reset-" + UUID.randomUUID());
+        SubPlan pipeline = Mockito.mock(SubPlan.class);
+        Mockito.when(pipeline.getPipelineState()).thenReturn(PipelineStatus.RUNNING);
+        Mockito.when(pipeline.finalCheckpointExecutions()).thenReturn(Map.of(1L, 22L));
+        TaskLocation source = new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 1);
+        CheckpointCoordinator coordinator =
+                takeoverCoordinator(finalCheckpoints(), map, pipeline, source, executor);
+        try {
+            FinalCheckpointHandover initial =
+                    FinalCheckpointHandover.create(
+                            finalCheckpoints(), PIPELINE, 1L, pipeline::finalCheckpointExecutions);
+            initial.started(initial.current());
+            Assertions.assertFalse(pipeline.recoverFinalCheckpoint(coordinator));
+            // Deliver the only report after the IMap read, before RESET clears transient state.
+            Mockito.doAnswer(
+                            invocation -> {
+                                coordinator.readyToClose(source);
+                                return invocation.callRealMethod();
+                            })
+                    .when(coordinator)
+                    .cleanPendingCheckpoint(CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET);
+            CompletableFuture<CheckpointBarrier> triggered = new CompletableFuture<>();
+            Mockito.doAnswer(
+                            call -> {
+                                triggered.complete(call.getArgument(0));
+                                return new InvocationFuture<?>[0];
+                            })
+                    .when(coordinator)
+                    .triggerCheckpoint(Mockito.any());
+            Mockito.doReturn(new InvocationFuture<?>[0])
+                    .when(coordinator)
+                    .notifyCheckpointCompleted(Mockito.any());
+            coordinator.restoreCoordinator(true);
+            CheckpointBarrier barrier = triggered.get(10, TimeUnit.SECONDS);
+            Assertions.assertEquals(
+                    CheckpointType.COMPLETED_POINT_TYPE, barrier.getCheckpointType());
+            CheckpointBarrier stale =
+                    new CheckpointBarrier(
+                            barrier.getId(),
+                            barrier.getTimestamp() - 1,
+                            barrier.getCheckpointType());
+            TaskGroupLocation group = source.getTaskGroupLocation();
+            Assertions.assertTrue(
+                    finalCheckpoints().acceptsBarrier(group, 22L, barrier.getTimestamp()));
+            Assertions.assertFalse(
+                    finalCheckpoints().acceptsBarrier(group, 21L, barrier.getTimestamp()));
+            Assertions.assertFalse(
+                    finalCheckpoints().acceptsBarrier(group, 22L, stale.getTimestamp()));
+            coordinator.acknowledgeTask(
+                    new TaskAcknowledgeOperation(source, stale, Collections.emptyList()));
+            Assertions.assertFalse(coordinator.waitCheckpointCoordinatorComplete().isDone());
+            Assertions.assertEquals(
+                    FinalCheckpointStatus.WAITING_ACK,
+                    finalCheckpoints().get(PIPELINE).getStatus());
+            coordinator.acknowledgeTask(
+                    new TaskAcknowledgeOperation(source, barrier, Collections.emptyList()));
+            Assertions.assertEquals(
+                    CheckpointCoordinatorStatus.FINISHED,
+                    coordinator
+                            .waitCheckpointCoordinatorComplete()
+                            .get(10, TimeUnit.SECONDS)
+                            .getCheckpointCoordinatorStatus());
+            Mockito.verify(coordinator).notifyCheckpointCompleted(Mockito.any());
+            Assertions.assertFalse(
+                    finalCheckpoints().acceptsBarrier(group, 22L, barrier.getTimestamp()));
+        } finally {
+            coordinator.cancelCheckpoint();
+            executor.shutdownNow();
+            finalCheckpoints().removeIfOwned(PIPELINE, 1L);
+            map.destroy();
+        }
+    }
+
+    @Test
+    void runningVerticesWithoutStartupConfirmationMustRestart() {
+        ExecutorService executor = Executors.newCachedThreadPool();
+        IMap<Object, Object> map =
+                nodeEngine.getHazelcastInstance().getMap("start-" + UUID.randomUUID());
+        SubPlan pipeline = Mockito.mock(SubPlan.class);
+        Mockito.when(pipeline.getPipelineState()).thenReturn(PipelineStatus.RUNNING);
+        Mockito.when(pipeline.finalCheckpointExecutions()).thenReturn(Map.of(1L, 22L));
+        TaskLocation source = new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 1);
+        CheckpointCoordinator coordinator =
+                takeoverCoordinator(finalCheckpoints(), map, pipeline, source, executor);
+        try {
+            FinalCheckpointHandover old =
+                    FinalCheckpointHandover.create(
+                            finalCheckpoints(), PIPELINE, 1L, pipeline::finalCheckpointExecutions);
+            coordinator.reportedTask(
+                    new org.apache.seatunnel.engine.server.checkpoint.operation
+                            .TaskReportStatusOperation(source, SeaTunnelTaskState.READY_START));
+            Assertions.assertTrue(pipeline.recoverFinalCheckpoint(coordinator));
+            Assertions.assertEquals(
+                    CheckpointCoordinatorStatus.FAILED,
+                    coordinator
+                            .waitCheckpointCoordinatorComplete()
+                            .join()
+                            .getCheckpointCoordinatorStatus());
+            Assertions.assertFalse(coordinator.getFinalCheckpoint().preventsRetry());
+            Mockito.verify(pipeline).makePipelineFailing(Mockito.any());
+            Mockito.verify(coordinator, Mockito.never()).notifyTaskStart();
+            Assertions.assertThrows(IllegalStateException.class, () -> old.started(old.current()));
+        } finally {
+            executor.shutdownNow();
+            finalCheckpoints().removeIfOwned(PIPELINE, 1L);
+            map.destroy();
+        }
+    }
+
+    @Test
+    void cancellationReleasesBlockedCompletionBeforeLateWorkerResponse() throws Exception {
+        verifyLateWorkerResponse(false);
+        verifyLateWorkerResponse(true);
+    }
+
+    private void verifyLateWorkerResponse(boolean fail) throws Exception {
+        ExecutorService executor = Executors.newCachedThreadPool();
+        CountDownLatch release = new CountDownLatch(1);
+        CheckpointCoordinator coordinator = Mockito.spy(buildMinimalCoordinator(executor));
+        CompletableFuture<CheckpointBarrier> triggered = new CompletableFuture<>();
+        CompletableFuture<InvocationFuture<?>> sent = new CompletableFuture<>();
+        CompletableFuture<Void> returned = new CompletableFuture<>();
+        Operation blocked =
+                new Operation() {
+                    @Override
+                    public void run() throws Exception {
+                        if (!release.await(30, TimeUnit.SECONDS)) {
+                            throw new TimeoutException("Worker completion was not released");
+                        }
+                        if (fail) {
+                            throw new IllegalStateException("Late worker failure");
+                        }
+                    }
+                };
+        Mockito.doAnswer(
+                        call -> {
+                            triggered.complete(call.getArgument(0));
+                            return new InvocationFuture<?>[0];
+                        })
+                .when(coordinator)
+                .triggerCheckpoint(Mockito.any());
+        Mockito.doAnswer(
+                        call -> {
+                            InvocationFuture<?> response =
+                                    nodeEngine
+                                            .getOperationService()
+                                            .createInvocationBuilder(
+                                                    SeaTunnelServer.SERVICE_NAME,
+                                                    blocked,
+                                                    nodeEngine.getThisAddress())
+                                            .setAsync()
+                                            .invoke();
+                            sent.complete(response);
+                            return new InvocationFuture<?>[] {response};
+                        })
+                .when(coordinator)
+                .notifyCheckpointCompleted(Mockito.any());
+        Mockito.doAnswer(
+                        call -> {
+                            call.callRealMethod();
+                            returned.complete(null);
+                            return null;
+                        })
+                .when(coordinator)
+                .completePendingCheckpoint(Mockito.any(), Mockito.any(), Mockito.any());
+        try {
+            coordinator.restoreCoordinator(true);
+            CheckpointBarrier barrier = triggered.get(10, TimeUnit.SECONDS);
+            TaskLocation source = new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 1);
+            coordinator.acknowledgeTask(
+                    new TaskAcknowledgeOperation(source, barrier, Collections.emptyList()));
+            InvocationFuture<?> response = sent.get(10, TimeUnit.SECONDS);
+            executor.submit(() -> coordinator.cancelCheckpoint().join()).get(5, TimeUnit.SECONDS);
+            returned.get(5, TimeUnit.SECONDS);
+            Assertions.assertFalse(response.isDone());
+            coordinator.restoreCoordinator(false);
+            release.countDown();
+            if (fail) {
+                Assertions.assertInstanceOf(
+                        IllegalStateException.class,
+                        Assertions.assertThrows(
+                                        java.util.concurrent.ExecutionException.class,
+                                        () -> response.get(5, TimeUnit.SECONDS))
+                                .getCause());
+            } else {
+                response.get(5, TimeUnit.SECONDS);
+            }
+            Mockito.verify(coordinator, Mockito.never()).notifyCheckpointEnd(Mockito.any());
+            Assertions.assertFalse(coordinator.waitCheckpointCoordinatorComplete().isDone());
+        } finally {
+            release.countDown();
+            coordinator.cancelCheckpoint();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void completionFromBeforeResetCannotNotifyReplacementTasks() {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        CheckpointCoordinator coordinator = Mockito.spy(buildMinimalCoordinator(executor));
+        try {
+            CheckpointAttempt before = coordinator.getCurrentAttempt();
+            PendingCheckpoint pending =
+                    new PendingCheckpoint(
+                            1L,
+                            1,
+                            1L,
+                            100L,
+                            CheckpointType.CHECKPOINT_TYPE,
+                            new HashSet<>(),
+                            new HashMap<>(),
+                            new HashMap<>());
+            CompletedCheckpoint completed =
+                    new CompletedCheckpoint(
+                            1L,
+                            1,
+                            1L,
+                            100L,
+                            CheckpointType.CHECKPOINT_TYPE,
+                            101L,
+                            new HashMap<>(),
+                            new HashMap<>());
+            before.reserve();
+            before.register(pending);
+            coordinator.cancelCheckpoint();
+            coordinator.restoreCoordinator(false);
+            CheckpointAttempt replacement = coordinator.getCurrentAttempt();
+            PendingCheckpoint successor =
+                    new PendingCheckpoint(
+                            1L,
+                            1,
+                            1L,
+                            200L,
+                            CheckpointType.CHECKPOINT_TYPE,
+                            new HashSet<>(),
+                            new HashMap<>(),
+                            new HashMap<>());
+            replacement.reserve();
+            replacement.register(successor);
+            Assertions.assertFalse(coordinator.notifyCompleted(before, completed));
+            coordinator.completePendingCheckpoint(before, pending, completed);
+            Assertions.assertSame(successor, replacement.pending(1L));
+            Assertions.assertFalse(successor.getCompletableFuture().isDone());
+            Mockito.verify(coordinator, Mockito.never()).notifyCheckpointCompleted(Mockito.any());
+            Assertions.assertFalse(coordinator.waitCheckpointCoordinatorComplete().isDone());
+        } finally {
+            coordinator.cancelCheckpoint();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void failedStartupInvalidationEndsTakeoverWithoutRetry() {
+        ExecutorService executor = Executors.newCachedThreadPool();
+        IMap<Object, Object> map =
+                nodeEngine.getHazelcastInstance().getMap("invalidate-" + UUID.randomUUID());
+        FinalCheckpointStateStore unreliable =
+                Mockito.mock(
+                        FinalCheckpointStateStore.class,
+                        org.mockito.AdditionalAnswers.delegatesTo(finalCheckpoints()));
+        SubPlan pipeline = Mockito.mock(SubPlan.class);
+        Mockito.when(pipeline.getPipelineState()).thenReturn(PipelineStatus.RUNNING);
+        Mockito.when(pipeline.finalCheckpointExecutions()).thenReturn(Map.of(1L, 22L));
+        CheckpointCoordinator coordinator =
+                takeoverCoordinator(
+                        unreliable,
+                        map,
+                        pipeline,
+                        new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 1),
+                        executor);
+        try {
+            FinalCheckpointHandover.create(
+                    finalCheckpoints(), PIPELINE, 1L, pipeline::finalCheckpointExecutions);
+            Mockito.doAnswer(
+                            call -> {
+                                FinalCheckpointRecord next = call.getArgument(2);
+                                if (next.getStatus() == FinalCheckpointStatus.INVALID) {
+                                    throw new IllegalStateException("cannot invalidate startup");
+                                }
+                                return finalCheckpoints()
+                                        .replace(PIPELINE, call.getArgument(1), next);
+                            })
+                    .when(unreliable)
+                    .replace(Mockito.eq(PIPELINE), Mockito.any(), Mockito.any());
+            Assertions.assertTrue(pipeline.recoverFinalCheckpoint(coordinator));
+            Assertions.assertTrue(coordinator.getFinalCheckpoint().preventsRetry());
+            Assertions.assertEquals(
+                    CheckpointCoordinatorStatus.FAILED,
+                    coordinator
+                            .waitCheckpointCoordinatorComplete()
+                            .join()
+                            .getCheckpointCoordinatorStatus());
+            Mockito.verify(pipeline).makePipelineFailing(Mockito.any());
+        } finally {
+            coordinator.cancelCheckpoint();
+            executor.shutdownNow();
+            finalCheckpoints().removeIfOwned(PIPELINE, 1L);
+            map.destroy();
+        }
+    }
+
+    @Test
+    void recoveryFailureCannotStrandPipelineOrPermitBlindRetry() {
+        ExecutorService executor = Executors.newCachedThreadPool();
+        IMap<Object, Object> map = Mockito.mock(IMap.class);
+        FinalCheckpointStateStore unavailable = Mockito.mock(FinalCheckpointStateStore.class);
+        SubPlan pipeline = Mockito.mock(SubPlan.class);
+        Mockito.when(pipeline.getPipelineState()).thenReturn(PipelineStatus.RUNNING);
+        CheckpointCoordinator coordinator =
+                takeoverCoordinator(
+                        unavailable,
+                        map,
+                        pipeline,
+                        new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 1),
+                        executor);
+        try {
+            Mockito.when(unavailable.get(PIPELINE))
+                    .thenThrow(new IllegalStateException("read timed out"));
+            Assertions.assertTrue(pipeline.recoverFinalCheckpoint(coordinator));
+            Assertions.assertTrue(coordinator.getFinalCheckpoint().preventsRetry());
+            Assertions.assertEquals(
+                    CheckpointCoordinatorStatus.FAILED,
+                    coordinator
+                            .waitCheckpointCoordinatorComplete()
+                            .join()
+                            .getCheckpointCoordinatorStatus());
+            Mockito.verify(pipeline).makePipelineFailing(Mockito.any());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void uncertainCommitInCancelingPipelineOnlyHonorsJobCancellation() {
+        for (JobStatus status : List.of(JobStatus.RUNNING, JobStatus.CANCELING)) {
+            ExecutorService executor = Executors.newCachedThreadPool();
+            IMap<Object, Object> map =
+                    nodeEngine.getHazelcastInstance().getMap("cancel-" + UUID.randomUUID());
+            SubPlan pipeline = Mockito.mock(SubPlan.class);
+            Mockito.when(pipeline.getPipelineState()).thenReturn(PipelineStatus.CANCELING);
+            Mockito.when(pipeline.finalCheckpointExecutions()).thenReturn(Map.of(1L, 22L));
+            CheckpointCoordinator coordinator =
+                    takeoverCoordinator(
+                            finalCheckpoints(),
+                            map,
+                            pipeline,
+                            new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 1),
+                            executor);
+            try {
+                map.put(1L, status);
+                FinalCheckpointHandover old =
+                        FinalCheckpointHandover.create(
+                                finalCheckpoints(),
+                                PIPELINE,
+                                1L,
+                                pipeline::finalCheckpointExecutions);
+                old.started(old.current());
+                old.notifying(old.begin(old.current(), 100));
+                Assertions.assertTrue(pipeline.recoverFinalCheckpoint(coordinator));
+                CheckpointCoordinatorState result =
+                        coordinator.waitCheckpointCoordinatorComplete().join();
+                Assertions.assertTrue(coordinator.getFinalCheckpoint().preventsRetry());
+                Assertions.assertEquals(
+                        status == JobStatus.CANCELING
+                                ? CheckpointCoordinatorStatus.CANCELED
+                                : CheckpointCoordinatorStatus.FAILED,
+                        result.getCheckpointCoordinatorStatus());
+                if (status == JobStatus.RUNNING) {
+                    Assertions.assertTrue(result.getThrowableMsg().contains("Check sink commits"));
+                }
+            } finally {
+                executor.shutdownNow();
+                finalCheckpoints().removeIfOwned(PIPELINE, 1L);
+                map.destroy();
+            }
+        }
+    }
+
+    @Test
+    void finalBarrierFencesPreviousAttemptsEvenWhenClockMovesBack() {
+        PipelineLocation key = new PipelineLocation(System.nanoTime(), 1);
+        SubPlan pipeline = Mockito.mock(SubPlan.class);
+        Mockito.when(pipeline.finalCheckpointExecutions()).thenReturn(Map.of(1L, 1L, 2L, 2L));
+        FinalCheckpointStateStore store = finalCheckpoints();
+        try {
+            Assertions.assertNull(
+                    FinalCheckpointHandover.restore(
+                            store, key, pipeline::finalCheckpointExecutions));
+            Assertions.assertNull(store.get(key));
+            FinalCheckpointHandover first =
+                    FinalCheckpointHandover.create(
+                            store, key, 1L, pipeline::finalCheckpointExecutions);
+            first.started(first.current());
+            FinalCheckpointRecord stale = first.begin(first.current(), 100);
+            store.removeIfOwned(key, 2L);
+            FinalCheckpointRecord persisted = store.get(key);
+            Assertions.assertEquals(stale.getOwnerId(), persisted.getOwnerId());
+            Assertions.assertEquals(stale.getRevision(), persisted.getRevision());
+            Assertions.assertEquals(stale.getExecutions(), persisted.getExecutions());
+            Assertions.assertEquals(FinalCheckpointStatus.WAITING_ACK, persisted.getStatus());
+            FinalCheckpointHandover second =
+                    FinalCheckpointHandover.restore(
+                            store, key, pipeline::finalCheckpointExecutions);
+            Assertions.assertEquals(FinalCheckpointStatus.INVALID, second.takeover());
+            Assertions.assertNotEquals(persisted.getOwnerId(), second.current().getOwnerId());
+            Assertions.assertNull(first.notifying(stale));
+            second.reset();
+            second.started(second.current());
+            FinalCheckpointRecord retry = second.begin(second.current(), 99);
+            Assertions.assertEquals(101, retry.getTimestamp());
+            FinalCheckpointRecord notifying = second.notifying(retry);
+            Assertions.assertNotNull(notifying);
+            Assertions.assertNull(second.notifying(retry));
+            FinalCheckpointHandover third =
+                    FinalCheckpointHandover.restore(
+                            store, key, pipeline::finalCheckpointExecutions);
+            Assertions.assertEquals(FinalCheckpointStatus.UNCERTAIN, third.takeover());
+            Assertions.assertFalse(second.confirm(notifying));
+            Assertions.assertTrue(third.preventsRetry());
+            Assertions.assertThrows(IllegalStateException.class, third::reset);
+            Assertions.assertEquals(
+                    FinalCheckpointStatus.UNCERTAIN,
+                    FinalCheckpointHandover.restore(store, key, pipeline::finalCheckpointExecutions)
+                            .takeover());
+        } finally {
+            store.removeIfOwned(key, 1L);
+        }
+    }
+
+    @Test
+    void confirmedFinalBarrierRequiresEveryOriginalExecution() {
+        PipelineLocation key = new PipelineLocation(System.nanoTime(), 1);
+        SubPlan pipeline = Mockito.mock(SubPlan.class);
+        Mockito.when(pipeline.finalCheckpointExecutions()).thenReturn(Map.of(1L, 1L, 2L, 2L));
+        FinalCheckpointStateStore store = finalCheckpoints();
+        try {
+            FinalCheckpointHandover first =
+                    FinalCheckpointHandover.create(
+                            store, key, 1L, pipeline::finalCheckpointExecutions);
+            first.started(first.current());
+            FinalCheckpointRecord pending = first.begin(first.current(), 100);
+            FinalCheckpointRecord notifying = first.notifying(pending);
+            Assertions.assertTrue(first.confirm(notifying));
+            first.invalidate();
+            Assertions.assertTrue(first.preventsRetry());
+            for (int i = 0; i < 2; i++) {
+                Assertions.assertEquals(
+                        FinalCheckpointStatus.CONFIRMED,
+                        FinalCheckpointHandover.restore(
+                                        store, key, pipeline::finalCheckpointExecutions)
+                                .takeover());
+            }
+            Mockito.when(pipeline.finalCheckpointExecutions()).thenReturn(Map.of(1L, 1L, 2L, 3L));
+            Assertions.assertEquals(
+                    FinalCheckpointStatus.UNCERTAIN,
+                    FinalCheckpointHandover.restore(store, key, pipeline::finalCheckpointExecutions)
+                            .takeover());
+        } finally {
+            store.removeIfOwned(key, 1L);
+        }
+    }
+
+    @Test
+    void lostConditionalWriteReplyCannotAuthorizeDuplicateNotification() {
+        IMap<PipelineLocation, FinalCheckpointRecord> map =
+                nodeEngine.getHazelcastInstance().getMap("lost-" + UUID.randomUUID());
+        PipelineLocation key = new PipelineLocation(1L, 1);
+        SubPlan pipeline = Mockito.mock(SubPlan.class);
+        Mockito.when(pipeline.finalCheckpointExecutions()).thenReturn(Map.of(1L, 1L));
+        IMap<PipelineLocation, FinalCheckpointRecord> unreliable =
+                Mockito.mock(IMap.class, org.mockito.AdditionalAnswers.delegatesTo(map));
+        Mockito.doAnswer(
+                        call -> {
+                            Assertions.assertTrue(
+                                    map.replace(key, call.getArgument(1), call.getArgument(2)));
+                            throw new IllegalStateException("lost reply");
+                        })
+                .when(unreliable)
+                .replace(Mockito.eq(key), Mockito.any(), Mockito.any());
+        try {
+            FinalCheckpointHandover first =
+                    FinalCheckpointHandover.create(
+                            new HazelcastFinalCheckpointStateStore(unreliable),
+                            key,
+                            1L,
+                            pipeline::finalCheckpointExecutions);
+            first.started(first.current());
+            FinalCheckpointRecord pending = first.begin(first.current(), 100);
+            FinalCheckpointRecord notifying = first.notifying(pending);
+            Assertions.assertNotNull(notifying);
+            Assertions.assertNull(first.notifying(pending));
+            first.invalidate();
+            Assertions.assertTrue(first.preventsRetry());
+            Assertions.assertFalse(first.confirm(notifying));
+        } finally {
+            map.destroy();
+        }
+    }
 
     /**
      * A master-restored coordinator must complete checkpoints using only live acknowledgements.
@@ -150,11 +772,12 @@ public class CheckpointCoordinatorTest
         Mockito.doAnswer(
                         invocation -> {
                             invocation.callRealMethod();
-                            completed.complete(invocation.getArgument(0));
+                            completed.complete(invocation.getArgument(2));
                             return null;
                         })
                 .when(coordinator)
-                .completePendingCheckpoint(Mockito.any(CompletedCheckpoint.class));
+                .completePendingCheckpoint(
+                        Mockito.any(), Mockito.any(), Mockito.any(CompletedCheckpoint.class));
         try {
             manager.reportedPipelineRunning(1, true);
             CheckpointBarrier barrier = triggered.get(10, TimeUnit.SECONDS);
@@ -251,7 +874,7 @@ public class CheckpointCoordinatorTest
                             null) {
 
                         @Override
-                        protected void handleCheckpointError(int pipelineId, boolean neverRestore) {
+                        void handleCheckpointError(int pipelineId, BooleanSupplier sameAttempt) {
                             threadIsInterrupted.complete(Thread.interrupted());
                         }
                     };
@@ -300,7 +923,7 @@ public class CheckpointCoordinatorTest
                             server.getEngineContext(),
                             null) {
                         @Override
-                        protected void handleCheckpointError(int pipelineId, boolean neverRestore) {
+                        void handleCheckpointError(int pipelineId, BooleanSupplier sameAttempt) {
                             invokedHandleCheckpointError.complete(true);
                         }
                     };
@@ -316,117 +939,84 @@ public class CheckpointCoordinatorTest
     }
 
     @Test
-    void testCheckpointMinPause() {
-        CheckpointConfig checkpointConfig = new CheckpointConfig();
-        checkpointConfig.setStorage(new CheckpointStorageConfig());
-        checkpointConfig.setCheckpointInterval(10000); // 10 seconds
-        checkpointConfig.setCheckpointMinPause(5000); // 5 seconds min-pause
-        checkpointConfig.setCheckpointTimeout(30000);
-
-        Map<Integer, CheckpointPlan> planMap = new HashMap<>();
-        TaskLocation taskLocation = new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 1);
-        planMap.put(
-                1,
-                CheckpointPlan.builder()
-                        .pipelineId(1)
-                        .pipelineSubtasks(Collections.singleton(taskLocation))
-                        .startingSubtasks(Collections.singleton(taskLocation))
-                        .build());
-
-        ExecutorService executorService = Executors.newCachedThreadPool();
-        JobMaster mockJobMaster = Mockito.mock(JobMaster.class);
-        Mockito.when(mockJobMaster.getJobId()).thenReturn(1L);
-        Mockito.when(mockJobMaster.isNeedRestore()).thenReturn(false);
-        Mockito.when(mockJobMaster.queryTaskGroupAddress(Mockito.any(TaskGroupLocation.class)))
-                .thenReturn(nodeEngine.getThisAddress());
-
-        // Simulate the scenario: checkpoint starts at 0s, completes at 8s, next should trigger at
-        // 13s
-        Instant time0s = Instant.ofEpochMilli(0);
-        // Checkpoint completes at 8s
-        Instant time8s = Instant.ofEpochMilli(8000);
-        Instant time10s = Instant.ofEpochMilli(10000);
-
-        CompletedCheckpoint completedCheckpoint =
-                new CompletedCheckpoint(
-                        1L,
-                        1,
-                        1L,
-                        time0s.toEpochMilli(), // triggerTimestamp (started at 0s)
-                        CheckpointType.CHECKPOINT_TYPE,
-                        time8s.toEpochMilli(), // completedTimestamp (completed at 8s)
-                        new HashMap<>(),
-                        new HashMap<>());
-
-        try (MockedStatic<Instant> mockedInstant = Mockito.mockStatic(Instant.class)) {
-            mockedInstant.when(Instant::now).thenReturn(time10s);
-
-            CheckpointManager checkpointManager =
-                    new CheckpointManager(
-                            1L,
-                            false,
-                            RestoreMode.NONE,
-                            null,
-                            nodeEngine,
-                            mockJobMaster,
-                            planMap,
-                            checkpointConfig,
-                            server.getCheckpointService().getCheckpointStorage(),
-                            executorService,
-                            nodeEngine.getHazelcastInstance().getMap(IMAP_RUNNING_JOB_STATE),
-                            server.getEngineContext(),
-                            null) {
-
-                        @Override
-                        public void acknowledgeTask(TaskAcknowledgeOperation ackOperation) {
-                            mockedInstant.when(Instant::now).thenReturn(time8s);
-                            super.acknowledgeTask(ackOperation);
-                        }
-
-                        @Override
-                        public CheckpointCoordinator getCheckpointCoordinator(int pipelineId) {
-
-                            CheckpointCoordinator originalCoordinator =
-                                    super.getCheckpointCoordinator(pipelineId);
-                            CheckpointCoordinator spyCheckpointCoordinator =
-                                    Mockito.spy(originalCoordinator);
-                            Mockito.doAnswer(
-                                            invocation -> {
-                                                Object argument = invocation.getArgument(1);
-                                                Assertions.assertEquals(
-                                                        3000,
-                                                        Integer.parseInt(argument.toString()),
-                                                        "Checkpoint should be delayed by exactly 3 seconds (from 10s to 13s)");
-                                                return invocation.callRealMethod();
-                                            })
-                                    .when(spyCheckpointCoordinator)
-                                    .scheduleTriggerPendingCheckpoint(
-                                            Mockito.any(CheckpointType.class), Mockito.anyLong());
-
-                            Mockito.doReturn(new InvocationFuture[0])
-                                    .when(spyCheckpointCoordinator)
-                                    .notifyCheckpointCompleted(completedCheckpoint);
-                            Mockito.doReturn(new InvocationFuture[0])
-                                    .when(spyCheckpointCoordinator)
-                                    .notifyCheckpointEnd(completedCheckpoint);
-
-                            ReflectionUtils.setField(
-                                    spyCheckpointCoordinator,
-                                    "latestCompletedCheckpoint",
-                                    completedCheckpoint);
-
-                            return spyCheckpointCoordinator;
-                        }
-                    };
-
+    void testCheckpointMinPause() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        CheckpointCoordinator coordinator = Mockito.spy(buildMinimalCoordinator(executor));
+        try {
+            CheckpointConfig config =
+                    (CheckpointConfig)
+                            ReflectionUtils.getField(coordinator, "coordinatorConfig")
+                                    .orElseThrow();
+            config.setCheckpointInterval(10000);
+            config.setCheckpointMinPause(5000);
+            ((AtomicBoolean) ReflectionUtils.getField(coordinator, "isAllTaskReady").orElseThrow())
+                    .set(true);
+            ReflectionUtils.setField(coordinator, "latestTriggerTimestamp", new AtomicLong(0));
             ReflectionUtils.setField(
-                    checkpointManager.getCheckpointCoordinator(1),
-                    "latestTriggerTimestamp",
-                    new AtomicLong(time0s.toEpochMilli()));
-            checkpointManager.reportedPipelineRunning(1, true);
-
+                    coordinator,
+                    "latestCompletedCheckpoint",
+                    new CompletedCheckpoint(
+                            1L,
+                            1,
+                            1L,
+                            0L,
+                            CheckpointType.CHECKPOINT_TYPE,
+                            8000L,
+                            new HashMap<>(),
+                            new HashMap<>()));
+            Mockito.doNothing()
+                    .when(coordinator)
+                    .scheduleTriggerPendingCheckpoint(Mockito.any(), Mockito.anyLong());
+            // At 10s the interval has elapsed, but only 2s have passed since completion.
+            Instant now = Instant.ofEpochMilli(10000L);
+            try (MockedStatic<Instant> time = Mockito.mockStatic(Instant.class)) {
+                time.when(Instant::now).thenReturn(now);
+                coordinator.tryTriggerPendingCheckpoint(CheckpointType.CHECKPOINT_TYPE);
+            }
+            Mockito.verify(coordinator)
+                    .scheduleTriggerPendingCheckpoint(CheckpointType.CHECKPOINT_TYPE, 3000L);
         } finally {
-            executorService.shutdownNow();
+            coordinator.cancelCheckpoint();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void waitingSavepointCannotStartInRestoredAttempt() throws Exception {
+        ExecutorService executor = Executors.newCachedThreadPool();
+        CheckpointCoordinator coordinator = buildMinimalCoordinator(executor);
+        try {
+            AtomicBoolean ready =
+                    (AtomicBoolean)
+                            ReflectionUtils.getField(coordinator, "isAllTaskReady").orElseThrow();
+            ready.set(true);
+            coordinator.getCurrentAttempt().reserve();
+            CompletableFuture<Thread> caller = new CompletableFuture<>();
+            Future<?> request =
+                    executor.submit(
+                            () -> {
+                                caller.complete(Thread.currentThread());
+                                return coordinator.startSavepoint().get(5, TimeUnit.SECONDS);
+                            });
+            Thread waiting = caller.get(5, TimeUnit.SECONDS);
+            org.awaitility.Awaitility.await()
+                    .atMost(5, TimeUnit.SECONDS)
+                    .until(() -> waiting.getState() == Thread.State.TIMED_WAITING);
+            synchronized (ReflectionUtils.getField(coordinator, "lock").orElseThrow()) {
+                coordinator.cancelCheckpoint();
+                coordinator.restoreCoordinator(false);
+                ready.set(true);
+            }
+            ExecutionException failure =
+                    Assertions.assertThrows(
+                            ExecutionException.class, () -> request.get(5, TimeUnit.SECONDS));
+            Assertions.assertTrue(
+                    failure.getCause().getCause() instanceof CheckpointException,
+                    failure::toString);
+            Assertions.assertFalse(coordinator.waitCheckpointCoordinatorComplete().isDone());
+        } finally {
+            coordinator.cancelCheckpoint();
+            executor.shutdownNow();
         }
     }
 
@@ -585,7 +1175,7 @@ public class CheckpointCoordinatorTest
                             false,
                             null);
             CheckpointCoordinator spy2 = Mockito.spy(coord2);
-            Mockito.doReturn(true).when(spy2).notifyCompleted(Mockito.any());
+            Mockito.doReturn(true).when(spy2).notifyCompleted(Mockito.any(), Mockito.any());
             Mockito.doNothing()
                     .when(spy2)
                     .tryTriggerPendingCheckpoint(Mockito.any(CheckpointType.class));
@@ -623,7 +1213,7 @@ public class CheckpointCoordinatorTest
                             false,
                             null);
             CheckpointCoordinator spy3 = Mockito.spy(coord3);
-            Mockito.doReturn(true).when(spy3).notifyCompleted(Mockito.any());
+            Mockito.doReturn(true).when(spy3).notifyCompleted(Mockito.any(), Mockito.any());
             Mockito.doNothing()
                     .when(spy3)
                     .tryTriggerPendingCheckpoint(Mockito.any(CheckpointType.class));
@@ -676,7 +1266,7 @@ public class CheckpointCoordinatorTest
                             false,
                             null);
             CheckpointCoordinator spy = Mockito.spy(coordinator);
-            Mockito.doReturn(true).when(spy).notifyCompleted(Mockito.any());
+            Mockito.doReturn(true).when(spy).notifyCompleted(Mockito.any(), Mockito.any());
             Mockito.doNothing()
                     .when(spy)
                     .tryTriggerPendingCheckpoint(Mockito.any(CheckpointType.class));
@@ -739,7 +1329,7 @@ public class CheckpointCoordinatorTest
                             false,
                             null);
             CheckpointCoordinator spy = Mockito.spy(coordinator);
-            Mockito.doReturn(true).when(spy).notifyCompleted(Mockito.any());
+            Mockito.doReturn(true).when(spy).notifyCompleted(Mockito.any(), Mockito.any());
             Mockito.doNothing()
                     .when(spy)
                     .tryTriggerPendingCheckpoint(Mockito.any(CheckpointType.class));
@@ -789,7 +1379,7 @@ public class CheckpointCoordinatorTest
                             false,
                             null);
             CheckpointCoordinator spy = Mockito.spy(coordinator);
-            Mockito.doReturn(true).when(spy).notifyCompleted(Mockito.any());
+            Mockito.doReturn(true).when(spy).notifyCompleted(Mockito.any(), Mockito.any());
             Mockito.doNothing()
                     .when(spy)
                     .tryTriggerPendingCheckpoint(Mockito.any(CheckpointType.class));
@@ -975,7 +1565,7 @@ public class CheckpointCoordinatorTest
                             false,
                             null);
             CheckpointCoordinator restoreSpy = Mockito.spy(restoredCoordinator);
-            Mockito.doReturn(true).when(restoreSpy).notifyCompleted(Mockito.any());
+            Mockito.doReturn(true).when(restoreSpy).notifyCompleted(Mockito.any(), Mockito.any());
             Mockito.doNothing()
                     .when(restoreSpy)
                     .tryTriggerPendingCheckpoint(Mockito.any(CheckpointType.class));
@@ -1005,7 +1595,50 @@ public class CheckpointCoordinatorTest
      * Helper: build a minimal {@link CheckpointCoordinator} whose external dependencies are all
      * mocked, so the test never touches Hazelcast / Hadoop I/O.
      */
+    @Test
+    void failedAttemptCannotShutDownRestoredScheduler() throws Exception {
+        ExecutorService executor = Executors.newCachedThreadPool();
+        CheckpointManager manager = Mockito.mock(CheckpointManager.class);
+        CheckpointCoordinator coordinator = buildMinimalCoordinator(executor, manager);
+        try {
+            // A pipeline can restore synchronously before the error callback returns.
+            Mockito.doAnswer(
+                            call -> {
+                                BooleanSupplier sameAttempt = call.getArgument(1);
+                                Assertions.assertTrue(sameAttempt.getAsBoolean());
+                                coordinator.restoreCoordinator(false);
+                                Assertions.assertFalse(sameAttempt.getAsBoolean());
+                                SubPlan successor =
+                                        Mockito.mock(SubPlan.class, Mockito.CALLS_REAL_METHODS);
+                                successor.handleCheckpointError(sameAttempt);
+                                Mockito.verify(successor, Mockito.never())
+                                        .updatePipelineState(Mockito.any());
+                                return null;
+                            })
+                    .when(manager)
+                    .handleCheckpointError(Mockito.eq(1), Mockito.any(BooleanSupplier.class));
+            var old = coordinator.waitCheckpointCoordinatorComplete();
+            coordinator.reportCheckpointErrorFromTask("old attempt failed");
+            Assertions.assertEquals(
+                    CheckpointCoordinatorStatus.FAILED,
+                    old.get(5, TimeUnit.SECONDS).getCheckpointCoordinatorStatus());
+            Assertions.assertFalse(coordinator.waitCheckpointCoordinatorComplete().isDone());
+            ScheduledExecutorService scheduler =
+                    (ScheduledExecutorService)
+                            ReflectionUtils.getField(coordinator, "scheduler").orElseThrow();
+            Assertions.assertTrue(scheduler.submit(() -> true).get(5, TimeUnit.SECONDS));
+        } finally {
+            coordinator.cancelCheckpoint();
+            executor.shutdownNow();
+        }
+    }
+
     private CheckpointCoordinator buildMinimalCoordinator(ExecutorService executorService) {
+        return buildMinimalCoordinator(executorService, Mockito.mock(CheckpointManager.class));
+    }
+
+    private CheckpointCoordinator buildMinimalCoordinator(
+            ExecutorService executorService, CheckpointManager mockManager) {
         CheckpointConfig checkpointConfig = new CheckpointConfig();
         checkpointConfig.setStorage(new CheckpointStorageConfig());
 
@@ -1017,7 +1650,6 @@ public class CheckpointCoordinatorTest
                         .startingSubtasks(Collections.singleton(taskLocation))
                         .build();
 
-        CheckpointManager mockManager = Mockito.mock(CheckpointManager.class);
         CheckpointStorage mockStorage = Mockito.mock(CheckpointStorage.class);
         CheckpointIDCounter mockIdCounter = Mockito.mock(CheckpointIDCounter.class);
         @SuppressWarnings("unchecked")
@@ -1199,14 +1831,7 @@ public class CheckpointCoordinatorTest
         }
     }
 
-    /**
-     * Regression: when {@code notifyCompleted()} fails (returns {@code false}), {@code
-     * completePendingCheckpoint} must return immediately without decrementing {@code
-     * pendingCounter} or executing any other "success path" logic.
-     *
-     * <p>Before the fix the chained call on the {@code null} result of {@code
-     * pendingCheckpoints.remove()} caused a {@link NullPointerException}.
-     */
+    /** A failed notification must not publish success or release a replacement checkpoint. */
     @Test
     void testCompletePendingCheckpointShouldReturnEarlyWhenNotifyCompletedFails() {
         ExecutorService executorService = Executors.newCachedThreadPool();
@@ -1214,22 +1839,7 @@ public class CheckpointCoordinatorTest
             CheckpointCoordinator coordinator = buildMinimalCoordinator(executorService);
             CheckpointCoordinator spy = Mockito.spy(coordinator);
 
-            // Mock notifyCompleted to simulate failure: clear pendingCheckpoints (as
-            // handleCoordinatorError would) and return false.
-            Mockito.doAnswer(
-                            invocation -> {
-                                @SuppressWarnings("unchecked")
-                                ConcurrentHashMap<Long, PendingCheckpoint> map =
-                                        (ConcurrentHashMap<Long, PendingCheckpoint>)
-                                                ReflectionUtils.getField(spy, "pendingCheckpoints")
-                                                        .orElse(null);
-                                if (map != null) {
-                                    map.clear();
-                                }
-                                return false;
-                            })
-                    .when(spy)
-                    .notifyCompleted(Mockito.any());
+            Mockito.doReturn(false).when(spy).notifyCompleted(Mockito.any(), Mockito.any());
 
             long checkpointId = 1L;
             CompletedCheckpoint completedCheckpoint =
@@ -1254,36 +1864,13 @@ public class CheckpointCoordinatorTest
                             new HashMap<>(),
                             new HashMap<>());
 
-            @SuppressWarnings("unchecked")
-            ConcurrentHashMap<Long, PendingCheckpoint> pendingCheckpoints =
-                    (ConcurrentHashMap<Long, PendingCheckpoint>)
-                            ReflectionUtils.getField(spy, "pendingCheckpoints")
-                                    .orElseThrow(
-                                            () ->
-                                                    new IllegalStateException(
-                                                            "pendingCheckpoints field not found"));
-            pendingCheckpoints.put(checkpointId, pendingCheckpoint);
-
-            // Set pendingCounter to 1 so we can verify it is NOT decremented after failure.
-            AtomicInteger pendingCounter =
-                    (AtomicInteger)
-                            ReflectionUtils.getField(spy, "pendingCounter")
-                                    .orElseThrow(
-                                            () ->
-                                                    new IllegalStateException(
-                                                            "pendingCounter field not found"));
-            pendingCounter.set(1);
-
-            // Must not throw, and must not execute the success path.
-            Assertions.assertDoesNotThrow(
-                    () -> spy.completePendingCheckpoint(completedCheckpoint),
-                    "completePendingCheckpoint must not throw when notifyCompleted fails");
-
-            // pendingCounter must remain 1 – the success path (decrementAndGet) was skipped.
-            Assertions.assertEquals(
-                    1,
-                    pendingCounter.get(),
-                    "pendingCounter must not be decremented when notifyCompleted fails");
+            CheckpointAttempt attempt = spy.getCurrentAttempt();
+            attempt.reserve();
+            attempt.register(pendingCheckpoint);
+            Assertions.assertDoesNotThrow(() -> spy.completePendingCheckpoint(completedCheckpoint));
+            Assertions.assertSame(pendingCheckpoint, attempt.pending(checkpointId));
+            Assertions.assertFalse(spy.waitCheckpointCoordinatorComplete().isDone());
+            spy.cancelCheckpoint();
         } finally {
             executorService.shutdownNow();
         }
@@ -1306,7 +1893,7 @@ public class CheckpointCoordinatorTest
                     .notifyTaskStart();
 
             // Simulate notifyCompleted failure.
-            Mockito.doReturn(false).when(spy).notifyCompleted(Mockito.any());
+            Mockito.doReturn(false).when(spy).notifyCompleted(Mockito.any(), Mockito.any());
 
             // Set all tasks to READY_START so allTaskReady() passes the guard checks.
             Map<Long, SeaTunnelTaskState> taskStatus = spy.getPipelineTaskStatus();
@@ -1346,7 +1933,7 @@ public class CheckpointCoordinatorTest
             CheckpointCoordinator spy = Mockito.spy(coordinator);
 
             // Simulate notifyCompleted failure.
-            Mockito.doReturn(false).when(spy).notifyCompleted(Mockito.any());
+            Mockito.doReturn(false).when(spy).notifyCompleted(Mockito.any(), Mockito.any());
 
             // alreadyStarted=true is the branch that calls notifyCompleted.
             spy.restoreCoordinator(true);

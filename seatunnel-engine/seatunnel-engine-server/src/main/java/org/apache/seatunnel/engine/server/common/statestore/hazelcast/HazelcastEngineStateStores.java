@@ -21,9 +21,12 @@ import org.apache.seatunnel.engine.server.common.statestore.AuthoritativeStateSt
 import org.apache.seatunnel.engine.server.common.statestore.AuxiliaryStateStores;
 import org.apache.seatunnel.engine.server.common.statestore.DefaultAuthoritativeStateStores;
 import org.apache.seatunnel.engine.server.common.statestore.DefaultAuxiliaryStateStores;
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.checkpoint.FinalCheckpointStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.hazelcast.HazelcastCheckpointOverviewStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.checkpoint.hazelcast.HazelcastFinalCheckpointStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.hazelcast.HazelcastCounterStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
@@ -79,9 +82,14 @@ public class HazelcastEngineStateStores implements EngineStateStores {
             CheckpointOverviewStateStore checkpointOverviewStateStore =
                     new HazelcastCheckpointOverviewStateStore(
                             nodeEngine.getHazelcastInstance().getMap(CHECKPOINT_MONITOR));
+            FinalCheckpointStateStore finalCheckpointStore =
+                    new HazelcastFinalCheckpointStateStore(
+                            nodeEngine
+                                    .getHazelcastInstance()
+                                    .getMap(EngineStateStoreNames.FINAL_CHECKPOINT));
             this.authoritativeStateStores =
                     new DefaultAuthoritativeStateStores(
-                            checkpointCounterStore, errorHandlerCounterStore);
+                            checkpointCounterStore, errorHandlerCounterStore, finalCheckpointStore);
             this.auxiliaryStateStores =
                     new DefaultAuxiliaryStateStores(
                             metricsSnapshotStore, checkpointOverviewStateStore);

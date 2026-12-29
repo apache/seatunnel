@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.Checkpoint;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
+import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 
 import org.slf4j.Logger;
@@ -36,6 +37,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ScheduledFuture;
+import java.util.function.BooleanSupplier;
 
 public class PendingCheckpoint implements Checkpoint {
     private static final Logger LOG = LoggerFactory.getLogger(PendingCheckpoint.class);
@@ -116,6 +118,29 @@ public class PendingCheckpoint implements Checkpoint {
 
     public PassiveCompletableFuture<CompletedCheckpoint> getCompletableFuture() {
         return new PassiveCompletableFuture<>(completableFuture);
+    }
+
+    /** Regular checkpoint IDs identify one barrier. Final markers can impose stricter checks. */
+    public boolean accepts(TaskAcknowledgeOperation acknowledgement) {
+        return true;
+    }
+
+    /** Whether dispatch must observe the delivery RPCs even with periodic checkpoints disabled. */
+    public boolean requiresDeliveryConfirmation() {
+        return false;
+    }
+
+    /**
+     * Publish the durable checkpoint before notifying tasks. A final handover marker has no
+     * snapshot to persist and can only publish success after its commit is confirmed.
+     *
+     * @param publish record the completed checkpoint and update monitoring
+     * @param notifyTasks deliver completion and end notifications to all participating tasks
+     * @return whether the current attempt can remove the pending checkpoint
+     */
+    public boolean complete(Runnable publish, BooleanSupplier notifyTasks) {
+        publish.run();
+        return notifyTasks.getAsBoolean();
     }
 
     public void acknowledgeTask(

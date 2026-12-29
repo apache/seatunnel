@@ -80,7 +80,7 @@ public final class ProcessLauncher {
         Optional<Path> assigned = leaf;
         CompletableFuture<Void> terminated =
                 new CompletableFuture<>(
-                        process.onExit()
+                        ProcessWatch.observeExit(process)
                                 .thenAcceptAsync(
                                         ignored ->
                                                 assigned.ifPresent(
@@ -102,8 +102,12 @@ public final class ProcessLauncher {
             return new TaskExecutorProcess(
                     process, serializer, replies, spec.getMemoryMb() * 1024L * 1024L, terminated);
         } catch (IOException | RuntimeException | Error failure) {
-            process.destroyForcibly();
-            terminated.join();
+            try {
+                process.destroyForcibly();
+                terminated.join();
+            } catch (RuntimeException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
             throw failure;
         }
     }

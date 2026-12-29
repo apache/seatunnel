@@ -19,14 +19,39 @@ package org.apache.seatunnel.resource.process.worker.executor;
 
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcFrameHeader;
 
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TaskRestoreLimiterTest {
+
+    @Test
+    @Timeout(5)
+    void readerSnapshotReturnsItsPermitAfterFailureWhileRestoreIsActive() {
+        TaskRestoreLimiter limiter = new TaskRestoreLimiter(IpcFrameHeader.MAX_PAYLOAD);
+        CompletableFuture<Void> restore = new CompletableFuture<>();
+        assertTrue(limiter.tryAcquire(restore));
+        Assertions.assertThrows(
+                IllegalStateException.class,
+                () ->
+                        limiter.runSnapshot(
+                                () -> {
+                                    throw new IllegalStateException("snapshot failed");
+                                }));
+        AtomicBoolean ran = new AtomicBoolean();
+        limiter.runSnapshot(() -> ran.set(true));
+        assertTrue(ran.get());
+        assertFalse(limiter.tryAcquire(new CompletableFuture<>()));
+        restore.complete(null);
+        assertTrue(limiter.tryAcquire(CompletableFuture.completedFuture(null)));
+    }
+
     @Test
     void smallHeapMakesProgressAndReturnsEachPermitExactlyOnce() {
         TaskRestoreLimiter limiter = new TaskRestoreLimiter(IpcFrameHeader.MAX_PAYLOAD);

@@ -279,7 +279,11 @@ public class SeaTunnelServer
         }
         BaseService.releaseRunningJobDagJsonCache();
         if (taskExecutionService != null) {
-            taskExecutionService.shutdown();
+            try {
+                taskExecutionService.shutdown();
+            } catch (RuntimeException failure) {
+                log.error("Task execution shutdown failed. Continuing server cleanup.", failure);
+            }
         }
         if (classLoaderService != null) {
             classLoaderService.close();

@@ -374,13 +374,8 @@ public class JobCheckpointIsolationIT {
                                     return false;
                                 }
                                 List<Event> snapshots = events(NEIGHBOUR_PROBE);
-                                return server.getCheckpointService()
-                                        .getLatestCheckpoint(Long.toString(running.getJobId()))
-                                        .stream()
-                                        .anyMatch(
-                                                cp ->
-                                                        allReadersCheckpointed(
-                                                                snapshots, cp.getCheckpointId()));
+                                return allReadersCheckpointed(
+                                        snapshots, latestCompletedId(server, running.getJobId()));
                             });
             List<Event> observed = events(SPLIT_REQUESTS);
             Assertions.assertEquals(JobStatus.RUNNING, job.getJobStatus(), observed.toString());
@@ -415,10 +410,25 @@ public class JobCheckpointIsolationIT {
         }
     }
 
+    private static long latestCompletedId(SeaTunnelServer server, long jobId) {
+        return java.util.Optional.ofNullable(
+                        server.getEngineContext()
+                                .getStateStores()
+                                .auxiliary()
+                                .checkpointOverviewStateStore()
+                                .get(jobId))
+                .map(overview -> overview.getPipelines().get(1))
+                .map(pipeline -> pipeline.getLatestCompleted())
+                .map(completed -> completed.getCheckpointId())
+                .orElse(-1L);
+    }
+
     private static boolean allReadersCheckpointed(List<Event> snapshots, long checkpointId) {
         return snapshots.stream()
                         .filter(e -> e.is(CheckpointIsolationProbeLog.SNAPSHOT))
                         .filter(e -> e.getCheckpointId() == checkpointId && probeRows(e) == 1)
+                        .mapToLong(JobCheckpointIsolationIT::writerIdentity)
+                        .distinct()
                         .count()
                 == CONCURRENT_READERS;
     }
@@ -501,16 +511,22 @@ public class JobCheckpointIsolationIT {
             awaitTwoWorkers(master);
             SeaTunnelServer server =
                     master.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
-            original.getLifecycleService().terminate();
-            // The old worker can no longer acknowledge a new barrier. Capture the durable
-            // checkpoint before the replacement has time to emit its first snapshot.
+            // Stop one writer before its ACK. The previous checkpoint is now durable and
+            // no later file can be published while we capture the recovery baseline.
+            Path pause = CheckpointIsolationProbeLog.pauseMarker(NEIGHBOUR_PROBE, 1);
+            Files.createFile(pause);
+            awaitEventCount(NEIGHBOUR_PROBE, CheckpointIsolationProbeLog.PAUSED, 1);
             long checkpointId =
                     server.getCheckpointService()
                             .getLatestCheckpoint(Long.toString(job.getJobId()))
                             .get(0)
                             .getCheckpointId();
+            Files.delete(pause);
+            original.getLifecycleService().terminate();
             awaitClusterSize(master, 2);
             if (parallel) {
+                awaitEventCount(RESTORE_SPLITS, "HEAP", 1);
+                CheckpointIsolationProbeLog.append(RESTORE_SPLITS, "RELEASE", checkpointId, "open");
                 verifyReturnedSplits(job, server, checkpointId, processLimit);
             } else {
                 verifyRestoredState(job, largeState, checkpointId);
@@ -577,22 +593,33 @@ public class JobCheckpointIsolationIT {
     private void verifyReturnedSplits(
             ClientJobProxy job, SeaTunnelServer server, long checkpointId, int processLimit)
             throws Exception {
-        String jobId = Long.toString(job.getJobId());
-        // A new durable checkpoint proves the replacement made progress beyond registration.
+        // Read the coordinator's completed ID. A storage directory scan can encounter a
+        // partially written local file before its checkpoint commits.
         Awaitility.await()
                 .atMost(JOB_STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .until(
                         () ->
                                 job.getJobStatus().isEndState()
-                                        || server.getCheckpointService().getLatestCheckpoint(jobId)
-                                                .stream()
-                                                .anyMatch(
-                                                        cp -> cp.getCheckpointId() > checkpointId));
+                                        || latestCompletedId(server, job.getJobId())
+                                                > checkpointId);
         Assertions.assertEquals(JobStatus.RUNNING, job.getJobStatus());
         // Returning splits alone does not prove that the replacement received the start burst.
         Assertions.assertEquals(
                 RESTORING_READERS,
                 count(events(NEIGHBOUR_PROBE), CheckpointIsolationProbeLog.RESTORED));
+        if (processLimit > 0) {
+            // At 192 MiB only one restore may hold state. Every writer must return before
+            // another writer enters, even when all 33 data tasks are deployed together.
+            int restoring = 0;
+            for (Event event : events(NEIGHBOUR_PROBE)) {
+                if (event.is(CheckpointIsolationProbeLog.RESTORE)) {
+                    Assertions.assertEquals(1, ++restoring, event::toString);
+                } else if (event.is(CheckpointIsolationProbeLog.RESTORED)) {
+                    Assertions.assertEquals(0, --restoring, event::toString);
+                }
+            }
+            Assertions.assertEquals(0, restoring);
+        }
         Assertions.assertTrue(snapshotsAfterLast(NEIGHBOUR_PROBE) >= RESTORING_READERS);
         String heap =
                 events(RESTORE_SPLITS).stream()
@@ -750,13 +777,7 @@ public class JobCheckpointIsolationIT {
                         heap = "thread";
                     }
                     CheckpointIsolationProbeLog.append(RESTORE_SPLITS, "HEAP", -1, heap);
-                    // Simulate table discovery while the readers return their pending splits.
-                    try {
-                        Thread.sleep(5000);
-                    } catch (InterruptedException interrupted) {
-                        Thread.currentThread().interrupt();
-                        throw new IllegalStateException(interrupted);
-                    }
+                    awaitEventCount(RESTORE_SPLITS, "RELEASE", 1);
                 }
 
                 @Override

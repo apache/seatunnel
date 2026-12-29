@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.task.operation.source;
 
 import org.apache.seatunnel.common.utils.RetryUtils;
+import org.apache.seatunnel.common.utils.TemporaryClassLoaderContext;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
@@ -55,13 +56,13 @@ public class RequestSplitOperation extends TracingOperation implements Identifie
                     ClassLoader classLoader =
                             server.getTaskExecutionService()
                                     .getExecutionContext(enumeratorTaskID.getTaskGroupLocation())
-                                    .getClassLoader(taskLocation.getTaskID());
-                    ClassLoader oldClassLoader = Thread.currentThread().getContextClassLoader();
-                    Thread.currentThread().setContextClassLoader(classLoader);
-                    SourceSplitEnumeratorTask<?> task =
-                            server.getTaskExecutionService().getTask(enumeratorTaskID);
-                    task.requestSplit(taskLocation.getTaskIndex());
-                    Thread.currentThread().setContextClassLoader(oldClassLoader);
+                                    .getClassLoader(enumeratorTaskID.getTaskID());
+                    try (TemporaryClassLoaderContext ignored =
+                            TemporaryClassLoaderContext.of(classLoader)) {
+                        SourceSplitEnumeratorTask<?> task =
+                                server.getTaskExecutionService().getTask(enumeratorTaskID);
+                        task.requestSplit(taskLocation.getTaskIndex());
+                    }
                     return null;
                 },
                 new RetryUtils.RetryMaterial(

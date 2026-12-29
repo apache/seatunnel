@@ -70,6 +70,7 @@ final class WorkerChannelInitializer implements IpcChannelInitializer {
                 .addLast(TaskCommands.LEASE, this::renewLease)
                 .addLast(TaskCommands.MASTER, operations::sendToMaster)
                 .addLast(TaskCommands.CHECKPOINT_MASTER, operations::sendToMaster)
+                .addLast(TaskCommands.FINAL_BARRIER, state::acceptsFinalBarrier)
                 .addLast(TaskCommands.MEMBER, operations::sendToMember)
                 .addLast(TaskCommands.STATUS, reports::reportStatus)
                 .addLast(TaskCommands.EVENT, reports::reportEvent)

@@ -24,8 +24,10 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
@@ -52,7 +54,7 @@ public final class JobProcessOwnershipBatcher {
     /** Independent per-caller timeout in milliseconds (0 disables the per-caller timeout). */
     private final long batchTimeoutMs;
     /** Guarded by {@code this}: callers queued for the next physical RPC after the current one. */
-    private final List<OwnershipRequest> waiting = new ArrayList<>();
+    private final Set<OwnershipRequest> waiting = new LinkedHashSet<>();
     /**
      * Guarded by {@code this}: true while a physical transport RPC (or its synchronous handoff) is
      * outstanding. Released only in {@link #finish} or when an empty batch drains {@link #waiting}.
@@ -84,7 +86,18 @@ public final class JobProcessOwnershipBatcher {
         synchronized (this) {
             waiting.add(waiter);
         }
+        // A stalled RPC must not retain expired callers in the next batch.
+        waiter.future.whenComplete(
+                (ignored, error) -> {
+                    if (error != null) {
+                        removeWaiting(waiter);
+                    }
+                });
         return waiter.future;
+    }
+
+    private synchronized void removeWaiting(OwnershipRequest waiter) {
+        waiting.remove(waiter);
     }
 
     /**

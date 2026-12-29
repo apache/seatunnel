@@ -36,6 +36,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.Serializable;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CompletionStage;
 
 /** The parent exposes the normal worker endpoint while delegating execution to the job JVM. */
 @Slf4j
@@ -96,6 +97,12 @@ final class WorkerTaskExecutionService extends TaskExecutionService {
     @Override
     public void cancelTaskGroup(TaskGroupLocation group) {
         resources.cancel(group);
+    }
+
+    /** Acknowledge cleanup only after the matching executor has released its context. */
+    @Override
+    public CompletionStage<Void> cleanTaskGroupContextAsync(TaskGroupLocation group) {
+        return resources.cleanAsync(group);
     }
 
     /** Forwards the final cleanup acknowledgement after checkpoint callbacks have drained. */

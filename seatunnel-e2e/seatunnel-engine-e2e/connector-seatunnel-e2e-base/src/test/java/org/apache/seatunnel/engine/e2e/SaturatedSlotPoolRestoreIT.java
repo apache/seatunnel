@@ -250,6 +250,8 @@ public class SaturatedSlotPoolRestoreIT {
                                 oldToken);
                 original.assign(jobId);
                 Assertions.assertThrows(
+                        WrongTargetSlotException.class, () -> slots.getSlotContext(original));
+                Assertions.assertThrows(
                         WrongTargetSlotException.class, () -> slots.releaseSlot(jobId, original));
                 Assertions.assertNotNull(slots.getSlotContext(current));
             }

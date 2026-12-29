@@ -32,11 +32,13 @@ import org.apache.seatunnel.engine.server.SeaTunnelNodeContext;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceID;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOperationStats;
 
@@ -202,19 +204,27 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
         when(node.getClusterService()).thenReturn(cluster);
         when(cluster.getMember(address)).thenReturn(member);
         when(member.getUuid()).thenReturn(original);
-        StandaloneResourceManager manager = new StandaloneResourceManager(node, new EngineConfig());
+        EngineConfig engine = new EngineConfig();
+        engine.getSlotServiceConfig().setAllocateStrategy(AllocateStrategy.SYSTEM_LOAD);
+        StandaloneResourceManager manager = new StandaloneResourceManager(node, engine);
+        SystemLoadStrategy load = (SystemLoadStrategy) manager.getSlotAllocationStrategy();
         try {
             WorkerProfile full = processProfile(address, original, 2, 0);
             manager.registerWorker.put(address, processProfile(address, original, 1, 1));
             manager.heartbeat(full);
-            manager.heartbeat(processProfile(address, original, 1, 1));
+            WorkerProfile stale = processProfile(address, original, 1, 1);
+            stale.setSystemLoadInfo(new SystemLoadInfo(0.9, 0.9));
+            manager.heartbeat(stale);
+            Assertions.assertFalse(load.hasLoadInfo(address));
             manager.heartbeat(new WorkerProfile(address));
             Assertions.assertSame(full, manager.registerWorker.get(address));
 
             UUID replacement = UUID.randomUUID();
             when(member.getUuid()).thenReturn(replacement);
             WorkerProfile restarted = processProfile(address, replacement, 1, 1);
+            restarted.setSystemLoadInfo(new SystemLoadInfo(0.1, 0.1));
             manager.heartbeat(restarted);
+            Assertions.assertTrue(load.hasLoadInfo(address));
             manager.heartbeat(processProfile(address, original, 3, 0));
             Assertions.assertSame(restarted, manager.registerWorker.get(address));
 

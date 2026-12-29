@@ -23,6 +23,8 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.error.StateStoreErrorHandlerCounter;
 import org.apache.seatunnel.resource.process.task.message.CounterUpdate;
+import org.apache.seatunnel.resource.process.task.message.FinalBarrierRequest;
+import org.apache.seatunnel.resource.process.task.message.TaskAttemptId;
 
 import java.io.IOException;
 
@@ -34,6 +36,17 @@ final class WorkerStateHandler {
     WorkerStateHandler(long jobId, EngineStateStores stores) {
         this.jobId = jobId;
         this.stores = stores;
+    }
+
+    /** Verify the assigned job before looking up its authoritative barrier state. */
+    Boolean acceptsFinalBarrier(FinalBarrierRequest request) throws IOException {
+        TaskAttemptId attempt = request.getAttempt();
+        if (attempt.getGroup().getJobId() != jobId) {
+            throw new IOException("Invalid final barrier owner for job " + jobId);
+        }
+        return stores.finalCheckpointStore()
+                .acceptsBarrier(
+                        attempt.getGroup(), attempt.getExecutionId(), request.getTimestamp());
     }
 
     Boolean initializeCounter(CounterUpdate update) throws IOException {

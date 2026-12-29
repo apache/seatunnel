@@ -61,7 +61,7 @@ public final class TaskExecutorProcess implements ResourceIDRetrievable {
                 serializer,
                 replies,
                 Runtime.getRuntime().maxMemory(),
-                new CompletableFuture<>(process.onExit().thenAccept(ignored -> {})));
+                ProcessWatch.observeExit(process));
     }
 
     TaskExecutorProcess(

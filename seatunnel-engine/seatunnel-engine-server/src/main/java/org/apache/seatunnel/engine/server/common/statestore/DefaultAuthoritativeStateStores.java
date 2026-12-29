@@ -17,23 +17,47 @@
 
 package org.apache.seatunnel.engine.server.common.statestore;
 
+import org.apache.seatunnel.engine.server.common.statestore.checkpoint.FinalCheckpointStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 
 import java.util.Objects;
+import java.util.Optional;
 
 /** Default immutable implementation of {@link AuthoritativeStateStores}. */
 public class DefaultAuthoritativeStateStores implements AuthoritativeStateStores {
 
+    private final Optional<FinalCheckpointStateStore> finalCheckpointStore;
     private final CounterStateStore<String> checkpointCounterStore;
     private final CounterStateStore<String> errorHandlerCounterStore;
 
     public DefaultAuthoritativeStateStores(
             CounterStateStore<String> checkpointCounterStore,
             CounterStateStore<String> errorHandlerCounterStore) {
+        this(checkpointCounterStore, errorHandlerCounterStore, Optional.empty());
+    }
+
+    /** All authoritative stores of a member share its lifecycle. */
+    public DefaultAuthoritativeStateStores(
+            CounterStateStore<String> checkpointCounterStore,
+            CounterStateStore<String> errorHandlerCounterStore,
+            FinalCheckpointStateStore finalCheckpointStore) {
+        this(checkpointCounterStore, errorHandlerCounterStore, Optional.of(finalCheckpointStore));
+    }
+
+    private DefaultAuthoritativeStateStores(
+            CounterStateStore<String> checkpointCounterStore,
+            CounterStateStore<String> errorHandlerCounterStore,
+            Optional<FinalCheckpointStateStore> finalCheckpointStore) {
+        this.finalCheckpointStore = finalCheckpointStore;
         this.checkpointCounterStore =
                 Objects.requireNonNull(checkpointCounterStore, "checkpointCounterStore");
         this.errorHandlerCounterStore =
                 Objects.requireNonNull(errorHandlerCounterStore, "errorHandlerCounterStore");
+    }
+
+    @Override
+    public Optional<FinalCheckpointStateStore> finalCheckpointStore() {
+        return finalCheckpointStore;
     }
 
     @Override

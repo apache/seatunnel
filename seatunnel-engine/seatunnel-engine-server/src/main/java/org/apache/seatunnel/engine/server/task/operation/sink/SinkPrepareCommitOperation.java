@@ -17,8 +17,9 @@
 
 package org.apache.seatunnel.engine.server.task.operation.sink;
 
+import org.apache.seatunnel.common.utils.TemporaryClassLoaderContext;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
@@ -70,27 +71,25 @@ public class SinkPrepareCommitOperation<CommitInfoT> extends BarrierFlowOperatio
 
     @Override
     public void runInternal() throws Exception {
-        TaskExecutionService taskExecutionService =
-                ((SeaTunnelServer) getService()).getTaskExecutionService();
-        SinkAggregatedCommitterTask<CommitInfoT, ?> committerTask =
-                taskExecutionService.getTask(taskLocation);
-        ClassLoader taskClassLoader =
-                taskExecutionService
-                        .getExecutionContext(taskLocation.getTaskGroupLocation())
-                        .getClassLoader(committerTask.getTaskID());
-        ClassLoader mainClassLoader = Thread.currentThread().getContextClassLoader();
-
-        if (commitInfos != null) {
-            CommitInfoT deserializeCommitInfo = null;
-            try {
-                Thread.currentThread().setContextClassLoader(taskClassLoader);
-                deserializeCommitInfo =
-                        committerTask.getCommitInfoSerializer().deserialize(commitInfos);
-            } finally {
-                Thread.currentThread().setContextClassLoader(mainClassLoader);
-            }
-            committerTask.receivedWriterCommitInfo(barrier.getId(), deserializeCommitInfo);
+        SeaTunnelServer server = getService();
+        TaskGroupContext group =
+                server.getTaskExecutionService()
+                        .getActiveExecutionContext(taskLocation.getTaskGroupLocation());
+        long taskId = taskLocation.getTaskID();
+        SinkAggregatedCommitterTask<CommitInfoT, ?> committer =
+                group.getTaskGroup().getTask(taskId);
+        if (!acceptsBarrier(committer, group)
+                || !server.getTaskExecutionService().isActiveExecution(group)) {
+            return;
         }
-        committerTask.triggerBarrier(barrier);
+        try (TemporaryClassLoaderContext ignored =
+                TemporaryClassLoaderContext.of(group.getClassLoader(taskId))) {
+            if (commitInfos != null) {
+                committer.receivedWriterCommitInfo(
+                        barrier.getId(),
+                        committer.getCommitInfoSerializer().deserialize(commitInfos));
+            }
+            committer.triggerBarrier(barrier);
+        }
     }
 }

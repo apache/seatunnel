@@ -27,7 +27,11 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointEndOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointFinishedOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestoreOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskStartOperation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.Task;
@@ -55,6 +59,7 @@ import org.apache.seatunnel.engine.server.task.operation.source.SourceRegisterOp
 import org.apache.seatunnel.resource.process.client.ProcessWatch;
 import org.apache.seatunnel.resource.process.client.TaskExecutorProcess;
 import org.apache.seatunnel.resource.process.lease.WorkerOwnership;
+import org.apache.seatunnel.resource.process.task.TaskCommands;
 import org.apache.seatunnel.resource.process.task.TaskOperationRouting;
 import org.apache.seatunnel.resource.process.task.message.TaskMetricsReport;
 
@@ -110,6 +115,27 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class ProcessResourceManagerTest {
+
+    @Test
+    void failedExitObserversDoNotReleaseALiveExecutor() throws Exception {
+        Process process = mock(Process.class);
+        ProcessHandle handle = mock(ProcessHandle.class);
+        when(process.toHandle()).thenReturn(handle);
+        when(process.isAlive()).thenReturn(true);
+        when(process.getOutputStream()).thenReturn(OutputStream.nullOutputStream());
+        when(process.onExit()).thenThrow(new IllegalStateException("exit observer unavailable"));
+        CompletableFuture<ProcessHandle> observed = new CompletableFuture<>();
+        when(handle.onExit()).thenReturn(observed);
+        TaskExecutorProcess child =
+                new TaskExecutorProcess(
+                        process, mock(InternalSerializationService.class), process::getInputStream);
+        observed.completeExceptionally(new IllegalStateException("observer failed"));
+        assertFalse(child.getTerminated().isDone());
+        when(process.isAlive()).thenReturn(false);
+        child.getTerminated().get(5, TimeUnit.SECONDS);
+        child.getChannel().close();
+    }
+
     @Test
     void onlyClusterMembersWithAWorkerRoleSelectTheProcessProvider() {
         SeaTunnelConfig config = new SeaTunnelConfig();
@@ -140,6 +166,21 @@ class ProcessResourceManagerTest {
         assertEquals(
                 coordinator,
                 TaskOperationRouting.workerTarget(new SinkRegisterOperation(reader, coordinator)));
+        assertEquals(TaskCommands.INVOKE, TaskOperationRouting.workerCommand(registration));
+        assertEquals(
+                TaskCommands.CHECKPOINT_CALLBACK,
+                TaskOperationRouting.workerCommand(
+                        new NotifyTaskRestoreOperation(reader, List.of())));
+        assertEquals(
+                TaskCommands.CHECKPOINT_CALLBACK,
+                TaskOperationRouting.workerCommand(new NotifyTaskStartOperation(reader)));
+        assertEquals(
+                TaskCommands.CHECKPOINT_CALLBACK,
+                TaskOperationRouting.workerCommand(
+                        new CheckpointFinishedOperation(reader, 1L, true)));
+        assertEquals(
+                TaskCommands.CHECKPOINT_CALLBACK,
+                TaskOperationRouting.workerCommand(new CheckpointEndOperation(reader, 1L, true)));
         assertFalse(TaskOperationRouting.targetsJob(registration, 123));
         CheckpointErrorReportOperation report =
                 new CheckpointErrorReportOperation(

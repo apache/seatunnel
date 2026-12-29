@@ -3,6 +3,8 @@ sidebar_position: 4
 title: 作业进程隔离
 ---
 
+# Zeta 作业进程隔离（实验性）
+
 <!--
   Licensed to the Apache Software Foundation (ASF) under one or more
   contributor license agreements.  See the NOTICE file distributed with
@@ -19,8 +21,6 @@ title: 作业进程隔离
   See the License for the specific language governing permissions and
   limitations under the License.
 -->
-
-# Zeta 作业进程隔离（实验性功能）
 
 ## 1. 资源模型
 
@@ -173,7 +173,9 @@ CREATED → DEPLOYING → RUNNING → FINISHED
 - **恢复并发**由子 JVM 的堆上限决定，每 256 MiB 可并发恢复一个数据任务，最少 1 个，最多 8 个。没有名额时任务留在 INIT，还不会向 Master 请求状态。状态还原完成、失败或取消后释放名额。枚举器和提交器可以独立启动。
 - **协作线程取消**只中断该次部署正在执行的调用。任务退出调用后即可复用线程，旧部署的取消请求无法中断后续任务。
 - **失败清理**开始时，子 JVM 先上报 FAILING。父 Worker 记录首个错误并等待终态。如果连接器清理超过 30 秒，父 Worker 会在下一次续租时撤销该 JVM 的租约。进程退出后，父 Worker 会保留原始错误并回收容量。
-- **检查点屏障并发数**根据子 JVM 堆大小计算。父子两端每 192 MiB 允许一个 Reader 同时处理屏障，最少 1 个，最多 16 个。这样可以在 IPC 统计载荷字节之前限制同时生成快照的 Reader 数量。
+- **快照内存预算**对恢复和快照分别限流。子 JVM 在 Reader 分配状态之前申请快照许可，每 256 MiB 堆内存允许一个，最少 1 个，最多 8 个。取消操作可中断等待，正在运行的快照退出后才释放许可。IPC 两端还按每 192 MiB 一个、最多 16 个限制同时在途的普通屏障，嵌套提交回调单独处理。
+- **最终检查点交接**仅用于至少有一个 Slot 分配到进程模式 Worker 的 Pipeline。Master 记录执行 ID、屏障时间戳和提交阶段。纯线程 Pipeline、常规检查点和 Savepoint 沿用现有的存储与通知流程。子 JVM 通过 `FINAL_BARRIER` 向父 Worker 校验屏障，再准备事务。切主时，已确认提交且执行 ID 匹配的 Pipeline 继续等待原任务的终态报告。若 Sink 可能已提交且无法确认结果，作业失败并停止自动重试，重启前需检查外部系统的提交记录。
+- **取消期间切主**保留 `CANCELING`，新 Master 继续释放原有 slot，避免重新排队申请资源。
 - **最终指标**只包含结束的任务组，通过控制通道先于终态送达。父 Worker 忽略同一执行迟到的周期快照，在 Master 归档作业前提交最终计数。
 - **Master 切换**时，`PhysicalVertex` 读取已持久化的执行 ID。即使子 JVM 已退出，父 Worker 仍保留终态，直到 Master 确认。新 Master 只等待相同执行 ID 的回执，旧回执不能释放新执行的 Slot。使用 `WAIT` 时，如果队首请求因资源不足而阻塞，已持有 Slot 的作业可以先恢复，原有排队顺序不变。
 
@@ -231,6 +233,7 @@ CREATED → DEPLOYING → RUNNING → FINISHED
 | `STATUS` | `TaskStatusReport` | `Void` | 父 Worker |
 | `REPORT` | `TaskMetricsReport` | `Void` | 父 Worker |
 | `FINAL_METRICS` | `TaskMetricsReport` | `Void` | 父 Worker |
+| `FINAL_BARRIER` | `FinalBarrierRequest` | `Boolean` | 父 Worker |
 | `ENDED` | `TaskGroupLocation` | `Boolean` | 父 Worker |
 | `LEASE` | `Void` | `Boolean` | 父 Worker |
 

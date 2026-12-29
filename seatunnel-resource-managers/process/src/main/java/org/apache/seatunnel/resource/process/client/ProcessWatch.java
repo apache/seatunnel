@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.resource.process.client;
 
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceEventHandler;
 
 import lombok.extern.slf4j.Slf4j;
@@ -25,9 +26,11 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 /**
  * Watches the child handles owned by one worker. OS exit is the authoritative termination event. A
@@ -46,6 +49,52 @@ public final class ProcessWatch implements AutoCloseable {
     private final Set<TaskExecutorProcess> workers = new HashSet<>();
 
     private boolean closed;
+
+    /**
+     * Observe OS exit from launch onwards, including a failed bootstrap before registration. A
+     * failed callback is not an exit. Keep the slot reservation until termination is confirmed.
+     */
+    static CompletableFuture<Void> observeExit(Process process) {
+        CompletableFuture<Void> exit = new CompletableFuture<>();
+        Runnable poll = () -> checkExit(process, exit);
+        Runnable useHandle = () -> observe(() -> process.toHandle().onExit(), exit, poll);
+        observe(process::onExit, exit, useHandle);
+        return exit;
+    }
+
+    /** Registration can fail immediately or the OS can fail to deliver the exit event. */
+    private static void observe(
+            Supplier<CompletionStage<?>> register,
+            CompletableFuture<Void> exit,
+            Runnable fallback) {
+        CompletionStage<?> event;
+        try {
+            event = register.get();
+        } catch (RuntimeException failure) {
+            log.warn("Cannot register executor exit callback", failure);
+            fallback.run();
+            return;
+        }
+        event.whenComplete(
+                (ignored, failure) -> {
+                    if (failure == null) {
+                        exit.complete(null);
+                    } else {
+                        log.warn("Executor exit callback failed", failure);
+                        fallback.run();
+                    }
+                });
+    }
+
+    /** Use the shared timer only when both OS callbacks are unavailable. */
+    private static void checkExit(Process process, CompletableFuture<Void> exit) {
+        if (!process.isAlive()) {
+            exit.complete(null);
+            return;
+        }
+        CompletableFuture.delayedExecutor(1, TimeUnit.SECONDS)
+                .execute(() -> checkExit(process, exit));
+    }
 
     /**
      * Schedules lease checks on the manager's event executor.

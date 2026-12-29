@@ -18,10 +18,6 @@
 package org.apache.seatunnel.resource.process.worker;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointEndOperation;
-import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointFinishedOperation;
-import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestoreOperation;
-import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskStartOperation;
 import org.apache.seatunnel.engine.server.execution.TaskDeployState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -30,6 +26,7 @@ import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 import org.apache.seatunnel.resource.process.client.TaskExecutorProcess;
 import org.apache.seatunnel.resource.process.ipc.JobProcessChannel;
 import org.apache.seatunnel.resource.process.task.TaskCommands;
+import org.apache.seatunnel.resource.process.task.TaskOperationRouting;
 import org.apache.seatunnel.resource.process.task.message.OperationCall;
 import org.apache.seatunnel.resource.process.task.message.TaskAttemptId;
 
@@ -106,21 +103,7 @@ public final class TaskIpcAdapter {
         if (target.getJobId() != jobId) {
             throw new IllegalArgumentException("Operation is outside job " + jobId);
         }
-        // Restore and start fan out to all subtasks. Share the bounded checkpoint path so a
-        // burst of start notifications cannot exhaust the ordinary handlers needed by task RPCs.
-        if (operation instanceof NotifyTaskRestoreOperation
-                || operation instanceof NotifyTaskStartOperation
-                || operation instanceof CheckpointFinishedOperation
-                || operation instanceof CheckpointEndOperation) {
-            channel.request(
-                            TaskCommands.CHECKPOINT_CALLBACK,
-                            new OperationCall(operation, operation.getCallerAddress()))
-                    .join();
-            return;
-        }
-        channel.request(
-                        TaskCommands.INVOKE,
-                        new OperationCall(operation, operation.getCallerAddress()))
-                .join();
+        OperationCall call = new OperationCall(operation, operation.getCallerAddress());
+        channel.request(TaskOperationRouting.workerCommand(operation), call).join();
     }
 }
