@@ -29,12 +29,13 @@ import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
+import lombok.Getter;
 
 import java.io.IOException;
 
 public class RequestSplitOperation extends TracingOperation implements IdentifiedDataSerializable {
 
-    private TaskLocation enumeratorTaskID;
+    @Getter private TaskLocation enumeratorTaskID;
 
     private TaskLocation taskLocation;
 

@@ -478,6 +478,28 @@ seatunnel:
 在高并发竞争的情况下，增加分区数量可能会提高并行度；但如果设置过大，会引入额外的分布与合并开销，从而降低整体性能。
 分区数量应在作业启动前进行配置。如果在作业已启动后更改，可能导致指标键不匹配，因此建议在修改此选项后重启 SeaTunnel。
 
+### 4.10 按作业使用子 JVM（实验性功能）
+
+`worker-resource-manager` 默认为 `standalone`，任务在 Worker 进程内以线程方式执行。如需按作业隔离，请确认 `resource-managers/seatunnel-worker-process` 目录中有当前版本的 `seatunnel-resource-manager-process` JAR（标准发行包已包含），修改 `config/seatunnel.yaml` 并重启 Worker。
+
+```yaml
+seatunnel:
+  engine:
+    worker-resource-manager: process
+    job-process-limit: 2
+    job-process-heap-mb: 512
+```
+
+Master 仍将 slot 分配给父 Worker。作业在该 Worker 上获得第一个 slot 时预留容量，部署首个任务时启动子 JVM。同一作业在该 Worker 上的所有任务组共用这个 JVM。最后一个 slot 释放且检查点回调所需的任务上下文清理完毕后，子 JVM 退出。跨多个 Worker 运行的作业在每个 Worker 上各使用一个子 JVM。子进程通过父 Worker 转发通信，不加入 Hazelcast 集群。
+
+- `job-process-limit` 默认为 `1`，限制每个 Worker 的并发作业数。已预留容量和正在退出的 JVM 也计入上限。达到上限时，即使还有空闲 slot，Worker 也会拒绝新作业的资源申请。
+- `job-process-heap-mb` 默认为 `512` MiB，指定子 JVM 的堆上限。进程数和堆上限都必须是正整数。
+- `job-process-max-slots` 默认为 `0`，表示只受 Worker 可用 slot 限制。设为正整数可限制每个作业在该 Worker 上占用的 slot 数。达到上限后，该作业在该 Worker 上不会再启动第二个 JVM。
+
+请为父进程、所有子进程的堆和堆外内存预留空间。堆上限无法限制进程总内存或 CPU。子进程使用 Worker 的操作系统账号运行，请使用可信的连接器。
+
+参见[容量、cgroup 和负载保护配置](./process-resource-manager.md)以及[运行架构与执行流程](../../architecture/engine/process-resource-manager.md)。
+
 ## 5. 配置 SeaTunnel Engine 网络服务
 
 所有 SeaTunnel Engine 网络相关的配置都在 `hazelcast-master.yaml`和`hazelcast-worker.yaml` 文件中.

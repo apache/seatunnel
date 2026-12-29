@@ -21,6 +21,9 @@ import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
+import org.apache.seatunnel.engine.server.execution.gateway.MemberTaskOperationGateway;
+import org.apache.seatunnel.engine.server.execution.gateway.TaskOperationGateway;
+import org.apache.seatunnel.engine.server.execution.policy.TaskExecutionPolicy;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
@@ -37,6 +40,8 @@ public class TaskExecutionContext {
     private final NodeEngineImpl nodeEngine;
     private final SeaTunnelEngineContext engineContext;
     private final TaskExecutionService taskExecutionService;
+    private final TaskOperationGateway operations;
+    private final TaskExecutionPolicy executionPolicy;
 
     public TaskExecutionContext(
             Task task,
@@ -47,23 +52,58 @@ public class TaskExecutionContext {
         this.nodeEngine = nodeEngine;
         this.engineContext = engineContext;
         this.taskExecutionService = taskExecutionService;
+        this.operations = new MemberTaskOperationGateway(nodeEngine);
+        this.executionPolicy = TaskExecutionPolicy.UNRESTRICTED;
     }
 
+    /** Binds a non-member task to the transport and policy supplied by its executor. */
+    protected TaskExecutionContext(
+            Task task,
+            TaskExecutionService taskExecutionService,
+            TaskOperationGateway operations,
+            TaskExecutionPolicy executionPolicy) {
+        this.task = task;
+        this.taskExecutionService = taskExecutionService;
+        this.operations = operations;
+        this.executionPolicy = executionPolicy;
+        this.nodeEngine = null;
+        this.engineContext = null;
+    }
+
+    /** Returns the sole communication entry point for task code. */
+    public TaskOperationGateway getOperations() {
+        return operations;
+    }
+
+    /** Returns the execution controls installed before task initialization. */
+    public TaskExecutionPolicy getExecutionPolicy() {
+        return executionPolicy;
+    }
+
+    private NodeEngineImpl memberNode() {
+        if (nodeEngine == null) {
+            throw new IllegalStateException(
+                    "Hazelcast access requires a cluster member. Send task operations through getOperations().");
+        }
+        return nodeEngine;
+    }
+
+    /** Member API retained for callers that require Hazelcast's InvocationFuture. */
     public <E> InvocationFuture<E> sendToMaster(Operation operation) {
-        return NodeEngineUtil.sendOperationToMasterNode(nodeEngine, operation);
+        return NodeEngineUtil.sendOperationToMasterNode(memberNode(), operation);
     }
 
+    /** Member API retained for callers that require Hazelcast's InvocationFuture. */
     public <E> InvocationFuture<E> sendToMember(Operation operation, Address memberID) {
-        return NodeEngineUtil.sendOperationToMemberNode(nodeEngine, operation, memberID);
+        return NodeEngineUtil.sendOperationToMemberNode(memberNode(), operation, memberID);
     }
 
     public ILogger getLogger() {
-        return nodeEngine.getLogger(task.getClass());
+        return memberNode().getLogger(task.getClass());
     }
 
     public SeaTunnelMetricsContext getOrCreateMetricsContext(TaskLocation taskLocation) {
-        return engineContext
-                .getStateStores()
+        return getStateStores()
                 .metricsSnapshotStore()
                 .getOrDefault(taskLocation, new SeaTunnelMetricsContext());
     }
@@ -85,6 +125,6 @@ public class TaskExecutionContext {
     }
 
     public HazelcastInstance getInstance() {
-        return nodeEngine.getHazelcastInstance();
+        return memberNode().getHazelcastInstance();
     }
 }

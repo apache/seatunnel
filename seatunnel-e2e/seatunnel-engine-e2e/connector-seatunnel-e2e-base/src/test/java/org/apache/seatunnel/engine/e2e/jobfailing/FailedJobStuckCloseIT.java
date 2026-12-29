@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.e2e.jobfailing;
 
+import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.common.utils.FileUtils;
@@ -30,9 +31,11 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.e2e.TestUtils;
 import org.apache.seatunnel.engine.e2e.workerrestart.FinalCheckpointCloseHoldGate;
+import org.apache.seatunnel.engine.e2e.workerrestart.FinalCheckpointCloseHoldSinkWriter;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
@@ -43,6 +46,7 @@ import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
@@ -396,9 +400,119 @@ public class FailedJobStuckCloseIT {
         }
     }
 
+    /** A live job JVM can keep renewing its lease even while a canceled writer is stuck. */
+    @Test
+    public void testProcessCancellationReclaimsCapacityDespiteStuckClose(@TempDir Path dir)
+            throws Exception {
+        assertProcessReclaimsCapacityDespiteStuckClose(dir, JobStatus.CANCELED);
+    }
+
+    /** A writer that fails on its own must not need a user cancellation to bound its cleanup. */
+    @Test
+    public void testProcessWriteFailureReclaimsCapacityDespiteStuckClose(@TempDir Path dir)
+            throws Exception {
+        assertProcessReclaimsCapacityDespiteStuckClose(dir, JobStatus.FAILED);
+    }
+
+    private static void assertProcessReclaimsCapacityDespiteStuckClose(Path dir, JobStatus expected)
+            throws Exception {
+        String testName = "FailedJobStuckCloseIT-process-" + System.nanoTime();
+        Path hold = Files.createFile(dir.resolve("hold"));
+        Path closing = dir.resolve("closing");
+        String first = Files.createDirectory(dir.resolve("first")).toString();
+        String held = Files.createDirectory(dir.resolve("held")).toString();
+        HazelcastInstanceImpl master = null;
+        HazelcastInstanceImpl worker = null;
+        SeaTunnelClient client = null;
+        try {
+            SeaTunnelConfig masterConfig = getSeaTunnelConfig(testName);
+            SeaTunnelConfig workerConfig = getSeaTunnelConfig(testName);
+            configureFixedSlotCluster(masterConfig);
+            configureFixedSlotCluster(workerConfig);
+            workerConfig.getEngineConfig().setWorkerResourceManager(DeployType.PROCESS);
+            workerConfig.getEngineConfig().setJobProcessLimit(1);
+            master = SeaTunnelServerStarter.createMasterHazelcastInstance(masterConfig);
+            worker = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerConfig);
+            awaitClusterSize(master, 2);
+
+            Common.setDeployMode(DeployMode.CLIENT);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(testName));
+            client = new SeaTunnelClient(clientConfig);
+            JobConfig jobConfig = new JobConfig();
+            jobConfig.setName(testName);
+            String config;
+            if (expected == JobStatus.FAILED) {
+                // One batch pipeline, no periodic checkpoint or retry to trigger external cleanup.
+                Files.createFile(dir.resolve("fail-write"));
+                jobConfig.getEnvOptions().put(EnvCommonOptions.JOB_RETRY_TIMES.key(), 0);
+                config = dir.resolve("write-failure.conf").toString();
+                TestUtils.createTestConfigFileFromTemplate(
+                        "cluster_batch_fake_to_close_hold_sink_template.conf",
+                        Map.of(
+                                DYNAMIC_HOLD_KEY,
+                                hold.toUri().toString(),
+                                "dynamic_output_path",
+                                held,
+                                "dynamic_test_row_num_per_parallelism",
+                                "100000",
+                                "dynamic_test_parallelism",
+                                "1"),
+                        config);
+            } else {
+                config = createJobConfig(testName, testName, hold.toUri().toString(), first, held);
+            }
+            ClientJobProxy job =
+                    client.createExecutionContext(config, jobConfig, masterConfig).execute();
+            if (expected == JobStatus.CANCELED) {
+                Awaitility.await()
+                        .atMost(WRITER_TRAFFIC_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                        .until(
+                                () ->
+                                        FileUtils.getFileLineNumberFromDir(first) > 0
+                                                && FileUtils.getFileLineNumberFromDir(held) > 0);
+                Assertions.assertEquals(JobStatus.RUNNING, job.getJobStatus());
+                Assertions.assertFalse(Files.exists(closing));
+                job.cancelJob();
+            }
+            Awaitility.await()
+                    .atMost(JOB_COMPLETE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .until(() -> Files.exists(closing));
+            long pid = Long.parseLong(Files.readString(closing));
+            Assertions.assertNotEquals(ProcessHandle.current().pid(), pid);
+            log.warn("Job {} entered stuck close in child JVM {}", job.getJobId(), pid);
+            JobHistoryService.JobState finished =
+                    awaitFinishedJobState(master, job.getJobId(), expected);
+            if (expected == JobStatus.FAILED) {
+                Assertions.assertNotNull(finished.getErrorMessage());
+                Assertions.assertTrue(
+                        finished.getErrorMessage()
+                                .contains(FinalCheckpointCloseHoldSinkWriter.WRITE_FAILURE),
+                        finished.getErrorMessage());
+            }
+            Assertions.assertFalse(
+                    ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false),
+                    "Terminal status was reported before the old job JVM exited");
+
+            // The second job needs all four slots and the sole process permit on this worker.
+            assertProbeJobFinishes(client, testName, testName);
+            Assertions.assertFalse(
+                    Files.exists(dir.resolve("released")),
+                    "The closing writer returned before teardown");
+        } finally {
+            try {
+                Files.deleteIfExists(hold);
+            } finally {
+                closeClientQuietly(client);
+                shutdownQuietly(master);
+                shutdownQuietly(worker);
+            }
+        }
+    }
+
     /**
-     * Submits a two-pipeline BATCH probe with the same four-slot footprint as the test job. It can
-     * only reach FINISHED when the failed job released every fixed slot it owned.
+     * Submits a two-pipeline BATCH probe that needs all four slots on the worker. It can only reach
+     * FINISHED when the failed job released every fixed slot it owned.
      */
     private static void assertProbeJobFinishes(
             SeaTunnelClient engineClient, String testClusterName, String testCaseName)

@@ -19,8 +19,13 @@ package org.apache.seatunnel.engine.server.task;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeAfterCheckpointOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeBeforeCheckpointOperation;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.execution.gateway.TaskOperationGateway;
+import org.apache.seatunnel.engine.server.execution.policy.TaskExecutionLease;
+import org.apache.seatunnel.engine.server.execution.policy.TaskExecutionPolicy;
 import org.apache.seatunnel.engine.server.task.flow.AbstractFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.flow.FlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.flow.SourceFlowLifeCycle;
@@ -36,6 +41,7 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -63,6 +69,7 @@ public class SeaTunnelTaskStateTest {
                 .thenReturn(mock(ScheduledFuture.class));
 
         TaskExecutionContext mockContext = mock(TaskExecutionContext.class);
+        when(mockContext.getExecutionPolicy()).thenReturn(TaskExecutionPolicy.UNRESTRICTED);
         when(mockContext.getTaskExecutionService()).thenReturn(mockTaskExecutionService);
 
         sourceLifeCycle = mock(SourceFlowLifeCycle.class);
@@ -129,11 +136,44 @@ public class SeaTunnelTaskStateTest {
     }
 
     @Test
+    void schemaCheckpointsUseTheInjectedGatewayForBothBarriers() throws Exception {
+        TaskExecutionContext context = task.getExecutionContext();
+        TaskOperationGateway gateway = mock(TaskOperationGateway.class);
+        when(context.getOperations()).thenReturn(gateway);
+        when(gateway.sendToMaster(any())).thenReturn(CompletableFuture.completedFuture(null));
+
+        task.requestSchemaCheckpoint(true);
+        task.requestSchemaCheckpoint(false);
+
+        InOrder order = inOrder(gateway);
+        order.verify(gateway).sendToMaster(any(TriggerSchemaChangeBeforeCheckpointOperation.class));
+        order.verify(gateway).sendToMaster(any(TriggerSchemaChangeAfterCheckpointOperation.class));
+        verify(context, never()).sendToMaster(any());
+    }
+
+    @Test
     void testInitTransitionsToWaitingRestore() throws Exception {
         Assertions.assertEquals(SeaTunnelTaskState.INIT, getState());
         task.stateProcess();
         Assertions.assertEquals(SeaTunnelTaskState.WAITING_RESTORE, getState());
         verify(task, times(1)).reportTaskStatus(SeaTunnelTaskState.WAITING_RESTORE);
+    }
+
+    @Test
+    void deferredRestoreYieldsBeforeAskingTheMasterForState() throws Exception {
+        AtomicBoolean available = new AtomicBoolean();
+        TaskExecutionPolicy policy =
+                new TaskExecutionPolicy(
+                        restored -> available.get(), TaskExecutionLease.UNRESTRICTED);
+        when(task.getExecutionContext().getExecutionPolicy()).thenReturn(policy);
+        task.stateProcess();
+        Assertions.assertEquals(SeaTunnelTaskState.INIT, getState());
+        verify(task, never()).reportTaskStatus(any());
+
+        available.set(true);
+        task.stateProcess();
+        Assertions.assertEquals(SeaTunnelTaskState.WAITING_RESTORE, getState());
+        verify(task).reportTaskStatus(SeaTunnelTaskState.WAITING_RESTORE);
     }
 
     @Test

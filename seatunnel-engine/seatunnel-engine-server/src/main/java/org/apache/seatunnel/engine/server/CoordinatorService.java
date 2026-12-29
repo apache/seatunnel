@@ -75,6 +75,7 @@ import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
+import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
@@ -138,6 +139,10 @@ public class CoordinatorService {
     private final ILogger logger;
 
     private volatile ResourceManager resourceManager;
+
+    @Getter
+    private final TaskGroupOwnershipChecker taskGroupOwnershipChecker =
+            new TaskGroupOwnershipChecker(this);
 
     /**
      * The current history view, returned by the Lombok getter including after coordinator teardown.
@@ -245,7 +250,7 @@ public class CoordinatorService {
 
     @Getter private EventProcessor eventProcessor;
 
-    private PassiveCompletableFuture restoreAllJobFromMasterNodeSwitchFuture;
+    private volatile PassiveCompletableFuture restoreAllJobFromMasterNodeSwitchFuture;
 
     private final boolean isWaitStrategy;
 
@@ -382,11 +387,43 @@ public class CoordinatorService {
             if (Objects.isNull(pendingJobInfo)) {
                 return null;
             }
+            if (isWaitStrategy
+                    && pendingJobInfo.getCheckTimes() > 0
+                    && pendingJobQueue.size() > 1) {
+                pendingJobInfo = selectRestoringOwner(pendingJobInfo);
+            }
             schedulingPendingJobIds.add(pendingJobInfo.getJobId());
             return pendingJobInfo;
         } finally {
             pendingJobScheduleLock.unlock();
         }
+    }
+
+    /**
+     * Parallel restore can enqueue a waiter before the job holding the last process or slot. After
+     * a failed WAIT check, give a live owner a turn without moving the queue head. Only owners with
+     * fewer failed attempts can bypass it, so a partial restore cannot monopolize retries. The
+     * normal pre-allocation still validates each slot's identity and sequence.
+     */
+    private PendingJobInfo selectRestoringOwner(PendingJobInfo head) {
+        ResourceManager manager = getInitializedResourceManager();
+        if (manager == null) {
+            return head;
+        }
+        PendingJobInfo selected = head;
+        for (SlotProfile slot : manager.getAssignedSlots(Collections.emptyMap())) {
+            PendingJobInfo owner = pendingJobQueue.getById(slot.getOwnerJobID());
+            if (owner != null
+                    && owner.getPendingSourceState() == PendingSourceState.RESTORE
+                    && !schedulingPendingJobIds.contains(owner.getJobId())
+                    && owner.getCheckTimes() < selected.getCheckTimes()) {
+                selected = owner;
+                if (owner.getCheckTimes() == 0) {
+                    break;
+                }
+            }
+        }
+        return selected;
     }
 
     /**
@@ -460,6 +497,7 @@ public class CoordinatorService {
                 return;
             }
             if (!preApplyResources) {
+                pendingJobInfo.recordFailedCheck();
                 try {
                     PendingJobDiagnostic diagnostic =
                             PendingDiagnosticsCollector.collectJobDiagnostic(
@@ -502,9 +540,13 @@ public class CoordinatorService {
                             JobStatus jobStatus = (JobStatus) runningJobStateIMap.get(jobId);
                             if (pendingSourceState == PendingSourceState.RESTORE
                                     && !jobStatus.isEndState()) {
-                                jobMaster
-                                        .getPhysicalPlan()
-                                        .getPipelineList()
+                                jobMaster.getPhysicalPlan().getPipelineList().stream()
+                                        // A never-started pipeline must consume its first grant in
+                                        // startJob, not cancel and request a second set of slots.
+                                        .filter(
+                                                pipeline ->
+                                                        pipeline.getPipelineState()
+                                                                != PipelineStatus.CREATED)
                                         .forEach(SubPlan::restorePipelineState);
                             }
                             logger.info(
@@ -621,6 +663,12 @@ public class CoordinatorService {
             return pendingJobInfo.getJobMaster();
         }
         return runningJobMasterMap.get(jobId);
+    }
+
+    /** A missing owner during coordinator recovery cannot definitively revoke a worker lease. */
+    public boolean isJobRestoreInProgress() {
+        PassiveCompletableFuture future = restoreAllJobFromMasterNodeSwitchFuture;
+        return !isActive || (future != null && !future.isDone());
     }
 
     private void initCoordinatorService() {
@@ -2090,7 +2138,8 @@ public class CoordinatorService {
             return ((TaskGroupLocation) key).getJobId() == jobId;
         }
         if (key instanceof String) {
-            return ((String) key).startsWith("checkpoint_state_" + jobId + "_");
+            return ((String) key).startsWith("checkpoint_state_" + jobId + "_")
+                    || ((String) key).startsWith(PhysicalVertex.executionIdPrefix(jobId));
         }
         return false;
     }
@@ -2108,17 +2157,26 @@ public class CoordinatorService {
         TaskGroupLocation taskGroupLocation = taskExecutionState.getTaskGroupLocation();
         JobMaster runningJobMaster = runningJobMasterMap.get(taskGroupLocation.getJobId());
 
-        if (runningJobMaster == null && !restoreAllJobFromMasterNodeSwitchFuture.isDone()) {
-            // Restore still in progress, return early and let worker retry
-            // This is acceptable because worker already has retry logic
-            logger.info(
-                    String.format(
-                            "Job %s not found and restore still in progress, worker will retry",
-                            taskGroupLocation.getJobId()));
-            throw new JobRestoreInProgressException(
-                    String.format(
-                            "Job %s not running (restore in progress)",
-                            taskGroupLocation.getJobId()));
+        if (runningJobMaster == null) {
+            // Recovery publishes the pending entry before the scan completes. Scheduling
+            // publishes the running entry before removing the pending one.
+            boolean restoring = isJobRestoreInProgress();
+            PendingJobInfo pending = pendingJobQueue.getById(taskGroupLocation.getJobId());
+            runningJobMaster = runningJobMasterMap.get(taskGroupLocation.getJobId());
+            if (runningJobMaster == null
+                    && (restoring
+                            || (pending != null
+                                    && pending.getPendingSourceState()
+                                            == PendingSourceState.RESTORE))) {
+                logger.info(
+                        String.format(
+                                "Job %s not found and restore still in progress, worker will retry",
+                                taskGroupLocation.getJobId()));
+                throw new JobRestoreInProgressException(
+                        String.format(
+                                "Job %s not running (restore in progress)",
+                                taskGroupLocation.getJobId()));
+            }
         }
         if (runningJobMaster == null) {
             throw new JobNotFoundException(

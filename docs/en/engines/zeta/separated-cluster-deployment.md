@@ -482,6 +482,28 @@ but setting it too high can introduce additional overhead in distribution and me
 The partition count should be configured before starting a job. 
 Changing the partition count after a job has started may result in metric key mismatches, so it is recommended to restart Seatunnel after modifying this option.
 
+### 4.10 Run each job in a child JVM (experimental)
+
+By default, `worker-resource-manager` is `standalone` and tasks run in the worker JVM. To isolate jobs on a worker, install the matching `seatunnel-resource-manager-process` JAR under `resource-managers/seatunnel-worker-process` (included in the standard distribution), update `config/seatunnel.yaml` and restart the worker.
+
+```yaml
+seatunnel:
+  engine:
+    worker-resource-manager: process
+    job-process-limit: 2
+    job-process-heap-mb: 512
+```
+
+The master still assigns slots to the parent worker. The first slot for a job reserves capacity and the first task starts a JVM. All task groups of that job on this worker share the JVM. The JVM stops after the last slot is released and any contexts retained for checkpoint callbacks are cleaned. A job spanning multiple workers uses one JVM on each worker. Children communicate through the parent and do not join Hazelcast.
+
+- `job-process-limit` defaults to `1`. It limits concurrent jobs per worker, including reservations and stopping JVMs. The worker can reject another job even when it has free slots.
+- `job-process-heap-mb` defaults to `512` MiB and sets the maximum child heap. Both settings must be positive integers.
+- `job-process-max-slots` defaults to `0`, which uses the worker's available slots. A positive value caps the number of slots per job on this worker. Reaching the limit never starts a second JVM for that job on this worker.
+
+Budget memory for the parent, all child heaps and native memory. The heap setting does not limit total process memory or CPU. Use trusted connectors because the child runs as the worker OS user.
+
+See [capacity, cgroup and load settings](./process-resource-manager.md) and [runtime architecture and execution flow](../../architecture/engine/process-resource-manager.md).
+
 ## 5. Configuring SeaTunnel Engine Network Services
 
 All network-related configurations of the SeaTunnel Engine are in the `hazelcast-master.yaml` and `hazelcast-worker.yaml` files.

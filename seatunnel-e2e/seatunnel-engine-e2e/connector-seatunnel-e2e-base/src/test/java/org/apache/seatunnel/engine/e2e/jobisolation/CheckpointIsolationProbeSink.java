@@ -25,6 +25,7 @@ import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSinkWriter;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.List;
@@ -77,7 +78,8 @@ public class CheckpointIsolationProbeSink extends AbstractSimpleSink<SeaTunnelRo
 
     @Override
     public Optional<Serializer<Integer>> getWriterStateSerializer() {
-        return Optional.of(new IntegerStateSerializer());
+        boolean large = Files.exists(CheckpointIsolationProbeLog.largeStateMarker(path(probeFile)));
+        return Optional.of(new IntegerStateSerializer(large));
     }
 
     @Override
@@ -91,18 +93,25 @@ public class CheckpointIsolationProbeSink extends AbstractSimpleSink<SeaTunnelRo
 
     /** Serializer of the writer state, i.e. the number of rows the writer has consumed. */
     static class IntegerStateSerializer implements Serializer<Integer> {
+        private final int stateBytes;
+
+        IntegerStateSerializer(boolean large) {
+            // Exercise a real checkpoint between the ordinary and checkpoint frame limits.
+            stateBytes = large ? 40 * 1024 * 1024 : Integer.BYTES;
+        }
 
         @Override
         public byte[] serialize(Integer obj) throws IOException {
-            return ByteBuffer.allocate(Integer.BYTES).putInt(obj == null ? 0 : obj).array();
+            int rows = obj == null ? 0 : obj;
+            return ByteBuffer.allocate(stateBytes).putInt(stateBytes - Integer.BYTES, rows).array();
         }
 
         @Override
         public Integer deserialize(byte[] serialized) throws IOException {
-            if (serialized == null || serialized.length != Integer.BYTES) {
+            if (serialized == null || serialized.length != stateBytes) {
                 throw new IOException("invalid probe sink writer state");
             }
-            return ByteBuffer.wrap(serialized).getInt();
+            return ByteBuffer.wrap(serialized).getInt(stateBytes - Integer.BYTES);
         }
     }
 }

@@ -24,12 +24,15 @@ import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.e2e.TestUtils;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 
 import org.awaitility.Awaitility;
@@ -43,9 +46,11 @@ import com.hazelcast.config.Config;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -338,6 +343,61 @@ public class TagFilterLateWorkerPlacementIT {
                         }
                     });
             cleanupQuietly("shut down bounded client-call executor", clientCalls::shutdownNow);
+        }
+    }
+
+    /** A tagged request must see the first worker's per-job limit when selecting its next slot. */
+    @Test
+    public void testTaggedProcessSlotsUseBothMatchingWorkers() throws Exception {
+        String cluster = "TagFilterProcessSlots_" + System.nanoTime();
+        int port = TestUtils.getAvailablePort(100);
+        SeaTunnelConfig config = getSeaTunnelConfig(cluster, port, MASTER_TEAM);
+        // Keep the dynamic fallback order stable. Random retries could hide a stale profile.
+        config.getEngineConfig()
+                .getSlotServiceConfig()
+                .setAllocateStrategy(AllocateStrategy.SLOT_RATIO);
+        HazelcastInstanceImpl master = SeaTunnelServerStarter.createMasterHazelcastInstance(config);
+        List<HazelcastInstanceImpl> workers = new ArrayList<>();
+        try {
+            workers.add(
+                    SeaTunnelServerStarter.createWorkerHazelcastInstance(
+                            getSeaTunnelConfig(cluster, port, NON_MATCHING_TEAM)));
+            for (int i = 0; i < 2; i++) {
+                SeaTunnelConfig worker = getSeaTunnelConfig(cluster, port, MATCHING_TEAM);
+                worker.getEngineConfig().getSlotServiceConfig().setDynamicSlot(true);
+                worker.getEngineConfig().setWorkerResourceManager(DeployType.PROCESS);
+                worker.getEngineConfig().setJobProcessLimit(1);
+                worker.getEngineConfig().setJobProcessMaxSlots(1);
+                workers.add(SeaTunnelServerStarter.createWorkerHazelcastInstance(worker));
+            }
+            awaitClusterSize(master, 4);
+            awaitWorkerCount(master, NON_MATCHING_TEAM, 1);
+            awaitWorkerCount(master, MATCHING_TEAM, 2);
+            ResourceManager manager = resourceManager(master);
+            long jobId = 42L;
+            List<SlotProfile> slots =
+                    manager.applyResources(
+                                    jobId,
+                                    List.of(new ResourceProfile(), new ResourceProfile()),
+                                    Map.of("team", MATCHING_TEAM))
+                            .get(CLIENT_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            try {
+                Assertions.assertEquals(2, slots.size());
+                Assertions.assertEquals(
+                        Set.of(
+                                workers.get(1).getCluster().getLocalMember().getAddress(),
+                                workers.get(2).getCluster().getLocalMember().getAddress()),
+                        slots.stream().map(SlotProfile::getWorker).collect(Collectors.toSet()));
+            } finally {
+                manager.releaseResources(jobId, slots)
+                        .get(CLIENT_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            }
+            Assertions.assertTrue(assignedSlotsForJob(master, jobId).isEmpty());
+        } finally {
+            for (HazelcastInstanceImpl worker : workers) {
+                cleanupQuietly("shut down worker", worker::shutdown);
+            }
+            cleanupQuietly("shut down master", master::shutdown);
         }
     }
 

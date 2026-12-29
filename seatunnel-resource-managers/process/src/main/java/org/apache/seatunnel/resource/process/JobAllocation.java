@@ -1,0 +1,466 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.resource.process;
+
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.execution.ExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskDeployState;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
+import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
+import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.resource.process.client.TaskExecutorProcess;
+import org.apache.seatunnel.resource.process.lease.WorkerOwnership;
+import org.apache.seatunnel.resource.process.task.message.TaskMetricsReport;
+import org.apache.seatunnel.resource.process.worker.TaskIpcAdapter;
+import org.apache.seatunnel.resource.process.worker.TaskIpcListener;
+
+import lombok.extern.slf4j.Slf4j;
+
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * One job on this worker. Its slots and execution attempts outlive individual task threads. The
+ * manager owns the launch and process handles. No IPC or callback into the manager runs while
+ * holding the job monitor.
+ */
+@Slf4j
+final class JobAllocation implements TaskIpcListener {
+    static final Duration CLEANUP_GRACE = Duration.ofSeconds(30);
+    final long id;
+
+    /**
+     * Shared by concurrent deployments. Completed only after the child acknowledges this job's ID,
+     * or failed when launch or transport setup fails.
+     */
+    final CompletableFuture<TaskIpcAdapter> ready = new CompletableFuture<>();
+
+    /**
+     * Launch future published under the manager monitor so retirement can wait for an in-flight OS
+     * process.
+     */
+    CompletableFuture<TaskExecutorProcess> request;
+
+    /** Timestamp of the first successful DEPLOY, used to charge launches until a fresh sample. */
+    volatile long readyAt;
+
+    boolean launchApproved;
+    volatile TaskExecutorProcess process;
+    private final int maxSlots;
+    private final WorkerOwnership ownership;
+    private final TaskGroupReports reports;
+    private final Set<String> slots = new HashSet<>();
+
+    /**
+     * Latest attempt for each physical task group. FINISHED attempts can receive checkpoint
+     * callbacks after their slot has been returned.
+     */
+    private final Map<TaskGroupLocation, TaskGroupDeployment> groups = new HashMap<>();
+
+    private boolean retiring;
+    private String cleanupTimeout;
+
+    JobAllocation(long id, int maxSlots, TaskGroupReports reports, WorkerOwnership ownership) {
+        this.ownership = ownership;
+        this.id = id;
+        this.maxSlots = maxSlots;
+        this.reports = reports;
+    }
+
+    /**
+     * Checks the per-job slot limit and process liveness without consuming another worker-wide
+     * reservation.
+     */
+    synchronized boolean canReserve() {
+        return !retiring
+                && (maxSlots == 0 || slots.size() < maxSlots)
+                && (process == null || process.getProcess().isAlive());
+    }
+
+    /**
+     * Binds a fresh assignment token to this job. Duplicate tokens never increase its slot count.
+     */
+    synchronized boolean reserveSlot(String sequence) {
+        return canReserve() && slots.add(sequence);
+    }
+
+    /**
+     * Removes the exact assignment and checks whether the process can be reclaimed.
+     *
+     * @param sequence token of the assignment being returned
+     * @return whether the manager must release the process, including when a running task loses its
+     *     slot
+     */
+    synchronized boolean releaseSlot(String sequence) {
+        if (!slots.remove(sequence)) {
+            return false;
+        }
+        boolean revoked =
+                groups.values().stream()
+                        .anyMatch(group -> !group.terminal && group.sequence.equals(sequence));
+        return beginRetirement(revoked);
+    }
+
+    /** FINISHED groups must remain reachable for late checkpoint callbacks until cleanup. */
+    private boolean beginRetirement(boolean force) {
+        if (!force) {
+            if (!slots.isEmpty()) {
+                return false;
+            }
+            if (!retiring && groups.values().stream().anyMatch(group -> group.retained)) {
+                return false;
+            }
+        }
+        retiring = true;
+        return true;
+    }
+
+    @Override
+    public synchronized boolean isCurrent() {
+        return !retiring;
+    }
+
+    synchronized boolean owns(TaskGroupLocation group) {
+        return !retiring && groups.containsKey(group);
+    }
+
+    synchronized boolean isActive(TaskGroupLocation group) {
+        TaskGroupDeployment deployment = groups.get(group);
+        return deployment != null && !deployment.terminal;
+    }
+
+    /**
+     * Reserves a physical execution before starting process I/O.
+     *
+     * @param attempt proposed task group, execution ID and assignment
+     * @return the proposed attempt or the original one for a duplicate delivery
+     * @throws IllegalStateException if the reservation expired or the group has a conflicting
+     *     attempt
+     */
+    synchronized TaskGroupDeployment claim(TaskGroupDeployment attempt) {
+        if (retiring || attempt.group.getJobId() != id || !slots.contains(attempt.sequence)) {
+            throw new IllegalStateException("Expired slot for " + attempt.group);
+        }
+        // Master takeover can replay DEPLOYING after the local context was already cleaned.
+        TaskGroupDeployment pending = reports.pending(attempt.group);
+        if (pending != null && pending.id == attempt.id) {
+            if (!pending.sequence.equals(attempt.sequence)) {
+                throw new IllegalStateException("Another grant owns " + attempt.group);
+            }
+            return pending;
+        }
+        TaskGroupDeployment existing = groups.get(attempt.group);
+        if (existing != null) {
+            if (existing.id == attempt.id && existing.sequence.equals(attempt.sequence)) {
+                return existing;
+            }
+            if (!existing.terminal || existing.id == attempt.id) {
+                throw new IllegalStateException("Conflicting execution for " + attempt.group);
+            }
+        }
+        reports.supersede(attempt.group);
+        groups.put(attempt.group, attempt);
+        return attempt;
+    }
+
+    /**
+     * Revalidate the exact grant after jar resolution. Master I/O is outside the job monitor. A
+     * revoked grant must never reach the child even during the first write window.
+     */
+    void authorize(TaskGroupDeployment attempt) {
+        validate(attempt);
+        if (!ownership.authorize(attempt.claim)) {
+            throw new IllegalStateException("Unconfirmed slot ownership for " + attempt.group);
+        }
+        synchronized (this) {
+            validate(attempt);
+            attempt.dispatched = true;
+        }
+    }
+
+    /**
+     * Confirms all live attempts against the master. Ignore a result if that attempt completed
+     * during the RPC. Retained checkpoint contexts require at least one surviving grant only when
+     * there is no active task left in this JVM.
+     */
+    @Override
+    public boolean renewOwnership() {
+        Map<OwnershipClaim, TaskGroupDeployment> claims = new HashMap<>();
+        boolean retained;
+        synchronized (this) {
+            if (retiring) {
+                return false;
+            }
+            for (TaskGroupDeployment attempt : groups.values()) {
+                if (attempt.dispatched && !attempt.terminal) {
+                    if (attempt.cleanupExpired(System.nanoTime())) {
+                        cleanupTimeout = attempt.cleanupTimeoutMessage();
+                        log.warn(
+                                "Revoking executor lease after cleanup timeout for {} execution {}",
+                                attempt.group,
+                                attempt.id);
+                        retiring = true;
+                        return false;
+                    }
+                    if (!slots.contains(attempt.sequence)) {
+                        return false;
+                    }
+                    claims.put(attempt.claim, attempt);
+                }
+            }
+            retained = claims.isEmpty();
+            if (retained) {
+                for (TaskGroupDeployment attempt : groups.values()) {
+                    if (attempt.retained) {
+                        claims.put(attempt.claim, attempt);
+                    }
+                }
+            }
+        }
+        if (claims.isEmpty()) {
+            return isCurrent();
+        }
+        Map<OwnershipClaim, Byte> statuses = ownership.renew(claims.keySet());
+        synchronized (this) {
+            if (retiring) {
+                return false;
+            }
+            boolean retry = false;
+            boolean checked = false;
+            for (TaskGroupDeployment attempt : claims.values()) {
+                if (groups.get(attempt.group) != attempt || attempt.terminal != retained) {
+                    continue;
+                }
+                checked = true;
+                byte status =
+                        statuses.getOrDefault(attempt.claim, TaskGroupOwnershipChecker.REVOKED);
+                if (status == TaskGroupOwnershipChecker.OWNED && retained) {
+                    return true;
+                }
+                if (status == TaskGroupOwnershipChecker.REVOKED && !retained) {
+                    return false;
+                }
+                retry |= status == TaskGroupOwnershipChecker.RETRYABLE;
+            }
+            if (retry) {
+                throw new IllegalStateException("Master is recovering job " + id);
+            }
+            return !retained || !checked;
+        }
+    }
+
+    /** Checks the original slot and attempt again after waiting for startup and resolving jars. */
+    synchronized void validate(TaskGroupDeployment attempt) {
+        if (retiring
+                || attempt.cancelled
+                || groups.get(attempt.group) != attempt
+                || !slots.contains(attempt.sequence)) {
+            throw new IllegalStateException(
+                    "Deployment cancelled or slot released for " + attempt.group);
+        }
+    }
+
+    /** Removes a failed attempt by identity before publishing its result to duplicate callers. */
+    void complete(TaskGroupDeployment attempt, TaskDeployState result) {
+        if (result.isSuccess() && readyAt == 0) {
+            readyAt = System.nanoTime();
+        }
+        if (!result.isSuccess()) {
+            synchronized (this) {
+                groups.remove(attempt.group, attempt);
+            }
+        }
+        attempt.result.complete(result);
+    }
+
+    /**
+     * Orders cancellation after deployment. The deadline captures the original attempt, so an old
+     * timeout cannot retire a replacement.
+     *
+     * @param group task group selected by the master
+     * @param timeout action that releases an unresponsive executor outside the job monitor
+     */
+    synchronized void cancel(TaskGroupLocation group, Runnable timeout) {
+        TaskGroupDeployment deployment = groups.get(group);
+        if (retiring || deployment == null || deployment.terminal || deployment.cancelled) {
+            return;
+        }
+        deployment.cancelled = true;
+        Runnable expire =
+                () -> {
+                    synchronized (this) {
+                        if (retiring || groups.get(group) != deployment || deployment.terminal) {
+                            return;
+                        }
+                        retiring = true;
+                    }
+                    timeout.run();
+                };
+        deployment.result.thenAcceptAsync(
+                result -> {
+                    if (result.isSuccess()) {
+                        try {
+                            ready.join().cancel(group, deployment.id);
+                        } catch (RuntimeException failure) {
+                            log.warn("Cancellation failed for {}", group, failure);
+                            expire.run();
+                        }
+                    }
+                },
+                CompletableFuture.EXECUTOR);
+        CompletableFuture.delayedExecutor(
+                        CLEANUP_GRACE.toMillis(), TimeUnit.MILLISECONDS, CompletableFuture.EXECUTOR)
+                .execute(expire);
+    }
+
+    /**
+     * Acknowledges cleanup outside the job monitor and removes only the attempt that was
+     * acknowledged.
+     *
+     * @param group terminal task group
+     * @return whether the manager can release the executor after cleanup
+     */
+    boolean clean(TaskGroupLocation group) {
+        TaskGroupDeployment deployment;
+        synchronized (this) {
+            deployment = groups.get(group);
+            if (retiring || deployment == null || !deployment.terminal) {
+                return false;
+            }
+        }
+        ready.join().clean(group, deployment.id);
+        synchronized (this) {
+            return !retiring && groups.remove(group, deployment) && beginRetirement(false);
+        }
+    }
+
+    /** Rejects subsequent callbacks and wakes deployments still waiting for the handshake. */
+    synchronized void shutdown() {
+        retiring = true;
+        ready.cancel(false);
+    }
+
+    /**
+     * Fails unfinished groups, preserving the cancellation outcome of an interrupted attempt.
+     *
+     * @param cause observed exit or launch failure
+     * @return whether every slot was returned and the manager can forget this allocation
+     */
+    synchronized boolean exited(Throwable cause) {
+        retiring = true;
+        ready.completeExceptionally(cause);
+        // Terminal reports race at the master. A sibling may reach it before the failed writer,
+        // so include the reason for revoking this JVM's lease in every affected failure.
+        String processFailure = cause.getMessage();
+        if (cleanupTimeout != null) {
+            processFailure = cleanupTimeout + " (" + processFailure + ")";
+        }
+        for (TaskGroupDeployment deployment : groups.values()) {
+            if (deployment.terminal) {
+                continue;
+            }
+            ExecutionState state = ExecutionState.FAILED;
+            String message = deployment.exitMessage(processFailure);
+            if (deployment.cancelled) {
+                state = ExecutionState.CANCELED;
+                message = deployment.exitMessage(cause.getMessage());
+            }
+            notifyTerminal(deployment, new TaskExecutionState(deployment.group, state, message));
+        }
+        return slots.isEmpty();
+    }
+
+    /** Ignores late reports from retired processes and superseded execution IDs. */
+    @Override
+    public synchronized void onStatus(long executionId, TaskExecutionState state) {
+        TaskGroupDeployment deployment = groups.get(state.getTaskGroupLocation());
+        if (!retiring
+                && deployment != null
+                && deployment.id == executionId
+                && !deployment.terminal) {
+            if (state.getExecutionState() == ExecutionState.FAILING) {
+                deployment.beginCleanup(state.getThrowableMsg(), System.nanoTime());
+            } else if (state.getExecutionState().isEndState()) {
+                notifyTerminal(deployment, state);
+            }
+        }
+    }
+
+    /**
+     * Publishes the first terminal report only after deployment succeeds. The master handles a
+     * failed deployment through its original deployment response.
+     */
+    private void notifyTerminal(TaskGroupDeployment deployment, TaskExecutionState state) {
+        deployment.terminal = true;
+        deployment.retained = state.getExecutionState() == ExecutionState.FINISHED;
+        reports.publish(deployment, state);
+    }
+
+    /** Keeps only samples that still match a live execution when the report arrives. */
+    @Override
+    public synchronized void onMetrics(TaskMetricsReport report, boolean terminal) {
+        if (retiring) {
+            return;
+        }
+        report.getMetrics()
+                .forEach(
+                        (location, value) -> {
+                            TaskGroupLocation group = location.getTaskGroupLocation();
+                            TaskGroupDeployment deployment = groups.get(group);
+                            Long executionId = report.getExecutions().get(group);
+                            if (deployment != null
+                                    && !deployment.terminal
+                                    && !deployment.finalMetricsReceived
+                                    && executionId != null
+                                    && executionId == deployment.id) {
+                                deployment.metrics.put(location, value);
+                                deployment.names.put(location, report.getNames().get(location));
+                            }
+                        });
+        // Seal only after recording every task in this group. An earlier tick may still arrive.
+        if (terminal) {
+            report.getExecutions()
+                    .forEach(
+                            (group, executionId) -> {
+                                TaskGroupDeployment deployment = groups.get(group);
+                                if (deployment != null
+                                        && executionId != null
+                                        && deployment.id == executionId) {
+                                    deployment.finalMetricsReceived = true;
+                                }
+                            });
+        }
+    }
+
+    synchronized void collectMetrics(Map<TaskLocation, SeaTunnelMetricsContext> metrics) {
+        groups.values().forEach(group -> metrics.putAll(group.metrics));
+    }
+
+    synchronized void collectMetrics(
+            Map<TaskLocation, SeaTunnelMetricsContext> metrics, Map<TaskLocation, String> names) {
+        collectMetrics(metrics);
+        groups.values().forEach(group -> names.putAll(group.names));
+    }
+}

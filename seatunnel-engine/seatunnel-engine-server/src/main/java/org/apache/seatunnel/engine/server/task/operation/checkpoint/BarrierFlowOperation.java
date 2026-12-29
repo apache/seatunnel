@@ -90,6 +90,7 @@ public class BarrierFlowOperation extends TaskOperation {
                                             task.triggerBarrier(barrier);
                                         } catch (Exception e) {
                                             task.getExecutionContext()
+                                                    .getOperations()
                                                     .sendToMaster(
                                                             new CheckpointErrorReportOperation(
                                                                     taskLocation, e));

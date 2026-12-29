@@ -35,7 +35,7 @@ import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
 
 import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -63,6 +63,7 @@ public class ResourceRequestHandler {
      */
     private final ConcurrentMap<Integer, SlotProfile> resultSlotProfiles;
     private final ConcurrentMap<Address, WorkerProfile> registerWorker;
+    private final Collection<WorkerProfile> candidateWorkers;
 
     private static final int MAX_RETRY_TIMES = 3;
 
@@ -90,6 +91,24 @@ public class ResourceRequestHandler {
             ConcurrentMap<Address, WorkerProfile> registerWorker,
             AbstractResourceManager resourceManager,
             SlotAllocationStrategy slotAllocationStrategy) {
+        this(
+                jobId,
+                resourceProfile,
+                registerWorker,
+                resourceManager,
+                slotAllocationStrategy,
+                registerWorker.values());
+    }
+
+    /** Uses the live, tag-matched view of the registry for both selection and refresh. */
+    ResourceRequestHandler(
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            ConcurrentMap<Address, WorkerProfile> registerWorker,
+            AbstractResourceManager resourceManager,
+            SlotAllocationStrategy slotAllocationStrategy,
+            Collection<WorkerProfile> candidateWorkers) {
+        this.candidateWorkers = candidateWorkers;
         this.completableFuture = new CompletableFuture<>();
         this.resultSlotProfiles = new ConcurrentHashMap<>();
         this.jobId = jobId;
@@ -274,9 +293,11 @@ public class ResourceRequestHandler {
         if (!refreshRound.tryStartRefresh()) {
             return;
         }
-        for (Address address : new ArrayList<>(registerWorker.keySet())) {
+        for (WorkerProfile candidate : new ArrayList<>(candidateWorkers)) {
+            Address address = candidate.getAddress();
             WorkerProfile fresh = resourceManager.syncLiveWorkerProfile(address);
-            if (fresh != null) {
+            // Only callers with a separate registry need to publish the refreshed profile.
+            if (fresh != null && registerWorker != resourceManager.getRegisterWorker()) {
                 registerWorker.put(address, fresh);
             }
         }
@@ -417,11 +438,11 @@ public class ResourceRequestHandler {
      */
     @VisibleForTesting
     public Optional<WorkerProfile> preCheckWorkerResource(ResourceProfile r) {
-        List<WorkerProfile> workerProfiles =
-                Arrays.asList(registerWorker.values().toArray(new WorkerProfile[0]));
+        List<WorkerProfile> workerProfiles = new ArrayList<>(candidateWorkers);
 
         List<WorkerProfile> availableWorkers =
                 workerProfiles.stream()
+                        .filter(worker -> worker.accepts(jobId))
                         .filter(worker -> resourceManager.hasUnreservedFixedSlot(worker, r))
                         .collect(Collectors.toList());
 
@@ -436,6 +457,7 @@ public class ResourceRequestHandler {
             workerProfile =
                     workerProfiles.stream()
                             .filter(WorkerProfile::isDynamicSlot)
+                            .filter(worker -> worker.accepts(jobId))
                             .filter(worker -> worker.getUnassignedResource().enoughThan(r))
                             .findAny();
         }

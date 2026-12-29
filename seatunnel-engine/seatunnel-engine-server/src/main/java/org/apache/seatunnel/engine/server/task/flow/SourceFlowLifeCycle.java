@@ -236,7 +236,9 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         return (Address)
                 runningTask
                         .getExecutionContext()
+                        .getOperations()
                         .sendToMaster(new GetTaskGroupAddressOperation(enumeratorTaskLocation))
+                        .toCompletableFuture()
                         .get();
     }
 
@@ -331,7 +333,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                                     + schemaChangePhase.get());
                 }
                 schemaChangePhase.set(SchemaChangePhase.createBeforePhase());
-                runningTask.triggerSchemaChangeBeforeCheckpoint().get();
+                runningTask.requestSchemaCheckpoint(true);
                 log.info("triggered schema-change-before checkpoint, stopping collect data");
             } else if (collector.captureSchemaChangeAfterCheckpointSignal()) {
                 if (schemaChangePhase.get() != null) {
@@ -340,7 +342,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                                     + schemaChangePhase.get());
                 }
                 schemaChangePhase.set(SchemaChangePhase.createAfterPhase());
-                runningTask.triggerSchemaChangeAfterCheckpoint().get();
+                runningTask.requestSchemaCheckpoint(false);
                 log.info("triggered schema-change-after checkpoint, stopping collect data");
             }
         } else {
@@ -366,10 +368,12 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
             this.prepareClose = true;
             runningTask
                     .getExecutionContext()
+                    .getOperations()
                     .sendToMember(
                             new SourceNoMoreElementOperation(
                                     currentTaskLocation, enumeratorTaskLocation),
                             enumeratorTaskAddress)
+                    .toCompletableFuture()
                     .get();
         } catch (Exception e) {
             log.warn("source close failed", e);
@@ -389,10 +393,12 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         try {
             runningTask
                     .getExecutionContext()
+                    .getOperations()
                     .sendToMember(
                             new SourceRegisterOperation(
                                     currentTaskLocation, enumeratorTaskLocation),
                             enumeratorTaskAddress)
+                    .toCompletableFuture()
                     .get();
         } catch (InterruptedException | ExecutionException e) {
             log.warn("source register failed.", e);
@@ -444,9 +450,11 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         try {
             runningTask
                     .getExecutionContext()
+                    .getOperations()
                     .sendToMember(
                             new RequestSplitOperation(currentTaskLocation, enumeratorTaskLocation),
                             enumeratorTaskAddress)
+                    .toCompletableFuture()
                     .get();
         } catch (InterruptedException | ExecutionException e) {
             log.warn("source request split failed.", e);
@@ -458,10 +466,12 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         try {
             runningTask
                     .getExecutionContext()
+                    .getOperations()
                     .sendToMember(
                             new SourceReaderEventOperation(
                                     enumeratorTaskLocation, currentTaskLocation, sourceEvent),
                             enumeratorTaskAddress)
+                    .toCompletableFuture()
                     .get();
         } catch (InterruptedException | ExecutionException e) {
             log.warn("source request split failed.", e);
@@ -656,9 +666,11 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         try {
             runningTask
                     .getExecutionContext()
+                    .getOperations()
                     .sendToMember(
                             new RestoredSplitOperation(enumeratorTaskLocation, splits, indexID),
                             enumeratorTaskAddress)
+                    .toCompletableFuture()
                     .get();
         } catch (InterruptedException | ExecutionException e) {
             log.warn("source request split failed.", e);

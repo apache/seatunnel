@@ -107,7 +107,9 @@ public abstract class AbstractTask implements Task {
 
     protected void reportTaskStatus(SeaTunnelTaskState status) {
         getExecutionContext()
+                .getOperations()
                 .sendToMaster(new TaskReportStatusOperation(taskLocation, status))
+                .toCompletableFuture()
                 .join();
     }
 

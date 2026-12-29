@@ -303,6 +303,7 @@ const sidebars = {
                         "engines/zeta/engine-jar-storage-mode",
                         "engines/zeta/tcp",
                         "engines/zeta/resource-isolation",
+                        "engines/zeta/process-resource-manager",
                         {
                             "type": "category",
                             "label": "REST API and Web UI",
@@ -385,7 +386,8 @@ const sidebars = {
                     "items": [
                         "architecture/engine/engine-architecture",
                         "architecture/engine/dag-execution",
-                        "architecture/engine/resource-management"
+                        "architecture/engine/resource-management",
+                        "architecture/engine/process-resource-manager"
                     ]
                 },
                 {

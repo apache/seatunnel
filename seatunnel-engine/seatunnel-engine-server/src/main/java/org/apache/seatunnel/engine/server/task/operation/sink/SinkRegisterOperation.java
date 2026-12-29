@@ -32,6 +32,7 @@ import com.hazelcast.logging.Logger;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
+import lombok.Getter;
 
 import java.io.IOException;
 
@@ -39,7 +40,7 @@ public class SinkRegisterOperation extends TracingOperation implements Identifie
 
     private static final ILogger LOGGER = Logger.getLogger(SinkRegisterOperation.class);
     private TaskLocation writerTaskID;
-    private TaskLocation committerTaskID;
+    @Getter private TaskLocation committerTaskID;
 
     public SinkRegisterOperation() {}
 

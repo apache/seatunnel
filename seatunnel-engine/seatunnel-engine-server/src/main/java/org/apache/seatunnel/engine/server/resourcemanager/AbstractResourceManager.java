@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager;
 
+import org.apache.seatunnel.shade.com.google.common.collect.Collections2;
+
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -43,6 +45,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -138,13 +141,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
                                                 .thenAccept(
                                                         p -> {
                                                             if (p != null) {
-                                                                registerWorker.put(
-                                                                        node, (WorkerProfile) p);
-                                                                log.info(
-                                                                        "received new worker register: "
-                                                                                + ((WorkerProfile)
-                                                                                                p)
-                                                                                        .getAddress());
+                                                                updateWorkerProfile(
+                                                                        (WorkerProfile) p);
                                                             }
                                                         }))
                         .collect(Collectors.toList());
@@ -212,10 +210,11 @@ public abstract class AbstractResourceManager implements ResourceManager {
         try {
             WorkerProfile profile =
                     (WorkerProfile) sendToMember(new SyncWorkerProfileOperation(), worker).join();
-            if (profile != null) {
-                heartbeat(profile);
+            if (profile == null) {
+                return null;
             }
-            return profile;
+            heartbeat(profile);
+            return registerWorker.get(worker);
         } catch (Exception e) {
             log.warn("Failed to sync live worker profile from {}: {}", worker, e.getMessage());
             return null;
@@ -274,13 +273,18 @@ public abstract class AbstractResourceManager implements ResourceManager {
             long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException {
         waitingWorkerRegister();
-        ConcurrentMap<Address, WorkerProfile> matchedWorker = filterWorkerByTag(tagFilter);
+        Collection<WorkerProfile> matchedWorker = filterWorkerByTag(tagFilter);
         if (matchedWorker.isEmpty()) {
             log.error("No matched worker with tag filter {}.", tagFilter);
             throw new NoEnoughResourceException();
         }
         return new ResourceRequestHandler(
-                        jobId, resourceProfile, matchedWorker, this, slotAllocationStrategy)
+                        jobId,
+                        resourceProfile,
+                        registerWorker,
+                        this,
+                        slotAllocationStrategy,
+                        matchedWorker)
                 .request(tagFilter);
     }
 
@@ -408,15 +412,36 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public void heartbeat(WorkerProfile workerProfile) {
-        if (!registerWorker.containsKey(workerProfile.getAddress())) {
-            log.info("received new worker register: " + workerProfile.getAddress());
-            sendToMember(new ResetResourceOperation(), workerProfile.getAddress()).join();
-        } else {
-            log.debug("received worker heartbeat from: " + workerProfile.getAddress());
+        Address address = workerProfile.getAddress();
+        if (!registerWorker.containsKey(address)) {
+            if (workerProfile.isStale(null, this::lookupMember)) {
+                return;
+            }
+            sendToMember(new ResetResourceOperation(), address).join();
         }
-        registerWorker.put(workerProfile.getAddress(), workerProfile);
+        updateWorkerProfile(workerProfile);
+    }
 
-        this.updateWorkerLoad(workerProfile);
+    private Member lookupMember(Address address) {
+        return nodeEngine.getClusterService().getMember(address);
+    }
+
+    /** Order startup syncs, heartbeats and slot replies at the point of publication. */
+    private void updateWorkerProfile(WorkerProfile profile) {
+        registerWorker.compute(
+                profile.getAddress(),
+                (address, current) -> {
+                    if (profile.isStale(current, this::lookupMember)) {
+                        return current;
+                    }
+                    if (current == null) {
+                        log.info("received new worker register: {}", address);
+                    } else {
+                        log.debug("received worker heartbeat from: {}", address);
+                    }
+                    updateWorkerLoad(profile);
+                    return profile;
+                });
     }
 
     /** Update worker load info. */
@@ -431,14 +456,14 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public List<SlotProfile> getUnassignedSlots(Map<String, String> tags) {
-        return filterWorkerByTag(tags).values().stream()
+        return filterWorkerByTag(tags).stream()
                 .flatMap(workerProfile -> Arrays.stream(workerProfile.getUnassignedSlots()))
                 .collect(Collectors.toList());
     }
 
     @Override
     public List<SlotProfile> getAssignedSlots(Map<String, String> tags) {
-        return filterWorkerByTag(tags).values().stream()
+        return filterWorkerByTag(tags).stream()
                 .flatMap(workerProfile -> Arrays.stream(workerProfile.getAssignedSlots()))
                 .collect(Collectors.toList());
     }
@@ -448,29 +473,22 @@ public abstract class AbstractResourceManager implements ResourceManager {
         return filterWorkerByTag(tags).size();
     }
 
-    private ConcurrentMap<Address, WorkerProfile> filterWorkerByTag(Map<String, String> tagFilter) {
+    /**
+     * Keep a live view across slot requests. A reply may replace a worker profile before the next
+     * selection, including when the worker refuses a slot and the request is retried.
+     */
+    private Collection<WorkerProfile> filterWorkerByTag(Map<String, String> tagFilter) {
+        Collection<WorkerProfile> workers = registerWorker.values();
         if (tagFilter == null || tagFilter.isEmpty()) {
-            return registerWorker;
+            return workers;
         }
-        return registerWorker.entrySet().stream()
-                .filter(
-                        e -> {
-                            Map<String, String> workerAttr = e.getValue().getAttributes();
-                            if (workerAttr == null || workerAttr.isEmpty()) {
-                                return false;
-                            }
-                            boolean match = true;
-                            for (Map.Entry<String, String> entry : tagFilter.entrySet()) {
-                                if (!workerAttr.containsKey(entry.getKey())
-                                        || !workerAttr
-                                                .get(entry.getKey())
-                                                .equals(entry.getValue())) {
-                                    return false;
-                                }
-                            }
-                            return match;
-                        })
-                .collect(Collectors.toConcurrentMap(Map.Entry::getKey, Map.Entry::getValue));
+        return Collections2.filter(
+                workers,
+                worker -> {
+                    Map<String, String> attributes = worker.getAttributes();
+                    return attributes != null
+                            && attributes.entrySet().containsAll(tagFilter.entrySet());
+                });
     }
 
     /**

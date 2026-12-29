@@ -50,6 +50,7 @@ public class CheckpointIsolationProbeSinkWriter extends AbstractSinkWriter<SeaTu
     private final long writerId;
 
     private int rowCount;
+    private int previousSnapshotRows;
     private boolean closed;
 
     public CheckpointIsolationProbeSinkWriter(Path probeFile, Path failMarker) {
@@ -64,7 +65,12 @@ public class CheckpointIsolationProbeSinkWriter extends AbstractSinkWriter<SeaTu
                 probeFile,
                 CheckpointIsolationProbeLog.WRITER,
                 -1L,
-                "writer=" + writerId + " rows=0");
+                "writer="
+                        + writerId
+                        + " rows=0 pid="
+                        + ProcessHandle.current().pid()
+                        + " heap="
+                        + Runtime.getRuntime().maxMemory());
     }
 
     @Override
@@ -86,6 +92,31 @@ public class CheckpointIsolationProbeSinkWriter extends AbstractSinkWriter<SeaTu
                 CheckpointIsolationProbeLog.SNAPSHOT,
                 checkpointId,
                 "writer=" + writerId + " rows=" + rowCount);
+        // Only interrupt a snapshot whose state differs from the previous one.
+        int previous = previousSnapshotRows;
+        previousSnapshotRows = rowCount;
+        if (previous > 0
+                && rowCount > previous
+                && Files.exists(CheckpointIsolationProbeLog.pauseMarker(probeFile, writerId))) {
+            CheckpointIsolationProbeLog.append(
+                    probeFile,
+                    CheckpointIsolationProbeLog.PAUSED,
+                    checkpointId,
+                    "writer="
+                            + writerId
+                            + " pid="
+                            + ProcessHandle.current().pid()
+                            + " rows="
+                            + rowCount);
+            // The test terminates this JVM while the snapshot is still unacknowledged.
+            try {
+                Thread.sleep(30000);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException(interrupted);
+            }
+            throw new IOException("Test did not terminate the paused job process");
+        }
         if (failMarker != null && Files.deleteIfExists(failMarker)) {
             CheckpointIsolationProbeLog.append(
                     probeFile,

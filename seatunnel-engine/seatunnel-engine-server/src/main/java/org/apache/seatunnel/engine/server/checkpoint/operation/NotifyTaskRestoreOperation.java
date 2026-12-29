@@ -110,6 +110,7 @@ public class NotifyTaskRestoreOperation extends TaskOperation {
                                                                 + restoredState);
                                             } catch (Throwable e) {
                                                 task.getExecutionContext()
+                                                        .getOperations()
                                                         .sendToMaster(
                                                                 new CheckpointErrorReportOperation(
                                                                         taskLocation, e));

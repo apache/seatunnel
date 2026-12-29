@@ -68,6 +68,18 @@ class SinkFlowLifeCycleErrorOutcomeTest {
             new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 2L, 0);
 
     @Test
+    void fallbackCloseSkipsMissingWriterAndNeverRetriesACloseSideCommit() throws Exception {
+        createFlow(new SeaTunnelMetricsContext(), null, null).close();
+        SinkWriter<SeaTunnelRow, String, String> writer = Mockito.mock(SinkWriter.class);
+        Mockito.doThrow(new IOException("writer close failed")).when(writer).close();
+        SinkFlowLifeCycle<SeaTunnelRow, String, String, String> flow =
+                createFlow(new SeaTunnelMetricsContext(), writer, null);
+        Assertions.assertThrows(IOException.class, flow::close);
+        flow.close();
+        Mockito.verify(writer).close();
+    }
+
+    @Test
     void routedErrorDoesNotReportMainSinkSuccess() throws Exception {
         SeaTunnelMetricsContext metrics = new SeaTunnelMetricsContext();
         ErrorHandler<SeaTunnelRow> handler =

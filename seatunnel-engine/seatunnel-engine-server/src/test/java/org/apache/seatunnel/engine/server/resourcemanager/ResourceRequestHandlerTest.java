@@ -402,6 +402,36 @@ class ResourceRequestHandlerTest {
     }
 
     @Test
+    void fullWorkerAcceptsOnlyJobsWithReusableExecutorsForBothSlotTypes() throws Exception {
+        Address address = new Address("localhost", 5801);
+        AbstractResourceManager manager = new AbstractResourceManager(null, new EngineConfig()) {};
+        for (boolean dynamic : new boolean[] {false, true}) {
+            ConcurrentMap<Address, WorkerProfile> profiles = workers(address);
+            WorkerProfile profile = profiles.get(address);
+            if (dynamic) {
+                profile.setDynamicSlot(true);
+                profile.setUnassignedSlots(new SlotProfile[0]);
+            }
+            ResourceRequestHandler handler =
+                    new ResourceRequestHandler(
+                            11L,
+                            Collections.singletonList(new ResourceProfile()),
+                            profiles,
+                            manager,
+                            new RandomStrategy());
+            profile.setProcessCapacity(0, Set.of(22L), Set.of(22L));
+            assertFalse(handler.preCheckWorkerResource(new ResourceProfile()).isPresent());
+            profile.setProcessCapacity(0, Set.of(11L), Set.of(11L));
+            assertSame(
+                    profile, handler.preCheckWorkerResource(new ResourceProfile()).orElseThrow());
+            profile.setProcessCapacity(1, Set.of(11L), Set.of());
+            assertFalse(handler.preCheckWorkerResource(new ResourceProfile()).isPresent());
+            profile.setProcessCapacity(1, Set.of(22L), Set.of());
+            assertTrue(handler.preCheckWorkerResource(new ResourceProfile()).isPresent());
+        }
+    }
+
+    @Test
     void expiredFixedSlotReservationDoesNotHideTheSlot() throws Exception {
         Address workerAddress = new Address("localhost", 5801);
         SlotProfile onlySlot = slot(workerAddress, 4);

@@ -31,6 +31,7 @@ import com.hazelcast.cluster.Address;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
+import lombok.Getter;
 
 import java.io.IOException;
 
@@ -42,7 +43,7 @@ public class SourceRegisterOperation extends TracingOperation
         implements IdentifiedDataSerializable {
 
     private TaskLocation readerTaskID;
-    private TaskLocation enumeratorTaskID;
+    @Getter private TaskLocation enumeratorTaskID;
 
     public SourceRegisterOperation() {}
 
@@ -75,6 +76,7 @@ public class SourceRegisterOperation extends TracingOperation
                                             task.receivedReader(readerTaskID, readerAddress);
                                         } catch (Exception e) {
                                             task.getExecutionContext()
+                                                    .getOperations()
                                                     .sendToMaster(
                                                             new CheckpointErrorReportOperation(
                                                                     enumeratorTaskID, e));

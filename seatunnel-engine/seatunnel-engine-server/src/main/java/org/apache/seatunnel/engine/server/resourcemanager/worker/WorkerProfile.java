@@ -23,19 +23,41 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInf
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.cluster.Member;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
+import lombok.AccessLevel;
 import lombok.Data;
+import lombok.Getter;
+import lombok.Setter;
 
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Used to describe the status of the current Worker, including address and resource assign status
  */
 @Data
 public class WorkerProfile implements IdentifiedDataSerializable {
+
+    // Keep the existing wire layout. The versioned worker-only entries travel in a copy
+    // of the attributes map, never in the Hazelcast member or the user's scheduling tags.
+    private static final String PROCESS = "__seatunnel.process.v1.";
+    private static final String AVAILABLE = PROCESS + "available";
+    private static final String REASON = PROCESS + "reason";
+    private static final String INSTANCE = PROCESS + "workerId";
+    private static final String SEQUENCE = PROCESS + "sequence";
+    private static final String SAMPLE_AGE = PROCESS + "sampleAgeMillis";
+    private static final String RESERVED = PROCESS + "reserved";
+    private static final String REJECTED = PROCESS + "rejected";
+
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private Map<String, String> admission;
 
     private Address address;
 
@@ -79,6 +101,99 @@ public class WorkerProfile implements IdentifiedDataSerializable {
         address = new Address();
     }
 
+    /** Records capacity without a global refusal reason. */
+    public void setProcessCapacity(int free, Set<Long> jobs, Set<Long> reusable) {
+        setProcessCapacity(free, jobs, reusable, null);
+    }
+
+    /** Advertise both cold-start capacity and per-job exceptions for reuse or draining. */
+    public void setProcessCapacity(int free, Set<Long> jobs, Set<Long> reusable, String reason) {
+        admission = new HashMap<>();
+        admission.put(AVAILABLE, Integer.toString(free));
+        if (reason != null) {
+            admission.put(REASON, reason);
+        }
+        for (long job : jobs) {
+            admission.put(PROCESS + job, Boolean.toString(reusable.contains(job)));
+        }
+    }
+
+    /**
+     * The worker will check again while reserving the slot. Old and thread-mode profiles continue
+     * through the existing slot selection logic.
+     */
+    public boolean accepts(long jobId) {
+        if (admission == null) {
+            return true;
+        }
+        String local = admission.get(PROCESS + jobId);
+        return local != null ? Boolean.parseBoolean(local) : !"0".equals(admission.get(AVAILABLE));
+    }
+
+    public void recordProcessUsage(
+            int reserved, long rejected, String member, long sequence, long age) {
+        admission.put(INSTANCE, member);
+        admission.put(SEQUENCE, Long.toString(sequence));
+        if (age >= 0) {
+            admission.put(SAMPLE_AGE, Long.toString(age));
+        }
+        admission.put(RESERVED, Integer.toString(reserved));
+        admission.put(REJECTED, Long.toString(rejected));
+    }
+
+    /**
+     * Rejects a reply from a departed member or an earlier sample of the same member. Legacy
+     * profiles retain address-based registration and need no cluster lookup. A thread worker can
+     * replace a process worker at the same address once the member identity changes.
+     *
+     * @param current last accepted profile at this address, if any
+     * @param lookup resolves the live member at the time of the registry update
+     */
+    public boolean isStale(WorkerProfile current, Function<Address, Member> lookup) {
+        if (admission == null && (current == null || current.admission == null)) {
+            return false;
+        }
+        Member live = lookup.apply(address);
+        if (live == null) {
+            return true;
+        }
+        String memberId = live.getUuid().toString();
+        if (admission == null) {
+            return memberId.equals(current.admission.get(INSTANCE));
+        }
+        if (!memberId.equals(admission.get(INSTANCE))) {
+            return true;
+        }
+        return current != null
+                && current.admission != null
+                && memberId.equals(current.admission.get(INSTANCE))
+                && Long.parseLong(admission.get(SEQUENCE))
+                        < Long.parseLong(current.admission.get(SEQUENCE));
+    }
+
+    /** Export only worker totals. The per-job reuse set stays private to resource selection. */
+    public Map<String, String> processSummary() {
+        if (admission == null) {
+            return null;
+        }
+        Map<String, String> result = new HashMap<>();
+        for (String key :
+                new String[] {
+                    AVAILABLE, RESERVED, REJECTED, REASON, INSTANCE, SEQUENCE, SAMPLE_AGE
+                }) {
+            if (admission.containsKey(key)) {
+                result.put(key.substring(PROCESS.length()), admission.get(key));
+            }
+        }
+        return result;
+    }
+
+    public String processRejection() {
+        return admission == null
+                ? null
+                : admission.getOrDefault(REASON, "local process cannot accept more slots");
+    }
+
     @Override
     public int getFactoryId() {
         return ResourceDataSerializerHook.FACTORY_ID;
@@ -103,7 +218,16 @@ public class WorkerProfile implements IdentifiedDataSerializable {
             out.writeObject(unassignedSlot);
         }
         out.writeBoolean(dynamicSlot);
-        out.writeObject(attributes);
+        if (admission == null) {
+            out.writeObject(attributes);
+        } else {
+            Map<String, String> wire = new HashMap<>();
+            if (attributes != null) {
+                wire.putAll(attributes);
+            }
+            wire.putAll(admission);
+            out.writeObject(wire);
+        }
         out.writeObject(systemLoadInfo);
     }
 
@@ -124,6 +248,21 @@ public class WorkerProfile implements IdentifiedDataSerializable {
         }
         dynamicSlot = in.readBoolean();
         attributes = in.readObject();
+        admission = null;
+        if (attributes != null && attributes.containsKey(AVAILABLE)) {
+            admission = new HashMap<>();
+            attributes = new HashMap<>(attributes);
+            attributes
+                    .entrySet()
+                    .removeIf(
+                            entry -> {
+                                if (entry.getKey().startsWith(PROCESS)) {
+                                    admission.put(entry.getKey(), entry.getValue());
+                                    return true;
+                                }
+                                return false;
+                            });
+        }
         systemLoadInfo = in.readObject();
     }
 }

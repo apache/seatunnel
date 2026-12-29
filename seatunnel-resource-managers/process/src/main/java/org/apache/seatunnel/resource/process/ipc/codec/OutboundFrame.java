@@ -1,0 +1,93 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.resource.process.ipc.codec;
+
+import org.apache.seatunnel.resource.process.ipc.protocol.IpcFrameHeader;
+import org.apache.seatunnel.resource.process.ipc.protocol.IpcMessage;
+
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
+import java.util.function.IntPredicate;
+
+/** Reserve bytes before growing the buffer. A reply returns them as soon as it is flushed. */
+public final class OutboundFrame extends ByteArrayOutputStream {
+    private final long id;
+    private final IpcMessage type;
+    private final int limit;
+    private final IntPredicate acquire;
+    private final Semaphore budget;
+    private int charged;
+
+    OutboundFrame(long id, IpcMessage type, int limit, IntPredicate acquire, Semaphore budget) {
+        this.id = id;
+        this.type = type;
+        this.limit = limit;
+        this.acquire = acquire;
+        this.budget = budget;
+    }
+
+    /**
+     * Writes the fixed header and the payload to the same writer in order. Only the transport
+     * writer calls this method.
+     */
+    public void writeFrameTo(DataOutputStream output) throws IOException {
+        new IpcFrameHeader(id, type, size()).writeTo(output);
+        writeTo(output);
+    }
+
+    /**
+     * Releases reply bytes after a write or enqueue failure. Requests remain charged until their
+     * completion callback runs.
+     */
+    public void written() {
+        if (type.isReply()) {
+            discard();
+        }
+    }
+
+    /** Returns the bytes already charged when serialization or reply delivery ends. */
+    void discard() {
+        budget.release(charged);
+    }
+
+    @Override
+    public synchronized void write(int value) {
+        reserve(1);
+        super.write(value);
+    }
+
+    @Override
+    public synchronized void write(byte[] bytes, int offset, int length) {
+        reserve(length);
+        super.write(bytes, offset, length);
+    }
+
+    private void reserve(int additional) {
+        if (additional > limit - count) {
+            throw new IllegalStateException("Job IPC outbound byte limit exceeded");
+        }
+        // Reserve before ByteArrayOutputStream grows, including concurrent encoders.
+        if (!acquire.test(additional)) {
+            throw new RejectedExecutionException("Job IPC outbound byte budget saturated");
+        }
+        charged += additional;
+    }
+}

@@ -22,6 +22,7 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
 
 import org.apache.seatunnel.common.utils.JsonUtils;
+import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions.WorkerServerConfigOptions;
 import org.apache.seatunnel.engine.server.diagnostic.WorkerResourceDiagnostic;
 import org.apache.seatunnel.engine.server.diagnostic.WorkerResourceSnapshot;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.OverviewInfo;
@@ -160,6 +161,16 @@ class TestOpenApiV2RouteSync {
         worker.setCpuUsage(0.25);
         worker.setMemUsage(0.5);
         worker.setRunningJobIds(Collections.singletonList(42L));
+        worker.setProcessAdmission(
+                Map.of(
+                        "available",
+                        "0",
+                        "reserved",
+                        "1",
+                        "rejected",
+                        "2",
+                        "reason",
+                        WorkerServerConfigOptions.JOB_PROCESS_LIMIT.key()));
         JsonNode snapshotBody =
                 JSON.readTree(
                         new Gson()

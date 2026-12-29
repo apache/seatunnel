@@ -40,6 +40,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -145,6 +146,14 @@ public class DefaultErrorSinkWriterTest {
         assertEquals(0, sinkWriter.noArgPrepareCommits.get());
         assertEquals(1, sinkWriter.checkpointPrepareCommits.get());
         assertEquals(37L, sinkWriter.lastCheckpointId);
+
+        writer.open(
+                () -> {
+                    throw new CancellationException("Lost task ownership");
+                });
+        assertThrows(CancellationException.class, () -> writer.flush(38L));
+        assertEquals(1, flushes.get());
+        assertEquals(1, sinkWriter.checkpointPrepareCommits.get());
     }
 
     @Test

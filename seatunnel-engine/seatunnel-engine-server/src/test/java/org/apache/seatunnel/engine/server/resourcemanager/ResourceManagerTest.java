@@ -18,13 +18,18 @@
 package org.apache.seatunnel.engine.server.resourcemanager;
 
 import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
 import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.config.server.ApplicationOptions;
+import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions.WorkerServerConfigOptions;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.SeaTunnelNodeContext;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
@@ -40,6 +45,8 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.cluster.impl.MemberImpl;
+import com.hazelcast.internal.cluster.ClusterService;
 import com.hazelcast.internal.services.MembershipServiceEvent;
 import com.hazelcast.spi.impl.NodeEngine;
 
@@ -48,8 +55,10 @@ import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
@@ -100,6 +109,150 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
         } finally {
             manager.close();
         }
+    }
+
+    @Test
+    void workerModeDoesNotChangeCoordinatorAllocationOrFallBackWhenTheProviderIsMissing() {
+        SeaTunnelConfig config = new SeaTunnelConfig();
+        config.getEngineConfig().setWorkerResourceManager(DeployType.PROCESS);
+        ResourceManagerFactory factory = new ResourceManagerFactory();
+        ResourceManager manager =
+                factory.createResourceManager(nodeEngine, config.getEngineConfig());
+        try {
+            Assertions.assertEquals(StandaloneResourceManager.class, manager.getClass());
+            config.getEngineConfig().setClusterRole(EngineConfig.ClusterRole.WORKER);
+            IllegalArgumentException failure =
+                    Assertions.assertThrows(
+                            IllegalArgumentException.class,
+                            () -> SeaTunnelServerStarter.createWorkerHazelcastInstance(config));
+            Assertions.assertTrue(
+                    failure.getMessage()
+                            .contains(WorkerServerConfigOptions.WORKER_RESOURCE_MANAGER.key()));
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    void workerConfigurationCannotReplaceAnInjectedKubernetesDriver() {
+        SeaTunnelConfig config = new SeaTunnelConfig();
+        config.getEngineConfig().setWorkerResourceManager(DeployType.PROCESS);
+        config.getEngineConfig().setClusterRole(EngineConfig.ClusterRole.MASTER);
+        ResourceManagerDriver<ResourceID> driver = mock(ResourceManagerDriver.class);
+        ResourceManagerFactory application =
+                new ResourceManagerFactory(
+                        DeployType.KUBERNETES,
+                        "application",
+                        applicationSpecification(DeployType.KUBERNETES),
+                        driver);
+        SeaTunnelNodeContext context = new SeaTunnelNodeContext(config, application);
+        SeaTunnelServer member = context.createNodeExtension(instance.node).getSeaTunnelServer();
+        Assertions.assertSame(application, member.getResourceManagerFactory());
+        ResourceManager manager =
+                application.createResourceManager(nodeEngine, config.getEngineConfig());
+        Assertions.assertEquals(ApplicationResourceManager.class, manager.getClass());
+        verifyNoInteractions(driver);
+        manager.close();
+    }
+
+    @Test
+    void explicitPlatformWorkerBypassesConfiguredWorkerDiscovery() {
+        SeaTunnelConfig config = new SeaTunnelConfig();
+        config.getEngineConfig().setWorkerResourceManager(DeployType.PROCESS);
+        config.getEngineConfig().setClusterRole(EngineConfig.ClusterRole.WORKER);
+        ResourceManagerFactory platform = new ResourceManagerFactory();
+        SeaTunnelNodeContext context = new SeaTunnelNodeContext(config, platform);
+        SeaTunnelServer worker = context.createNodeExtension(instance.node).getSeaTunnelServer();
+        Assertions.assertEquals(SeaTunnelServer.class, worker.getClass());
+        Assertions.assertSame(platform, worker.getResourceManagerFactory());
+    }
+
+    @Test
+    void applicationDeploymentIsNotAWorkerExecutionMode() {
+        SeaTunnelConfig config = new SeaTunnelConfig();
+        config.getEngineConfig().setWorkerResourceManager(DeployType.KUBERNETES);
+        IllegalArgumentException failure =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () -> SeaTunnelServerStarter.createWorkerHazelcastInstance(config));
+        Assertions.assertTrue(
+                failure.getMessage()
+                        .contains(
+                                WorkerServerConfigOptions.WORKER_RESOURCE_MANAGER.key()
+                                        + "="
+                                        + DeployType.KUBERNETES));
+    }
+
+    @Test
+    void processCapacityRoundTripsWithoutBecomingSchedulingTags() throws Exception {
+        Address address = new Address("localhost", 5801);
+        WorkerProfile profile =
+                new WorkerProfile(
+                        address,
+                        new ResourceProfile(),
+                        new ResourceProfile(),
+                        false,
+                        new SlotProfile[0],
+                        new SlotProfile[0],
+                        Map.of("zone", "west"));
+        profile.setProcessCapacity(0, Set.of(11L, 22L), Set.of(11L));
+        WorkerProfile received =
+                nodeEngine
+                        .getSerializationService()
+                        .toObject(nodeEngine.getSerializationService().toData(profile));
+        Assertions.assertEquals(Map.of("zone", "west"), received.getAttributes());
+        Assertions.assertEquals(received.getAttributes(), profile.getAttributes());
+        Assertions.assertTrue(received.accepts(11L));
+        Assertions.assertFalse(received.accepts(22L));
+        Assertions.assertFalse(received.accepts(33L));
+    }
+
+    @Test
+    void standaloneMasterKeepsTheNewestCapacityOfEachLiveWorker() throws Exception {
+        Address address = new Address("localhost", 5801);
+        NodeEngine node = mock(NodeEngine.class);
+        ClusterService cluster = mock(ClusterService.class);
+        MemberImpl member = mock(MemberImpl.class);
+        UUID original = UUID.randomUUID();
+        when(node.getClusterService()).thenReturn(cluster);
+        when(cluster.getMember(address)).thenReturn(member);
+        when(member.getUuid()).thenReturn(original);
+        StandaloneResourceManager manager = new StandaloneResourceManager(node, new EngineConfig());
+        try {
+            WorkerProfile full = processProfile(address, original, 2, 0);
+            manager.registerWorker.put(address, processProfile(address, original, 1, 1));
+            manager.heartbeat(full);
+            manager.heartbeat(processProfile(address, original, 1, 1));
+            manager.heartbeat(new WorkerProfile(address));
+            Assertions.assertSame(full, manager.registerWorker.get(address));
+
+            UUID replacement = UUID.randomUUID();
+            when(member.getUuid()).thenReturn(replacement);
+            WorkerProfile restarted = processProfile(address, replacement, 1, 1);
+            manager.heartbeat(restarted);
+            manager.heartbeat(processProfile(address, original, 3, 0));
+            Assertions.assertSame(restarted, manager.registerWorker.get(address));
+
+            when(member.getUuid()).thenReturn(UUID.randomUUID());
+            WorkerProfile threadWorker = new WorkerProfile(address);
+            manager.heartbeat(threadWorker);
+            manager.heartbeat(restarted);
+            Assertions.assertSame(threadWorker, manager.registerWorker.get(address));
+
+            manager.registerWorker.remove(address);
+            when(cluster.getMember(address)).thenReturn(null);
+            manager.heartbeat(restarted);
+            Assertions.assertFalse(manager.registerWorker.containsKey(address));
+        } finally {
+            manager.close();
+        }
+    }
+
+    private static WorkerProfile processProfile(Address address, UUID id, long sequence, int free) {
+        WorkerProfile profile = new WorkerProfile(address);
+        profile.setProcessCapacity(free, Set.of(), Set.of());
+        profile.recordProcessUsage(1 - free, 0, id.toString(), sequence, 0);
+        return profile;
     }
 
     @Test

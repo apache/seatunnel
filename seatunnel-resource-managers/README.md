@@ -2,11 +2,12 @@
 
 > Application mode is an experimental feature.
 
-Optional Kubernetes provider for native Zeta application mode. Each application runs one dedicated master and a fixed number of workers.
+The Kubernetes provider deploys a dedicated master and workers for a Zeta application. The experimental process provider lets each existing worker launch a local JVM per job. Only the parent worker registers slots and joins the cluster.
 
 ```text
 seatunnel-resource-managers/
 ├── pom.xml                       # Parent and aggregator; inherits the repository root
+├── process/                      # Maven artifact: seatunnel-resource-manager-process
 └── kubernetes/                   # Maven artifact: seatunnel-resource-manager-kubernetes
     ├── pom.xml
     └── src/                      # Entrypoint plus config/, cli/, exception/, kubeclient/ and worker/
@@ -23,21 +24,24 @@ engine-server → engine-core
 engine-client → engine-server
 seatunnel-starter → engine-client, engine-server
 kubernetes → engine-client, engine-server
-seatunnel-dist → seatunnel-starter, kubernetes
+process → engine-server
+seatunnel-dist → seatunnel-starter, kubernetes, process
 ```
 
 The deployment-provider SPI resource is `META-INF/services/org.apache.seatunnel.engine.client.deployment.ApplicationClusterDescriptorFactory`.
 
-Arrows mean “depends on”. The root reactor has one `seatunnel-resource-managers` module entry. Its parent POM aggregates `kubernetes`. CI explicitly selects `ci` to exclude distribution packaging.
+Arrows mean “depends on”. The root reactor has one `seatunnel-resource-managers` module entry. Its parent POM aggregates `kubernetes` and `process`. CI explicitly selects `ci` to exclude distribution packaging.
 
-To build the standard SeaTunnel distribution with the Kubernetes provider:
+Build the standard SeaTunnel distribution with both providers.
 
 ```shell
 ./mvnw -Prelease,seatunnel -pl seatunnel-dist -am \
   -DskipTests -Dskip.ui=true package
 ```
 
-The standard archive is `seatunnel-dist/target/apache-seatunnel-${version}-bin.tar.gz`. The provider bundle is placed in `resource-managers/kubernetes` inside the distribution, and the launcher loads only the selected platform.
+The distribution includes the Kubernetes provider in `resource-managers/kubernetes` and the [process provider](../docs/en/architecture/engine/process-resource-manager.md) in `resource-managers/seatunnel-worker-process`.
+
+### Kubernetes integration tests
 
 The unified E2E module uses Maven dependencies to prepare its test runtime, following the existing connector E2E staging mechanism:
 

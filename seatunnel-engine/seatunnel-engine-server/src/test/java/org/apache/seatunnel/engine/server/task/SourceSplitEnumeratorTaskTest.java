@@ -27,6 +27,7 @@ import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.execution.gateway.TaskOperationGateway;
 import org.apache.seatunnel.engine.server.task.context.SeaTunnelSplitEnumeratorContext;
 import org.apache.seatunnel.engine.server.task.operation.source.AssignSplitOperation;
 
@@ -37,7 +38,6 @@ import org.mockito.Mockito;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.spi.impl.operationservice.Operation;
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.io.Serializable;
 import java.lang.reflect.Field;
@@ -96,10 +96,11 @@ public class SourceSplitEnumeratorTaskTest {
                         1, new TaskLocation(new TaskGroupLocation(1, 1, 1), 1, 1), action);
 
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
-        InvocationFuture future = Mockito.mock(InvocationFuture.class);
+        TaskOperationGateway operations = Mockito.mock(TaskOperationGateway.class);
+        Mockito.when(context.getOperations()).thenReturn(operations);
+        CompletableFuture<Object> future = CompletableFuture.completedFuture(null);
         Mockito.when(context.getOrCreateMetricsContext(Mockito.any())).thenReturn(null);
-        Mockito.when(context.sendToMaster(Mockito.any())).thenReturn(future);
-        Mockito.when(future.join()).thenReturn(null);
+        Mockito.when(operations.sendToMaster(Mockito.any())).thenReturn(future);
         TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
         Mockito.when(context.getTaskExecutionService()).thenReturn(taskExecutionService);
 
@@ -149,11 +150,12 @@ public class SourceSplitEnumeratorTaskTest {
                         1, new TaskLocation(new TaskGroupLocation(1, 1, 1), 1, 1), action);
 
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
-        InvocationFuture future = Mockito.mock(InvocationFuture.class);
+        TaskOperationGateway operations = Mockito.mock(TaskOperationGateway.class);
+        Mockito.when(context.getOperations()).thenReturn(operations);
+        CompletableFuture<Object> future = CompletableFuture.completedFuture(null);
         Mockito.when(context.getOrCreateMetricsContext(Mockito.any())).thenReturn(null);
-        Mockito.when(context.sendToMaster(Mockito.any())).thenReturn(future);
-        Mockito.when(context.sendToMember(Mockito.any(), Mockito.any())).thenReturn(future);
-        Mockito.when(future.join()).thenReturn(null);
+        Mockito.when(operations.sendToMaster(Mockito.any())).thenReturn(future);
+        Mockito.when(operations.sendToMember(Mockito.any(), Mockito.any())).thenReturn(future);
         TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
         Mockito.when(context.getTaskExecutionService()).thenReturn(taskExecutionService);
 
@@ -180,7 +182,7 @@ public class SourceSplitEnumeratorTaskTest {
         // Reader re-registers after failover, framework should re-signal.
         enumeratorTask.receivedReader(readerLocation, address);
 
-        Mockito.verify(context, Mockito.times(2)).sendToMember(Mockito.any(), Mockito.any());
+        Mockito.verify(operations, Mockito.times(2)).sendToMember(Mockito.any(), Mockito.any());
     }
 
     @Test
@@ -204,11 +206,12 @@ public class SourceSplitEnumeratorTaskTest {
                         1, new TaskLocation(new TaskGroupLocation(1, 1, 1), 1, 1), action);
 
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
-        InvocationFuture<Object> future = Mockito.mock(InvocationFuture.class);
+        TaskOperationGateway operations = Mockito.mock(TaskOperationGateway.class);
+        Mockito.when(context.getOperations()).thenReturn(operations);
+        CompletableFuture<Object> future = CompletableFuture.completedFuture(null);
         Mockito.when(context.getOrCreateMetricsContext(Mockito.any())).thenReturn(null);
-        Mockito.when(context.sendToMaster(Mockito.any())).thenReturn(future);
-        Mockito.when(context.sendToMember(Mockito.any(), Mockito.any())).thenReturn(future);
-        Mockito.when(future.join()).thenReturn(null);
+        Mockito.when(operations.sendToMaster(Mockito.any())).thenReturn(future);
+        Mockito.when(operations.sendToMember(Mockito.any(), Mockito.any())).thenReturn(future);
         TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
         Mockito.when(context.getTaskExecutionService()).thenReturn(taskExecutionService);
 
@@ -292,10 +295,13 @@ public class SourceSplitEnumeratorTaskTest {
                         1, new TaskLocation(new TaskGroupLocation(1, 1, 1), 1, 1), action);
 
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
-        InvocationFuture<Object> future = Mockito.mock(InvocationFuture.class);
+        TaskOperationGateway operations = Mockito.mock(TaskOperationGateway.class);
+        Mockito.when(context.getOperations()).thenReturn(operations);
+        CompletableFuture<Object> future = Mockito.mock(CompletableFuture.class);
         Mockito.when(context.getOrCreateMetricsContext(Mockito.any())).thenReturn(null);
-        Mockito.when(context.sendToMaster(Mockito.any())).thenReturn(future);
-        Mockito.when(context.sendToMember(Mockito.any(), Mockito.any())).thenReturn(future);
+        Mockito.when(operations.sendToMaster(Mockito.any())).thenReturn(future);
+        Mockito.when(operations.sendToMember(Mockito.any(), Mockito.any())).thenReturn(future);
+        Mockito.when(future.toCompletableFuture()).thenReturn(future);
         Mockito.when(future.join())
                 .thenAnswer(
                         invocation -> {
@@ -352,8 +358,10 @@ public class SourceSplitEnumeratorTaskTest {
             executorService.shutdownNow();
         }
 
-        ArgumentCaptor<Operation> operationCaptor = ArgumentCaptor.forClass(Operation.class);
-        Mockito.verify(context).sendToMember(operationCaptor.capture(), Mockito.eq(firstAddress));
+        ArgumentCaptor<AssignSplitOperation> operationCaptor =
+                ArgumentCaptor.forClass(AssignSplitOperation.class);
+        Mockito.verify(operations)
+                .sendToMember(operationCaptor.capture(), Mockito.eq(firstAddress));
         Operation operation = operationCaptor.getValue();
         Assertions.assertInstanceOf(AssignSplitOperation.class, operation);
         Assertions.assertEquals(firstReader, readField(operation, "taskID"));

@@ -41,7 +41,6 @@ import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import com.hazelcast.cluster.Address;
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
@@ -57,6 +56,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.ExecutionException;
@@ -165,6 +165,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
         }
         if (barrier.snapshot()) {
             this.getExecutionContext()
+                    .getOperations()
                     .sendToMaster(
                             new TaskAcknowledgeOperation(
                                     this.taskLocation,
@@ -174,6 +175,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
                                                     ActionStateKey.of(source),
                                                     -1,
                                                     Collections.singletonList(serialize)))))
+                    .toCompletableFuture()
                     .join();
         }
 
@@ -309,7 +311,9 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
                     taskLocation.getTaskIndex(),
                     taskLocation);
             this.getExecutionContext()
+                    .getOperations()
                     .sendToMaster(new CloseIdleReaderOperation(jobID, taskLocation))
+                    .toCompletableFuture()
                     .join();
         }
     }
@@ -344,6 +348,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
                 // The reader closes automatically after reading
                 if (prepareCloseStatus) {
                     this.getExecutionContext()
+                            .getOperations()
                             .sendToMaster(new LastCheckpointNotifyOperation(jobID, taskLocation));
                     currState = PREPARE_CLOSE;
                 } else if (prepareCloseTriggered) {
@@ -379,7 +384,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
     }
 
     private void sendToActiveReader(Barrier barrier) {
-        List<InvocationFuture<?>> futures = new ArrayList<>();
+        List<CompletionStage<?>> futures = new ArrayList<>();
         taskMemberMapping.forEach(
                 (location, address) -> {
                     if (barrier.closedTasks().contains(location)) {
@@ -392,10 +397,11 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
                             address.toString());
                     futures.add(
                             this.getExecutionContext()
+                                    .getOperations()
                                     .sendToMember(
                                             new BarrierFlowOperation(barrier, location), address));
                 });
-        futures.forEach(InvocationFuture::join);
+        futures.forEach(reply -> reply.toCompletableFuture().join());
     }
 
     @Override

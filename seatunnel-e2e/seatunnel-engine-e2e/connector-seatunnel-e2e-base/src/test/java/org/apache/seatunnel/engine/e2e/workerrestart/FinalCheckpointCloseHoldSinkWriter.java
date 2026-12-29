@@ -26,6 +26,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -46,6 +47,8 @@ import java.util.stream.Collectors;
  */
 @Slf4j
 public class FinalCheckpointCloseHoldSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void> {
+
+    public static final String WRITE_FAILURE = "Injected writer failure before stuck close";
 
     private final String holdKey;
 
@@ -80,6 +83,12 @@ public class FinalCheckpointCloseHoldSinkWriter extends AbstractSinkWriter<SeaTu
                         .collect(Collectors.joining("\t")));
         fileWriter.newLine();
         writtenRows++;
+        // Only the file-backed failure probe arms this marker in the child JVM's gate directory.
+        if (writtenRows == 1
+                && holdKey.startsWith("file:")
+                && Files.exists(Path.of(URI.create(holdKey)).resolveSibling("fail-write"))) {
+            throw new IOException(WRITE_FAILURE);
+        }
     }
 
     /**

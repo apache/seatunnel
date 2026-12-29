@@ -19,5 +19,7 @@ package org.apache.seatunnel.engine.common.runtime;
 
 public enum DeployType {
     STANDALONE,
-    KUBERNETES
+    KUBERNETES,
+    /** A worker allocates one local child JVM per job. */
+    PROCESS
 }

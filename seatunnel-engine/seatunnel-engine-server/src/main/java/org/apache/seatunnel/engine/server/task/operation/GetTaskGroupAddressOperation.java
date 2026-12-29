@@ -27,6 +27,7 @@ import com.hazelcast.cluster.Address;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
+import lombok.Getter;
 
 import java.io.IOException;
 import java.util.Objects;
@@ -34,7 +35,7 @@ import java.util.Objects;
 public class GetTaskGroupAddressOperation extends TracingOperation
         implements IdentifiedDataSerializable {
 
-    private TaskLocation taskLocation;
+    @Getter private TaskLocation taskLocation;
 
     private Address response;
 

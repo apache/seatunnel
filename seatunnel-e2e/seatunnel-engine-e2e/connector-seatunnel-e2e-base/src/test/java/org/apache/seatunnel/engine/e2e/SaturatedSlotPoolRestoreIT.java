@@ -30,8 +30,11 @@ import org.apache.seatunnel.engine.e2e.saturatedslotrestore.SaturatedSlotProbe;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
+import org.apache.seatunnel.engine.server.service.slot.SlotService;
+import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
@@ -182,6 +185,12 @@ public class SaturatedSlotPoolRestoreIT {
             sampler = new RestoreWindowSampler(masterNode, workerNode, jobId);
             sampler.start();
 
+            // The worker reuses its fixed slot objects. Retain the pre-restore assignment tokens.
+            Map<Integer, String> originalAssignments = new HashMap<>();
+            for (SlotProfile slot : liveWorkerProfile(workerNode).getAssignedSlots()) {
+                originalAssignments.put(slot.getSlotID(), slot.getSequence());
+            }
+            Assertions.assertEquals(POOL_SIZE, originalAssignments.size());
             recorder.arm();
             awaitFailure(recorder);
             awaitRestoredWriter(recorder);
@@ -226,6 +235,24 @@ public class SaturatedSlotPoolRestoreIT {
                     "Exactly one in-place restore attempt must be spent on the injected failure");
             awaitJobStatus(job, JobStatus.RUNNING);
             awaitSaturatedPool(workerNode);
+
+            // Replaying an old token must leave the new assignment intact, even for the same job.
+            SlotService slots = seaTunnelServer(workerNode).getSlotService();
+            for (SlotProfile current : liveWorkerProfile(workerNode).getAssignedSlots()) {
+                String oldToken = originalAssignments.get(current.getSlotID());
+                Assertions.assertNotNull(oldToken);
+                Assertions.assertNotEquals(oldToken, current.getSequence());
+                SlotProfile original =
+                        new SlotProfile(
+                                current.getWorker(),
+                                current.getSlotID(),
+                                current.getResourceProfile(),
+                                oldToken);
+                original.assign(jobId);
+                Assertions.assertThrows(
+                        WrongTargetSlotException.class, () -> slots.releaseSlot(jobId, original));
+                Assertions.assertNotNull(slots.getSlotContext(current));
+            }
 
             // The restored pipeline is alive: it keeps writing rows beyond the restored state.
             awaitRowsBeyond(recorder, restoredRowCount + 20);

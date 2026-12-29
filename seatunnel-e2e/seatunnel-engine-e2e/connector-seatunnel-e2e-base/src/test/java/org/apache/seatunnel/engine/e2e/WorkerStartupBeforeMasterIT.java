@@ -26,9 +26,11 @@ import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.joiner.LiteNodeDropOutTcpIpJoiner;
+import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 
@@ -136,6 +138,50 @@ public class WorkerStartupBeforeMasterIT {
 
     /** Bound for the worker to reach that retry state before the master is allowed to start. */
     private static final long WORKER_JOIN_OBSERVATION_TIMEOUT_SECONDS = 120;
+
+    @Test
+    public void testCombinedMemberEmitsWorkerRegistrationSignalAndRegistersWorker() {
+        String testClusterName =
+                TestUtils.getClusterName("WorkerStartupBeforeMasterIT-combined-member");
+        int memberPort = TestUtils.getAvailablePort(1);
+        String memberAddressString = "localhost:" + memberPort;
+
+        HazelcastInstanceImpl combinedNode = null;
+        try (WorkerRegistrationCapture registrationCapture = WorkerRegistrationCapture.install()) {
+            SeaTunnelConfig combinedConfig =
+                    getSeaTunnelConfig(testClusterName, memberPort, memberAddressString);
+            Assertions.assertEquals(
+                    DeployType.STANDALONE,
+                    combinedConfig.getEngineConfig().getWorkerResourceManager(),
+                    "default combined member must stay in thread mode");
+
+            combinedNode = SeaTunnelServerStarter.createHazelcastInstance(combinedConfig);
+            awaitClusterSize(combinedNode, 1);
+
+            Member localMember = combinedNode.getCluster().getLocalMember();
+            Assertions.assertFalse(
+                    localMember.isLiteMember(), "combined member must not start as a lite member");
+            Address localAddress = localMember.getAddress();
+            awaitRegisteredWorker(combinedNode, localAddress);
+
+            String expectedMessage = "received new worker register: " + localAddress;
+            Awaitility.await()
+                    .atMost(CLUSTER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(100, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            1,
+                                            registrationCapture.countMatching(expectedMessage),
+                                            "combined member must emit the address-specific worker"
+                                                    + " registration log once, captured="
+                                                    + registrationCapture.lines()));
+        } finally {
+            if (combinedNode != null) {
+                combinedNode.shutdown();
+            }
+        }
+    }
 
     @Test
     public void testWorkerStartedBeforeMasterJoinsAndRunsAJob() throws Exception {
@@ -669,6 +715,62 @@ public class WorkerStartupBeforeMasterIT {
         public void close() {
             stop();
             String loggerName = LiteNodeDropOutTcpIpJoiner.class.getName();
+            loggerContext.getConfiguration().removeLogger(loggerName);
+            loggerContext.updateLoggers();
+        }
+    }
+
+    /**
+     * Captures INFO logs emitted by {@link AbstractResourceManager} so container startup log probes
+     * ({@code received new worker register: <address>}) are verified directly in-process even when
+     * the surrounding E2E Log4j2 configuration defaults to WARN.
+     */
+    private static final class WorkerRegistrationCapture extends AbstractAppender
+            implements AutoCloseable {
+
+        private final LoggerContext loggerContext;
+        private final List<String> lines = new CopyOnWriteArrayList<>();
+
+        private WorkerRegistrationCapture(LoggerContext loggerContext) {
+            super(
+                    "WorkerStartupBeforeMasterIT-worker-register-capture",
+                    null,
+                    PatternLayout.createDefaultLayout(),
+                    false,
+                    Property.EMPTY_ARRAY);
+            this.loggerContext = loggerContext;
+        }
+
+        static WorkerRegistrationCapture install() {
+            LoggerContext loggerContext = (LoggerContext) LogManager.getContext(false);
+            WorkerRegistrationCapture capture = new WorkerRegistrationCapture(loggerContext);
+            capture.start();
+            String loggerName = AbstractResourceManager.class.getName();
+            LoggerConfig loggerConfig = new LoggerConfig(loggerName, Level.INFO, true);
+            loggerConfig.addAppender(capture, Level.INFO, null);
+            Configuration configuration = loggerContext.getConfiguration();
+            configuration.addLogger(loggerName, loggerConfig);
+            loggerContext.updateLoggers();
+            return capture;
+        }
+
+        @Override
+        public void append(LogEvent event) {
+            lines.add(event.getMessage().getFormattedMessage());
+        }
+
+        long countMatching(String exactMessage) {
+            return lines.stream().filter(exactMessage::equals).count();
+        }
+
+        List<String> lines() {
+            return lines;
+        }
+
+        @Override
+        public void close() {
+            stop();
+            String loggerName = AbstractResourceManager.class.getName();
             loggerContext.getConfiguration().removeLogger(loggerName);
             loggerContext.updateLoggers();
         }

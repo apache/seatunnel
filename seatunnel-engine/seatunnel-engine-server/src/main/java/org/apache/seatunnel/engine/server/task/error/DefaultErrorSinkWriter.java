@@ -45,6 +45,7 @@ import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.function.RunnableWithException;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
+import org.apache.seatunnel.engine.server.execution.policy.TaskExecutionLease;
 import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelSinkPluginDiscovery;
 
 import lombok.extern.slf4j.Slf4j;
@@ -89,6 +90,7 @@ public class DefaultErrorSinkWriter<T> implements ErrorSinkRowWriter<T> {
 
     private transient SeaTunnelRowType errorRowType;
     private transient SeaTunnelSink<SeaTunnelRow, ?, ?, ?> errorSink;
+    private transient TaskExecutionLease lease = TaskExecutionLease.UNRESTRICTED;
     private transient SinkWriter<SeaTunnelRow, ?, ?> writer;
     private transient BlockingQueue<SeaTunnelRow> queue;
     private transient Thread workerThread;
@@ -127,7 +129,18 @@ public class DefaultErrorSinkWriter<T> implements ErrorSinkRowWriter<T> {
 
     /** Initializes the child sink and worker thread during task startup. */
     public void open() {
+        open(TaskExecutionLease.UNRESTRICTED);
+    }
+
+    /** Binds the stage lease before creating the connector or starting the drain thread. */
+    public void open(TaskExecutionLease lease) {
+        this.lease = lease;
         ensureInitialized();
+    }
+
+    /** Acquires the writer after queue or lock waits, which may outlast the write window. */
+    private SinkWriter<SeaTunnelRow, ?, ?> activeWriter() {
+        return lease.acquire(writer);
     }
 
     @Override
@@ -229,8 +242,7 @@ public class DefaultErrorSinkWriter<T> implements ErrorSinkRowWriter<T> {
         waitForPendingRows(DEFAULT_CLOSE_TIMEOUT_MILLIS);
         throwWorkerFailureIfAny();
 
-        SinkWriter<SeaTunnelRow, ?, ?> sinkWriter = this.writer;
-        if (sinkWriter == null) {
+        if (writer == null) {
             return;
         }
         synchronized (writerLock) {
@@ -238,12 +250,12 @@ public class DefaultErrorSinkWriter<T> implements ErrorSinkRowWriter<T> {
             try {
                 RunnableWithException flushAction = writerContext.getFlushAction();
                 if (flushAction != null) {
-                    flushAction.run();
+                    lease.acquire(flushAction).run();
                 }
                 if (checkpointId == null) {
-                    sinkWriter.prepareCommit();
+                    activeWriter().prepareCommit();
                 } else {
-                    sinkWriter.prepareCommit(checkpointId);
+                    activeWriter().prepareCommit(checkpointId);
                 }
             } catch (Throwable e) {
                 workerFailure = e;
@@ -397,7 +409,8 @@ public class DefaultErrorSinkWriter<T> implements ErrorSinkRowWriter<T> {
             this.writerContext = writerContext;
             @SuppressWarnings("unchecked")
             SinkWriter<SeaTunnelRow, ?, ?> sinkWriter =
-                    (SinkWriter<SeaTunnelRow, ?, ?>) sink.createWriter(writerContext);
+                    (SinkWriter<SeaTunnelRow, ?, ?>)
+                            lease.acquire(sink).createWriter(writerContext);
             this.writer = sinkWriter;
 
             int capacity =
@@ -484,7 +497,7 @@ public class DefaultErrorSinkWriter<T> implements ErrorSinkRowWriter<T> {
     }
 
     private void drainLoop() {
-        final SinkWriter<SeaTunnelRow, ?, ?> sinkWriter = this.writer;
+
         try {
             while (!closed || !queue.isEmpty()) {
                 SeaTunnelRow row;
@@ -514,7 +527,7 @@ public class DefaultErrorSinkWriter<T> implements ErrorSinkRowWriter<T> {
                 log.debug("Writing error row to sink: {}", row);
                 try {
                     synchronized (writerLock) {
-                        sinkWriter.write(row);
+                        activeWriter().write(row);
                     }
                 } catch (Throwable writeEx) {
                     workerFailure = writeEx;
@@ -536,8 +549,8 @@ public class DefaultErrorSinkWriter<T> implements ErrorSinkRowWriter<T> {
             }
         } finally {
             try {
-                if (sinkWriter != null) {
-                    sinkWriter.close();
+                if (writer != null) {
+                    activeWriter().close();
                 }
             } catch (Throwable closeEx) {
                 if (closeEx instanceof Error) {
@@ -693,12 +706,12 @@ public class DefaultErrorSinkWriter<T> implements ErrorSinkRowWriter<T> {
     }
 
     private void closeWriterIfPossible() {
-        SinkWriter<SeaTunnelRow, ?, ?> sinkWriter = this.writer;
-        if (sinkWriter == null) {
+
+        if (writer == null) {
             return;
         }
         try {
-            sinkWriter.close();
+            activeWriter().close();
         } catch (Exception e) {
             throw new RuntimeException("Failed to close error sink writer", e);
         } finally {

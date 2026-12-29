@@ -25,6 +25,7 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.BlockTask;
+import org.apache.seatunnel.engine.server.execution.CooperativeTaskCalls;
 import org.apache.seatunnel.engine.server.execution.ExceptionTestTask;
 import org.apache.seatunnel.engine.server.execution.FixedCallTestTimeTask;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
@@ -246,6 +247,53 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     }
 
     @Test
+    void cancelledCallCannotInterruptTheNextGroupOnTheSameWorker() throws Exception {
+        CooperativeTaskCalls first = new CooperativeTaskCalls();
+        CooperativeTaskCalls next = new CooperativeTaskCalls();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch secondEntered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Task blocked = Mockito.mock(Task.class);
+        Task healthy = Mockito.mock(Task.class);
+        Mockito.when(blocked.call())
+                .thenAnswer(
+                        invocation -> {
+                            entered.countDown();
+                            release.await(10, TimeUnit.SECONDS);
+                            return ProgressState.DONE;
+                        });
+        Mockito.when(healthy.call())
+                .thenAnswer(
+                        invocation -> {
+                            secondEntered.countDown();
+                            assertTrue(release.await(10, TimeUnit.SECONDS));
+                            return ProgressState.DONE;
+                        });
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            Future<Boolean> result =
+                    worker.submit(
+                            () -> {
+                                Assertions.assertThrows(
+                                        InterruptedException.class, () -> first.invoke(blocked));
+                                Assertions.assertFalse(Thread.currentThread().isInterrupted());
+                                Assertions.assertFalse(first.invoke(blocked));
+                                return next.invoke(healthy);
+                            });
+            assertTrue(entered.await(10, TimeUnit.SECONDS));
+            first.cancel();
+            assertTrue(secondEntered.await(10, TimeUnit.SECONDS));
+            first.cancel();
+            release.countDown();
+            assertTrue(result.get(10, TimeUnit.SECONDS));
+            Mockito.verify(blocked).call();
+        } finally {
+            release.countDown();
+            worker.shutdownNow();
+        }
+    }
+
+    @Test
     public void testCancel() {
         TaskExecutionService taskExecutionService = server.getTaskExecutionService();
 
@@ -305,16 +353,17 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         TestTask testTask1 = new TestTask(stop, sleepTime, true);
         TestTask testTask2 = new TestTask(stop, sleepTime, false);
 
+        TaskGroupLocation location =
+                new TaskGroupLocation(jobId, pipeLineId, FLAKE_ID_GENERATOR.newId());
+        Assertions.assertFalse(taskExecutionService.isGroupActive(location));
         final CompletableFuture<TaskExecutionState> completableFuture =
                 deployLocalTask(
                         taskExecutionService,
                         new TaskGroupDefaultImpl(
-                                new TaskGroupLocation(
-                                        jobId, pipeLineId, FLAKE_ID_GENERATOR.newId()),
-                                "ts",
-                                Lists.newArrayList(testTask1, testTask2)));
+                                location, "ts", Lists.newArrayList(testTask1, testTask2)));
         final CompletableFuture<TaskExecutionState> completionCallback =
                 completableFuture.whenComplete((unused, throwable) -> futureMark.set(true));
+        assertTrue(taskExecutionService.isGroupActive(location));
         stop.set(true);
 
         await().atMost(sleepTime + 10000, TimeUnit.MILLISECONDS)
@@ -323,6 +372,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                             assertEquals(FINISHED, completionCallback.get().getExecutionState());
                         });
         assertTrue(futureMark.get());
+        Assertions.assertFalse(taskExecutionService.isGroupActive(location));
     }
 
     @Test

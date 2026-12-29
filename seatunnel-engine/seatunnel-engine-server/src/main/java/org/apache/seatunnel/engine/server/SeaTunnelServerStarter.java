@@ -50,13 +50,8 @@ public class SeaTunnelServerStarter {
 
     public static HazelcastInstanceImpl createHazelcastInstance(
             @NonNull SeaTunnelConfig seaTunnelConfig, String customInstanceName) {
-        return initializeHazelcastInstance(seaTunnelConfig, customInstanceName);
-    }
-
-    private static HazelcastInstanceImpl initializeHazelcastInstance(
-            @NonNull SeaTunnelConfig seaTunnelConfig, String customInstanceName) {
-        return createHazelcastInstance(
-                seaTunnelConfig, customInstanceName, new ResourceManagerFactory());
+        return startMember(
+                seaTunnelConfig, customInstanceName, new SeaTunnelNodeContext(seaTunnelConfig));
     }
 
     /** Creates a configured member with its resource manager factory. */
@@ -64,6 +59,17 @@ public class SeaTunnelServerStarter {
             @NonNull SeaTunnelConfig seaTunnelConfig,
             String customInstanceName,
             @NonNull ResourceManagerFactory resourceManagerFactory) {
+        return startMember(
+                seaTunnelConfig,
+                customInstanceName,
+                new SeaTunnelNodeContext(seaTunnelConfig, resourceManagerFactory));
+    }
+
+    /** Starts the selected member with the shared Hazelcast and telemetry configuration. */
+    private static HazelcastInstanceImpl startMember(
+            SeaTunnelConfig seaTunnelConfig,
+            String customInstanceName,
+            SeaTunnelNodeContext context) {
         // set the default async executor for Hazelcast InvocationFuture
         ConcurrencyUtil.setDefaultAsyncExecutor(CompletableFuture.EXECUTOR);
 
@@ -79,8 +85,7 @@ public class SeaTunnelServerStarter {
                                 HazelcastInstanceFactory.newHazelcastInstance(
                                         seaTunnelConfig.getHazelcastConfig(),
                                         instanceName,
-                                        new SeaTunnelNodeContext(
-                                                seaTunnelConfig, resourceManagerFactory)))
+                                        context))
                         .getOriginal();
         // init telemetry instance
         if (condition) {
@@ -95,13 +100,13 @@ public class SeaTunnelServerStarter {
         seaTunnelConfig
                 .getEngineConfig()
                 .setClusterRole(EngineConfig.ClusterRole.MASTER_AND_WORKER);
-        return initializeHazelcastInstance(seaTunnelConfig, null);
+        return createHazelcastInstance(seaTunnelConfig);
     }
 
     public static HazelcastInstanceImpl createMasterHazelcastInstance(
             @NonNull SeaTunnelConfig seaTunnelConfig) {
         seaTunnelConfig.getEngineConfig().setClusterRole(EngineConfig.ClusterRole.MASTER);
-        return initializeHazelcastInstance(seaTunnelConfig, null);
+        return createHazelcastInstance(seaTunnelConfig);
     }
 
     public static HazelcastInstanceImpl createMasterHazelcastInstance(
@@ -122,7 +127,7 @@ public class SeaTunnelServerStarter {
         seaTunnelConfig.getEngineConfig().setClusterRole(EngineConfig.ClusterRole.WORKER);
         // in hazelcast lite node will not store IMap data.
         seaTunnelConfig.getHazelcastConfig().setLiteMember(true);
-        return initializeHazelcastInstance(seaTunnelConfig, null);
+        return createHazelcastInstance(seaTunnelConfig);
     }
 
     public static HazelcastInstanceImpl createHazelcastInstance() {

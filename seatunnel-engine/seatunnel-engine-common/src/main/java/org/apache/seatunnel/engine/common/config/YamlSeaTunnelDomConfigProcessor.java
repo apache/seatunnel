@@ -37,6 +37,7 @@ import org.apache.seatunnel.engine.common.config.server.TelemetryConfig;
 import org.apache.seatunnel.engine.common.config.server.TelemetryLogsConfig;
 import org.apache.seatunnel.engine.common.config.server.TelemetryMetricConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
+import org.apache.seatunnel.engine.common.runtime.DeployType;
 
 import org.w3c.dom.NamedNodeMap;
 import org.w3c.dom.Node;
@@ -206,6 +207,59 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                                     + " must in [ALL, OFF, PART]");
                 }
                 engineConfig.setTaskExecutionThreadShareMode(ThreadShareMode.valueOf(mode));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.WORKER_RESOURCE_MANAGER
+                    .key()
+                    .equals(name)) {
+                engineConfig.setWorkerResourceManager(
+                        DeployType.valueOf(getTextContent(node).trim().toUpperCase(Locale.ROOT)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_LIMIT
+                    .key()
+                    .equals(name)) {
+                engineConfig.setJobProcessLimit(getIntegerValue(name, getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_TOTAL_MEMORY_MB
+                    .key()
+                    .equals(name)) {
+                engineConfig.setJobProcessTotalMemoryMb(
+                        getIntegerValue(name, getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_TOTAL_CPU_MILLIS
+                    .key()
+                    .equals(name)) {
+                engineConfig.setJobProcessTotalCpuMillis(
+                        getIntegerValue(name, getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions
+                    .JOB_PROCESS_MAX_CONCURRENT_STARTS
+                    .key()
+                    .equals(name)) {
+                engineConfig.setJobProcessMaxConcurrentStarts(
+                        getIntegerValue(name, getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_MAX_SLOTS
+                    .key()
+                    .equals(name)) {
+                engineConfig.setJobProcessMaxSlots(getIntegerValue(name, getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_PROTECTION
+                    .key()
+                    .equals(name)) {
+                parseWorkerLoadProtection(engineConfig, node);
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_CGROUP_ROOT
+                    .key()
+                    .equals(name)) {
+                engineConfig.setJobProcessCgroupRoot(getTextContent(node).trim());
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_CPU_MILLIS
+                    .key()
+                    .equals(name)) {
+                engineConfig.setJobProcessCpuMillis(getIntegerValue(name, getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_MEMORY_MB
+                    .key()
+                    .equals(name)) {
+                engineConfig.setJobProcessMemoryMb(getIntegerValue(name, getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_MAX_HEAP_MB
+                    .key()
+                    .equals(name)) {
+                engineConfig.setJobProcessMaxHeapMb(getIntegerValue(name, getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_HEAP_MB
+                    .key()
+                    .equals(name)) {
+                engineConfig.setJobProcessHeapMb(getIntegerValue(name, getTextContent(node)));
             } else if (ServerConfigOptions.WorkerServerConfigOptions.SLOT_SERVICE
                     .key()
                     .equals(name)) {
@@ -730,5 +784,49 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
             }
         }
         return metadataConfig;
+    }
+
+    /** Reject unknown keys so a misspelling cannot silently disable worker protection. */
+    private void parseWorkerLoadProtection(EngineConfig config, Node parent) {
+        for (Node node : childElements(parent)) {
+            String name = cleanNodeName(node);
+            if (ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_ENABLED
+                    .key()
+                    .equals(name)) {
+                config.setWorkerLoadEnabled(getBooleanValue(getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions
+                    .WORKER_LOAD_MAX_SYSTEM_CPU_USAGE
+                    .key()
+                    .equals(name)) {
+                config.setWorkerLoadMaxSystemCpuUsage(Double.parseDouble(getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions
+                    .WORKER_LOAD_MAX_SYSTEM_MEMORY_USAGE
+                    .key()
+                    .equals(name)) {
+                config.setWorkerLoadMaxSystemMemoryUsage(Double.parseDouble(getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_JVM_HEAP_USAGE
+                    .key()
+                    .equals(name)) {
+                config.setWorkerLoadMaxJvmHeapUsage(Double.parseDouble(getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_DISK_USAGE
+                    .key()
+                    .equals(name)) {
+                config.setWorkerLoadMaxDiskUsage(Double.parseDouble(getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions
+                    .WORKER_LOAD_MIN_AVAILABLE_MEMORY_MB
+                    .key()
+                    .equals(name)) {
+                config.setWorkerLoadMinAvailableMemoryMb(
+                        getIntegerValue(name, getTextContent(node)));
+            } else {
+                throw new IllegalArgumentException(
+                        "Unknown "
+                                + ServerConfigOptions.WorkerServerConfigOptions
+                                        .WORKER_LOAD_PROTECTION
+                                        .key()
+                                + " option "
+                                + name);
+            }
+        }
     }
 }

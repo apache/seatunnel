@@ -30,6 +30,7 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointException;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.execution.policy.TaskExecutionLease;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
@@ -103,6 +104,11 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
         this.receivedSinkWriter = false;
     }
 
+    /** Restore, commit and abort can arrive on different callback threads. */
+    private SinkAggregatedCommitter<CommandInfoT, AggregatedCommitInfoT> activeCommitter() {
+        return TaskExecutionLease.forTask(this).acquire(aggregatedCommitter);
+    }
+
     @Override
     public void init() throws Exception {
         super.init();
@@ -115,7 +121,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
         this.commitInfoSerializer = sink.getSink().getCommitInfoSerializer().get();
         this.aggregatedCommitInfoSerializer =
                 sink.getSink().getAggregatedCommitInfoSerializer().get();
-        aggregatedCommitter.init();
+        activeCommitter().init();
         log.debug(
                 "starting seatunnel sink aggregated committer task, sink name[{}] ",
                 sink.getName());
@@ -192,7 +198,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
     @Override
     public void close() throws IOException {
         super.close();
-        aggregatedCommitter.close();
+        activeCommitter().close();
         progress.done();
         completableFuture.complete(null);
     }
@@ -223,7 +229,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
             if (commitInfoCache.containsKey(barrier.getId())) {
                 log.debug("commitInfoCache contains Key [{}]", barrier.getId());
                 AggregatedCommitInfoT aggregatedCommitInfoT =
-                        aggregatedCommitter.combine(commitInfoCache.get(barrier.getId()));
+                        activeCommitter().combine(commitInfoCache.get(barrier.getId()));
                 log.debug("get the aggregatedCommitInfoT [{}]", aggregatedCommitInfoT);
                 checkpointCommitInfoMap.put(
                         barrier.getId(), Collections.singletonList(aggregatedCommitInfoT));
@@ -239,6 +245,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
                             checkpointCommitInfoMap.getOrDefault(
                                     barrier.getId(), Collections.emptyList()));
             this.getExecutionContext()
+                    .getOperations()
                     .sendToMaster(
                             new TaskAcknowledgeOperation(
                                     this.taskLocation,
@@ -246,6 +253,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
                                     Collections.singletonList(
                                             new ActionSubtaskState(
                                                     ActionStateKey.of(sink), -1, states))))
+                    .toCompletableFuture()
                     .join();
         }
 
@@ -271,8 +279,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
                                                         aggregatedCommitInfoSerializer.deserialize(
                                                                 bytes)))
                         .collect(Collectors.toList());
-        List<AggregatedCommitInfoT> commit =
-                aggregatedCommitter.restoreCommit(aggregatedCommitInfos);
+        List<AggregatedCommitInfoT> commit = activeCommitter().restoreCommit(aggregatedCommitInfos);
         if (CollectionUtils.isNotEmpty(commit)) {
             log.error("aggregated committer error: {}", commit.size());
             throw new CheckpointException(CheckpointCloseReason.AGGREGATE_COMMIT_ERROR);
@@ -313,7 +320,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
                     checkpointCommitInfoMap.remove(key);
                     commitInfoCache.remove(key);
                 });
-        List<AggregatedCommitInfoT> commit = aggregatedCommitter.commit(aggregatedCommitInfo);
+        List<AggregatedCommitInfoT> commit = activeCommitter().commit(aggregatedCommitInfo);
         tryClose(checkpointId);
         if (!CollectionUtils.isEmpty(commit)) {
             log.error("aggregated committer error: {}", commit.size());
@@ -323,7 +330,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
 
     @Override
     public void notifyCheckpointAborted(long checkpointId) throws Exception {
-        aggregatedCommitter.abort(checkpointCommitInfoMap.get(checkpointId));
+        activeCommitter().abort(checkpointCommitInfoMap.get(checkpointId));
         checkpointCommitInfoMap.remove(checkpointId);
         commitInfoCache.remove(checkpointId);
         checkpointBarrierCounter.remove(checkpointId);

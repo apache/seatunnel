@@ -501,6 +501,7 @@ env {
 
 - [引擎架构](engine-architecture.md)
 - [DAG 执行](dag-execution.md)
+- [作业进程隔离](process-resource-manager.md)
 - [架构概述](../overview.md)
 
 ## 12. 参考资料

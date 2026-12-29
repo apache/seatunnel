@@ -24,6 +24,7 @@ import org.apache.seatunnel.engine.server.task.Progress;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.CancelTaskOperation;
 import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupIsExecutingOperation;
+import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupOwnershipOperation;
 import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 import org.apache.seatunnel.engine.server.task.operation.DeleteConnectorJarInExecutionNode;
 import org.apache.seatunnel.engine.server.task.operation.DeployTaskOperation;
@@ -113,6 +114,8 @@ public class TaskDataSerializerHook implements DataSerializerHook {
 
     public static final int SOURCE_ENUMERATOR_EVENT_TYPE = 29;
 
+    public static final int CHECK_TASKGROUP_OWNERSHIP_OPERATION = 30;
+
     public static final int FACTORY_ID =
             FactoryIdHelper.getFactoryId(
                     SeaTunnelFactoryIdConstant.SEATUNNEL_TASK_DATA_SERIALIZER_FACTORY,
@@ -177,6 +180,8 @@ public class TaskDataSerializerHook implements DataSerializerHook {
                     return new SourceEnumeratorEventOperation();
                 case CHECK_TASKGROUP_IS_EXECUTING:
                     return new CheckTaskGroupIsExecutingOperation();
+                case CHECK_TASKGROUP_OWNERSHIP_OPERATION:
+                    return new CheckTaskGroupOwnershipOperation();
                 case GET_METRICS_OPERATION:
                     return new GetMetricsOperation();
                 case SEND_CONNECTOR_JAR_TO_MEMBER_NODE_OPERATION:

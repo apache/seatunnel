@@ -138,20 +138,14 @@ public class SeaTunnelServer
 
     /** Lazy load for Slot Service */
     public SlotService getSlotService() {
-        // If the node is master node, the slot service is not needed.
-        if (EngineConfig.ClusterRole.MASTER.ordinal()
-                == seaTunnelConfig.getEngineConfig().getClusterRole().ordinal()) {
+        if (!seaTunnelConfig.getEngineConfig().getClusterRole().hasWorker()) {
             return null;
         }
 
         if (slotService == null) {
             synchronized (this) {
                 if (slotService == null) {
-                    SlotService service =
-                            new DefaultSlotService(
-                                    nodeEngine,
-                                    taskExecutionService,
-                                    seaTunnelConfig.getEngineConfig().getSlotServiceConfig());
+                    SlotService service = createSlotService();
                     service.init();
                     slotService = service;
                 }
@@ -181,15 +175,11 @@ public class SeaTunnelServer
 
         eventService = new EventService(nodeEngine);
 
-        if (EngineConfig.ClusterRole.MASTER_AND_WORKER.ordinal()
-                == seaTunnelConfig.getEngineConfig().getClusterRole().ordinal()) {
+        EngineConfig.ClusterRole role = seaTunnelConfig.getEngineConfig().getClusterRole();
+        if (role.hasWorker()) {
             startWorker();
-            startMaster();
-
-        } else if (EngineConfig.ClusterRole.WORKER.ordinal()
-                == seaTunnelConfig.getEngineConfig().getClusterRole().ordinal()) {
-            startWorker();
-        } else {
+        }
+        if (role.hasMaster()) {
             startMaster();
         }
 
@@ -256,10 +246,22 @@ public class SeaTunnelServer
                 TimeUnit.SECONDS);
     }
 
+    /** Creates the local task endpoint once, before the worker advertises slots. */
+    protected TaskExecutionService createTaskExecutionService() {
+        return new TaskExecutionService(
+                classLoaderService, nodeEngine, engineContext, eventService);
+    }
+
+    /** Creates the slot service for the current worker without starting its heartbeat. */
+    protected SlotService createSlotService() {
+        return new DefaultSlotService(
+                nodeEngine,
+                taskExecutionService,
+                seaTunnelConfig.getEngineConfig().getSlotServiceConfig());
+    }
+
     private void startWorker() {
-        taskExecutionService =
-                new TaskExecutionService(
-                        classLoaderService, nodeEngine, engineContext, eventService);
+        taskExecutionService = createTaskExecutionService();
         nodeEngine.getMetricsRegistry().registerDynamicMetricsProvider(taskExecutionService);
         taskExecutionService.start();
         getSlotService();

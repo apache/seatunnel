@@ -30,6 +30,7 @@ import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
+import lombok.Getter;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -39,7 +40,7 @@ public class AssignSplitOperation<SplitT extends SourceSplit> extends TracingOpe
         implements IdentifiedDataSerializable {
 
     private List<byte[]> splits;
-    private TaskLocation taskID;
+    @Getter private TaskLocation taskID;
 
     public AssignSplitOperation() {}
 
