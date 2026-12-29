@@ -102,7 +102,7 @@ Multi-table options. When the upstream source outputs several tables, one RowKin
 
 Using default configuration to convert CDC data to Append-Only mode, with RowKind saved in short format.
 
-```yaml
+```hocon
 env {
   parallelism = 1
   job.mode = "STREAMING"
@@ -158,7 +158,7 @@ Output data (Append-Only format):
 
 Using full format to output RowKind with a custom field name.
 
-```yaml
+```hocon
 env {
   parallelism = 1
   job.mode = "STREAMING"
@@ -217,7 +217,7 @@ Output data (Append-Only format, FULL format):
 
 Using FakeSource to generate test data, demonstrating the transformation effects of various RowKinds.
 
-```yaml
+```hocon
 env {
   parallelism = 1
   job.mode = "BATCH"

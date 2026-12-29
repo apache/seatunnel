@@ -482,7 +482,10 @@ public class DorisMultiReadIT extends AbstractDorisIT {
                     new SeaTunnelRow(
                             new Object[] {
                                 Long.valueOf(i),
-                                GenerateTestData.genInt(),
+                                // F_INT is deterministic and disjoint from the F_ID domain, so the
+                                // Assert sink can prove the projected INT column arrived with its
+                                // own value instead of validating a random int.
+                                1000 + i,
                                 GenerateTestData.genBigint(),
                                 GenerateTestData.genTinyint(),
                                 GenerateTestData.genSmallint(),

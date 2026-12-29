@@ -106,16 +106,20 @@ public class SparkDataWriter<CommitInfoT, StateT> implements DataWriter<Internal
 
     @Override
     public void abort() throws IOException {
-        try (Closeable cleanup = this::closeResources) {
+        try (Closeable cleanup = this::closeResources;
+                Closeable rollback = this::abortCommitter) {
             sinkWriter.abortPrepare();
-            if (sinkCommitter != null) {
-                if (latestCommitInfoT == null) {
-                    sinkCommitter.abort(Collections.emptyList());
-                } else {
-                    sinkCommitter.abort(Collections.singletonList(latestCommitInfoT));
-                }
-            }
-            cleanCommitInfo();
+        }
+    }
+
+    private void abortCommitter() throws IOException {
+        CommitInfoT commitInfo = latestCommitInfoT;
+        cleanCommitInfo();
+        if (sinkCommitter != null) {
+            sinkCommitter.abort(
+                    commitInfo == null
+                            ? Collections.emptyList()
+                            : Collections.singletonList(commitInfo));
         }
     }
 

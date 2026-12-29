@@ -33,7 +33,6 @@ import org.apache.spark.sql.catalyst.InternalRow;
 import org.apache.spark.sql.sources.v2.writer.DataWriter;
 import org.apache.spark.sql.sources.v2.writer.DataWriterFactory;
 
-import java.io.IOException;
 import java.sql.DriverManager;
 
 public class SparkDataWriterFactory<CommitInfoT, StateT> implements DataWriterFactory<InternalRow> {
@@ -89,11 +88,15 @@ public class SparkDataWriterFactory<CommitInfoT, StateT> implements DataWriterFa
                         new DefaultEventProcessor(jobId),
                         dirtyRecordCollector);
         SinkWriter<SeaTunnelRow, CommitInfoT, StateT> writer;
-        SinkCommitter<CommitInfoT> committer;
         try {
             writer = sink.createWriter(context);
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to create SinkWriter.", e);
+        } catch (Exception failure) {
+            try {
+                dirtyRecordCollector.close();
+            } catch (Exception closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
+            throw new RuntimeException("Failed to create SinkWriter.", failure);
         }
         writer =
                 DirtyDataAwareSinkWriter.wrap(
@@ -105,11 +108,16 @@ public class SparkDataWriterFactory<CommitInfoT, StateT> implements DataWriterFa
                                 : null,
                         context);
         try {
-            committer = sink.createCommitter().orElse(null);
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to create SinkCommitter.", e);
+            SinkCommitter<CommitInfoT> committer = sink.createCommitter().orElse(null);
+            return new SparkDataWriter<>(
+                    writer, committer, new MultiTableManager(catalogTables), epochId, context);
+        } catch (Exception failure) {
+            try {
+                writer.close();
+            } catch (Exception closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
+            throw new RuntimeException("Failed to create SinkCommitter.", failure);
         }
-        return new SparkDataWriter<>(
-                writer, committer, new MultiTableManager(catalogTables), epochId, context);
     }
 }
