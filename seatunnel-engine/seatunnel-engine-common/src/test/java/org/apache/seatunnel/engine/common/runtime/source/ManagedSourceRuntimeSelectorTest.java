@@ -66,6 +66,40 @@ class ManagedSourceRuntimeSelectorTest {
     }
 
     @Test
+    void jobModeCannotBypassClusterPermissionOrSelectAHalfManagedLane() {
+        SeaTunnelSource<?, ?, ?> source = Mockito.mock(SeaTunnelSource.class);
+        ManagedSourceRuntimeConfig config = new ManagedSourceRuntimeConfig();
+        Assertions.assertThrows(
+                IllegalStateException.class,
+                () -> ManagedSourceRuntimeSelector.select(source, config, "MANAGED"));
+        Assertions.assertEquals(
+                ManagedSourceRuntimeMode.LEGACY,
+                ManagedSourceRuntimeSelector.select(source, config, "AUTO").getMode());
+        config.setEnabled(true);
+        Assertions.assertEquals(
+                ManagedSourceRuntimeMode.LEGACY,
+                ManagedSourceRuntimeSelector.select(source, config, "legacy").getMode());
+        Mockito.verifyNoInteractions(source);
+        Mockito.when(source.getPluginName()).thenReturn("coordinator-only");
+        Mockito.when(source.getManagedSourceCapability())
+                .thenReturn(
+                        ManagedSourceCapability.builder()
+                                .supportsManagedCoordinator(true)
+                                .supportsAsyncEnumerator(true)
+                                .usesSourceEvents(false)
+                                .build());
+        Assertions.assertEquals(
+                ManagedSourceRuntimeMode.LEGACY,
+                ManagedSourceRuntimeSelector.select(source, config, "AUTO").getMode());
+        Assertions.assertThrows(
+                IllegalStateException.class,
+                () -> ManagedSourceRuntimeSelector.select(source, config, "MANAGED"));
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> ManagedSourceRuntimeSelector.select(source, config, "unknown"));
+    }
+
+    @Test
     void shouldRejectManagedLaneWhenAllTaskThreadsAreShared() {
         ManagedSourceRuntimeSelection managed =
                 new ManagedSourceRuntimeSelection(
@@ -104,6 +138,11 @@ class ManagedSourceRuntimeSelectorTest {
                 .thenReturn(
                         ManagedSourceCapability.builder()
                                 .supportsManagedCoordinator(true)
+                                .supportsManagedReader(true)
+                                .supportsBoundedPoll(true)
+                                .supportsWakeup(true)
+                                .supportsAttemptFencing(true)
+                                .stableSplitIdentifiers(true)
                                 .usesSourceEvents(true)
                                 .supportsAsyncEnumerator(true)
                                 .build());
@@ -123,6 +162,11 @@ class ManagedSourceRuntimeSelectorTest {
                 .thenReturn(
                         ManagedSourceCapability.builder()
                                 .supportsManagedCoordinator(true)
+                                .supportsManagedReader(true)
+                                .supportsBoundedPoll(true)
+                                .supportsWakeup(true)
+                                .supportsAttemptFencing(true)
+                                .stableSplitIdentifiers(true)
                                 .usesSourceEvents(false)
                                 .build());
         ManagedSourceRuntimeConfig config = new ManagedSourceRuntimeConfig();

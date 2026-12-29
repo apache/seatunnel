@@ -174,11 +174,6 @@ public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunne
         ((SourceFlowLifeCycle<T, SplitT>) startFlowLifeCycle).receivedSplits(splits);
     }
 
-    /** Transfers operation-owned split bytes to the managed Reader owner thread. */
-    public void receivedSerializedSourceSplit(List<byte[]> splits) {
-        ((SourceFlowLifeCycle<T, SplitT>) startFlowLifeCycle).receivedSerializedSplits(splits);
-    }
-
     /**
      * Returns whether the source metadata identifies an unbounded reader. Missing metadata is
      * treated as unknown, so master-switch restore cannot classify it as an idle-closed reader.

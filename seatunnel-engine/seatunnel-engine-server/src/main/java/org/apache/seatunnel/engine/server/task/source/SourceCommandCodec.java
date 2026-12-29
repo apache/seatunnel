@@ -44,7 +44,7 @@ public final class SourceCommandCodec {
     public static final int CHECKPOINT_ID_CODEC = 4;
     public static final int COMMAND_APPLIED_CODEC = 5;
     public static final int READER_CHECKPOINT_REPORT_CODEC = 6;
-    public static final int RESTORED_SPLITS_CODEC = 7;
+    public static final int RESTORE_PROOF_CODEC = 9;
     public static final int NO_MORE_SPLITS_CODEC = 8;
     public static final int PAYLOAD_VERSION = 1;
 
@@ -250,20 +250,11 @@ public final class SourceCommandCodec {
         }
     }
 
-    /**
-     * Encodes connector split states together with assignment ownership proofs restored from the
-     * same completed checkpoint.
-     */
-    public static byte[] encodeRestoredSplits(
-            List<byte[]> connectorSplitStates, List<String> checkpointOwnedSplitIds) {
-        requireEncodableCount(connectorSplitStates.size(), "restored connector split");
+    /** Restore carries only ownership evidence; connector state never leaves the Reader. */
+    public static byte[] encodeRestoreProof(List<String> checkpointOwnedSplitIds) {
         requireEncodableCount(checkpointOwnedSplitIds.size(), "restored assignment proof");
         try (ByteArrayOutputStream bytes = new ByteArrayOutputStream();
                 DataOutputStream out = new DataOutputStream(bytes)) {
-            out.writeInt(connectorSplitStates.size());
-            for (byte[] connectorSplitState : connectorSplitStates) {
-                writeBytes(out, connectorSplitState);
-            }
             out.writeInt(checkpointOwnedSplitIds.size());
             for (String splitId : checkpointOwnedSplitIds) {
                 writeString(out, splitId);
@@ -271,25 +262,20 @@ public final class SourceCommandCodec {
             out.flush();
             return bytes.toByteArray();
         } catch (IOException e) {
-            throw new IllegalStateException("Failed to encode restored Source splits", e);
+            throw new IllegalStateException("Failed to encode Source restore proof", e);
         }
     }
 
-    /** Decodes a bounded restored-split transfer on the coordinator event-loop owner. */
-    public static RestoredSplits decodeRestoredSplits(byte[] payload) throws IOException {
+    /** Decodes a bounded restore proof on the coordinator event-loop owner. */
+    public static List<String> decodeRestoreProof(byte[] payload) throws IOException {
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
-            int stateCount = readCount(in, "restored connector split");
-            List<byte[]> connectorSplitStates = new ArrayList<>(stateCount);
-            for (int i = 0; i < stateCount; i++) {
-                connectorSplitStates.add(readBytes(in));
-            }
             int proofCount = readCount(in, "restored assignment proof");
             List<String> checkpointOwnedSplitIds = new ArrayList<>(proofCount);
             for (int i = 0; i < proofCount; i++) {
                 checkpointOwnedSplitIds.add(readString(in));
             }
             require(in.available() == 0, "Trailing restored Source split payload");
-            return new RestoredSplits(connectorSplitStates, checkpointOwnedSplitIds);
+            return checkpointOwnedSplitIds;
         }
     }
 
@@ -315,12 +301,8 @@ public final class SourceCommandCodec {
         return Math.addExact(Integer.BYTES, splitId.length());
     }
 
-    static int restoredSplitsBaseSize() {
-        return Integer.BYTES * 2;
-    }
-
-    static int restoredSplitStateEntrySize(byte[] state) {
-        return encodedBytesSize(state);
+    static int restoreProofBaseSize() {
+        return Integer.BYTES;
     }
 
     static int restoredSplitProofEntrySize(String splitId) {
@@ -474,26 +456,6 @@ public final class SourceCommandCodec {
 
         public List<String> getSplitIds() {
             return splitIds;
-        }
-    }
-
-    /** Connector split states and engine-owned assignment proofs from one restore chunk. */
-    public static final class RestoredSplits {
-        private final List<byte[]> connectorSplitStates;
-        private final List<String> checkpointOwnedSplitIds;
-
-        private RestoredSplits(
-                List<byte[]> connectorSplitStates, List<String> checkpointOwnedSplitIds) {
-            this.connectorSplitStates = Collections.unmodifiableList(connectorSplitStates);
-            this.checkpointOwnedSplitIds = Collections.unmodifiableList(checkpointOwnedSplitIds);
-        }
-
-        public List<byte[]> getConnectorSplitStates() {
-            return connectorSplitStates;
-        }
-
-        public List<String> getCheckpointOwnedSplitIds() {
-            return checkpointOwnedSplitIds;
         }
     }
 }

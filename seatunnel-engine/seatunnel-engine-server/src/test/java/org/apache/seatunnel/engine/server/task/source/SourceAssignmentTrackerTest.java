@@ -125,6 +125,17 @@ class SourceAssignmentTrackerTest {
     }
 
     @Test
+    void onlyUnprovenAssignmentsCanBeReplayed() {
+        SourceAssignmentTracker tracker = new SourceAssignmentTracker(10, 16_384L);
+        recordAssignment(tracker, "command-1", 1L, 0, "attempt-1");
+        Assertions.assertEquals(
+                Collections.singletonList("command-1"), tracker.replayIdsForReader(0));
+        tracker.markRestoredSplitsIncluded(
+                new java.util.HashSet<>(Arrays.asList("split-1", "split-2")));
+        Assertions.assertTrue(tracker.replayIdsForReader(0).isEmpty());
+    }
+
+    @Test
     void shouldRejectUnalignedAssignmentPayloads() {
         SourceAssignmentTracker tracker = new SourceAssignmentTracker(10, 16_384L);
 

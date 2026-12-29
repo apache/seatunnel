@@ -32,7 +32,15 @@ Source 才会在新部署时进入受管通道：
 2. 连接器声明了兼容的 `ManagedSourceCapability`。
 3. 运行时协议与恢复 checkpoint 中的元数据一致。
 
-一旦功能已开启而任一兼容性 gate 不满足，部署都会 fail-closed，不会静默改变执行语义。
+在作业的 `env` 中设置 `source.runtime.mode`。未设置时沿用集群策略：关闭时为 `LEGACY`，开启时为 `MANAGED`。
+
+| 模式 | 行为 |
+| --- | --- |
+| `LEGACY` | 即使集群已开启，也只走旧通道。 |
+| `AUTO` | 集群关闭或某个 Source 未同时声明受管 Reader 和 Coordinator 时，该 Source 走旧通道。 |
+| `MANAGED` | 要求集群开启且每个 Source 都满足受管契约，否则部署失败。 |
+
+不接受未知模式。协议、状态、线程模型等校验失败不会触发自动降级。
 
 ## 运行模型
 
@@ -54,11 +62,7 @@ Source 才会在新部署时进入受管通道：
 - Mailbox、outbound command、scheduler callback、async queue 和 assignment history 都有 count
   或 byte 硬上限，并为 barrier 与 terminal control 保留容量。
 
-引擎不会自动删除旧连接器内部的锁。功能关闭时，连接器继续走 Legacy 通道；功能开启后，
-未通过受管契约认证的连接器会在部署期被直接拒绝。
-Capability 按组件生效：Iceberg coordinator-only 灰度只把 discovery 和 coordinator state 迁入受管
-owner，Reader transport 与 Reader 锁仍明确保留在 Legacy 通道。只有 Reader 与 coordinator
-capability 同时启用时，“operation thread 不执行 connector code”才是端到端保证。
+旧通道保留连接器现有的锁。受管通道必须同时接管 Reader 和 Coordinator，不支持混合通道。
 
 ## 开启灰度
 
@@ -85,9 +89,7 @@ seatunnel:
 |---|---|
 | FakeSource | 受管 Reader poll、availability、split state 与 checkpoint 顺序 |
 | Kafka | 后台 fetcher 隔离、异步 commit 回调、split discovery 与 assignment |
-| Iceberg（仅流模式） | 通过 coordinator scheduler 执行阻塞式流发现。批模式同步规划 split，未通过认证，开启该功能时会在部署阶段失败 |
-
-仅开启功能并不足以启用受管通道。连接器未声明兼容 capability 时，部署会直接失败。
+| Iceberg | 暂不开放混合通道。批和流作业使用 `LEGACY` 或 `AUTO`；严格受管模式拒绝部署。 |
 
 受管通道要求每个 Source task 固定由一个 owner 线程执行。`task_execution_thread_share_mode` 为 `ALL`
 时，协作式 worker 线程池可能在不同线程上执行同一 task 的连续轮次，因此部署会直接失败。请使用
@@ -99,7 +101,7 @@ seatunnel:
 
 | 配置项 | 默认值 | 作用 |
 |---|---:|---|
-| `enabled` | `false` | 是否允许新 physical plan 选择受管通道；开启后，不兼容的 Source 连接器会在部署期直接失败 |
+| `enabled` | `false` | 是否允许新 physical plan 选择受管通道；默认严格模式下，不兼容的 Source 连接器会在部署期直接失败 |
 | `runtime-protocol-version` | `1` | 引擎与连接器必须一致的协议版本 |
 | `reader-mailbox-max-commands` | `1024` | 单 Reader command 总容量 |
 | `reader-mailbox-max-bytes` | `4194304` | 单 Reader command 字节容量 |
@@ -150,9 +152,14 @@ Split assignment 按以下协议推进：
 Rescale 时先用完成 checkpoint 中的 split identity 对账，再把无法确认的 assignment 返回
 Enumerator。关闭 checkpoint 的作业只保留 ledger 到 application proof，不能声称 checkpoint
 durability。
-只有并行度不变时才保留逐 Reader 的 no-more-splits 状态。发生 rescale 后只传播全局
-end-of-input；旧 subtask 的局部结束状态会被丢弃，由新 Reader 与恢复后的 Enumerator 重新协商，
-避免新 Reader 被提前结束。
+每个目标只有一个在途命令。分片在发送队首才从有界账本编码，结束信号和 barrier 不得超越它。
+传输准入只释放发送额度，不转移 checkpoint 所有权。
+
+Reader 在自己的执行线程安装 Zeta 重分配的分片，只向 Coordinator 回传分片 ID 证明，不回传位点。
+Kafka 枚举器保留已分配分区清单，避免异步发现重复分配；孤立分片在异步发现前重新分配。
+所有 Reader 对账后，枚举器按新代次重新确认结束，不重放上次的结束信号。
+恢复握手语义已改变，试点期间请统一升级所有节点，不混用不同草稿版本。
+
 分块 checkpoint report 和恢复 ownership proof 只有在同一 fenced group 的所有 chunk 到齐后才会
 生效。累积的 split ID 统一计入 worker 内存预算，并在完成、checkpoint 结束、attempt 替换或
 runtime 关闭时释放。
@@ -163,10 +170,10 @@ Schema-change checkpoint 使用显式状态机。Schema change 过程中收到 g
 ## 监控
 
 使用 `ManagedSourceCapability.builder()` 实现 `SeaTunnelSource.getManagedSourceCapability()`，
-声明协议版本、状态版本和要托管的 Reader 或 Coordinator（也可以同时托管两者）。协议 1 必须声明
+声明协议版本、状态版本以及受管 Reader 和 Coordinator。协议 1 必须声明
 `usesSourceEvents(false)`。Reader 应支持有界轮询、唤醒及执行尝试隔离，恢复前后保持 split ID 稳定。
 受管 Coordinator 必须声明支持异步枚举，并将阻塞 I/O 移出事件循环。启用受管模式后，不兼容的
-Source 会在计划阶段被拒绝。运行旧版 Source 时请关闭该模式。
+Source 会在计划阶段被拒绝。运行旧版 Source 时请选择 `LEGACY` 或 `AUTO`。
 
 下列指标名称均为前缀，实际后缀为 `#<sourceRuntimeId>#attempt-<executionId>`。
 仅在开启引擎可观测性时逐条计量转发耗时（`SourceManagedCollectBlockedNs`），每轮汇总一次。每个 Reader 每分钟最多输出一条软预算超时警告，计数器仍记录每次超时。
@@ -206,6 +213,15 @@ admission 超预算、async timeout 出现，或 wakeup timeout 非零，应停�
 `admissionMaxNs` 是上报的最大准入耗时（纳秒，缺失时为 -1），`admissionOver` 是累计超预算次数，
 不是窗口增量。单节点短测无法确定稳态堆用量，也不能替代下面的生产验收。
 
+使用以下命令单独验证作业级旧通道覆盖，以及并行度 3 下连续两次 Reader 确认失败后的恢复：
+
+```bash
+./mvnw -nsu -Dmaven.gitcommitid.skip=true -pl seatunnel-engine/seatunnel-engine-server -Dtest=ManagedSourceRecoveryTest -Dsource.recovery=true test
+```
+
+测试检查执行尝试更换、分片 ID 不重复且持续减少，以及最后一次恢复后写入 Console 的行数与恢复点剩余行数相等。
+这是单节点任务故障，不是进程宕机、跨节点恢复或事务型 Sink 的端到端 exactly-once 证明。
+
 ## 生产准入
 
 使用相同硬件、JVM 和 workload，对比受管通道与 Legacy 基线：
@@ -227,8 +243,8 @@ assignment 不出现无界增长。Reader 与 coordinator 全量认证时必须�
 
 1. 保持 `enabled: false`，先冻结 Legacy 基线。
 2. 先只在承载 `FakeSource` workload 的非生产集群开启功能，完成恢复、rescale 和 mailbox saturation 测试。
-3. Kafka 或 Iceberg 通过 conformance 与性能 gate 后，只灰度一个真实 workload。
-4. 每次只扩大一种 workload；未支持的连接器仍留在 `enabled: false` 的集群。
+3. Kafka 通过 conformance 与性能 gate 后，只灰度一个真实 workload。
+4. 每次只扩大一种 workload；其他作业显式选择 `LEGACY`。
 5. 触发停止条件时，立即禁止新部署选择受管通道。
 
 不要把受管 checkpoint 恢复到 Legacy 通道。需要可恢复回滚时，应维持同一受管 selection 直到灰度

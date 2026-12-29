@@ -46,6 +46,13 @@ public class EnvCommonOptions {
                     .defaultValue(JobMode.BATCH)
                     .withDescription("The job mode of this job, support Batch and Stream");
 
+    public static final Option<String> SOURCE_RUNTIME_MODE =
+            Options.key("source.runtime.mode")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription(
+                            "Zeta Source lane: LEGACY, AUTO or MANAGED. If absent, inherit the cluster switch.");
+
     public static Option<Integer> JOB_RETRY_TIMES =
             Options.key("job.retry.times")
                     .intType()

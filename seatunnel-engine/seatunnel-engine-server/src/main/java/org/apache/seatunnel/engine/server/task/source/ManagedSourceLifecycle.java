@@ -227,6 +227,13 @@ public final class ManagedSourceLifecycle {
         failure = null;
     }
 
+    /** A new assignment epoch must drain only after the enumerator confirms its new end. */
+    public void restoreForNewAssignment(Snapshot snapshot) {
+        restoreSnapshot(snapshot);
+        restoreDraining = false;
+        closeLatched = false;
+    }
+
     public Snapshot snapshot() {
         return new Snapshot(
                 mainState,

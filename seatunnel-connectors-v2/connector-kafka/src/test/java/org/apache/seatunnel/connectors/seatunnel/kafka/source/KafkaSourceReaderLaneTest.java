@@ -19,13 +19,16 @@ package org.apache.seatunnel.connectors.seatunnel.kafka.source;
 
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SourceReader;
+import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.api.source.managed.PollContext;
 import org.apache.seatunnel.api.source.managed.PollStatus;
+import org.apache.seatunnel.api.source.scheduler.CoordinatorScheduler;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.seatunnel.common.source.reader.RecordsWithSplitIds;
 import org.apache.seatunnel.connectors.seatunnel.common.source.reader.SourceReaderOptions;
 import org.apache.seatunnel.connectors.seatunnel.kafka.source.fetch.KafkaSourceFetcherManager;
+import org.apache.seatunnel.connectors.seatunnel.kafka.state.KafkaSourceState;
 
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
@@ -33,6 +36,7 @@ import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.Test;
 
 import java.util.Collections;
+import java.util.Properties;
 import java.util.concurrent.LinkedBlockingQueue;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -44,6 +48,42 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class KafkaSourceReaderLaneTest {
+    @Test
+    @SuppressWarnings("unchecked")
+    void managedRestoreKeepsInventoryAndRedispatchesOnlyOrphansBeforeDiscovery() throws Exception {
+        KafkaSourceConfig kafkaSourceConfig = mock(KafkaSourceConfig.class);
+        SourceSplitEnumerator.Context<KafkaSourceSplit> context =
+                mock(SourceSplitEnumerator.Context.class);
+        when(context.isManagedCoordinatorRuntime()).thenReturn(true);
+        when(context.isAssignmentCapacityAvailable()).thenReturn(true);
+        when(context.getCoordinatorScheduler()).thenReturn(mock(CoordinatorScheduler.class));
+        when(context.currentParallelism()).thenReturn(1);
+        when(context.registeredReaders()).thenReturn(Collections.singleton(0));
+        when(kafkaSourceConfig.getBootstrap()).thenReturn("localhost:9092");
+        when(kafkaSourceConfig.getProperties()).thenReturn(new Properties());
+        KafkaSourceSplit active =
+                new KafkaSourceSplit(
+                        TablePath.DEFAULT, new TopicPartition("topic", 0), 41L, Long.MAX_VALUE);
+        KafkaSourceSplit orphan =
+                new KafkaSourceSplit(
+                        TablePath.DEFAULT, new TopicPartition("topic", 1), 72L, Long.MAX_VALUE);
+        KafkaSourceState state =
+                new KafkaSourceState(
+                        new java.util.HashSet<>(java.util.Arrays.asList(active, orphan)));
+        KafkaSourceSplitEnumerator enumerator =
+                new KafkaSourceSplitEnumerator(kafkaSourceConfig, context, state, true, true);
+        try {
+            enumerator.open();
+            enumerator.addSplitsBack(Collections.singletonList(orphan), 0);
+            enumerator.run();
+            verify(context).assignSplit(0, Collections.singletonList(orphan));
+            verify(context, never()).signalNoMoreSplits(any(Integer.class));
+            assertEquals(state.getAssignedSplit(), enumerator.snapshotState(1).getAssignedSplit());
+        } finally {
+            enumerator.close();
+        }
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void legacyPollDoesNotDrainManagedCallbacksOrInstallNotifier() throws Exception {

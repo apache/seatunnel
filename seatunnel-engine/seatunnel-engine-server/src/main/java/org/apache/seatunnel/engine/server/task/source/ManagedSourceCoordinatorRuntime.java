@@ -31,8 +31,6 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
-import org.apache.seatunnel.engine.server.task.operation.checkpoint.BarrierFlowOperation;
-import org.apache.seatunnel.engine.server.task.operation.source.AssignSplitOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.ManagedSourceCommandOperation;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 
@@ -105,8 +103,7 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
     private long inboundReservedBytes;
     private int inboundMailboxCommands;
     private int inboundReservedCommands;
-    private int outboundCommands;
-    private long outboundBytes;
+    private final SourceEventGateway.Usage outbound = new SourceEventGateway.Usage();
     private long cachedOldestInboundAgeNanos;
     private long lastOldestInboundSampleNanos;
     private long assignmentBackpressureStartNanos;
@@ -125,6 +122,9 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
         this.splitSerializer = splitSerializer;
         this.enumeratorStateSerializer = enumeratorStateSerializer;
         this.config = config;
+        if (!selection.getMode().hasManagedReader()) {
+            throw new IllegalArgumentException("A managed coordinator requires a managed Reader");
+        }
         this.selection = selection;
         this.metrics =
                 new ManagedSourceRuntimeMetrics(
@@ -213,8 +213,7 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
                 || registration.getReaderLocation().getTaskIndex() < 0
                 || registration.getReaderLocation().getTaskIndex()
                         >= task.getSourceAction().getParallelism()
-                || (selection.getMode().hasManagedReader()
-                        && registration.getReaderExecutionId() <= 0)
+                || registration.getReaderExecutionId() <= 0
                 || !selection.getCapabilityDigest().equals(registration.getCapabilityDigest())
                 || registration.getFirstReaderCommandSequence() <= 0
                 || registration.getRestoredAppliedWatermark() < 0
@@ -247,108 +246,6 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
                             registration.getReaderAttemptId()));
             return registrationStatus(SourceCommandAdmissionStatus.ACCEPTED);
         }
-    }
-
-    public void admitLegacyRegistration(TaskLocation readerLocation, Address readerAddress) {
-        SourceCommandAdmissionStatus status =
-                admitRegistration(
-                        new ManagedSourceRegistration(
-                                readerLocation,
-                                readerAddress,
-                                0L,
-                                "legacy-reader-" + readerLocation.getTaskID(),
-                                selection.getRuntimeProtocolVersion(),
-                                selection.getCapabilityDigest(),
-                                1L,
-                                0L,
-                                0L));
-        if (status != SourceCommandAdmissionStatus.ACCEPTED
-                && status != SourceCommandAdmissionStatus.DUPLICATE) {
-            throw new IllegalStateException(
-                    "Legacy Source Reader registration rejected: " + status);
-        }
-    }
-
-    public void admitLegacySplitRequest(int subtask) {
-        requireControlAdmission(
-                () -> enumerator.handleSplitRequest(subtask),
-                "legacy-reader-split-request-" + subtask);
-    }
-
-    public void admitLegacySourceEvent(int subtask, SourceEvent event) {
-        requireControlAdmission(
-                () -> enumerator.handleSourceEvent(subtask, event),
-                "legacy-reader-source-event-" + subtask);
-    }
-
-    public void admitLegacyReaderFinished(TaskLocation readerLocation) {
-        requireControlAdmission(
-                () -> task.managedReaderFinished(readerLocation),
-                "legacy-reader-finished-" + readerLocation.getTaskID(),
-                true);
-    }
-
-    public void admitLegacyRestoredSplits(List<SplitT> splits, int subtask) {
-        requireControlAdmission(
-                () -> {
-                    assignmentTracker.markRestoredSplitsIncluded(
-                            splits.stream().map(SourceSplit::splitId).collect(Collectors.toSet()));
-                    enumerator.addSplitsBack(splits, subtask);
-                },
-                "legacy-restored-splits-" + subtask);
-    }
-
-    /**
-     * Defers connector split deserialization and restore callbacks to the coordinator owner thread.
-     *
-     * @param serializedSplits connector split state bytes received from a failed Reader
-     * @param subtask failed Reader subtask
-     * @return false only if no bytes were retained and the caller may retry this chunk
-     */
-    public boolean admitLegacySerializedRestoredSplits(List<byte[]> serializedSplits, int subtask) {
-        List<byte[]> owned = new ArrayList<>(serializedSplits.size());
-        long totalBytes = 0L;
-        for (byte[] serializedSplit : serializedSplits) {
-            if (serializedSplit == null) {
-                throw new IllegalArgumentException(
-                        "Managed Source restored split payload must not be null");
-            }
-            totalBytes = Math.addExact(totalBytes, serializedSplit.length);
-            if (totalBytes > config.getReaderMailboxMaxBytes()) {
-                throw new IllegalArgumentException(
-                        "Managed Source restored split payload exceeds mailbox byte limit");
-            }
-            owned.add(serializedSplit);
-        }
-        List<byte[]> immutableOwned = Collections.unmodifiableList(owned);
-        if (!outboundMemoryBudget.tryReserve(totalBytes)) {
-            return false;
-        }
-        long reservedBytes = totalBytes;
-        boolean admitted =
-                admitControl(
-                        () -> {
-                            try {
-                                List<SplitT> splits = new ArrayList<>(immutableOwned.size());
-                                for (byte[] serializedSplit : immutableOwned) {
-                                    splits.add(splitSerializer.deserialize(serializedSplit));
-                                }
-                                assignmentTracker.markRestoredSplitsIncluded(
-                                        splits.stream()
-                                                .map(SourceSplit::splitId)
-                                                .collect(Collectors.toSet()));
-                                enumerator.addSplitsBack(splits, subtask);
-                            } finally {
-                                outboundMemoryBudget.release(reservedBytes);
-                            }
-                        },
-                        "legacy-serialized-restored-splits-" + subtask,
-                        false,
-                        () -> outboundMemoryBudget.release(reservedBytes));
-        if (!admitted) {
-            outboundMemoryBudget.release(reservedBytes);
-        }
-        return admitted;
     }
 
     public SourceCommandAdmissionAck admitReaderCommand(SourceCommandEnvelope command) {
@@ -497,10 +394,6 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
             return;
         }
         ReaderRegistration reader = requireReadyReader(subtask);
-        if (!selection.getMode().hasManagedReader()) {
-            dispatchLegacyReaderSplits(reader, splits);
-            return;
-        }
 
         List<SerializedSplit> serialized =
                 splits.stream().map(this::serializeSplit).collect(Collectors.toList());
@@ -512,28 +405,18 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
                     chunk.stream().map(value -> value.splitId).collect(Collectors.toList());
             List<byte[]> splitPayloads =
                     chunk.stream().map(value -> value.payload).collect(Collectors.toList());
-            byte[] payload = SourceCommandCodec.encodeSplitAssignment(splitIds, splitPayloads);
-            SourceCommandEnvelope command =
-                    newReaderCommand(
-                            reader,
-                            SourceCommandKind.ASSIGN_SPLITS,
-                            SourceCommandDurability.CHECKPOINT_COUPLED,
-                            SourceCommandCodec.SPLIT_ASSIGNMENT_CODEC,
-                            assignmentGroupId,
-                            chunkIndex,
-                            chunks.size(),
-                            payload);
+            String commandId = UUID.randomUUID().toString();
             assignmentTracker.recordDispatched(
-                    command.getCommandId(),
+                    commandId,
                     assignmentGroupId,
-                    command.getSenderSequence(),
+                    nextSequence(reader),
                     subtask,
                     reader.attemptId,
                     chunkIndex,
                     chunks.size(),
                     splitIds,
                     splitPayloads);
-            sendReaderCommand(reader, command);
+            enqueueAssignment(reader, commandId);
         }
     }
 
@@ -551,14 +434,6 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
     }
 
     private void sendNoMoreSplits(ReaderRegistration reader) {
-        if (!selection.getMode().hasManagedReader()) {
-            task.getExecutionContext()
-                    .sendToMember(
-                            new AssignSplitOperation<>(reader.location, Collections.emptyList()),
-                            reader.address);
-            reader.noMoreSplitsGenerationSent = 1L;
-            return;
-        }
         long generation =
                 Math.max(
                         Math.addExact(nextNoMoreSplitsGeneration, 1L),
@@ -575,16 +450,13 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
                         1,
                         SourceCommandCodec.encodeNoMoreSplits(generation));
         reader.noMoreSplitsGenerationSent = generation;
-        pendingApplicationAcks.add(command.getCommandId());
+        reader.endCommandId = command.getCommandId();
+        pendingApplicationAcks.add(reader.endCommandId);
         sendReaderCommand(reader, command);
     }
 
     public void sendEventToReader(int subtask, SourceEvent event) {
         checkOwner();
-        if (!selection.getMode().hasManagedReader()) {
-            // Preserve the legacy context's historical no-op behavior.
-            return;
-        }
         throw new UnsupportedOperationException(
                 "Managed Source custom events require a versioned event codec, which protocol version 1 does not expose");
     }
@@ -617,26 +489,10 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
             nextReaderCommandSequences.putAll(restored.getNextReaderCommandSequences());
         }
         noMoreSplitsSubtasks.clear();
-        allReadersNoMoreSplits = restored.isAllReadersNoMoreSplits();
-        noMoreSplitsSubtasks.addAll(reconcileNoMoreSplitsSubtasks(restored, currentParallelism));
+        // Terminal signals belong to the prior registration, not to the restored partition set.
+        allReadersNoMoreSplits = false;
         nextNoMoreSplitsGeneration = restored.getNextNoMoreSplitsGeneration();
         return restored;
-    }
-
-    static Set<Integer> reconcileNoMoreSplitsSubtasks(
-            ManagedCoordinatorCheckpointState restored, int currentParallelism) {
-        if (currentParallelism <= 0) {
-            throw new IllegalArgumentException("Managed Source parallelism must be positive");
-        }
-        Set<Integer> reconciled = new HashSet<>();
-        if (restored.isAllReadersNoMoreSplits()) {
-            for (int subtask = 0; subtask < currentParallelism; subtask++) {
-                reconciled.add(subtask);
-            }
-        } else if (restored.getSourceParallelism() == currentParallelism) {
-            reconciled.addAll(restored.getNoMoreSplitsSubtasks());
-        }
-        return reconciled;
     }
 
     @Override
@@ -718,7 +574,9 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
                         registration.getReaderExecutionId(),
                         registration.getReaderAttemptId(),
                         registration.getRestoredAppliedWatermark(),
-                        registration.getRestoredNoMoreSplitsGeneration());
+                        registration.getRestoredNoMoreSplitsGeneration(),
+                        new SourceEventGateway<>(
+                                config, outboundMemoryBudget, outbound, command -> command));
         readers.put(subtask, reader);
         nextReaderCommandSequences.put(subtask, 1L);
         synchronized (admissionLock) {
@@ -732,11 +590,7 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
                             registration.getFirstReaderCommandSequence()));
         }
         task.addTaskMemberMapping(reader.location, reader.address);
-        if (selection.getMode().hasManagedReader()) {
-            sendEpochStart(reader);
-        } else {
-            completeReaderRegistration(reader);
-        }
+        sendEpochStart(reader);
     }
 
     private void sendEpochStart(ReaderRegistration reader) {
@@ -865,15 +719,7 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
 
     private void applyRestoredSplits(ReaderRegistration reader, SourceCommandEnvelope command)
             throws Exception {
-        SourceCommandCodec.RestoredSplits restored =
-                SourceCommandCodec.decodeRestoredSplits(command.getPayload());
-        List<SplitT> splits = new ArrayList<>(restored.getConnectorSplitStates().size());
-        for (byte[] connectorSplitState : restored.getConnectorSplitStates()) {
-            splits.add(splitSerializer.deserialize(connectorSplitState));
-        }
-        if (!splits.isEmpty()) {
-            enumerator.addSplitsBack(splits, reader.location.getTaskIndex());
-        }
+        List<String> restored = SourceCommandCodec.decodeRestoreProof(command.getPayload());
         SplitIdChunkAccumulator accumulator =
                 restoredSplitReports.computeIfAbsent(
                         reader.attemptId,
@@ -887,7 +733,7 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
                 command.getAssignmentGroupId(),
                 command.getChunkCount(),
                 command.getChunkIndex(),
-                restored.getCheckpointOwnedSplitIds());
+                restored);
         if (accumulator.complete()) {
             try {
                 assignmentTracker.markRestoredSplitsIncluded(accumulator.splitIds());
@@ -914,23 +760,17 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
             if (barrier.closedTasks().contains(reader.location)) {
                 continue;
             }
-            if (selection.getMode().hasManagedReader()) {
-                sendReaderCommand(
-                        reader,
-                        newReaderCommand(
-                                reader,
-                                SourceCommandKind.BARRIER,
-                                SourceCommandDurability.CHECKPOINT_COUPLED,
-                                SourceCommandCodec.BARRIER_CODEC,
-                                "",
-                                0,
-                                1,
-                                SourceCommandCodec.encodeBarrier(barrier)));
-            } else {
-                task.getExecutionContext()
-                        .sendToMember(
-                                new BarrierFlowOperation(barrier, reader.location), reader.address);
-            }
+            sendReaderCommand(
+                    reader,
+                    newReaderCommand(
+                            reader,
+                            SourceCommandKind.BARRIER,
+                            SourceCommandDurability.CHECKPOINT_COUPLED,
+                            SourceCommandCodec.BARRIER_CODEC,
+                            "",
+                            0,
+                            1,
+                            SourceCommandCodec.encodeBarrier(barrier)));
         }
 
         if (barrier.snapshot()) {
@@ -998,9 +838,6 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
     }
 
     private void sendCheckpointCallback(SourceCommandKind kind, long checkpointId) {
-        if (!selection.getMode().hasManagedReader()) {
-            return;
-        }
         byte[] payload = SourceCommandCodec.encodeCheckpointId(checkpointId);
         for (ReaderRegistration reader : readers.values()) {
             if (reader.ready) {
@@ -1055,6 +892,13 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
         }
     }
 
+    private long nextSequence(ReaderRegistration reader) {
+        return nextReaderCommandSequences.compute(
+                        reader.location.getTaskIndex(),
+                        (ignored, current) -> current == null ? 2L : Math.addExact(current, 1L))
+                - 1L;
+    }
+
     private SourceCommandEnvelope newReaderCommand(
             ReaderRegistration reader,
             SourceCommandKind kind,
@@ -1064,12 +908,7 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
             int chunkIndex,
             int chunkCount,
             byte[] payload) {
-        long sequence =
-                nextReaderCommandSequences.compute(
-                        reader.location.getTaskIndex(),
-                        (ignored, current) -> current == null ? 2L : current + 1L);
-        // The map stores the next sequence. The first command therefore uses next - 1.
-        long commandSequence = sequence - 1L;
+        long commandSequence = nextSequence(reader);
         return SourceCommandEnvelope.create(
                 task.getTaskLocation().getJobId(),
                 task.getTaskLocation().getTaskID(),
@@ -1088,48 +927,14 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
     }
 
     private void sendReaderCommand(ReaderRegistration reader, SourceCommandEnvelope command) {
-        reserveOutbound(reader, command);
-        reader.pendingOutbound.add(command);
+        reader.gateway.enqueue(command);
         sendNextReaderCommand(reader);
     }
 
-    private void reserveOutbound(ReaderRegistration reader, SourceCommandEnvelope command) {
-        int bytes = command.estimatedSizeBytes();
-        boolean reserved = command.usesReservedCapacity();
-        int normalMaxCommands =
-                config.getReaderMailboxMaxCommands() - config.getReaderReservedControlCommands();
-        long normalMaxBytes =
-                config.getReaderMailboxMaxBytes() - config.getReaderReservedControlBytes();
-        if (reader.outboundCommands >= config.getReaderMailboxMaxCommands()
-                || bytes > config.getReaderMailboxMaxBytes() - reader.outboundBytes
-                || (!reserved
-                        && (reader.normalOutboundCommands >= normalMaxCommands
-                                || bytes > normalMaxBytes - reader.normalOutboundBytes))) {
-            throw new IllegalStateException(
-                    "Managed Source outbound command window is full for reader "
-                            + reader.location.getTaskIndex());
-        }
-        if (!outboundMemoryBudget.tryReserve(bytes)) {
-            throw new IllegalStateException(
-                    "Managed Source worker outbound memory budget is exhausted");
-        }
-        reader.outboundCommands++;
-        reader.outboundBytes += bytes;
-        outboundCommands++;
-        outboundBytes += bytes;
-        if (!reserved) {
-            reader.normalOutboundCommands++;
-            reader.normalOutboundBytes += bytes;
-        }
-    }
-
     private void sendNextReaderCommand(ReaderRegistration reader) {
-        if (reader.inFlightCommand != null) {
-            return;
-        }
-        reader.inFlightCommand = reader.pendingOutbound.poll();
-        if (reader.inFlightCommand != null) {
-            invokeReaderCommand(reader, reader.inFlightCommand);
+        SourceCommandEnvelope next = reader.gateway.poll();
+        if (next != null) {
+            invokeReaderCommand(reader, next);
         }
     }
 
@@ -1156,69 +961,20 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
     }
 
     private void completeOutboundCommand(ReaderRegistration reader, SourceCommandEnvelope command) {
-        if (reader.inFlightCommand == null
-                || !reader.inFlightCommand.getCommandId().equals(command.getCommandId())) {
+        if (reader.gateway.inFlight() == null
+                || !reader.gateway.inFlight().getCommandId().equals(command.getCommandId())) {
             return;
         }
-        releaseOutbound(reader, command);
-        reader.inFlightCommand = null;
+        reader.gateway.complete(command);
         sendNextReaderCommand(reader);
     }
 
-    private void releaseOutbound(ReaderRegistration reader, SourceCommandEnvelope command) {
-        int bytes = command.estimatedSizeBytes();
-        reader.outboundCommands--;
-        reader.outboundBytes -= bytes;
-        outboundCommands--;
-        outboundBytes -= bytes;
-        if (!command.usesReservedCapacity()) {
-            reader.normalOutboundCommands--;
-            reader.normalOutboundBytes -= bytes;
-        }
-        if (reader.outboundCommands < 0
-                || reader.outboundBytes < 0
-                || reader.normalOutboundCommands < 0
-                || reader.normalOutboundBytes < 0
-                || outboundCommands < 0
-                || outboundBytes < 0) {
-            throw new IllegalStateException("Managed Source outbound command accounting underflow");
-        }
-        outboundMemoryBudget.release(bytes);
-    }
-
     private void releaseAllOutbound(ReaderRegistration reader) {
-        reader.pendingOutbound.stream()
-                .filter(command -> command.getKind() == SourceCommandKind.NO_MORE_SPLITS)
-                .map(SourceCommandEnvelope::getCommandId)
-                .forEach(pendingApplicationAcks::remove);
-        if (reader.inFlightCommand != null
-                && reader.inFlightCommand.getKind() == SourceCommandKind.NO_MORE_SPLITS) {
-            pendingApplicationAcks.remove(reader.inFlightCommand.getCommandId());
+        pendingApplicationAcks.remove(reader.endCommandId);
+        if (reader.gateway.inFlight() != null) {
+            clearTransportRetryState(reader.gateway.inFlight().getCommandId());
         }
-        // Retry bookkeeping belongs to one transport attempt towards this Reader attempt. Replay
-        // to a replacement Reader reuses the logical command id, so stale entries would hand the
-        // new delivery an already elapsed retry deadline.
-        reader.pendingOutbound.stream()
-                .map(SourceCommandEnvelope::getCommandId)
-                .forEach(this::clearTransportRetryState);
-        if (reader.inFlightCommand != null) {
-            clearTransportRetryState(reader.inFlightCommand.getCommandId());
-        }
-        if (reader.outboundBytes > 0) {
-            outboundMemoryBudget.release(reader.outboundBytes);
-        }
-        outboundCommands -= reader.outboundCommands;
-        outboundBytes -= reader.outboundBytes;
-        if (outboundCommands < 0 || outboundBytes < 0) {
-            throw new IllegalStateException(
-                    "Managed Source aggregate outbound accounting underflow");
-        }
-        reader.pendingOutbound.clear();
-        reader.inFlightCommand = null;
-        reader.outboundCommands = 0;
-        reader.outboundBytes = 0L;
-        reader.normalOutboundCommands = 0;
-        reader.normalOutboundBytes = 0L;
+        reader.gateway.close();
     }
 
     private void clearTransportRetryState(String commandId) {
@@ -1236,8 +992,8 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
         if (reader == null || !reader.attemptId.equals(readerAttemptId)) {
             return;
         }
-        if (reader.inFlightCommand == null
-                || !reader.inFlightCommand.getCommandId().equals(command.getCommandId())) {
+        if (reader.gateway.inFlight() == null
+                || !reader.gateway.inFlight().getCommandId().equals(command.getCommandId())) {
             return;
         }
         if (failure != null || ack == null) {
@@ -1323,23 +1079,15 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
                     ReaderRegistration current = readers.get(reader.location.getTaskIndex());
                     if (current != null
                             && current.attemptId.equals(reader.attemptId)
-                            && current.inFlightCommand != null
-                            && current.inFlightCommand.getCommandId().equals(command.getCommandId())
+                            && current.gateway.inFlight() != null
+                            && current.gateway
+                                    .inFlight()
+                                    .getCommandId()
+                                    .equals(command.getCommandId())
                             && !closed) {
                         invokeReaderCommand(current, command);
                     }
                 });
-    }
-
-    private void completeReaderRegistration(ReaderRegistration reader) {
-        if (reader.ready) {
-            return;
-        }
-        reader.ready = true;
-        enumerator.registerReader(reader.location.getTaskIndex());
-        replayNoMoreSplits(reader);
-        task.managedReaderRegistered(
-                (int) readers.values().stream().filter(value -> value.ready).count());
     }
 
     /**
@@ -1363,9 +1111,9 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
                         .collect(Collectors.toList());
         pending.forEach(reader -> reader.ready = true);
         for (ReaderRegistration reader : pending) {
-            enumerator.registerReader(reader.location.getTaskIndex());
+            // Registration can synchronously issue new assignments or an end signal.
             replayAssignments(reader);
-            replayNoMoreSplits(reader);
+            enumerator.registerReader(reader.location.getTaskIndex());
         }
         task.managedReaderRegistered(
                 (int) readers.values().stream().filter(value -> value.ready).count());
@@ -1395,26 +1143,26 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
     }
 
     private void replayAssignments(ReaderRegistration reader) {
-        for (SourceAssignmentTracker.Entry entry :
-                assignmentTracker.assignmentsForReader(reader.location.getTaskIndex())) {
-            byte[] payload =
-                    SourceCommandCodec.encodeSplitAssignment(
-                            entry.getSplitIds(), entry.getSplitPayloads());
-            long sequence =
-                    nextReaderCommandSequences.compute(
-                                    reader.location.getTaskIndex(),
-                                    (ignored, current) -> current == null ? 2L : current + 1L)
-                            - 1L;
-            assignmentTracker.rebindForReplay(entry.getCommandId(), reader.attemptId, sequence);
-            SourceCommandEnvelope replay =
-                    new SourceCommandEnvelope(
+        for (String commandId :
+                assignmentTracker.replayIdsForReader(reader.location.getTaskIndex())) {
+            assignmentTracker.rebindForReplay(commandId, reader.attemptId, nextSequence(reader));
+            enqueueAssignment(reader, commandId);
+        }
+    }
+
+    private void enqueueAssignment(ReaderRegistration reader, String commandId) {
+        reader.gateway.enqueueAssignment(
+                () -> {
+                    SourceAssignmentTracker.Entry entry = assignmentTracker.requireEntry(commandId);
+                    byte[] payload = entry.encodeAssignment();
+                    return new SourceCommandEnvelope(
                             selection.getRuntimeProtocolVersion(),
                             task.getTaskLocation().getJobId(),
                             task.getTaskLocation().getTaskID(),
                             coordinatorEpoch,
                             coordinatorAttemptId,
                             reader.attemptId,
-                            sequence,
+                            entry.getSenderSequence(),
                             entry.getCommandId(),
                             SourceCommandKind.ASSIGN_SPLITS,
                             SourceCommandDurability.CHECKPOINT_COUPLED,
@@ -1426,16 +1174,8 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
                             checksum(payload),
                             payload,
                             0L);
-            sendReaderCommand(reader, replay);
-        }
-    }
-
-    private void replayNoMoreSplits(ReaderRegistration reader) {
-        int subtask = reader.location.getTaskIndex();
-        if (allReadersNoMoreSplits || noMoreSplitsSubtasks.contains(subtask)) {
-            noMoreSplitsSubtasks.add(subtask);
-            sendNoMoreSplits(reader);
-        }
+                });
+        sendNextReaderCommand(reader);
     }
 
     private void drainDeferredSplitRequests() {
@@ -1463,16 +1203,6 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
         while (abortedCheckpoints.size() > MAX_CHECKPOINT_HISTORY) {
             abortedCheckpoints.remove(Collections.min(abortedCheckpoints));
         }
-    }
-
-    private void dispatchLegacyReaderSplits(ReaderRegistration reader, List<SplitT> splits) {
-        List<byte[]> payloads =
-                splits.stream()
-                        .map(split -> serializeSplit(split).payload)
-                        .collect(Collectors.toList());
-        task.getExecutionContext()
-                .sendToMember(
-                        new AssignSplitOperation<>(reader.location, payloads), reader.address);
     }
 
     private List<List<SerializedSplit>> chunkAssignments(List<SerializedSplit> splits) {
@@ -1649,7 +1379,7 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
                 return command.getCodecId() == SourceCommandCodec.READER_CHECKPOINT_REPORT_CODEC
                         && !command.getAssignmentGroupId().isEmpty();
             case RESTORED_SPLITS:
-                return command.getCodecId() == SourceCommandCodec.RESTORED_SPLITS_CODEC
+                return command.getCodecId() == SourceCommandCodec.RESTORE_PROOF_CODEC
                         && !command.getAssignmentGroupId().isEmpty();
             case READER_SOURCE_EVENT:
                 return false;
@@ -1804,8 +1534,8 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
                 oldestAgeNanos,
                 reservedControlCommandCount,
                 currentInboundReservedBytes,
-                outboundCommands,
-                outboundBytes,
+                outbound.commands,
+                outbound.bytes,
                 assignmentTracker,
                 scheduler);
     }
@@ -1819,15 +1549,11 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
         private final String attemptId;
         private final long restoredAppliedWatermark;
         private final long restoredNoMoreSplitsGeneration;
-        private final Queue<SourceCommandEnvelope> pendingOutbound = new ArrayDeque<>();
+        private final SourceEventGateway<SourceCommandEnvelope> gateway;
+        private String endCommandId;
         private boolean ready;
         private boolean epochApplied;
         private String epochCommandId = "";
-        private SourceCommandEnvelope inFlightCommand;
-        private int outboundCommands;
-        private long outboundBytes;
-        private int normalOutboundCommands;
-        private long normalOutboundBytes;
         private long noMoreSplitsGenerationSent;
 
         private ReaderRegistration(
@@ -1836,7 +1562,9 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
                 long executionId,
                 String attemptId,
                 long restoredAppliedWatermark,
-                long restoredNoMoreSplitsGeneration) {
+                long restoredNoMoreSplitsGeneration,
+                SourceEventGateway<SourceCommandEnvelope> gateway) {
+            this.gateway = gateway;
             this.location = location;
             this.address = address;
             this.executionId = executionId;

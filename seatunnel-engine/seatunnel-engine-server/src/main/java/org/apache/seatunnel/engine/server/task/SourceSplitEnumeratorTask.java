@@ -290,35 +290,20 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
 
     public synchronized void addSplitsBack(List<SplitT> splits, int subtaskId)
             throws ExecutionException, InterruptedException {
-        if (isManagedCoordinatorRuntime()) {
-            managedCoordinatorRuntime.admitLegacyRestoredSplits(splits, subtaskId);
-            return;
-        }
+        requireLegacyReaderOperation();
         getEnumerator().addSplitsBack(splits, subtaskId);
     }
 
-    /**
-     * Transfers operation-owned serialized splits without deserializing connector state on an
-     * operation thread.
-     *
-     * @param serializedSplits versioned connector split bytes
-     * @param subtaskId failed Reader subtask
-     */
-    public boolean addSerializedSplitsBack(List<byte[]> serializedSplits, int subtaskId) {
-        if (!isManagedCoordinatorRuntime()) {
+    private void requireLegacyReaderOperation() {
+        if (isManagedCoordinatorRuntime()) {
             throw new IllegalStateException(
-                    "Serialized split admission requires the managed coordinator runtime");
+                    "Legacy Reader operation cannot bypass the managed Source command channel");
         }
-        return managedCoordinatorRuntime.admitLegacySerializedRestoredSplits(
-                serializedSplits, subtaskId);
     }
 
     public void receivedReader(TaskLocation readerId, Address memberAddr)
             throws InterruptedException, ExecutionException {
-        if (isManagedCoordinatorRuntime()) {
-            managedCoordinatorRuntime.admitLegacyRegistration(readerId, memberAddr);
-            return;
-        }
+        requireLegacyReaderOperation();
         log.info("received reader register, readerID: " + readerId);
 
         SourceSplitEnumerator<SplitT, Serializable> enumerator = getEnumerator();
@@ -355,19 +340,13 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
     }
 
     public void requestSplit(long taskIndex) throws ExecutionException, InterruptedException {
-        if (isManagedCoordinatorRuntime()) {
-            managedCoordinatorRuntime.admitLegacySplitRequest((int) taskIndex);
-            return;
-        }
+        requireLegacyReaderOperation();
         getEnumerator().handleSplitRequest((int) taskIndex);
     }
 
     public void handleSourceEvent(int subtaskId, SourceEvent sourceEvent)
             throws ExecutionException, InterruptedException {
-        if (isManagedCoordinatorRuntime()) {
-            managedCoordinatorRuntime.admitLegacySourceEvent(subtaskId, sourceEvent);
-            return;
-        }
+        requireLegacyReaderOperation();
         getEnumerator().handleSourceEvent(subtaskId, sourceEvent);
     }
 
@@ -407,10 +386,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
     }
 
     public void readerFinished(TaskLocation taskLocation) {
-        if (isManagedCoordinatorRuntime()) {
-            managedCoordinatorRuntime.admitLegacyReaderFinished(taskLocation);
-            return;
-        }
+        requireLegacyReaderOperation();
         unfinishedReaders.remove(taskLocation.getTaskID());
         if (unfinishedReaders.isEmpty()) {
             prepareCloseStatus = true;

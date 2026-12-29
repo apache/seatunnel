@@ -100,7 +100,8 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
     private final ReaderCommandMailbox inboundMailbox;
     private final ManagedSourceLifecycle lifecycle = new ManagedSourceLifecycle();
     private final Queue<ControlEvent> orderedEvents = new ArrayDeque<>();
-    private final Queue<OutboundCommand> pendingOutbound = new ArrayDeque<>();
+    private final SourceEventGateway.Usage outbound = new SourceEventGateway.Usage();
+    private final SourceEventGateway<OutboundCommand> gateway;
     private final AtomicReference<Throwable> asynchronousFailure = new AtomicReference<>();
     private final AtomicBoolean terminalSignal = new AtomicBoolean();
     private final AtomicBoolean availabilitySignalled = new AtomicBoolean(true);
@@ -126,11 +127,6 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
     private long nextOutboundSequence = 1L;
     private long registrationFirstAttemptNanos;
     private int registrationAttempts;
-    private OutboundCommand inFlightOutbound;
-    private int outboundCommands;
-    private long outboundBytes;
-    private int normalOutboundCommands;
-    private long normalOutboundBytes;
     private int normalOrderedEvents;
     private long lastPollWarningNanos;
     private long signalGeneration;
@@ -180,6 +176,9 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
                 new BudgetedCollector<>(collector, task.isObservabilityEnabled() ? metrics : null);
         this.outboundMemoryBudget =
                 task.getExecutionContext().getTaskExecutionService().getManagedSourceMemoryBudget();
+        this.gateway =
+                new SourceEventGateway<>(
+                        config, outboundMemoryBudget, outbound, item -> item.command);
         this.schemaChangeTimeoutMillis =
                 task.getExecutionContext()
                         .getTaskExecutionService()
@@ -213,7 +212,7 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
         }
         restoredStates.forEach(this::validateRestoredSelection);
         ManagedReaderCheckpointState first = restoredStates.get(0);
-        lifecycle.restoreSnapshot(first.getLifecycleSnapshot());
+        lifecycle.restoreForNewAssignment(first.getLifecycleSnapshot());
         appliedCommandGaps.clear();
         if (restoredStates.size() == 1) {
             appliedCommandWatermark = first.getAppliedCommandWatermark();
@@ -318,65 +317,6 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
                 }
             }
             return admission;
-        }
-    }
-
-    /** Admits a legacy coordinator callback when only the reader side is managed. */
-    public void admitLegacySplits(List<SplitT> splits) {
-        requireLocalAdmission(
-                () -> applySplits(splits, "", Collections.emptyList()), "legacy-split-assignment");
-    }
-
-    /** Defers legacy split deserialization to the event-loop owner. */
-    public void admitSerializedLegacySplits(List<byte[]> serializedSplits) {
-        if (serializedSplits == null) {
-            throw new IllegalArgumentException(
-                    "Managed Source serialized split payloads must not be null");
-        }
-        List<byte[]> owned = new ArrayList<>(serializedSplits.size());
-        long totalBytes = 0L;
-        for (byte[] serializedSplit : serializedSplits) {
-            if (serializedSplit == null) {
-                throw new IllegalArgumentException(
-                        "Managed Source serialized split payload must not be null");
-            }
-            totalBytes = Math.addExact(totalBytes, serializedSplit.length);
-            if (totalBytes
-                    > config.getReaderMailboxMaxBytes() - config.getReaderReservedControlBytes()) {
-                throw new IllegalArgumentException(
-                        "Managed Source serialized splits exceed normal mailbox byte capacity");
-            }
-            owned.add(serializedSplit);
-        }
-        List<byte[]> immutableOwned = Collections.unmodifiableList(owned);
-        if (!outboundMemoryBudget.tryReserve(totalBytes)) {
-            throw new IllegalStateException(
-                    "Managed Source worker memory budget is exhausted during split admission");
-        }
-        long reservedBytes = totalBytes;
-        boolean admitted =
-                admitLocal(
-                        () -> {
-                            try {
-                                List<SplitT> splits = new ArrayList<>(immutableOwned.size());
-                                for (byte[] serialized : immutableOwned) {
-                                    splits.add(splitSerializer.deserialize(serialized));
-                                }
-                                applySplits(splits, "", Collections.emptyList());
-                            } finally {
-                                outboundMemoryBudget.release(reservedBytes);
-                            }
-                        },
-                        "legacy-serialized-split-assignment",
-                        false,
-                        () -> outboundMemoryBudget.release(reservedBytes));
-        if (!admitted) {
-            outboundMemoryBudget.release(reservedBytes);
-            asynchronousFailure.compareAndSet(
-                    null,
-                    new IllegalStateException(
-                            "Managed Source reader control mailbox exhausted: "
-                                    + "legacy-serialized-split-assignment"));
         }
     }
 
@@ -565,9 +505,7 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
             orderedEvents.clear();
             normalOrderedEvents = 0;
         }
-        releaseAllOutbound();
-        pendingOutbound.clear();
-        inFlightOutbound = null;
+        gateway.close();
         completedCheckpoints.clear();
         abortedCheckpoints.clear();
         checkpointAssignmentProofs.clear();
@@ -803,7 +741,7 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
         }
     }
 
-    private void applyEpochStart(SourceCommandEnvelope command) {
+    private void applyEpochStart(SourceCommandEnvelope command) throws IOException {
         CoordinatorFence current = coordinatorFence;
         if (!current.epoch.isEmpty()
                 && (!current.epoch.equals(command.getCoordinatorEpoch())
@@ -828,9 +766,7 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
     private void applySplits(List<SplitT> splits, String commandId, List<String> splitIds) {
         reader.addSplits(splits);
         uncheckpointedAssignmentSplitIds.addAll(splitIds);
-        if (!commandId.isEmpty()) {
-            sendCommandApplied(commandId, splitIds);
-        }
+        sendCommandApplied(commandId, splitIds);
         availabilitySignalled.set(true);
     }
 
@@ -1065,74 +1001,57 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
     }
 
     /**
-     * Replays completed-checkpoint split state before acknowledging the new coordinator epoch.
+     * Installs completed-checkpoint split state locally before acknowledging the new coordinator
+     * epoch.
      *
      * <p>The Reader-to-coordinator channel is single-flight, so every restore chunk is admitted
      * before the epoch application command. The coordinator therefore cannot replay an old
      * assignment before applying the checkpoint ownership proof.
      */
-    private void sendStagedRestoreCommands(String commandId) {
+    private void sendStagedRestoreCommands(String commandId) throws IOException {
         if (stagedRestoredSplitStates.isEmpty() && stagedRestoredAssignmentSplitIds.isEmpty()) {
             finishEpochStart(commandId);
             return;
         }
         List<Supplier<byte[]>> payloads = new ArrayList<>();
-        appendRestoredStateChunks(payloads);
+        // Zeta already redistributed the checkpoint to this subtask. Only proofs cross the wire.
+        List<SplitT> restored = new ArrayList<>(stagedRestoredSplitStates.size());
+        Set<String> active = new HashSet<>();
+        for (byte[] state : stagedRestoredSplitStates) {
+            SplitT split = splitSerializer.deserialize(state);
+            if (!stagedRestoredAssignmentSplitIds.contains(split.splitId())
+                    || !active.add(split.splitId())) {
+                throw new IOException(
+                        "Duplicate or unowned restored Source split: " + split.splitId());
+            }
+            restored.add(split);
+        }
+        if (!restored.isEmpty()) {
+            reader.addSplits(restored);
+            availabilitySignalled.set(true);
+        }
         appendRestoredProofChunks(payloads);
         stagedRestoredSplitStates.clear();
         stagedRestoredAssignmentSplitIds.clear();
         restoreInProgress = true;
         sendChunk(
                 SourceCommandKind.RESTORED_SPLITS,
-                SourceCommandCodec.RESTORED_SPLITS_CODEC,
+                SourceCommandCodec.RESTORE_PROOF_CODEC,
                 UUID.randomUUID().toString(),
                 payloads,
                 0,
                 () -> finishEpochStart(commandId));
     }
 
-    /** Chunks connector split state so no restore command can exceed the production wire limit. */
-    private void appendRestoredStateChunks(List<Supplier<byte[]>> payloads) {
-        List<byte[]> current = new ArrayList<>();
-        int currentBytes = SourceCommandCodec.restoredSplitsBaseSize();
-        for (byte[] splitState : stagedRestoredSplitStates) {
-            int entryBytes = SourceCommandCodec.restoredSplitStateEntrySize(splitState);
-            if (entryBytes
-                    > config.getMaxCommandPayloadBytes()
-                            - SourceCommandCodec.restoredSplitsBaseSize()) {
-                throw new IllegalArgumentException(
-                        "Managed Source restored split exceeds command payload limit");
-            }
-            if (!current.isEmpty()
-                    && (current.size() >= SourceCommandCodec.maxCollectionSize()
-                            || entryBytes > config.getMaxCommandPayloadBytes() - currentBytes)) {
-                List<byte[]> chunk = current;
-                payloads.add(
-                        () ->
-                                SourceCommandCodec.encodeRestoredSplits(
-                                        chunk, Collections.emptyList()));
-                current = new ArrayList<>();
-                currentBytes = SourceCommandCodec.restoredSplitsBaseSize();
-            }
-            current.add(splitState);
-            currentBytes = Math.addExact(currentBytes, entryBytes);
-        }
-        if (!current.isEmpty()) {
-            List<byte[]> chunk = current;
-            payloads.add(
-                    () -> SourceCommandCodec.encodeRestoredSplits(chunk, Collections.emptyList()));
-        }
-    }
-
     /** Chunks assignment proof identifiers independently from connector split state. */
     private void appendRestoredProofChunks(List<Supplier<byte[]>> payloads) {
         List<String> current = new ArrayList<>();
-        int currentBytes = SourceCommandCodec.restoredSplitsBaseSize();
+        int currentBytes = SourceCommandCodec.restoreProofBaseSize();
         for (String splitId : stagedRestoredAssignmentSplitIds) {
             int entryBytes = SourceCommandCodec.restoredSplitProofEntrySize(splitId);
             if (entryBytes
                     > config.getMaxCommandPayloadBytes()
-                            - SourceCommandCodec.restoredSplitsBaseSize()) {
+                            - SourceCommandCodec.restoreProofBaseSize()) {
                 throw new IllegalArgumentException(
                         "Managed Source restored split identifier exceeds command payload limit");
             }
@@ -1140,20 +1059,16 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
                     && (current.size() >= SourceCommandCodec.maxCollectionSize()
                             || entryBytes > config.getMaxCommandPayloadBytes() - currentBytes)) {
                 List<String> chunk = current;
-                payloads.add(
-                        () ->
-                                SourceCommandCodec.encodeRestoredSplits(
-                                        Collections.emptyList(), chunk));
+                payloads.add(() -> SourceCommandCodec.encodeRestoreProof(chunk));
                 current = new ArrayList<>();
-                currentBytes = SourceCommandCodec.restoredSplitsBaseSize();
+                currentBytes = SourceCommandCodec.restoreProofBaseSize();
             }
             current.add(splitId);
             currentBytes = Math.addExact(currentBytes, entryBytes);
         }
         if (!current.isEmpty()) {
             List<String> chunk = current;
-            payloads.add(
-                    () -> SourceCommandCodec.encodeRestoredSplits(Collections.emptyList(), chunk));
+            payloads.add(() -> SourceCommandCodec.encodeRestoreProof(chunk));
         }
     }
 
@@ -1191,18 +1106,16 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
                         chunkIndex,
                         chunkCount,
                         payload);
-        reserveOutbound(envelope);
-        pendingOutbound.add(new OutboundCommand(envelope, acceptedCallback, System.nanoTime()));
+        gateway.enqueue(new OutboundCommand(envelope, acceptedCallback, System.nanoTime()));
         sendNextOutbound();
     }
 
     private void sendNextOutbound() {
-        if (inFlightOutbound != null || closed) {
-            return;
-        }
-        inFlightOutbound = pendingOutbound.poll();
-        if (inFlightOutbound != null) {
-            invokeOutbound(inFlightOutbound);
+        if (!closed) {
+            OutboundCommand next = gateway.poll();
+            if (next != null) {
+                invokeOutbound(next);
+            }
         }
     }
 
@@ -1230,7 +1143,7 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
             OutboundCommand outbound, SourceCommandAdmissionAck admission, Throwable failure)
             throws Exception {
         checkOwner();
-        if (inFlightOutbound != outbound) {
+        if (gateway.inFlight() != outbound) {
             return;
         }
         if (failure != null || admission == null) {
@@ -1240,8 +1153,7 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
         switch (admission.getStatus()) {
             case ACCEPTED:
             case DUPLICATE:
-                releaseOutbound(outbound.command);
-                inFlightOutbound = null;
+                gateway.complete(outbound);
                 outbound.acceptedCallback.run();
                 sendNextOutbound();
                 return;
@@ -1274,8 +1186,7 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
                 Duration.ofNanos(System.nanoTime() - outbound.firstAttemptNanos).toMillis();
         if (elapsedMillis >= config.getCommandRetryDeadlineMillis()) {
             if (outbound.command.getDurability() == SourceCommandDurability.EPHEMERAL) {
-                releaseOutbound(outbound.command);
-                inFlightOutbound = null;
+                gateway.complete(outbound);
                 sendNextOutbound();
                 return;
             }
@@ -1299,68 +1210,13 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
                         () ->
                                 requireInternalAdmission(
                                         () -> {
-                                            if (inFlightOutbound == outbound && !closed) {
+                                            if (gateway.inFlight() == outbound && !closed) {
                                                 invokeOutbound(outbound);
                                             }
                                         },
                                         "reader-transport-retry-"
                                                 + outbound.command.getCommandId()),
                         backoff);
-    }
-
-    private void reserveOutbound(SourceCommandEnvelope command) {
-        int bytes = command.estimatedSizeBytes();
-        boolean reserved = command.usesReservedCapacity();
-        int normalMaxCommands =
-                config.getReaderMailboxMaxCommands() - config.getReaderReservedControlCommands();
-        long normalMaxBytes =
-                config.getReaderMailboxMaxBytes() - config.getReaderReservedControlBytes();
-        if (outboundCommands >= config.getReaderMailboxMaxCommands()
-                || bytes > config.getReaderMailboxMaxBytes() - outboundBytes
-                || (!reserved
-                        && (normalOutboundCommands >= normalMaxCommands
-                                || bytes > normalMaxBytes - normalOutboundBytes))) {
-            throw new IllegalStateException(
-                    "Managed Source Reader-to-coordinator outbound window is full");
-        }
-        if (!outboundMemoryBudget.tryReserve(bytes)) {
-            throw new IllegalStateException(
-                    "Managed Source worker outbound memory budget is exhausted");
-        }
-        outboundCommands++;
-        outboundBytes += bytes;
-        if (!reserved) {
-            normalOutboundCommands++;
-            normalOutboundBytes += bytes;
-        }
-    }
-
-    private void releaseOutbound(SourceCommandEnvelope command) {
-        int bytes = command.estimatedSizeBytes();
-        outboundCommands--;
-        outboundBytes -= bytes;
-        if (!command.usesReservedCapacity()) {
-            normalOutboundCommands--;
-            normalOutboundBytes -= bytes;
-        }
-        if (outboundCommands < 0
-                || outboundBytes < 0
-                || normalOutboundCommands < 0
-                || normalOutboundBytes < 0) {
-            throw new IllegalStateException(
-                    "Managed Source Reader outbound command accounting underflow");
-        }
-        outboundMemoryBudget.release(bytes);
-    }
-
-    private void releaseAllOutbound() {
-        if (outboundBytes > 0) {
-            outboundMemoryBudget.release(outboundBytes);
-        }
-        outboundCommands = 0;
-        outboundBytes = 0L;
-        normalOutboundCommands = 0;
-        normalOutboundBytes = 0L;
     }
 
     private void invokeRegistration() {
@@ -1608,8 +1464,8 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
                     inboundMailbox,
                     orderedEvents.size(),
                     orderedEvents.size() - normalOrderedEvents,
-                    outboundCommands,
-                    outboundBytes,
+                    outbound.commands,
+                    outbound.bytes,
                     appliedCommandWatermark,
                     appliedCommandGaps.size());
         }

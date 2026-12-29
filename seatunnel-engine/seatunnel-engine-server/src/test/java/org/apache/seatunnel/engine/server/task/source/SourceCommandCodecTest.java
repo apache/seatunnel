@@ -62,14 +62,14 @@ class SourceCommandCodecTest {
         Assertions.assertEquals(9L, report.getCheckpointId());
         Assertions.assertEquals(3L, report.getAppliedWatermark());
 
-        SourceCommandCodec.RestoredSplits restored =
-                SourceCommandCodec.decodeRestoredSplits(
-                        SourceCommandCodec.encodeRestoredSplits(
-                                Collections.singletonList(new byte[] {3}),
-                                Collections.singletonList("split-1")));
-        Assertions.assertArrayEquals(new byte[] {3}, restored.getConnectorSplitStates().get(0));
+        byte[] proof = SourceCommandCodec.encodeRestoreProof(Collections.singletonList("split-1"));
         Assertions.assertEquals(
-                Collections.singletonList("split-1"), restored.getCheckpointOwnedSplitIds());
+                Collections.singletonList("split-1"), SourceCommandCodec.decodeRestoreProof(proof));
+        Assertions.assertThrows(
+                java.io.IOException.class,
+                () ->
+                        SourceCommandCodec.decodeRestoreProof(
+                                Arrays.copyOf(proof, proof.length + 1)));
         Assertions.assertEquals(
                 4L,
                 SourceCommandCodec.decodeNoMoreSplits(SourceCommandCodec.encodeNoMoreSplits(4L)));

@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.dag.physical;
 
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
@@ -139,6 +140,7 @@ public class PhysicalPlanGenerator {
 
     private final ObservabilityConfig observabilityConfig;
     private final ManagedSourceRuntimeConfig managedSourceRuntimeConfig;
+    private final String sourceRuntimeMode;
     private final ThreadShareMode taskExecutionThreadShareMode;
     private final Map<SourceAction<?, ?, ?>, ManagedSourceRuntimeSelection>
             managedSourceSelections = new HashMap<>();
@@ -170,6 +172,9 @@ public class PhysicalPlanGenerator {
         this.runningJobStateTimestampsIMap = runningJobStateTimestampsIMap;
         this.queueType = queueType;
         this.managedSourceRuntimeConfig = engineConfig.getManagedSourceRuntimeConfig();
+        this.sourceRuntimeMode =
+                ReadonlyConfig.fromMap(jobImmutableInformation.getJobConfig().getEnvOptions())
+                        .get(EnvCommonOptions.SOURCE_RUNTIME_MODE);
         this.taskExecutionThreadShareMode = engineConfig.getTaskExecutionThreadShareMode();
         this.observabilityConfig =
                 ObservabilityConfig.fromEnvOptions(
@@ -622,7 +627,9 @@ public class PhysicalPlanGenerator {
                 action -> {
                     ManagedSourceRuntimeSelection selection =
                             ManagedSourceRuntimeSelector.select(
-                                            action.getSource(), managedSourceRuntimeConfig)
+                                            action.getSource(),
+                                            managedSourceRuntimeConfig,
+                                            sourceRuntimeMode)
                                     .withCheckpointEnabled(
                                             JobCheckpointUtils.isCheckpointEnabled(
                                                     jobImmutableInformation.getJobConfig()));

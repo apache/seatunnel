@@ -216,21 +216,13 @@ class ManagedSourceCheckpointStateTest {
     }
 
     @Test
-    void shouldDiscardPartialNoMoreSplitsStateAcrossRescale() {
-        HashMap<Integer, Long> sequences = new HashMap<>();
-        sequences.put(0, 2L);
-        ManagedCoordinatorCheckpointState partial = coordinatorState(sequences, false);
-        ManagedCoordinatorCheckpointState complete = coordinatorState(sequences, true);
-
-        Assertions.assertEquals(
-                new HashSet<>(Arrays.asList(0, 1)),
-                ManagedSourceCoordinatorRuntime.reconcileNoMoreSplitsSubtasks(partial, 2));
-        Assertions.assertTrue(
-                ManagedSourceCoordinatorRuntime.reconcileNoMoreSplitsSubtasks(partial, 3)
-                        .isEmpty());
-        Assertions.assertEquals(
-                new HashSet<>(Arrays.asList(0, 1, 2)),
-                ManagedSourceCoordinatorRuntime.reconcileNoMoreSplitsSubtasks(complete, 3));
+    void newAssignmentEpochDoesNotInheritEndOfInput() {
+        ManagedSourceLifecycle finished = runningLifecycle();
+        finished.gracefulClose();
+        ManagedSourceLifecycle restored = new ManagedSourceLifecycle();
+        restored.restoreForNewAssignment(finished.checkpointSnapshot());
+        restored.finishRestore();
+        Assertions.assertTrue(restored.canPoll());
     }
 
     @Test
@@ -299,7 +291,7 @@ class ManagedSourceCheckpointStateTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     @SuppressWarnings("unchecked")
-    void restoreWaitsForAdmissionBeforeSendingMoreStateAndAcknowledgingTheEpoch(
+    void restoreInstallsSplitsLocallyAndWaitsForProofAdmissionBeforeAcknowledgingEpoch(
             boolean waitingToStart) throws Exception {
         ManagedSourceRuntimeConfig config = new ManagedSourceRuntimeConfig();
         ManagedSourceMemoryBudget budget =
@@ -342,6 +334,13 @@ class ManagedSourceCheckpointStateTest {
         ManagedSourceReader<Object, SourceSplit> reader = Mockito.mock(ManagedSourceReader.class);
         Mockito.when(reader.pollNextManaged(Mockito.any(), Mockito.any()))
                 .thenReturn(PollStatus.MORE_AVAILABLE);
+        Serializer<SourceSplit> serializer = Mockito.mock(Serializer.class);
+        Mockito.when(serializer.deserialize(Mockito.any(byte[].class)))
+                .thenAnswer(
+                        call -> {
+                            byte[] bytes = call.getArgument(0);
+                            return (SourceSplit) () -> "split-" + bytes[0];
+                        });
         ManagedSourceReaderRuntime<Object, SourceSplit> runtime =
                 new ManagedSourceReaderRuntime<>(
                         task,
@@ -350,7 +349,7 @@ class ManagedSourceCheckpointStateTest {
                         location,
                         new Address("localhost", 5801),
                         reader,
-                        Mockito.mock(Serializer.class),
+                        serializer,
                         Mockito.mock(SeaTunnelSourceCollector.class),
                         config,
                         selection);
@@ -407,48 +406,39 @@ class ManagedSourceCheckpointStateTest {
             runReaderTurn(task, runtime, waitingToStart, true);
             Assertions.assertFalse(
                     sent.isEmpty(), "The epoch handshake must progress before the start signal");
-            for (int i = 0; i <= states.size(); i++) {
-                Assertions.assertFalse(runtime.isReady());
-                runReaderTurn(task, runtime, waitingToStart, false);
-                Assertions.assertEquals(i + 1, sent.size());
-                SourceCommandEnvelope chunk = sent.get(i);
-                Assertions.assertEquals(SourceCommandKind.RESTORED_SPLITS, chunk.getKind());
-                Assertions.assertEquals(i, chunk.getChunkIndex());
-                Assertions.assertEquals(10, chunk.getChunkCount());
-                Assertions.assertEquals(
-                        sent.get(0).getAssignmentGroupId(), chunk.getAssignmentGroupId());
-                Assertions.assertEquals(chunk.estimatedSizeBytes(), budget.getUsedBytes());
-                SourceCommandCodec.RestoredSplits decoded =
-                        SourceCommandCodec.decodeRestoredSplits(chunk.getPayload());
-                if (i < states.size()) {
-                    Assertions.assertArrayEquals(
-                            states.get(i), decoded.getConnectorSplitStates().get(0));
-                } else {
-                    Assertions.assertEquals(ids, decoded.getCheckpointOwnedSplitIds());
-                }
-                replies.get(i)
-                        .accept(
-                                SourceCommandAdmissionAck.of(
-                                        i == 0
-                                                ? SourceCommandAdmissionStatus.DUPLICATE
-                                                : SourceCommandAdmissionStatus.ACCEPTED,
-                                        chunk,
-                                        i + 2L,
-                                        0L,
-                                        ""),
-                                null);
-                runReaderTurn(task, runtime, waitingToStart, true);
-            }
+            Assertions.assertFalse(runtime.isReady());
+            runReaderTurn(task, runtime, waitingToStart, false);
+            Mockito.verify(reader)
+                    .addSplits(
+                            Mockito.argThat(
+                                    splits ->
+                                            splits.stream()
+                                                    .map(SourceSplit::splitId)
+                                                    .collect(java.util.stream.Collectors.toList())
+                                                    .equals(ids)));
+            Assertions.assertEquals(1, sent.size());
+            SourceCommandEnvelope chunk = sent.get(0);
+            Assertions.assertEquals(SourceCommandKind.RESTORED_SPLITS, chunk.getKind());
+            Assertions.assertEquals(0, chunk.getChunkIndex());
+            Assertions.assertEquals(1, chunk.getChunkCount());
+            Assertions.assertEquals(chunk.estimatedSizeBytes(), budget.getUsedBytes());
+            Assertions.assertEquals(ids, SourceCommandCodec.decodeRestoreProof(chunk.getPayload()));
+            replies.get(0)
+                    .accept(
+                            SourceCommandAdmissionAck.of(
+                                    SourceCommandAdmissionStatus.DUPLICATE, chunk, 2L, 0L, ""),
+                            null);
+            runReaderTurn(task, runtime, waitingToStart, true);
             Assertions.assertTrue(runtime.isReady());
-            Assertions.assertEquals(11, sent.size());
-            Assertions.assertEquals(SourceCommandKind.COMMAND_APPLIED, sent.get(10).getKind());
+            Assertions.assertEquals(2, sent.size());
+            Assertions.assertEquals(SourceCommandKind.COMMAND_APPLIED, sent.get(1).getKind());
             Assertions.assertEquals(
                     epoch.getCommandId(),
-                    SourceCommandCodec.decodeCommandApplied(sent.get(10).getPayload())
+                    SourceCommandCodec.decodeCommandApplied(sent.get(1).getPayload())
                             .getCommandId());
             if (waitingToStart) {
-                SourceCommandEnvelope proof = sent.get(10);
-                replies.get(10)
+                SourceCommandEnvelope proof = sent.get(1);
+                replies.get(1)
                         .accept(
                                 SourceCommandAdmissionAck.of(
                                         SourceCommandAdmissionStatus.ACCEPTED,

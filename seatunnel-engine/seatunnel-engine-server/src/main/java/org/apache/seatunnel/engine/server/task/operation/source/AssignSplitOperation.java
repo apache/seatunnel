@@ -56,8 +56,8 @@ public class AssignSplitOperation<SplitT extends SourceSplit> extends TracingOpe
                     SourceSeaTunnelTask<?, SplitT> task =
                             server.getTaskExecutionService().getTask(taskID);
                     if (task.isManagedReaderRuntime()) {
-                        task.receivedSerializedSourceSplit(this.splits);
-                        return null;
+                        throw new IllegalStateException(
+                                "Managed Source assignments require a fenced command");
                     }
                     ClassLoader taskClassLoader =
                             server.getTaskExecutionService()

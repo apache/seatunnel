@@ -28,7 +28,6 @@ import org.apache.seatunnel.api.source.event.ReaderCloseEvent;
 import org.apache.seatunnel.api.source.event.ReaderOpenEvent;
 import org.apache.seatunnel.api.source.managed.ManagedSourceReader;
 import org.apache.seatunnel.api.table.type.Record;
-import org.apache.seatunnel.engine.common.config.server.ManagedSourceRuntimeConfig;
 import org.apache.seatunnel.engine.common.runtime.source.ManagedSourceRuntimeSelection;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
@@ -131,8 +130,6 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
     private transient Counter sourceIdleNs;
 
     private transient boolean observabilityEnabled;
-    /** Extra diagnostics for a legacy reader paired with a managed coordinator. */
-    private transient SourceRuntimeMetrics sourceRuntimeMetrics;
 
     private final AtomicReference<SchemaChangePhase> schemaChangePhase = new AtomicReference<>();
 
@@ -149,7 +146,6 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
     private final ManagedSourceRuntimeSelection runtimeSelection;
 
     private transient volatile ScheduledFuture<?> flushFuture;
-    private transient ManagedSourceRuntimeConfig managedSourceRuntimeConfig;
     private transient ManagedSourceReaderRuntime<T, SplitT> managedReaderRuntime;
 
     public SourceFlowLifeCycle(
@@ -217,23 +213,11 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         this.sourceReadNs = metricsContext.counter(SOURCE_READ_NANOS + "#" + sourceAction.getId());
         this.sourceIdleNs = metricsContext.counter(SOURCE_IDLE_NANOS + "#" + sourceAction.getId());
         observabilityEnabled = runningTask.isObservabilityEnabled();
-        if (observabilityEnabled
-                && !isManagedReaderRuntime()
-                && runtimeSelection != null
-                && runtimeSelection.getMode().hasManagedCoordinator()) {
-            this.sourceRuntimeMetrics =
-                    new SourceRuntimeMetrics(
-                            metricsContext,
-                            sourceAction.getId(),
-                            runningTask.getExecutionContext().getExecutionId());
+        if (runtimeSelection != null
+                && runtimeSelection.getMode().hasManagedCoordinator()
+                && !isManagedReaderRuntime()) {
+            throw new IllegalStateException("A managed coordinator requires a managed Reader");
         }
-        this.managedSourceRuntimeConfig =
-                runningTask
-                        .getExecutionContext()
-                        .getTaskExecutionService()
-                        .getSeaTunnelConfig()
-                        .getEngineConfig()
-                        .getManagedSourceRuntimeConfig();
         this.reader = sourceAction.getSource().createReader(context);
         if (isManagedReaderRuntime() && !(reader instanceof ManagedSourceReader)) {
             throw new IllegalStateException(
@@ -259,7 +243,12 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                             managedReader,
                             splitSerializer,
                             collector,
-                            managedSourceRuntimeConfig,
+                            runningTask
+                                    .getExecutionContext()
+                                    .getTaskExecutionService()
+                                    .getSeaTunnelConfig()
+                                    .getEngineConfig()
+                                    .getManagedSourceRuntimeConfig(),
                             runtimeSelection);
         }
     }
@@ -427,9 +416,6 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
             long startNs = metricsEnabled ? System.nanoTime() : 0L;
             reader.pollNext(collector);
             long pollCostNs = metricsEnabled ? System.nanoTime() - startNs : 0L;
-            if (sourceRuntimeMetrics != null) {
-                sourceRuntimeMetrics.recordPoll(pollCostNs);
-            }
             if (collector.isEmptyThisPollNext()) {
                 if (metricsEnabled) {
                     sourceIdleNs.inc(pollCostNs);
@@ -626,30 +612,13 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      */
     public void receivedSplits(List<SplitT> splits) {
         if (isManagedReaderRuntime()) {
-            managedReaderRuntime.admitLegacySplits(splits);
-            return;
+            throw new IllegalStateException("Managed Source assignments require a fenced command");
         }
-        boolean metricsEnabled = sourceRuntimeMetrics != null;
-        long startNanos = metricsEnabled ? System.nanoTime() : 0L;
-        try {
-            if (splits.isEmpty()) {
-                reader.handleNoMoreSplits();
-            } else {
-                reader.addSplits(splits);
-            }
-        } finally {
-            if (metricsEnabled) {
-                sourceRuntimeMetrics.recordReaderCallback(System.nanoTime() - startNanos);
-            }
+        if (splits.isEmpty()) {
+            reader.handleNoMoreSplits();
+        } else {
+            reader.addSplits(splits);
         }
-    }
-
-    public void receivedSerializedSplits(List<byte[]> splits) {
-        if (!isManagedReaderRuntime()) {
-            throw new IllegalStateException(
-                    "Serialized split admission is only valid in the managed Reader lane");
-        }
-        managedReaderRuntime.admitSerializedLegacySplits(splits);
     }
 
     /**
@@ -663,6 +632,10 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      * @param sourceEvent the event sent by the enumerator
      */
     public void receivedSourceEvent(SourceEvent sourceEvent) {
+        if (isManagedReaderRuntime()) {
+            throw new UnsupportedOperationException(
+                    "Source events are not supported by managed Source protocol 1");
+        }
         reader.handleSourceEvent(sourceEvent);
     }
 
@@ -694,9 +667,6 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         log.debug("source trigger barrier [{}]", barrier);
 
         long startTime = System.currentTimeMillis();
-        boolean metricsEnabled = sourceRuntimeMetrics != null;
-        long checkpointStartNanos = metricsEnabled ? System.nanoTime() : 0L;
-
         // Announce before contending for the lock so the reader thread, which re-enters the lock
         // for every poll, stops polling until this barrier has been injected; withdraw in finally
         // so a failed injection can never leave the reader parked.
@@ -704,41 +674,19 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         try {
             // Block the reader from adding barrier to the collector.
             synchronized (collector.getCheckpointLock()) {
-                if (metricsEnabled) {
-                    sourceRuntimeMetrics.recordCheckpointLockWait(
-                            System.nanoTime() - checkpointStartNanos);
-                }
                 if (barrier.prepareClose(this.currentTaskLocation)) {
                     this.prepareClose = true;
                 }
                 if (barrier.snapshot()) {
-                    long snapshotStartNanos = metricsEnabled ? System.nanoTime() : 0L;
-                    try {
-                        List<byte[]> states =
-                                serializeStates(
-                                        splitSerializer, reader.snapshotState(barrier.getId()));
-                        runningTask.addState(barrier, ActionStateKey.of(sourceAction), states);
-                    } finally {
-                        if (metricsEnabled) {
-                            sourceRuntimeMetrics.recordCheckpointSnapshot(
-                                    System.nanoTime() - snapshotStartNanos);
-                        }
-                    }
+                    List<byte[]> states =
+                            serializeStates(splitSerializer, reader.snapshotState(barrier.getId()));
+                    runningTask.addState(barrier, ActionStateKey.of(sourceAction), states);
                 }
-                long barrierForwardStartNanos = metricsEnabled ? System.nanoTime() : 0L;
-                try {
-                    // ack after #addState
-                    runningTask.ack(barrier);
-                    log.debug("source ack barrier finished, taskId: [{}]", runningTask.getTaskID());
-                    collector.sendRecordToNext(new Record<>(barrier));
-                    log.debug(
-                            "send record to next finished, taskId: [{}]", runningTask.getTaskID());
-                } finally {
-                    if (metricsEnabled) {
-                        sourceRuntimeMetrics.recordBarrierForward(
-                                System.nanoTime() - barrierForwardStartNanos);
-                    }
-                }
+                // ack after #addState
+                runningTask.ack(barrier);
+                log.debug("source ack barrier finished, taskId: [{}]", runningTask.getTaskID());
+                collector.sendRecordToNext(new Record<>(barrier));
+                log.debug("send record to next finished, taskId: [{}]", runningTask.getTaskID());
             }
         } finally {
             checkpointLockHandoff.injectorFinished();
@@ -800,15 +748,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
             managedReaderRuntime.admitCheckpointComplete(checkpointId);
             return;
         }
-        boolean metricsEnabled = sourceRuntimeMetrics != null;
-        long startNanos = metricsEnabled ? System.nanoTime() : 0L;
-        try {
-            reader.notifyCheckpointComplete(checkpointId);
-        } finally {
-            if (metricsEnabled) {
-                sourceRuntimeMetrics.recordReaderCallback(System.nanoTime() - startNanos);
-            }
-        }
+        reader.notifyCheckpointComplete(checkpointId);
     }
 
     /**
@@ -829,15 +769,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
             managedReaderRuntime.admitCheckpointAborted(checkpointId);
             return;
         }
-        boolean metricsEnabled = sourceRuntimeMetrics != null;
-        long startNanos = metricsEnabled ? System.nanoTime() : 0L;
-        try {
-            reader.notifyCheckpointAborted(checkpointId);
-        } finally {
-            if (metricsEnabled) {
-                sourceRuntimeMetrics.recordReaderCallback(System.nanoTime() - startNanos);
-            }
-        }
+        reader.notifyCheckpointAborted(checkpointId);
         if (schemaChangePhase.get() != null
                 && schemaChangePhase.get().getCheckpointId() == checkpointId) {
             throw new IllegalStateException(
@@ -890,69 +822,19 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                 restoredStates.add(restored);
             }
             managedReaderRuntime.restoreMetadata(restoredStates);
-            // The managed Reader replays connector state and ownership proofs through its fenced
-            // Reader-to-coordinator channel before acknowledging the new coordinator epoch.
+            // The Reader owner installs local splits before sending ownership proofs.
             return;
         } else if (splits.stream()
                 .anyMatch(ManagedReaderCheckpointStateSerializer::isManagedState)) {
             throw new IllegalStateException(
                     "Cannot silently restore managed Source Reader state in the legacy lane");
         }
-        if (runtimeSelection != null && runtimeSelection.getMode().hasManagedCoordinator()) {
-            // Only the coordinator-only lane has an admission budget. Preserve one operation
-            // for legacy enumerators, whose addSplitsBack callback may depend on the full list.
-            int first = 0;
-            long bytes = 0L;
-            long limit = managedSourceRuntimeConfig.getReaderMailboxMaxBytes();
-            for (int i = 0; i < splits.size(); i++) {
-                int size = splits.get(i).length;
-                if (size > limit) {
-                    throw new IllegalArgumentException(
-                            "Source split exceeds the managed restore mailbox for reader "
-                                    + indexID);
-                }
-                if (bytes > limit - size) {
-                    sendRestoredSplits(splits.subList(first, i), true);
-                    first = i;
-                    bytes = 0L;
-                }
-                bytes += size;
-            }
-            sendRestoredSplits(splits.subList(first, splits.size()), true);
-        } else {
-            sendRestoredSplits(splits, false);
-        }
-    }
-
-    /**
-     * Retry only an explicit rejection before admission. A lost response is ambiguous and must fail
-     * the attempt rather than applying the same connector state twice.
-     */
-    private void sendRestoredSplits(List<byte[]> splits, boolean managedCoordinator)
-            throws InterruptedException, ExecutionException, IOException {
-        long started = System.nanoTime();
-        while (true) {
-            Object response =
-                    runningTask
-                            .getExecutionContext()
-                            .sendToMember(
-                                    new RestoredSplitOperation(
-                                            enumeratorTaskLocation, splits, indexID),
-                                    enumeratorTaskAddress)
-                            .get();
-            if (!managedCoordinator || !Boolean.FALSE.equals(response)) {
-                return;
-            }
-            long remaining =
-                    managedSourceRuntimeConfig.getCommandRetryDeadlineMillis()
-                            - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
-            if (remaining <= 0L) {
-                throw new IOException(
-                        "Managed Source restore admission timed out for reader " + indexID);
-            }
-            Thread.sleep(
-                    Math.min(remaining, managedSourceRuntimeConfig.getRetryInitialBackoffMillis()));
-        }
+        runningTask
+                .getExecutionContext()
+                .sendToMember(
+                        new RestoredSplitOperation(enumeratorTaskLocation, splits, indexID),
+                        enumeratorTaskAddress)
+                .get();
     }
 
     public SourceCommandAdmissionAck admitManagedSourceCommand(SourceCommandEnvelope command) {

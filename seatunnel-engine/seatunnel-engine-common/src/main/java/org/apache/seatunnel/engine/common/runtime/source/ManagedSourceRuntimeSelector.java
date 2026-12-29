@@ -58,8 +58,28 @@ public final class ManagedSourceRuntimeSelector {
 
     public static ManagedSourceRuntimeSelection select(
             SeaTunnelSource<?, ?, ?> source, ManagedSourceRuntimeConfig config) {
+        return select(source, config, null);
+    }
+
+    /** A job can narrow the cluster permission, never turn on a disabled engine feature. */
+    public static ManagedSourceRuntimeSelection select(
+            SeaTunnelSource<?, ?, ?> source,
+            ManagedSourceRuntimeConfig config,
+            String configuredMode) {
         config.validate();
-        if (!config.isEnabled()) {
+        String mode =
+                configuredMode == null
+                        ? (config.isEnabled() ? "MANAGED" : "LEGACY")
+                        : configuredMode.trim().toUpperCase(java.util.Locale.ROOT);
+        if (!"AUTO".equals(mode) && !"MANAGED".equals(mode) && !"LEGACY".equals(mode)) {
+            throw new IllegalArgumentException(
+                    "source.runtime.mode must be LEGACY, AUTO or MANAGED");
+        }
+        if (!config.isEnabled() && "MANAGED".equals(mode)) {
+            throw new IllegalStateException(
+                    "source.runtime.mode=MANAGED requires managed-source-runtime.enabled=true");
+        }
+        if (!config.isEnabled() || "LEGACY".equals(mode)) {
             return ManagedSourceRuntimeSelection.legacy();
         }
         String pluginName = source.getPluginName();
@@ -69,11 +89,16 @@ public final class ManagedSourceRuntimeSelector {
         }
 
         ManagedSourceCapability capability = source.getManagedSourceCapability();
-        if (capability == null || capability.isLegacy()) {
+        if (capability == null
+                || !capability.supportsManagedReader()
+                || !capability.supportsManagedCoordinator()) {
+            if ("AUTO".equals(mode)) {
+                return ManagedSourceRuntimeSelection.legacy();
+            }
             throw new IllegalStateException(
                     "Connector "
                             + pluginName
-                            + " does not declare a managed Source capability while managed-source-runtime.enabled=true");
+                            + " does not declare both managed Source Reader and coordinator capabilities while managed-source-runtime.enabled=true");
         }
         if (capability.getRuntimeProtocolVersion() != config.getRuntimeProtocolVersion()) {
             throw new IllegalStateException(
@@ -97,21 +122,8 @@ public final class ManagedSourceRuntimeSelector {
                             + " declares a managed coordinator but does not opt into the event-loop-safe enumerator contract");
         }
 
-        ManagedSourceRuntimeMode mode;
-        if (capability.supportsManagedReader() && capability.supportsManagedCoordinator()) {
-            mode = ManagedSourceRuntimeMode.MANAGED_READER_AND_COORDINATOR;
-        } else if (capability.supportsManagedReader()) {
-            mode = ManagedSourceRuntimeMode.MANAGED_READER;
-        } else if (capability.supportsManagedCoordinator()) {
-            mode = ManagedSourceRuntimeMode.MANAGED_COORDINATOR;
-        } else {
-            throw new IllegalStateException(
-                    "Managed Source capability for "
-                            + pluginName
-                            + " does not enable a runtime component");
-        }
         return new ManagedSourceRuntimeSelection(
-                mode,
+                ManagedSourceRuntimeMode.MANAGED_READER_AND_COORDINATOR,
                 capability.getRuntimeProtocolVersion(),
                 capability.getConnectorStateVersion(),
                 capability.getCapabilityDigest());

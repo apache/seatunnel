@@ -82,17 +82,26 @@ public class SourceCheckpointLockHandoffTest {
     private static final long JOIN_TIMEOUT_MS = 10_000L;
 
     @Test
-    void coordinatorOnlyRestoreRetriesJustTheRejectedWindow() throws Exception {
-        LifecycleFixture fixture =
-                new LifecycleFixture(
-                        new ManagedSourceRuntimeSelection(
-                                ManagedSourceRuntimeMode.MANAGED_COORDINATOR, 1, 1, "digest"));
+    void rejectsCoordinatorOnlyPlanBeforeReaderStartup() {
+        Assertions.assertThrows(
+                IllegalStateException.class,
+                () ->
+                        new LifecycleFixture(
+                                new ManagedSourceRuntimeSelection(
+                                        ManagedSourceRuntimeMode.MANAGED_COORDINATOR,
+                                        1,
+                                        1,
+                                        "digest")));
+    }
+
+    @Test
+    void legacyRestoreSendsOneCompleteBatch() throws Exception {
+        LifecycleFixture fixture = new LifecycleFixture();
         List<byte[]> states = new ArrayList<>();
         for (int i = 0; i < 9; i++) {
             states.add(new byte[480 * 1024]);
         }
         InvocationFuture<?> response = Mockito.mock(InvocationFuture.class);
-        Mockito.doReturn(false, true, true).when(response).get();
         List<List<byte[]>> attempts = new ArrayList<>();
         Field splits = RestoredSplitOperation.class.getDeclaredField("splits");
         splits.setAccessible(true);
@@ -107,10 +116,7 @@ public class SourceCheckpointLockHandoffTest {
                         Mockito.any(RestoredSplitOperation.class), Mockito.any(Address.class));
         fixture.flow.restoreState(
                 Collections.singletonList(new ActionSubtaskState(null, 0, states)));
-        Assertions.assertEquals(3, attempts.size());
-        Assertions.assertEquals(states.subList(0, 8), attempts.get(0));
-        Assertions.assertEquals(attempts.get(0), attempts.get(1));
-        Assertions.assertEquals(states.subList(8, 9), attempts.get(2));
+        Assertions.assertEquals(Collections.singletonList(states), attempts);
     }
 
     @Test
@@ -512,8 +518,6 @@ public class SourceCheckpointLockHandoffTest {
             Mockito.when(task.getExecutionContext()).thenReturn(execution);
             Mockito.when(task.isObservabilityEnabled()).thenReturn(true);
             Mockito.when(execution.getTaskExecutionService()).thenReturn(service);
-            // The lifecycle reads managed-runtime settings even when this fixture uses the legacy
-            // lane.
             Mockito.when(service.getSeaTunnelConfig()).thenReturn(new SeaTunnelConfig());
             InvocationFuture<Object> address = Mockito.mock(InvocationFuture.class);
             Mockito.when(address.get()).thenReturn(new Address("localhost", 5801));

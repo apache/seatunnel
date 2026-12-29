@@ -114,6 +114,12 @@ public class KafkaSourceSplitEnumerator
         this.tablePathMetadataMap = kafkaSourceConfig.getMapMetadata();
         this.context = context;
         this.assignedSplit = new HashMap<>();
+        if (isRestored && context.isManagedCoordinatorRuntime()) {
+            // Readers own the checkpointed offsets. Discovery only needs the partition inventory.
+            sourceState
+                    .getAssignedSplit()
+                    .forEach(split -> assignedSplit.put(split.getTopicPartition(), split.copy()));
+        }
         this.pendingSplit = new HashMap<>();
         this.adminClient = initAdminClient(this.kafkaSourceConfig.getProperties());
         this.discoveryIntervalMillis = kafkaSourceConfig.getDiscoveryIntervalMillis();
@@ -196,6 +202,10 @@ public class KafkaSourceSplitEnumerator
     @Override
     public void run() throws ExecutionException, InterruptedException {
         if (managedCoordinator) {
+            // Return orphaned assignments to the ledger before asynchronous discovery can yield.
+            if (!pendingSplit.isEmpty()) {
+                assignSplit(false);
+            }
             triggerManagedDiscovery();
             return;
         }
@@ -316,6 +326,9 @@ public class KafkaSourceSplitEnumerator
                                                 KafkaSourceSplit::getTopicPartition,
                                                 split -> split));
                 restoringSplits.addAll(restoredSplits.keySet());
+                if (managedCoordinator) {
+                    restoredSplits.keySet().forEach(assignedSplit::remove);
+                }
                 pendingSplit.putAll(restoredSplits);
                 return;
             }
@@ -490,7 +503,11 @@ public class KafkaSourceSplitEnumerator
                 .collect(Collectors.toSet());
     }
 
-    private synchronized void assignSplit() {
+    private void assignSplit() {
+        assignSplit(true);
+    }
+
+    private synchronized void assignSplit(boolean signalCompletion) {
         Map<Integer, List<KafkaSourceSplit>> readySplit = new HashMap<>(Common.COLLECTION_SIZE);
         Set<Integer> registeredReaders = context.registeredReaders();
         for (int taskID = 0; taskID < context.currentParallelism(); taskID++) {
@@ -515,7 +532,7 @@ public class KafkaSourceSplitEnumerator
                 (id, split) -> {
                     context.assignSplit(id, split);
                     split.forEach(value -> dispatchedPartitions.add(value.getTopicPartition()));
-                    if (discoveryIntervalMillis <= 0) {
+                    if (signalCompletion && discoveryIntervalMillis <= 0) {
                         context.signalNoMoreSplits(id);
                     }
                 });

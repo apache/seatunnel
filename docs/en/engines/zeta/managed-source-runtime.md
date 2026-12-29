@@ -33,8 +33,16 @@ off. Once enabled, a Source can enter the managed lane only when all of the foll
 2. The connector declares a compatible `ManagedSourceCapability`.
 3. The runtime protocol and restored checkpoint metadata match.
 
-If the feature is enabled and any compatibility gate is invalid, deployment fails closed instead of
-silently changing execution semantics.
+Set `source.runtime.mode` in the job's `env`. Omitting it inherits the cluster policy:
+`LEGACY` when disabled and `MANAGED` when enabled.
+
+| Mode | Behavior |
+| --- | --- |
+| `LEGACY` | Use the legacy lane even on an enabled cluster. |
+| `AUTO` | Use the legacy lane for a disabled cluster or a Source missing either managed capability. |
+| `MANAGED` | Require an enabled cluster and both managed capabilities for every Source. |
+
+Unknown modes are invalid. Protocol, restore and thread model errors never cause automatic fallback.
 
 ## Runtime Model
 
@@ -60,13 +68,8 @@ The managed lane provides these guarantees:
 - Mailboxes, outbound commands, scheduler callbacks, async queues, and assignment history all have
   hard count or byte limits. Reserved capacity is kept for barriers and terminal control.
 
-Existing connector locks are not removed automatically. When the feature stays disabled, connectors
-remain on the legacy lane. Once enabled, connectors that are not certified for the managed
-contract are rejected at deployment time.
-Capability is component-scoped: an Iceberg coordinator-only canary moves discovery and coordinator
-state to the managed owner but deliberately leaves its Reader transport and Reader locking on the
-legacy lane. The no-operation-thread-connector-code guarantee applies end to end only when both
-Reader and coordinator capabilities are enabled.
+Legacy connectors retain their locks. The managed lane requires both Reader and coordinator
+ownership. Mixed lanes are not supported.
 
 ## Enable A Canary
 
@@ -95,10 +98,7 @@ The initial certification pilots are:
 |---|---|
 | FakeSource | Managed Reader polling, availability, split state, and checkpoint ordering |
 | Kafka | Background fetcher confinement, async commit completion, split discovery, and assignment |
-| Iceberg (streaming only) | Blocking streaming discovery through the coordinator scheduler. Batch reads plan splits synchronously and are not certified, so they fail deployment while the feature is enabled |
-
-Enabling the feature is not sufficient by itself. A connector without a compatible capability
-causes deployment to fail.
+| Iceberg | Mixed ownership is disabled. Use `LEGACY` or `AUTO` for batch and streaming; strict managed selection fails. |
 
 The managed lane requires each Source task to keep one owner thread. It is rejected at deployment
 when `task_execution_thread_share_mode` is `ALL`, because that mode lets the cooperative worker
@@ -110,7 +110,7 @@ Byte values are raw bytes and duration values are milliseconds.
 
 | Option | Default | Purpose |
 |---|---:|---|
-| `enabled` | `false` | Enables managed-lane selection for new physical plans and fails deployment for unsupported Source connectors |
+| `enabled` | `false` | Enables managed-lane selection for new physical plans and defaults to strict selection unless overridden per job |
 | `runtime-protocol-version` | `1` | Required engine/connector wire protocol |
 | `reader-mailbox-max-commands` | `1024` | Total Reader command capacity |
 | `reader-mailbox-max-bytes` | `4194304` | Per-Reader command bytes |
@@ -162,9 +162,15 @@ Failover restores the last completed connector state and engine metadata. Old at
 in-flight async work are fenced. During rescale, completed-checkpoint split identity is reconciled
 before unresolved assignments are returned to the enumerator. Checkpoint-disabled jobs keep the
 ledger only until application proof and cannot claim checkpoint durability.
-Per-Reader no-more-splits state is retained only when parallelism is unchanged. After rescale, only
-global end-of-input is propagated; partial old-subtask finality is discarded so new Readers
-renegotiate with the restored Enumerator instead of ending prematurely.
+Each target has one command in flight. Assignments are encoded from the bounded ledger only at
+the head of the queue. End signals and barriers cannot overtake them. Transport admission releases
+send credits, not checkpoint ownership.
+
+The Reader owner installs locally redistributed splits and sends only split ID proofs, not offsets.
+Kafka discovery excludes previously assigned partitions. Orphans are reassigned before async
+discovery starts. After all Readers reconcile, the enumerator must signal the end again for this
+epoch. Do not mix draft binaries across nodes: the restore handshake has changed.
+
 Chunked checkpoint reports and restore ownership proofs are applied only after every chunk in the
 fenced group arrives. Their retained identifiers share the worker memory budget and are released on
 completion, checkpoint termination, attempt replacement, or runtime close.
@@ -176,11 +182,11 @@ active schema change is latched, the schema checkpoint finishes first, and the R
 ## Monitoring
 
 Implement `SeaTunnelSource.getManagedSourceCapability()` using `ManagedSourceCapability.builder()`.
-Declare the protocol and state versions, the managed reader or coordinator (or both), and
+Declare the protocol and state versions, both managed Reader and coordinator support, and
 `usesSourceEvents(false)` for protocol 1. Readers must honor bounded polling, wakeup and attempt
 fencing. Use stable split IDs across recovery. Managed coordinators must declare asynchronous
 enumerator support and keep blocking I/O off the event loop. Enabled mode rejects unsupported
-sources during planning. Disable it to run legacy sources.
+sources during planning. Use `LEGACY` or `AUTO` for legacy sources.
 
 The metric names below are prefixes. Each ends in `#<sourceRuntimeId>#attempt-<executionId>`.
 Per-record forwarding time (`SourceManagedCollectBlockedNs`) is measured only with engine observability enabled and published once per poll. Soft-budget warnings are limited to one per reader per minute; the violation counter still records every overrun.
@@ -224,6 +230,16 @@ has run), without forcing GC. `admissionMaxNs` is the maximum reported admission
 `admissionOver` is the cumulative over-budget count, not a per-window delta. These short single-node
 measurements do not establish steady-state heap or replace the production gate below.
 
+Run the job-level legacy override and two consecutive Reader acknowledgement failures at parallelism 3 separately:
+
+```bash
+./mvnw -nsu -Dmaven.gitcommitid.skip=true -pl seatunnel-engine/seatunnel-engine-server -Dtest=ManagedSourceRecoveryTest -Dsource.recovery=true test
+```
+
+The test checks new attempts, unique and shrinking pending split sets, and that the final attempt
+writes exactly the remaining row count to Console. It does not test process loss, cross-node
+recovery, or end-to-end exactly-once delivery to a transactional sink.
+
 ## Production Gate
 
 Compare the managed lane against the same-hardware, same-JVM legacy baseline:
@@ -246,9 +262,8 @@ Reader-and-coordinator certification must satisfy the operation-thread criterion
 1. Keep `enabled: false` while collecting the legacy baseline.
 2. Turn it on only in a non-production cluster that runs `FakeSource` workloads and complete
    recovery, rescale, and mailbox saturation tests there first.
-3. Canary one Kafka or Iceberg workload after its conformance and performance gates pass.
-4. Expand one workload class at a time, and keep unsupported connectors on clusters where
-   `enabled` remains `false`.
+3. Canary one Kafka workload after its conformance and performance gates pass.
+4. Expand one workload class at a time, and pin other jobs to `LEGACY`.
 5. Disable selection for new deployments immediately when a stop condition is reached.
 
 Do not restore a managed checkpoint into the legacy lane. For a recoverable rollback, keep the same

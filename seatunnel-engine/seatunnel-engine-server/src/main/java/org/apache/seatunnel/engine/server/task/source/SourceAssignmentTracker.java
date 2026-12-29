@@ -305,7 +305,7 @@ public final class SourceAssignmentTracker {
         }
     }
 
-    public List<Entry> assignmentsForReader(int subtask) {
+    List<String> replayIdsForReader(int subtask) {
         checkOwner();
         return entries.values().stream()
                 .filter(entry -> entry.targetSubtask == subtask)
@@ -313,7 +313,7 @@ public final class SourceAssignmentTracker {
                         entry ->
                                 entry.state != SourceAssignmentState.CHECKPOINT_INCLUDED
                                         && entry.state != SourceAssignmentState.GC_ELIGIBLE)
-                .map(Entry::copy)
+                .map(Entry::getCommandId)
                 .collect(Collectors.toList());
     }
 
@@ -419,7 +419,8 @@ public final class SourceAssignmentTracker {
         return Math.max(0L, nowEpochMillis - oldest);
     }
 
-    private Entry requireEntry(String commandId) {
+    Entry requireEntry(String commandId) {
+        checkOwner();
         Entry entry = entries.get(commandId);
         if (entry == null) {
             throw new IllegalStateException("Unknown Source assignment command " + commandId);
@@ -670,6 +671,10 @@ public final class SourceAssignmentTracker {
 
         public List<String> getSplitIds() {
             return splitIds;
+        }
+
+        byte[] encodeAssignment() {
+            return SourceCommandCodec.encodeSplitAssignment(splitIds, splitPayloads);
         }
 
         public List<byte[]> getSplitPayloads() {
