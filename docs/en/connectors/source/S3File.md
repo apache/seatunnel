@@ -434,7 +434,7 @@ Turn on the file splitting function, the default is false. It can be selected wh
 **Limitations**
 - Not supported for compressed files (`compress_codec` != `none`) or archive files (`archive_compress_codec` != `none`) — it will fall back to non-splitting and emit a warning log.
 - For `text`/`csv`/`json`, actual split size may be larger than `file_split_size` because the split end is aligned to the next `row_delimiter`.
-- If the header lines do not end with `row_delimiter` in the configured `encoding`, the whole file is read as one split. This happens for example with `encoding = "UTF-16"`, or when the header line ends with `\r` and `row_delimiter` is `\n`.
+- If the header lines do not end with `row_delimiter` in the configured `encoding`, the whole file is read as one split. This happens for example when the header line ends with `\r` and `row_delimiter` is `\n`. With `encoding = "UTF-16"`, the whole file is always read as one split.
 - For `json`, splitting is only supported for JSON Lines (one JSON object per line).
 - When splitting is enabled, global record order is not guaranteed because splits can be processed in parallel. Set `parallelism=1` if strict ordering is required.
 

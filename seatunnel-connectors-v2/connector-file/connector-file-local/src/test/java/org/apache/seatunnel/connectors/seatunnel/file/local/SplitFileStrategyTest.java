@@ -355,6 +355,35 @@ public class SplitFileStrategyTest {
     }
 
     @Test
+    public void testReadUtf16WhenValueEndsWithByteOrderMark(@TempDir Path tempDir)
+            throws Exception {
+        // U+FEFF and the line feed are the same bytes as the encoded row delimiter
+        assertCsvReadAsWholeFile(
+                tempDir, "id,name\n1,a\n2,b\n3,c\uFEFF\n", "UTF-16", 1L, "1:a", "2:b", "3:c\uFEFF");
+    }
+
+    /** The end of one character and the start of the next can be the bytes of a line feed. */
+    @Test
+    public void testDelimiterDoesNotMatchAcrossCharacters(@TempDir Path tempDir) throws Exception {
+        String[] encodings = {"UTF-16LE", "UTF-16BE"};
+        String[] values = {"\u0A05\u3000", "\u3000\u0A05"};
+        for (int i = 0; i < encodings.length; i++) {
+            String content = "id,name,v\n1,v\n2,v\n3,v\n".replace("v", "v" + values[i]);
+            String file =
+                    Files.write(tempDir.resolve("data.csv"), content.getBytes(encodings[i]))
+                            .toString();
+            List<FileSourceSplit> splits = splitCsv(file, encodings[i], 1L);
+            Assertions.assertEquals(3, splits.size());
+            List<String> rows = new ArrayList<>();
+            for (FileSourceSplit split : splits) {
+                rows.addAll(readCsv(file, split, encodings[i], 1L, true));
+            }
+            String value = "v" + values[i];
+            Assertions.assertEquals(Arrays.asList("1:" + value, "2:" + value, "3:" + value), rows);
+        }
+    }
+
+    @Test
     public void testReadTextWithCustomDelimiterWhenHeaderEndIsNotFound(@TempDir Path tempDir)
             throws Exception {
         // The encoded delimiter starts with a byte order mark, so only the reader can find it

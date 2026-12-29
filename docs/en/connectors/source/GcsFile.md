@@ -78,7 +78,7 @@ The explicit `service_account_key_file` option takes precedence over the corresp
 | filename_extension | string | no | - | File extension filter, for example `csv` or `.json`. |
 | compress_codec | string | no | `none` | Compression codec for a single compressed file. |
 | archive_compress_codec | string | no | `none` | Archive compression codec. |
-| enable_file_split | boolean | no | `false` | Enables logical splitting for uncompressed text, CSV, JSON, and Parquet files. If the header lines do not end with `row_delimiter` in the configured `encoding`, the whole file is read as one split. |
+| enable_file_split | boolean | no | `false` | Enables logical splitting for uncompressed text, CSV, JSON, and Parquet files. If the header lines do not end with `row_delimiter` in the configured `encoding`, the whole file is read as one split. With `encoding = "UTF-16"`, this is always the case. |
 | file_split_size | long | conditional | `134217728` | Split size in bytes when `enable_file_split=true`. |
 | null_format | string | no | - | Text representation of null values. |
 | binary_chunk_size | int | no | 1024 | Only used when file_format_type is binary. The chunk size (in bytes) for reading binary files. Larger values may improve performance for large files but use more memory. |
