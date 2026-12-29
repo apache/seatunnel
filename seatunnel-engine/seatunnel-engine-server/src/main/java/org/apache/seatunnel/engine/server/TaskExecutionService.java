@@ -832,7 +832,11 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                     String.format(
                                             "Task %s complete with state %s",
                                             r.getTaskGroupLocation(), r.getExecutionState()));
-                            notifyTaskStatusToMaster(taskGroup.getTaskGroupLocation(), r);
+                            if (runner == null) {
+                                notifyTaskStatusToMaster(taskGroup.getTaskGroupLocation(), r);
+                            } else {
+                                reportChildTerminal(taskGroup, r.withExecutionId(executionId));
+                            }
                         }),
                 MDCTracer.tracing(executorService));
         boolean contextPublished = false;
@@ -1207,16 +1211,45 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         public void close() {}
     }
 
+    /**
+     * Hand off this exact execution after local teardown. Only the Worker receipt is synchronous. A
+     * rejected metrics frame must not prevent delivery on the reserved status channel.
+     */
+    private void reportChildTerminal(TaskGroup group, TaskExecutionState state) {
+        try {
+            Map<TaskLocation, String> names = new HashMap<>();
+            Map<TaskLocation, SeaTunnelMetricsContext> snapshot = new HashMap<>();
+            collectGroupMetrics(group, names, snapshot);
+            runner.reportMetricsSnapshot(
+                    snapshot,
+                    names,
+                    Map.of(state.getTaskGroupLocation(), state.getExecutionId()),
+                    state);
+        } catch (RuntimeException failure) {
+            logger.warning(
+                    "Final metrics unavailable for "
+                            + state.getTaskGroupLocation()
+                            + " execution "
+                            + state.getExecutionId(),
+                    failure);
+            notifyTaskStatusToMaster(state.getTaskGroupLocation(), state);
+        }
+    }
+
     private void updateMetricsContextInImap() {
         if (runner != null) {
+            // The Worker filters late ticks by execution. No task should wait for this IPC call.
             try {
-                // The worker orders reports by handler arrival. Keep collection through
-                // acknowledgement together so a periodic snapshot cannot overtake the final one.
-                synchronized (runner) {
-                    Map<TaskLocation, String> names = new HashMap<>();
-                    Map<TaskLocation, SeaTunnelMetricsContext> snapshot =
-                            collectLocalMetricsMap(names);
-                    runner.reportMetricsSnapshot(snapshot, names);
+                Map<TaskGroupLocation, Long> executions = new HashMap<>();
+                Map<TaskLocation, String> names = new HashMap<>();
+                Map<TaskLocation, SeaTunnelMetricsContext> snapshot = new HashMap<>();
+                executionContexts.forEach(
+                        (location, context) -> {
+                            executions.put(location, context.getExecutionId());
+                            collectGroupMetrics(context.getTaskGroup(), names, snapshot);
+                        });
+                if (!snapshot.isEmpty()) {
+                    runner.reportMetricsSnapshot(snapshot, names, executions, null);
                 }
             } catch (RuntimeException error) {
                 logger.warning(
@@ -1318,29 +1351,28 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         contextMap.putAll(executionContexts);
         HashMap<TaskLocation, SeaTunnelMetricsContext> localMap = new HashMap<>();
         contextMap.forEach(
-                (taskGroupLocation, taskGroupContext) -> {
-                    taskGroupContext
-                            .getTaskGroup()
-                            .getTasks()
-                            .forEach(
-                                    task -> {
-                                        // MetricsContext only exists in SeaTunnelTask
-                                        if (task instanceof SeaTunnelTask) {
-                                            SeaTunnelTask seaTunnelTask = (SeaTunnelTask) task;
-                                            if (null != seaTunnelTask.getMetricsContext()) {
-                                                if (names != null) {
-                                                    names.put(
-                                                            seaTunnelTask.getTaskLocation(),
-                                                            task.getClass().getSimpleName());
-                                                }
-                                                localMap.put(
-                                                        seaTunnelTask.getTaskLocation(),
-                                                        seaTunnelTask.getMetricsContext());
-                                            }
-                                        }
-                                    });
-                });
+                (location, context) ->
+                        collectGroupMetrics(context.getTaskGroup(), names, localMap));
         return localMap;
+    }
+
+    private static void collectGroupMetrics(
+            TaskGroup group,
+            Map<TaskLocation, String> names,
+            Map<TaskLocation, SeaTunnelMetricsContext> snapshot) {
+        for (Task task : group.getTasks()) {
+            if (task instanceof SeaTunnelTask) {
+                SeaTunnelTask seaTunnelTask = (SeaTunnelTask) task;
+                SeaTunnelMetricsContext metrics = seaTunnelTask.getMetricsContext();
+                if (metrics != null) {
+                    TaskLocation location = seaTunnelTask.getTaskLocation();
+                    if (names != null) {
+                        names.put(location, task.getClass().getSimpleName());
+                    }
+                    snapshot.put(location, metrics);
+                }
+            }
+        }
     }
 
     /**
@@ -1977,10 +2009,12 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             Throwable ex = executionException.get();
             if (completionLatch.decrementAndGet() == 0) {
                 finishExecution(taskGroupLocation);
-                try {
-                    updateMetricsContextInImap();
-                } catch (Throwable t) {
-                    logger.severe("update metrics context in imap failed", t);
+                if (runner == null) {
+                    try {
+                        updateMetricsContextInImap();
+                    } catch (Throwable t) {
+                        logger.severe("update metrics context in imap failed", t);
+                    }
                 }
                 long executionId = context.getExecutionId();
                 if (ex == null) {

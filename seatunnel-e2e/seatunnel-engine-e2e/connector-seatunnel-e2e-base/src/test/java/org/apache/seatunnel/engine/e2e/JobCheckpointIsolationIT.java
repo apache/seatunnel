@@ -332,6 +332,8 @@ public class JobCheckpointIsolationIT {
         SeaTunnelConfig config = getSeaTunnelConfig(cluster);
         SeaTunnelConfig workerConfig = getSeaTunnelConfig(cluster);
         workerConfig.getEngineConfig().setJobProcessLimit(1);
+        // Exercise periodic IPC and the final handoff during concurrent reader cancellation.
+        workerConfig.getEngineConfig().setJobMetricsBackupInterval(1);
         workerConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(CONCURRENT_READERS + 2);
         HazelcastInstanceImpl master = SeaTunnelServerStarter.createMasterHazelcastInstance(config);
         HazelcastInstanceImpl worker = null;

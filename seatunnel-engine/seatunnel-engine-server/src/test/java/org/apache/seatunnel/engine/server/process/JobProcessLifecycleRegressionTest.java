@@ -122,6 +122,7 @@ import com.hazelcast.map.IMap;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.DataSerializable;
+import com.hazelcast.spi.impl.operationservice.InvocationBuilder;
 import com.hazelcast.spi.impl.operationservice.Operation;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import com.sun.management.OperatingSystemMXBean;
@@ -144,17 +145,22 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import static java.util.Collections.emptySet;
@@ -2346,6 +2352,84 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                         .orElse(null));
     }
 
+    /** A full terminal frame bypasses lifecycle permits, without consuming control capacity. */
+    @Test
+    @Timeout(30)
+    void terminalSnapshotBypassesBlockedLifecycleAndOrdinaryHandlers() throws Exception {
+        InternalSerializationService serializer =
+                (InternalSerializationService) nodeEngine.getSerializationService();
+        TaskGroupLocation group = new TaskGroupLocation(75004L, 1, 1L);
+        TaskLocation task = new TaskLocation(group, 1L, 0);
+        SeaTunnelMetricsContext metrics = new SeaTunnelMetricsContext();
+        metrics.counter("rows").set(100);
+        CountDownLatch busy = new CountDownLatch(32);
+        CountDownLatch unblock = new CountDownLatch(1);
+        CountDownLatch receiving = new CountDownLatch(1);
+        CountDownLatch acknowledge = new CountDownLatch(1);
+        try (PipedInputStream toWorker = new PipedInputStream(65536);
+                PipedOutputStream upload = new PipedOutputStream(toWorker);
+                PipedInputStream toChild = new PipedInputStream(65536);
+                PipedOutputStream download = new PipedOutputStream(toChild);
+                JobProcessChannel worker =
+                        new JobProcessChannel(serializer, toWorker, download, e -> {});
+                JobProcessChannel child =
+                        new JobProcessChannel(serializer, toChild, upload, e -> {})) {
+            worker.start(
+                    (command, data) -> {
+                        if (JobProcessChannel.TERMINAL.equals(command)) {
+                            Map<TaskLocation, SeaTunnelMetricsContext> sample = data.readObject();
+                            Map<TaskLocation, String> names = data.readObject();
+                            Map<TaskGroupLocation, Long> executions = data.readObject();
+                            TaskExecutionState state = data.readObject();
+                            assertEquals("sink", names.get(task));
+                            assertEquals(Map.of(group, 7L), executions);
+                            assertEquals(7L, state.getExecutionId());
+                            assertEquals(ExecutionState.CANCELED, state.getExecutionState());
+                            assertEquals(100, sample.get(task).counter("rows").getCount());
+                            receiving.countDown();
+                            acknowledge.await(15, TimeUnit.SECONDS);
+                        } else if (!"lease".equals(command) && !"cancel".equals(command)) {
+                            busy.countDown();
+                            unblock.await(20, TimeUnit.SECONDS);
+                        }
+                        return null;
+                    });
+            child.start((command, input) -> null);
+            List<Future<Object>> blocked = new ArrayList<>();
+            blocked.add(child.request("report"));
+            for (int i = 1; i < 32; i++) {
+                blocked.add(child.request(i < 4 ? "event" : "invoke"));
+            }
+            try {
+                assertTrue(busy.await(5, TimeUnit.SECONDS));
+                JobProcessRunner runner =
+                        Mockito.mock(JobProcessRunner.class, Mockito.CALLS_REAL_METHODS);
+                ReflectionUtils.setField(runner, "channel", child);
+                Future<Void> terminal =
+                        CompletableFuture.runAsync(
+                                () ->
+                                        runner.reportMetricsSnapshot(
+                                                Map.of(task, metrics),
+                                                Map.of(task, "sink"),
+                                                Map.of(group, 7L),
+                                                new TaskExecutionState(
+                                                        group, ExecutionState.CANCELED, 7L)));
+                assertTrue(receiving.await(5, TimeUnit.SECONDS));
+                child.request("lease").get(3, TimeUnit.SECONDS);
+                child.request("cancel").get(3, TimeUnit.SECONDS);
+                acknowledge.countDown();
+                terminal.get(3, TimeUnit.SECONDS);
+                assertTrue(blocked.stream().noneMatch(Future::isDone));
+            } finally {
+                acknowledge.countDown();
+                unblock.countDown();
+            }
+            for (Future<Object> reply : blocked) {
+                reply.get(5, TimeUnit.SECONDS);
+            }
+        }
+    }
+
     @Test
     @Timeout(30)
     void concurrentReaderClosesLeaveCapacityForNestedMasterCalls() throws Exception {
@@ -2742,6 +2826,474 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         assertThrows(IllegalArgumentException.class, () -> JobProcessCgroup.from(config));
         config.setJobProcessMaxHeapMb(256);
         assertThrows(IllegalArgumentException.class, config::jobProcessHeapLimitMb);
+    }
+
+    // Keep Hazelcast's transport independently controllable from the Worker's local timeout.
+    private static InvocationBuilder metricsRequest(CompletionStage<?> transport) {
+        InvocationFuture<Object> rpc = Mockito.mock(InvocationFuture.class);
+        Mockito.doAnswer(
+                        call -> {
+                            transport.whenComplete(call.getArgument(0));
+                            return rpc;
+                        })
+                .when(rpc)
+                .whenComplete(Mockito.any());
+        InvocationBuilder request = Mockito.mock(InvocationBuilder.class);
+        Mockito.doReturn(rpc).when(request).invoke();
+        return request;
+    }
+
+    private static void expireBackup(JobProcessMetrics.Backup backup) {
+        CompletionStage<?> result =
+                (CompletionStage<?>) ReflectionUtils.getField(backup, "result").get();
+        assertTrue(
+                result.toCompletableFuture()
+                        .completeExceptionally(new TimeoutException("local timeout")));
+    }
+
+    // Inject a periodic frame with more active executions than sampled groups. The PID probes
+    // used to exercise real JVM teardown do not produce counters themselves.
+    private static void reportPeriodic(
+            Object child, Map<TaskGroupLocation, Long> executions, TaskLocation... samples)
+            throws IOException {
+        Map<TaskLocation, SeaTunnelMetricsContext> snapshot = new HashMap<>();
+        Map<TaskLocation, String> names = new HashMap<>();
+        for (TaskLocation task : samples) {
+            snapshot.put(task, new SeaTunnelMetricsContext());
+            names.put(task, "probe");
+        }
+        ObjectDataInput input = Mockito.mock(ObjectDataInput.class);
+        Mockito.doReturn(snapshot, names, executions, null).when(input).readObject();
+        ReflectionUtils.invoke(
+                child,
+                "handle",
+                new Class<?>[] {String.class, ObjectDataInput.class},
+                new Object[] {"report", input});
+    }
+
+    private static void runMetricsBatch(
+            Runnable queued,
+            Set<TaskLocation> expected,
+            CompletableFuture<Void> reply,
+            JobProcessMetrics.Backup expireDuringPreparation) {
+        InvocationBuilder request = metricsRequest(reply);
+        try (MockedStatic<JobProcessManager> worker = Mockito.mockStatic(JobProcessManager.class)) {
+            worker.when(() -> JobProcessManager.prepareMetrics(Mockito.any(), Mockito.anyMap()))
+                    .thenAnswer(
+                            call -> {
+                                Map<TaskLocation, SeaTunnelMetricsContext> batch =
+                                        call.getArgument(1);
+                                assertEquals(expected, batch.keySet());
+                                if (expireDuringPreparation != null) {
+                                    expireBackup(expireDuringPreparation);
+                                }
+                                return request;
+                            });
+            queued.run();
+            worker.verify(() -> JobProcessManager.prepareMetrics(Mockito.any(), Mockito.anyMap()));
+            Mockito.verify(request, Mockito.times(expireDuringPreparation == null ? 1 : 0))
+                    .invoke();
+        }
+    }
+
+    /** Only executions included in the dispatched RPC wait for its completion. */
+    @Test
+    void concurrentCancellationReleasesGroupsBeforeMasterBackupAndSurvivesExit() throws Exception {
+        long job = 71138L;
+        EngineConfig config = new EngineConfig();
+        config.setJobProcessLimit(1);
+        config.setTaskExecutionThreadShareMode(ThreadShareMode.OFF);
+        TaskExecutionService owner = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(owner.getNodeEngine())
+                .thenReturn(server.getTaskExecutionService().getNodeEngine());
+        EngineStateStores stores =
+                Mockito.mock(EngineStateStores.class, Mockito.RETURNS_DEEP_STUBS);
+        List<Long> pids = new CopyOnWriteArrayList<>();
+        Mockito.when(
+                        stores.errorHandlerCounterStore()
+                                .addAndGet(Mockito.anyString(), Mockito.anyLong()))
+                .thenAnswer(
+                        call -> {
+                            pids.add(call.getArgument(1));
+                            return 1L;
+                        });
+        List<Long> notifications = new CopyOnWriteArrayList<>();
+        Mockito.doAnswer(
+                        call -> {
+                            TaskExecutionState state = call.getArgument(1);
+                            assertEquals(ExecutionState.CANCELED, state.getExecutionState());
+                            notifications.add(state.getExecutionId());
+                            return null;
+                        })
+                .when(owner)
+                .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
+        CompletableFuture<Void> remote = new CompletableFuture<>();
+        AtomicBoolean rejectOnce = new AtomicBoolean();
+        Thread caller = Thread.currentThread();
+        AtomicBoolean capture = new AtomicBoolean();
+        List<Runnable> queued = new ArrayList<>();
+        try (JobProcessManager manager =
+                new JobProcessManager(
+                        owner,
+                        config,
+                        stores,
+                        command -> {
+                            if (Thread.currentThread() == caller && capture.get()) {
+                                queued.add(command);
+                                return;
+                            }
+                            if (rejectOnce.compareAndSet(true, false)) {
+                                throw new RejectedExecutionException(
+                                        "transient status submission rejection");
+                            }
+                            CompletableFuture.EXECUTOR.execute(command);
+                        },
+                        null)) {
+            List<TaskGroupLocation> groups = new ArrayList<>();
+            for (long id = 1; id <= 9; id++) {
+                TaskGroupLocation group = new TaskGroupLocation(job, 1, id);
+                groups.add(group);
+                assertTrue(
+                        manager.deploy(
+                                        singleTaskInfo(
+                                                job,
+                                                id,
+                                                group,
+                                                new PidReportingTask(
+                                                        id, probeKey(job, "pid-" + id))))
+                                .isSuccess());
+            }
+            assertEquals(9, pids.size());
+            assertEquals(1, new HashSet<>(pids).size());
+            Object child;
+            synchronized (manager) {
+                Map<?, ?> processes =
+                        (Map<?, ?>) ReflectionUtils.getField(manager, "jobProcesses").get();
+                child = ReflectionUtils.getField(processes.get(job), "child").get();
+            }
+            Map<TaskGroupLocation, Long> executions = new HashMap<>();
+            for (int i = 0; i < groups.size(); i++) {
+                executions.put(groups.get(i), i + 1L);
+            }
+            TaskLocation first = new TaskLocation(groups.get(0), 1L, 0);
+            TaskLocation second = new TaskLocation(groups.get(1), 2L, 0);
+            TaskLocation third = new TaskLocation(groups.get(2), 3L, 0);
+            TaskLocation fifth = new TaskLocation(groups.get(4), 5L, 0);
+            capture.set(true);
+            // An earlier write for 5 times out locally. Its late success releases only the
+            // transport slot. Neither the next unsent batch nor a successful one may include 5.
+            reportPeriodic(child, executions, fifth);
+            JobProcessMetrics.Live live =
+                    (JobProcessMetrics.Live) ReflectionUtils.getField(child, "liveMetrics").get();
+            JobProcessMetrics.Backup initial =
+                    (JobProcessMetrics.Backup) ReflectionUtils.getField(live, "periodic").get();
+            CompletableFuture<Void> late = new CompletableFuture<>();
+            runMetricsBatch(queued.remove(0), Set.of(fifth), late, null);
+            expireBackup(initial);
+            assertFalse(late.isDone());
+            reportPeriodic(child, executions, first);
+            assertTrue(queued.isEmpty());
+            late.complete(null);
+            assertTrue(initial.uncertain());
+
+            reportPeriodic(child, executions, first, fifth);
+            JobProcessMetrics.Backup expired =
+                    (JobProcessMetrics.Backup) ReflectionUtils.getField(live, "periodic").get();
+            runMetricsBatch(queued.remove(0), Set.of(first), remote, expired);
+            assertFalse(expired.uncertain());
+            reportPeriodic(child, executions, first, second, third, fifth);
+            capture.set(false);
+            assertEquals(1, queued.size());
+
+            // The third execution finishes before dispatch. It must not wait or be sent later.
+            manager.cancel(groups.get(2));
+            await().atMost(10, TimeUnit.SECONDS).until(() -> notifications.equals(List.of(3L)));
+            // Refill that slot before the queued send, preserving eight concurrent cancels.
+            assertTrue(
+                    manager.deploy(
+                                    singleTaskInfo(
+                                            job,
+                                            103L,
+                                            groups.get(2),
+                                            new PidReportingTask(3L, probeKey(job, "replacement"))))
+                            .isSuccess());
+            assertEquals(pids.get(0), pids.get(9));
+            runMetricsBatch(queued.remove(0), Set.of(first, second), remote, null);
+            // A coalesced local tick must not make execution 4 depend on the outstanding RPC.
+            capture.set(true);
+            reportPeriodic(child, executions, new TaskLocation(groups.get(3), 4L, 0));
+            capture.set(false);
+            assertTrue(queued.isEmpty());
+            groups.subList(0, 8).forEach(manager::cancel);
+            await().atMost(15, TimeUnit.SECONDS)
+                    .until(
+                            () ->
+                                    groups.subList(0, 8).stream().noneMatch(manager::active)
+                                            && notifications.size() == 7);
+            assertTrue(manager.active(groups.get(8)));
+            assertTrue(ProcessHandle.of(pids.get(0)).map(ProcessHandle::isAlive).orElse(false));
+            assertEquals(Set.of(3L, 4L, 5L, 6L, 7L, 8L, 103L), new HashSet<>(notifications));
+
+            // Reuse the same location before the old execution can deliver its status.
+            assertTrue(
+                    manager.deploy(
+                                    singleTaskInfo(
+                                            job,
+                                            101L,
+                                            groups.get(0),
+                                            new PidReportingTask(1L, probeKey(job, "retry"))))
+                            .isSuccess());
+            assertEquals(pids.get(0), pids.get(10));
+            manager.cancel(groups.get(0));
+            await().atMost(10, TimeUnit.SECONDS).until(() -> !manager.active(groups.get(0)));
+            manager.cancel(groups.get(8));
+            await().atMost(15, TimeUnit.SECONDS).until(() -> !manager.active(groups.get(8)));
+            assertFalse(ProcessHandle.of(pids.get(0)).map(ProcessHandle::isAlive).orElse(false));
+            await().atMost(10, TimeUnit.SECONDS).until(() -> notifications.size() == 9);
+            assertEquals(
+                    Set.of(3L, 4L, 5L, 6L, 7L, 8L, 9L, 101L, 103L), new HashSet<>(notifications));
+            rejectOnce.set(true);
+            remote.complete(null);
+            await().atMost(10, TimeUnit.SECONDS).until(() -> notifications.size() == 11);
+            assertFalse(rejectOnce.get());
+            assertEquals(
+                    Set.of(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 101L, 103L),
+                    new HashSet<>(notifications));
+        } finally {
+            remote.complete(null);
+        }
+    }
+
+    /** The timeout task need not have fired when preparation resumes at the deadline. */
+    @ParameterizedTest
+    @CsvSource({"-1,1", "0,0", "1,0"})
+    void metricsDeadlineIsCheckedAfterWaitingForRegistry(long offsetNanos, int writes)
+            throws Exception {
+        AtomicLong now = new AtomicLong();
+        JobProcessMetrics.Backup backup = new JobProcessMetrics.Backup(now::get);
+        InvocationBuilder request = metricsRequest(CompletableFuture.completedFuture(null));
+        Object registry = new Object();
+        CountDownLatch started = new CountDownLatch(1);
+        Supplier<InvocationBuilder> prepare =
+                () -> {
+                    started.countDown();
+                    synchronized (registry) {
+                        return request;
+                    }
+                };
+        Future<Void> task;
+        synchronized (registry) {
+            task = CompletableFuture.runAsync(() -> backup.send(Runnable::run, prepare, false));
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            now.set(TimeUnit.SECONDS.toNanos(55) + offsetNanos);
+        }
+        task.get(5, TimeUnit.SECONDS);
+        Mockito.verify(request, Mockito.times(writes)).invoke();
+        assertFalse(backup.uncertain());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"54,2", "55,1"})
+    void terminalRetryCannotResetTheOriginalDeadline(int rejectAtSeconds, int expectedAttempts) {
+        AtomicLong now = new AtomicLong();
+        JobProcessMetrics.Backup backup = new JobProcessMetrics.Backup(now::get);
+        AtomicInteger attempts = new AtomicInteger();
+        InvocationBuilder request = metricsRequest(CompletableFuture.completedFuture(null));
+        backup.send(
+                Runnable::run,
+                () -> {
+                    if (attempts.incrementAndGet() == 1) {
+                        now.set(TimeUnit.SECONDS.toNanos(rejectAtSeconds));
+                        throw new RejectedExecutionException("before invocation");
+                    }
+                    now.addAndGet(TimeUnit.SECONDS.toNanos(2));
+                    return request;
+                },
+                true);
+        assertEquals(expectedAttempts, attempts.get());
+        Mockito.verify(request, Mockito.never()).invoke();
+        assertFalse(backup.uncertain());
+    }
+
+    @Test
+    void synchronousFailureInsideInvokeCannotBeRetried() {
+        JobProcessMetrics.Backup backup = new JobProcessMetrics.Backup();
+        InvocationBuilder request = Mockito.mock(InvocationBuilder.class);
+        Mockito.doThrow(new RejectedExecutionException("unknown write outcome"))
+                .when(request)
+                .invoke();
+        backup.send(Runnable::run, () -> request, true);
+        Mockito.verify(request).invoke();
+        assertTrue(backup.uncertain());
+    }
+
+    @Test
+    void lateTerminalReplyCannotNotifyTwiceOrReleaseAnotherPermit() {
+        JobProcessMetrics metrics = new JobProcessMetrics();
+        TaskGroupLocation group = new TaskGroupLocation(76006L, 1, 1L);
+        JobProcessMetrics.Terminal terminal =
+                new JobProcessMetrics.Terminal(null, new JobProcessMetrics.Group(), false);
+        JobProcessMetrics.Backup backup =
+                (JobProcessMetrics.Backup) ReflectionUtils.getField(terminal, "backup").get();
+        Semaphore pending = (Semaphore) ReflectionUtils.getField(metrics, "pending").get();
+        int capacity = pending.availablePermits();
+        CompletableFuture<Void> reply = new CompletableFuture<>();
+        InvocationBuilder request = metricsRequest(reply);
+        AtomicInteger notifications = new AtomicInteger();
+        metrics.deliver(
+                terminal, group, Runnable::run, () -> request, notifications::incrementAndGet);
+        Mockito.verify(request).invoke();
+        assertEquals(capacity - 1, pending.availablePermits());
+        expireBackup(backup);
+        assertFalse(reply.isDone());
+        assertEquals(0, notifications.get());
+        terminal.fenced.complete(null);
+        assertEquals(1, notifications.get());
+        assertEquals(capacity, pending.availablePermits());
+        reply.complete(null);
+        assertEquals(1, notifications.get());
+        assertTrue(backup.uncertain());
+        assertEquals(capacity, pending.availablePermits());
+    }
+
+    /** A final value is visible before remote delivery and remains immutable through late ticks. */
+    @Test
+    void sealedMetricsWaitForPriorSendAndRetryOnlyBeforeDispatch() {
+        JobProcessMetrics metrics = new JobProcessMetrics();
+        JobProcessMetrics.Live live = new JobProcessMetrics.Live();
+        TaskGroupLocation group = new TaskGroupLocation(76004L, 1, 1L);
+        TaskLocation task = new TaskLocation(group, 1L, 0);
+        SeaTunnelMetricsContext old = new SeaTunnelMetricsContext();
+        old.counter("rows").set(90);
+        SeaTunnelMetricsContext latest = new SeaTunnelMetricsContext();
+        latest.counter("rows").set(100);
+        JobProcessMetrics.Report late = live.beginReport();
+        late.group(Map.of(task, old), Map.of(task, "old"));
+        JobProcessMetrics.Backup prior = live.reservePeriodic();
+        assertNull(live.reservePeriodic());
+        JobProcessMetrics.Report terminal = JobProcessMetrics.Report.terminal();
+        terminal.group(Map.of(task, latest), Map.of(task, "final"));
+        JobProcessMetrics.Group frozen = metrics.seal(live, group, terminal, ignored -> true);
+        JobProcessMetrics.Terminal receipt = new JobProcessMetrics.Terminal(prior, frozen, false);
+        AtomicInteger attempts = new AtomicInteger();
+        AtomicInteger notified = new AtomicInteger();
+        CompletableFuture<Void> ack = new CompletableFuture<>();
+        metrics.deliver(
+                receipt,
+                group,
+                Runnable::run,
+                () -> {
+                    if (attempts.incrementAndGet() == 1) {
+                        throw new RejectedExecutionException("old Master rejected before dispatch");
+                    }
+                    return metricsRequest(ack);
+                },
+                notified::incrementAndGet);
+        receipt.fenced.complete(null);
+        assertEquals(0, attempts.get());
+        assertTrue(metrics.publish(live, late, ignored -> true));
+        assertTrue(late.forMaster(Map.of(task, old)).isEmpty());
+        assertEquals(
+                100,
+                metrics.snapshot(Stream.of(live))
+                        .iterator()
+                        .next()
+                        .snapshot()
+                        .get(task)
+                        .counter("rows")
+                        .getCount());
+        prior.finish(null);
+        assertEquals(2, attempts.get());
+        assertEquals(0, notified.get());
+        ack.complete(null);
+        assertEquals(1, notified.get());
+        metrics.remove(group, live);
+        assertFalse(metrics.current(live, group, frozen));
+        JobProcessMetrics.Report next = live.beginReport();
+        next.group(Map.of(task, old), Map.of(task, "next"));
+        JobProcessMetrics.Group replacement = metrics.seal(live, group, next, ignored -> true);
+        metrics.rollback(live, group, frozen);
+        assertTrue(metrics.current(live, group, replacement));
+        assertEquals(replacement, metrics.seal(live, group, null, ignored -> true));
+        metrics.rollback(live, group, replacement);
+        assertTrue(metrics.snapshot(Stream.of(live)).isEmpty());
+    }
+
+    /** A rejection from an already dispatched RPC is not proof that the Master skipped it. */
+    @ParameterizedTest
+    @CsvSource({"before,1", "after,0", "timeout,0", "late,0"})
+    void periodicFailureOnlyFencesItsOwnExecution(String failure, int expectedSends) {
+        JobProcessMetrics metrics = new JobProcessMetrics();
+        JobProcessMetrics.Live live = new JobProcessMetrics.Live();
+        TaskGroupLocation group = new TaskGroupLocation(76005L, 1, 1L);
+        TaskLocation task = new TaskLocation(group, 1L, 0);
+        JobProcessMetrics.Backup prior = live.reservePeriodic();
+        JobProcessMetrics.Report report = JobProcessMetrics.Report.terminal();
+        SeaTunnelMetricsContext finalMetrics = new SeaTunnelMetricsContext();
+        finalMetrics.counter("rows").set(100);
+        report.group(Map.of(task, finalMetrics), Map.of(task, "final"));
+        JobProcessMetrics.Group sample = metrics.seal(live, group, report, ignored -> true);
+        JobProcessMetrics.Terminal receipt = new JobProcessMetrics.Terminal(prior, sample, false);
+        AtomicInteger sends = new AtomicInteger();
+        AtomicInteger notified = new AtomicInteger();
+        metrics.deliver(
+                receipt,
+                group,
+                Runnable::run,
+                () -> {
+                    sends.incrementAndGet();
+                    return metricsRequest(CompletableFuture.completedFuture(null));
+                },
+                notified::incrementAndGet);
+        // A sibling with a real final sample must be backed up before the older RPC resolves.
+        TaskGroupLocation sibling = new TaskGroupLocation(76005L, 1, 2L);
+        TaskLocation other = new TaskLocation(sibling, 2L, 0);
+        JobProcessMetrics.Report second = JobProcessMetrics.Report.terminal();
+        second.group(Map.of(other, new SeaTunnelMetricsContext()), Map.of(other, "sibling"));
+        JobProcessMetrics.Group otherSample = metrics.seal(live, sibling, second, ignored -> true);
+        JobProcessMetrics.Terminal independent =
+                new JobProcessMetrics.Terminal(null, otherSample, false);
+        AtomicInteger siblingSends = new AtomicInteger();
+        AtomicInteger siblingNotifications = new AtomicInteger();
+        metrics.deliver(
+                independent,
+                sibling,
+                Runnable::run,
+                () -> {
+                    siblingSends.incrementAndGet();
+                    return metricsRequest(CompletableFuture.completedFuture(null));
+                },
+                siblingNotifications::incrementAndGet);
+        independent.fenced.complete(null);
+        assertEquals(1, siblingSends.get());
+        assertEquals(1, siblingNotifications.get());
+        assertEquals(0, sends.get());
+
+        CompletableFuture<Void> transport = new CompletableFuture<>();
+        prior.send(
+                Runnable::run,
+                () -> {
+                    if ("before".equals(failure)) {
+                        throw new RejectedExecutionException("not submitted");
+                    }
+                    return metricsRequest(transport);
+                },
+                false);
+        if ("late".equals(failure)) {
+            expireBackup(prior);
+            transport.complete(null);
+        } else if ("after".equals(failure)) {
+            transport.completeExceptionally(new RejectedExecutionException("remote rejection"));
+        } else if ("timeout".equals(failure)) {
+            transport.completeExceptionally(new TimeoutException("unknown remote outcome"));
+        }
+        assertEquals(100, sample.snapshot().get(task).counter("rows").getCount());
+        assertEquals(expectedSends == 0, prior.uncertain());
+        assertEquals(expectedSends, sends.get());
+        assertEquals(0, notified.get());
+        receipt.fenced.complete(null);
+        assertEquals(1, notified.get());
+        assertEquals(Set.of(sample, otherSample), new HashSet<>(metrics.snapshot(Stream.empty())));
     }
 
     @Test

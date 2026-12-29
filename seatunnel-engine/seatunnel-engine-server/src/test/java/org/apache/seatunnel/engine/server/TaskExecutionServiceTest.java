@@ -501,8 +501,10 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         assertEquals(9, frame.size());
     }
 
-    @Test
-    void childFinalMetricsWaitForPeriodicReportAcknowledgement() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void childHandsOffTheCompletingGroupWithoutWaitingForPeriodicReceipt(boolean rejectSnapshot)
+            throws Exception {
         JobProcessRunner runner = Mockito.mock(JobProcessRunner.class);
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
         Mockito.when(runner.createExecutionContext(Mockito.any(), Mockito.any()))
@@ -519,6 +521,15 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         CountDownLatch periodicSent = new CountDownLatch(1);
         CountDownLatch acknowledge = new CountDownLatch(1);
         List<Long> delivered = new CopyOnWriteArrayList<>();
+        CompletableFuture<TaskExecutionState> handoff = new CompletableFuture<>();
+        Mockito.doAnswer(
+                        invocation -> {
+                            assertTrue(rejectSnapshot);
+                            handoff.complete(invocation.getArgument(0));
+                            return null;
+                        })
+                .when(runner)
+                .reportTaskStatus(Mockito.any());
         Mockito.doAnswer(
                         invocation -> {
                             Map<TaskLocation, SeaTunnelMetricsContext> snapshot =
@@ -532,10 +543,23 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                                 assertTrue(acknowledge.await(15, TimeUnit.SECONDS));
                             }
                             delivered.add(rows);
+                            TaskExecutionState terminal = invocation.getArgument(3);
+                            if (terminal != null) {
+                                assertEquals(
+                                        Map.of(group, terminal.getExecutionId()),
+                                        invocation.getArgument(2));
+                                assertEquals(1, snapshot.size());
+                                if (rejectSnapshot) {
+                                    throw new IllegalStateException(
+                                            "metrics frame exceeds ordinary budget");
+                                }
+                                handoff.complete(terminal);
+                            }
                             return null;
                         })
                 .when(runner)
-                .reportMetricsSnapshot(Mockito.anyMap(), Mockito.anyMap());
+                .reportMetricsSnapshot(
+                        Mockito.anyMap(), Mockito.anyMap(), Mockito.anyMap(), Mockito.any());
         Mockito.when(task.call())
                 .thenAnswer(
                         invocation -> {
@@ -556,17 +580,15 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             Future<TaskExecutionState> done =
                     deployLocalTask(
                             child, new TaskGroupDefaultImpl(group, "metrics", List.of(task)));
-            // Once the task has left the active map, taskDone must wait for the older report.
-            await().atMost(10, TimeUnit.SECONDS)
-                    .untilAsserted(
-                            () ->
-                                    assertThrows(
-                                            TaskGroupContextNotFoundException.class,
-                                            () -> child.getActiveExecutionContext(group)));
-            assertThrows(TimeoutException.class, () -> done.get(200, TimeUnit.MILLISECONDS));
+            TaskExecutionState result = done.get(12, TimeUnit.SECONDS);
+            assertEquals(FINISHED, result.getExecutionState());
+            // Even the status-only fallback must arrive while the periodic receipt is blocked.
+            assertEquals(
+                    result.getExecutionId(), handoff.get(5, TimeUnit.SECONDS).getExecutionId());
+            assertEquals(List.of(100L), delivered);
             acknowledge.countDown();
-            assertEquals(FINISHED, done.get(5, TimeUnit.SECONDS).getExecutionState());
-            assertEquals(List.of(90L, 100L), delivered);
+            await().atMost(5, TimeUnit.SECONDS).until(() -> delivered.equals(List.of(100L, 90L)));
+            Mockito.verify(runner, Mockito.never()).closeChannel();
         } finally {
             acknowledge.countDown();
             child.shutdown();

@@ -97,9 +97,17 @@ public final class JobProcessRunner implements CounterStateStore<String> {
         return channel.request("status", state);
     }
 
+    /**
+     * A non-null terminal state seals one execution on the Worker. Metrics use the ordinary byte
+     * budget even when terminal, keeping cancellation and lease traffic independent.
+     */
     public void reportMetricsSnapshot(
-            Map<TaskLocation, SeaTunnelMetricsContext> snapshot, Map<TaskLocation, String> names) {
-        channel.request("report", snapshot, names).join();
+            Map<TaskLocation, SeaTunnelMetricsContext> snapshot,
+            Map<TaskLocation, String> names,
+            Map<TaskGroupLocation, Long> executions,
+            TaskExecutionState terminal) {
+        String command = terminal == null ? "report" : JobProcessChannel.TERMINAL;
+        channel.request(command, snapshot, names, executions, terminal).join();
     }
 
     public void reportEvent(Event event) {

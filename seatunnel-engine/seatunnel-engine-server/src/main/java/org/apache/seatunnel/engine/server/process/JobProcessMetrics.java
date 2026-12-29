@@ -24,6 +24,8 @@ import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 
 import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.MetricsCollectionContext;
+import com.hazelcast.spi.impl.operationservice.InvocationBuilder;
+import lombok.extern.slf4j.Slf4j;
 
 import java.util.Collection;
 import java.util.HashMap;
@@ -32,16 +34,27 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 /**
  * Worker counters survive process exit until clean or redeployment. The process manager guards
  * publication and removal with its registry lock. Grouping and export run outside that lock.
  */
+@Slf4j
 final class JobProcessMetrics {
     // A master may disappear before it sends the final clean.
     private static final int MAX_RETAINED_GROUPS = 4096;
+    private final Semaphore pending = new Semaphore(MAX_RETAINED_GROUPS);
     private final Map<TaskGroupLocation, Group> retained = new LinkedHashMap<>();
 
     /** One per child. Order reports at handler entry, before deserialization and grouping. */
@@ -52,9 +65,183 @@ final class JobProcessMetrics {
         private final Map<TaskGroupLocation, Long> clearedThrough = new HashMap<>();
         private Map<TaskGroupLocation, Group> groups = new HashMap<>();
 
+        private Backup periodic;
+
+        /** Reserve before dropping the registry lock. A timed-out RPC still occupies the slot. */
+        Backup reservePeriodic() {
+            if (periodic != null && !periodic.transportFinished) {
+                return null;
+            }
+            periodic = new Backup();
+            return periodic;
+        }
+
         Report beginReport() {
             return new Report(++started);
         }
+    }
+
+    /**
+     * The deadline bounds notification delay, never the transport future. A separate physical
+     * completion flag prevents a late periodic write racing a later tick after a timeout.
+     */
+    static final class Backup {
+        private static final long TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(55);
+        private final CompletableFuture<Void> result = new CompletableFuture<>();
+        private final LongSupplier clock;
+        private final long started;
+        private volatile boolean transportFinished;
+        private boolean authorized;
+
+        Backup() {
+            this(System::nanoTime);
+        }
+
+        Backup(LongSupplier clock) {
+            this.clock = clock;
+            started = clock.getAsLong();
+            result.orTimeout(TIMEOUT_NANOS, TimeUnit.NANOSECONDS);
+        }
+
+        private boolean expired() {
+            return result.isDone() || clock.getAsLong() - started >= TIMEOUT_NANOS;
+        }
+
+        // Preparation can block on the registry or outlast a delayed timeout callback.
+        // Only this decision and the matching outcome check share a lock. Never run RPCs here.
+        private synchronized boolean authorize() {
+            if (expired()) {
+                return false;
+            }
+            authorized = true;
+            return true;
+        }
+
+        synchronized boolean uncertain() {
+            return authorized && result.isCompletedExceptionally();
+        }
+
+        void send(Executor executor, Supplier<InvocationBuilder> prepare, boolean retry) {
+            try {
+                executor.execute(() -> dispatch(executor, prepare, retry));
+            } catch (RejectedExecutionException rejected) {
+                retryOrFinish(executor, prepare, retry, rejected);
+            }
+        }
+
+        private void dispatch(
+                Executor executor, Supplier<InvocationBuilder> prepare, boolean retry) {
+            if (result.isDone()) {
+                transportFinished = true;
+                return;
+            }
+            InvocationBuilder request;
+            try {
+                request = prepare.get();
+            } catch (RejectedExecutionException rejected) {
+                retryOrFinish(executor, prepare, retry, rejected);
+                return;
+            } catch (RuntimeException failed) {
+                finish(failed);
+                return;
+            }
+            if (request == null) {
+                finish(null);
+                return;
+            }
+            if (!authorize()) {
+                finish(new TimeoutException("Metrics backup expired before dispatch"));
+                return;
+            }
+            try {
+                request.invoke().whenComplete((ignored, error) -> finish(error));
+            } catch (RuntimeException failed) {
+                // Even a synchronous rejection here can no longer prove the write was skipped.
+                result.completeExceptionally(failed);
+            }
+        }
+
+        private void retryOrFinish(
+                Executor executor,
+                Supplier<InvocationBuilder> prepare,
+                boolean retry,
+                RejectedExecutionException rejected) {
+            if (retry && !expired()) {
+                send(executor, prepare, false);
+            } else {
+                finish(rejected);
+            }
+        }
+
+        void finish(Throwable error) {
+            if (error == null) {
+                result.complete(null);
+            } else {
+                result.completeExceptionally(error);
+            }
+            transportFinished = true;
+        }
+
+        void logFailure(Object owner) {
+            result.whenComplete(
+                    (ignored, error) -> {
+                        if (error != null) {
+                            log.warn("Metrics backup unavailable for {}", owner, error);
+                        }
+                    });
+        }
+    }
+
+    /** Capture the older periodic operation atomically with publication of the final group. */
+    static final class Terminal {
+        final Group sample;
+        final CompletableFuture<Void> fenced = new CompletableFuture<>();
+        private final Backup previous;
+        private final Backup backup = new Backup();
+        private final boolean missing;
+
+        Terminal(Backup previous, Group sample, boolean missing) {
+            this.sample = sample;
+            this.previous = previous;
+            this.missing = missing;
+        }
+    }
+
+    /** The child may exit before the older backup finishes. Only notification waits for both. */
+    void deliver(
+            Terminal terminal,
+            TaskGroupLocation location,
+            Executor executor,
+            Supplier<InvocationBuilder> prepare,
+            Runnable notify) {
+        Backup backup = terminal.backup;
+        backup.logFailure(location);
+        backup.result
+                .handle((ignored, failure) -> null)
+                .thenCombine(terminal.fenced, (ignored, fenced) -> null)
+                .thenRun(notify);
+        if (backup.result.isDone()) {
+            return;
+        }
+        if (!pending.tryAcquire()) {
+            backup.finish(new RejectedExecutionException("Too many pending metrics backups"));
+            return;
+        }
+        backup.result.whenComplete((ignored, error) -> pending.release());
+        CompletionStage<Void> prior =
+                terminal.previous == null
+                        ? CompletableFuture.completedFuture(null)
+                        : terminal.previous.result;
+        prior.whenComplete(
+                (ignored, failure) -> {
+                    if (terminal.previous != null && terminal.previous.uncertain()) {
+                        backup.finish(failure);
+                    } else if (terminal.missing || terminal.sample == null) {
+                        backup.finish(null);
+                    } else {
+                        backup.send(executor, prepare, true);
+                    }
+                });
     }
 
     static final class Report {
@@ -66,6 +253,12 @@ final class JobProcessMetrics {
 
         private Report(long sequence) {
             this.sequence = sequence;
+        }
+
+        // A terminal sample seals one deployment. It must not advance the periodic cleanup
+        // watermark.
+        static Report terminal() {
+            return new Report(0);
         }
 
         void group(
@@ -84,6 +277,23 @@ final class JobProcessMetrics {
                     });
         }
 
+        Group sample(TaskGroupLocation group) {
+            return groups.get(group);
+        }
+
+        // The execution map also contains groups with no counters. Derive membership from the
+        // original samples, never from groups (which now also contains sealed siblings).
+        Set<TaskGroupLocation> candidates(Map<TaskLocation, SeaTunnelMetricsContext> snapshot) {
+            Set<TaskGroupLocation> members = new HashSet<>();
+            snapshot.keySet().forEach(task -> members.add(task.getTaskGroupLocation()));
+            members.removeAll(cleared);
+            return members;
+        }
+
+        void exclude(TaskGroupLocation group) {
+            cleared.add(group);
+        }
+
         // A concurrent clean may invalidate just one group of a multi-group report.
         Map<TaskLocation, SeaTunnelMetricsContext> forMaster(
                 Map<TaskLocation, SeaTunnelMetricsContext> snapshot) {
@@ -98,31 +308,91 @@ final class JobProcessMetrics {
 
     /** Publish the same read-only group data in both views. A slower old report cannot win. */
     boolean publish(Live live, Report report, Predicate<TaskGroupLocation> owned) {
+        return publish(live, report, owned, owned);
+    }
+
+    boolean publish(
+            Live live,
+            Report report,
+            Predicate<TaskGroupLocation> owned,
+            Predicate<TaskGroupLocation> active) {
         // A later report still being grouped cannot serve the master's final metrics query.
         if (report.sequence <= live.published) {
             return false;
         }
         for (TaskGroupLocation group : report.groups.keySet()) {
+            Group previous = live.groups.get(group);
             if (report.sequence <= live.clearedThrough.getOrDefault(group, 0L)
-                    || !owned.test(group)) {
+                    || (previous != null && previous.sealed)
+                    || !active.test(group)) {
                 report.cleared.add(group);
             }
         }
         report.groups.keySet().removeAll(report.cleared);
-        live.groups = report.groups;
+        report.groups.forEach(this::retain);
+        trim(owned);
+        // A periodic tick omits finished groups. Keep their frozen views for history queries
+        // even when the retention cap has evicted the secondary copy.
         live.groups.forEach(
                 (location, group) -> {
-                    retained.remove(location);
-                    retained.put(location, group);
+                    if (group.sealed && (owned.test(location) || retained.get(location) == group)) {
+                        report.groups.put(location, group);
+                    }
                 });
-        if (retained.size() > MAX_RETAINED_GROUPS) {
-            evict(owned.negate());
-            // Live groups are still exported even if there are more than the retention cap.
-            evict(ignored -> true);
-        }
+        live.groups = report.groups;
         live.published = report.sequence;
         live.clearedThrough.values().removeIf(sequence -> sequence <= live.published);
         return true;
+    }
+
+    /**
+     * Publish one final sample without replacing siblings. A state-only receipt pins the last good
+     * sample.
+     */
+    Group seal(
+            Live live,
+            TaskGroupLocation location,
+            Report report,
+            Predicate<TaskGroupLocation> owned) {
+        Group group = report == null ? live.groups.get(location) : report.sample(location);
+        if (group == null && report == null) {
+            group = retained.get(location);
+        }
+        if (group == null) {
+            remove(location, live);
+        } else {
+            group.sealed = true;
+            live.groups.put(location, group);
+            retain(location, group);
+            trim(owned);
+        }
+        return group;
+    }
+
+    boolean current(Live live, TaskGroupLocation location, Group group) {
+        return group != null
+                && ((live != null && live.groups.get(location) == group)
+                        || retained.get(location) == group);
+    }
+
+    /** A rejected deployment may have handed off its terminal report before the deploy reply. */
+    void rollback(Live live, TaskGroupLocation location, Group group) {
+        if (group != null) {
+            live.groups.remove(location, group);
+            retained.remove(location, group);
+        }
+    }
+
+    private void retain(TaskGroupLocation location, Group group) {
+        retained.remove(location);
+        retained.put(location, group);
+    }
+
+    private void trim(Predicate<TaskGroupLocation> owned) {
+        if (retained.size() > MAX_RETAINED_GROUPS) {
+            evict(owned.negate());
+            evict(ignored -> true);
+        }
     }
 
     private void evict(Predicate<TaskGroupLocation> eligible) {
@@ -153,6 +423,11 @@ final class JobProcessMetrics {
     static final class Group {
         private final Map<TaskLocation, SeaTunnelMetricsContext> metrics = new HashMap<>();
         private final Map<TaskLocation, String> names = new HashMap<>();
+        private boolean sealed;
+
+        Map<TaskLocation, SeaTunnelMetricsContext> snapshot() {
+            return metrics;
+        }
 
         void provideMetrics(MetricDescriptor descriptor, MetricsCollectionContext context) {
             metrics.forEach(

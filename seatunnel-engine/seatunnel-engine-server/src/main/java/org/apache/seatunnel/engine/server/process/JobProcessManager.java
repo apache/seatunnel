@@ -63,6 +63,7 @@ import com.hazelcast.internal.metrics.MetricsCollectionContext;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.spi.impl.NodeEngineImpl;
+import com.hazelcast.spi.impl.operationservice.InvocationBuilder;
 import com.hazelcast.spi.impl.operationservice.Operation;
 import com.hazelcast.spi.properties.ClusterProperty;
 import lombok.extern.slf4j.Slf4j;
@@ -84,6 +85,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -981,7 +983,10 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
             child = generation.child;
             deployment = generation.groups.get(location);
             if (deployment == null) {
-                if (child != null && location.equals(child.lastGroup) && child.finalState == null) {
+                if (child != null
+                        && location.equals(child.lastGroup)
+                        && child.finalState == null
+                        && child.finalReceipt == null) {
                     // Deployment was rejected, but the master saw an active group during cleanup.
                     child.finalState =
                             new TaskExecutionState(
@@ -989,7 +994,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                 }
                 return;
             }
-            if (deployment.cancelRequested) {
+            if (deployment.cancelRequested || deployment.terminal != null) {
                 return;
             }
             deployment.cancelRequested = true;
@@ -1005,6 +1010,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                         if (!result.isSuccess()
                                 || lookup(location) != child
                                 || child.groups.get(location) != deployment
+                                || deployment.terminal != null
                                 || !child.process.isAlive()) {
                             return;
                         }
@@ -1143,13 +1149,19 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                     child.draining = true;
                     child.lastGroup = group;
                     child.lastExecutionId = deployment.executionId;
-                    child.finalState = terminal;
+                    if (!rejected && deployment.terminal != null) {
+                        child.finalReceipt = deployment.terminal;
+                    } else {
+                        child.finalState = terminal;
+                    }
                     stopChild = true;
                 }
             }
         }
         if (stopChild) {
             child.stop();
+        } else if (!rejected && deployment.terminal != null) {
+            deployment.terminal.fenced.complete(null);
         } else if (terminal != null) {
             TaskExecutionState report = terminal;
             if (rejected) {
@@ -1185,9 +1197,22 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
             CompletableFuture.runAsync(
                     () -> protection.sample(liveLeaves(), WorkerLoadProtection.Trigger.EXIT));
         }
-        if (finalState != null) {
+        if (child.finalReceipt != null) {
+            child.finalReceipt.fenced.complete(null);
+        } else if (finalState != null) {
             owner.notifyTaskStatusToMaster(finalState.getTaskGroupLocation(), finalState);
         }
+        // An early OS exit can win before the deploy continuation removes the group. The
+        // receipt, conditional on deploy success, already owns its only terminal notification.
+        lost.removeIf(
+                entry -> {
+                    JobProcessMetrics.Terminal receipt = entry.getValue().terminal;
+                    if (receipt == null) {
+                        return false;
+                    }
+                    receipt.fenced.complete(null);
+                    return true;
+                });
         if (lost.isEmpty()) {
             return;
         }
@@ -1261,6 +1286,17 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         snapshot.forEach(group -> group.provideMetrics(descriptor, context));
     }
 
+    /** Resolve the current Master on each attempt. Only Backup may invoke the prepared request. */
+    static InvocationBuilder prepareMetrics(
+            NodeEngineImpl node, Map<TaskLocation, SeaTunnelMetricsContext> snapshot) {
+        return node.getOperationService()
+                .createInvocationBuilder(
+                        SeaTunnelServer.SERVICE_NAME,
+                        new ReportMetricsOperation(snapshot),
+                        node.getMasterAddress())
+                .setAsync();
+    }
+
     /** One group registry across startup and publication. Only the manager lock mutates it. */
     private static final class Generation {
         private final long jobId;
@@ -1291,12 +1327,16 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         // Guarded by JobProcessManager.this. Neither a later cancel acknowledgement nor a
         // duplicate failure may extend the cleanup window of this deployment.
         private long cleanupStartedAt;
+        // Only a periodic send containing this execution can delay its final backup.
+        private JobProcessMetrics.Backup periodic;
+        // Non-null only after the Worker has accepted the exact execution's terminal state.
+        private JobProcessMetrics.Terminal terminal;
         private String failureReason;
         private boolean cancelRequested;
         private boolean dispatched;
 
         void beginCleanup() {
-            if (cleanupStartedAt == 0) {
+            if (terminal == null && cleanupStartedAt == 0) {
                 cleanupStartedAt = System.nanoTime();
             }
         }
@@ -1328,6 +1368,8 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         private TaskGroupLocation lastGroup;
         private Long lastExecutionId;
         private TaskExecutionState finalState;
+        // A terminal receipt already has a notifier. Exit only opens its writer fence.
+        private JobProcessMetrics.Terminal finalReceipt;
         // Startup ends at the first acknowledged deployment, not at ProcessBuilder.start().
         private long readyAt;
         private final Path leaf;
@@ -1604,9 +1646,181 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         }
 
         /**
+         * Accept locally before acknowledging the child. No Master invocation runs on an IPC
+         * handler.
+         */
+        private void acceptTerminal(TaskExecutionState state, JobProcessMetrics.Report report)
+                throws IOException {
+            TaskGroupLocation group = state.getTaskGroupLocation();
+            if (group.getJobId() != jobId || state.getExecutionId() == null) {
+                throw new IOException("Invalid task execution for job " + jobId);
+            }
+            Deployment deployed;
+            JobProcessMetrics.Terminal receipt;
+            synchronized (JobProcessManager.this) {
+                deployed = groups.get(group);
+                if (stopped
+                        || jobProcesses.get(jobId) != generation
+                        || deployed == null
+                        || !deployed.dispatched
+                        || state.getExecutionId() != deployed.executionId
+                        || deployed.terminal != null) {
+                    // A late FAILING, duplicate or superseded terminal must not affect reuse.
+                    return;
+                }
+                if (state.getExecutionState() == ExecutionState.FAILING) {
+                    deployed.beginCleanup();
+                    deployed.failureReason = state.getThrowableMsg();
+                    return;
+                }
+                if (!state.getExecutionState().isEndState()) {
+                    throw new IOException("Unexpected non-terminal status for " + group);
+                }
+                JobProcessMetrics.Group frozen =
+                        metrics.seal(
+                                liveMetrics,
+                                group,
+                                report,
+                                JobProcessManager.this::ownsMetricGroup);
+                receipt = new JobProcessMetrics.Terminal(deployed.periodic, frozen, report == null);
+                deployed.terminal = receipt;
+                deployed.cleanupStartedAt = 0;
+            }
+            deployed.result.thenAccept(
+                    result -> completeTerminal(deployed, state, receipt, result));
+        }
+
+        private void completeTerminal(
+                Deployment deployed,
+                TaskExecutionState state,
+                JobProcessMetrics.Terminal receipt,
+                TaskDeployState result) {
+            TaskGroupLocation group = state.getTaskGroupLocation();
+            if (!result.isSuccess()) {
+                synchronized (JobProcessManager.this) {
+                    metrics.rollback(liveMetrics, group, receipt.sample);
+                }
+                return;
+            }
+            metrics.deliver(
+                    receipt,
+                    group,
+                    executor,
+                    () -> prepareTerminal(group, receipt.sample),
+                    () -> submitTerminal(state));
+            try {
+                executor.execute(() -> release(this, group, deployed, state));
+            } catch (RejectedExecutionException rejected) {
+                log.warn("Could not release group {} after terminal receipt", group, rejected);
+                channel.close();
+            }
+        }
+
+        private InvocationBuilder prepareTerminal(
+                TaskGroupLocation group, JobProcessMetrics.Group sample) {
+            synchronized (JobProcessManager.this) {
+                JobProcessMetrics.Live live =
+                        jobProcesses.get(jobId) == generation ? liveMetrics : null;
+                if (stopped || !metrics.current(live, group, sample)) {
+                    return null;
+                }
+            }
+            return prepareMetrics(node, sample.snapshot());
+        }
+
+        /** Never run the retrying status RPC on a lease, IPC, timer or exit thread. */
+        private void submitTerminal(TaskExecutionState state) {
+            synchronized (JobProcessManager.this) {
+                if (stopped) {
+                    log.warn(
+                            "Worker stopped before notification for {} execution {}",
+                            state.getTaskGroupLocation(),
+                            state.getExecutionId());
+                    return;
+                }
+            }
+            try {
+                executor.execute(
+                        () -> owner.notifyTaskStatusToMaster(state.getTaskGroupLocation(), state));
+            } catch (RejectedExecutionException rejected) {
+                log.warn(
+                        "Retrying terminal submission for {} execution {}",
+                        state.getTaskGroupLocation(),
+                        state.getExecutionId(),
+                        rejected);
+                CompletableFuture.delayedExecutor(1, TimeUnit.SECONDS)
+                        .execute(() -> submitTerminal(state));
+            }
+        }
+
+        /** Coalesce remote ticks while keeping the local, execution-checked metrics view fresh. */
+        private void acceptPeriodic(
+                JobProcessMetrics.Report report,
+                Map<TaskLocation, SeaTunnelMetricsContext> snapshot,
+                Map<TaskGroupLocation, Long> executions) {
+            JobProcessMetrics.Backup backup;
+            synchronized (JobProcessManager.this) {
+                if (stopped
+                        || jobProcesses.get(jobId) != generation
+                        || !metrics.publish(
+                                liveMetrics,
+                                report,
+                                JobProcessManager.this::ownsMetricGroup,
+                                group -> activeSample(group, executions) != null)) {
+                    return;
+                }
+                backup = liveMetrics.reservePeriodic();
+            }
+            if (backup == null) {
+                return;
+            }
+            backup.logFailure(jobId);
+            backup.send(
+                    executor, () -> preparePeriodic(backup, report, snapshot, executions), false);
+        }
+
+        private InvocationBuilder preparePeriodic(
+                JobProcessMetrics.Backup backup,
+                JobProcessMetrics.Report report,
+                Map<TaskLocation, SeaTunnelMetricsContext> snapshot,
+                Map<TaskGroupLocation, Long> executions) {
+            Set<TaskGroupLocation> candidates = report.candidates(snapshot);
+            synchronized (JobProcessManager.this) {
+                if (stopped || jobProcesses.get(jobId) != generation) {
+                    return null;
+                }
+                // Register only actual members. A late transport reply must not clear an
+                // earlier unknown outcome for this deployment.
+                for (TaskGroupLocation group : candidates) {
+                    Deployment deployed = activeSample(group, executions);
+                    if (deployed == null
+                            || (deployed.periodic != null && deployed.periodic.uncertain())) {
+                        report.exclude(group);
+                    } else {
+                        deployed.periodic = backup;
+                    }
+                }
+            }
+            Map<TaskLocation, SeaTunnelMetricsContext> current = report.forMaster(snapshot);
+            return current.isEmpty() ? null : prepareMetrics(node, current);
+        }
+
+        private Deployment activeSample(
+                TaskGroupLocation location, Map<TaskGroupLocation, Long> executions) {
+            Deployment deployment = groups.get(location);
+            return deployment != null
+                            && deployment.dispatched
+                            && deployment.terminal == null
+                            && Objects.equals(executions.get(location), deployment.executionId)
+                    ? deployment
+                    : null;
+        }
+
+        /**
          * Handles child-to-parent IPC commands. Rejects any command if this {@link Child} is no
          * longer the current entry in {@link #jobProcesses}. Runs on the lease pool for {@code
-         * lease}, control pool for {@code status}, and handler pool for task/metrics/counter RPCs.
+         * lease}, control pool for {@code status}, local receipt pool for {@code terminal}, and
+         * handler pool for task/metrics/counter RPCs.
          */
         private Object handle(String command, ObjectDataInput data) throws Exception {
             JobProcessMetrics.Report report;
@@ -1652,63 +1866,43 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                             .get(55, TimeUnit.SECONDS);
                 case "status":
                     TaskExecutionState state = data.readObject();
-                    TaskGroupLocation group = state.getTaskGroupLocation();
-                    Deployment deployed;
-                    synchronized (JobProcessManager.this) {
-                        deployed = groups.get(group);
-                        if (state.getExecutionState() == ExecutionState.FAILING) {
-                            // A failure notice may race a normal terminal report or a retry.
-                            // It is private to the worker and must never release a group.
-                            if (deployed != null
-                                    && Objects.equals(
-                                            state.getExecutionId(), deployed.executionId)) {
-                                deployed.beginCleanup();
-                                deployed.failureReason = state.getThrowableMsg();
-                            }
-                            return null;
-                        }
-                    }
-                    if (deployed == null) {
-                        throw new IOException("Unknown terminal group " + group);
-                    }
-                    TaskExecutionState withExecutionId =
-                            state.withExecutionId(deployed.executionId);
-                    deployed.result.thenAcceptAsync(
-                            result -> {
-                                if (result.isSuccess()) {
-                                    release(this, group, deployed, withExecutionId);
-                                }
-                            },
-                            executor);
+                    acceptTerminal(state, null);
                     return null;
                 case "event":
                     owner.reportEvent(data.readObject());
                     return null;
+                case JobProcessChannel.TERMINAL:
                 case "report":
                     Map<TaskLocation, SeaTunnelMetricsContext> snapshot = data.readObject();
-                    if (snapshot.keySet().stream().anyMatch(key -> key.getJobId() != jobId)) {
+                    Map<TaskLocation, String> names = data.readObject();
+                    Map<TaskGroupLocation, Long> executions = data.readObject();
+                    TaskExecutionState terminal = data.readObject();
+                    if (JobProcessChannel.TERMINAL.equals(command) != (terminal != null)
+                            || !names.keySet().equals(snapshot.keySet())
+                            || snapshot.keySet().stream()
+                                    .anyMatch(
+                                            key ->
+                                                    key.getJobId() != jobId
+                                                            || !executions.containsKey(
+                                                                    key.getTaskGroupLocation()))) {
                         throw new IOException("Invalid metric owner for job " + jobId);
                     }
-                    Map<TaskLocation, String> names = data.readObject();
-                    if (names.keySet().stream().anyMatch(key -> key.getJobId() != jobId)) {
-                        throw new IOException("Invalid metric name owner for job " + jobId);
-                    }
-                    report.group(snapshot, names);
-                    // Commit locally before forwarding. Master failure must not lose final
-                    // counters.
-                    synchronized (JobProcessManager.this) {
-                        if (stopped
-                                || jobProcesses.get(jobId) != generation
-                                || !metrics.publish(
-                                        liveMetrics,
-                                        report,
-                                        JobProcessManager.this::ownsMetricGroup)) {
-                            return null;
+                    if (terminal != null) {
+                        if (executions.size() != 1
+                                || !Objects.equals(
+                                        executions.get(terminal.getTaskGroupLocation()),
+                                        terminal.getExecutionId())
+                                || !terminal.getExecutionState().isEndState()) {
+                            throw new IOException("Invalid terminal metrics for job " + jobId);
                         }
+                        report = JobProcessMetrics.Report.terminal();
+                        report.group(snapshot, names);
+                        acceptTerminal(terminal, report);
+                    } else {
+                        report.group(snapshot, names);
+                        acceptPeriodic(report, snapshot, executions);
                     }
-                    return NodeEngineUtil.sendOperationToMasterNode(
-                                    node, new ReportMetricsOperation(report.forMaster(snapshot)))
-                            .get(55, TimeUnit.SECONDS);
+                    return null;
                 case "metrics":
                     TaskLocation target = data.readObject();
                     if (target.getJobId() != jobId) {

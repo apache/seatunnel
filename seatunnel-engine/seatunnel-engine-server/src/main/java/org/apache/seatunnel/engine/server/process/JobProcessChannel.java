@@ -74,6 +74,8 @@ public final class JobProcessChannel implements AutoCloseable {
     private static final int MAX_INBOUND_BYTES =
             MAX_ORDINARY_BYTES + MAX_CHECKPOINT_BYTES + MAX_PRIORITY_BYTES;
     private static final long CHECKPOINT_BYTE_WAIT_MILLIS = 5_000L;
+    // Full terminal snapshots use ordinary capacity without waiting for lifecycle permits.
+    static final String TERMINAL = "terminal";
     static final String CHECKPOINT_CALLBACK = "checkpoint-callback";
     static final String CHECKPOINT_MASTER = "checkpoint-master";
     static final int MAX_PENDING = 256;
@@ -148,7 +150,17 @@ public final class JobProcessChannel implements AutoCloseable {
                     TimeUnit.SECONDS,
                     new ArrayBlockingQueue<>(MAX_PENDING),
                     r -> daemon(r, "job-ipc-checkpoint"));
-    // Cancellation and terminal reports must still make progress during a burst of task RPCs.
+    // Local receipts never call into a task or wait for the Master. Keep their bursts off the
+    // ordinary handlers needed by nested reader callbacks, and off the reserved control pool.
+    private final ThreadPoolExecutor terminals =
+            new ThreadPoolExecutor(
+                    0,
+                    1,
+                    30,
+                    TimeUnit.SECONDS,
+                    new ArrayBlockingQueue<>(MAX_ORDINARY_PENDING),
+                    r -> daemon(r, "job-ipc-terminal"));
+    // Cancellation and status reports must still make progress during a burst of task RPCs.
     private final ThreadPoolExecutor control =
             new ThreadPoolExecutor(
                     1,
@@ -287,6 +299,9 @@ public final class JobProcessChannel implements AutoCloseable {
     }
 
     private ThreadPoolExecutor handlersFor(String command) {
+        if (TERMINAL.equals(command)) {
+            return terminals;
+        }
         if (isCheckpoint(command)) {
             return checkpoints;
         }
@@ -715,6 +730,7 @@ public final class JobProcessChannel implements AutoCloseable {
         if (closed.compareAndSet(false, true)) {
             writer.shutdownNow();
             handlers.shutdownNow();
+            terminals.shutdownNow();
             checkpoints.shutdownNow();
             control.shutdownNow();
             lease.shutdownNow();
