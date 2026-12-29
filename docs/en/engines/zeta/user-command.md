@@ -246,7 +246,7 @@ Usage: seatunnel-cluster.sh [options]
   Options:
     -cn, --cluster      The name of cluster.
     -d, --daemon        The cluster daemon mode.
-    -r, --role          The cluster node role, support [master, worker, master_and_worker] (default: master_and_worker).
+    -r, --role          The cluster node role, default is master_and_worker, support [master, worker, master_and_worker].
     -m, --member        Show cluster members information.
     -h, --help          Show the usage message.
 ```

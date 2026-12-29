@@ -46,7 +46,7 @@ Usage: seatunnel.sh [options]
                                               and --encrypt are specified, only
                                               --encrypt will take effect (default:
                                               false)
-    --format                                  校验输出格式。支持：[text, json]（默认：text）
+    --format                                  Validation output format. Supported values: [text, json] (default: text)
     --get_running_job_metrics                 Gets metrics for running jobs (default:
                                               false)
     -h, --help                                Show the usage message
@@ -261,7 +261,7 @@ Usage: seatunnel-cluster.sh [options]
   Options:
     -cn, --cluster      集群名称
     -d, --daemon        以守护进程模式运行
-    -r, --role          集群节点角色，支持 master、worker、master_and_worker (默认: master_and_worker)
+    -r, --role          集群节点角色，默认为 master_and_worker，支持 master、worker、master_and_worker
     -m, --member        显示集群成员信息
     -h, --help          显示帮助信息
 ```

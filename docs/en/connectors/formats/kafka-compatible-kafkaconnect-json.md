@@ -22,7 +22,7 @@ different case and is still a decode error.
 
 # How To Use
 
-## Kafka Sink Mysql
+## Kafka To Mysql
 
 ```bash
 env {
