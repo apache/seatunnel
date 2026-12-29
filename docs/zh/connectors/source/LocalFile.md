@@ -171,6 +171,8 @@ schema {
 
 对于 `text` 和 `csv`，schema 是可选的。未配置 schema 时，连接器会将每个输入行读取为一个 string 类型的 `content` 字段；此模式不支持 `read_columns`。如果需要有类型的字段或列映射，请配置 schema。
 
+在 `text` 和 `csv` 文件的顶层 `map<string, array<int>>` 字段中，默认使用 `0x02` 分隔各个键值对。每个键值对中的第一个 `0x03` 分隔键和数组，后续的 `0x03` 分隔数组元素。例如，字节序列 `6B 03 31 03 32 03 33` 会被解析为 `{"k": [1, 2, 3]}`。
+
 如果您指定数据 schema，除了 CSV 文件类型外，您还应该指定选项 `field_delimiter`
 
 您应该按如下方式指定 schema 和分隔符：

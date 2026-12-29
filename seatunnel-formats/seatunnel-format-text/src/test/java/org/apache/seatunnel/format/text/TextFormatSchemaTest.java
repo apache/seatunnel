@@ -38,6 +38,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.TimeZone;
 
@@ -161,6 +162,29 @@ public class TextFormatSchemaTest {
         Assertions.assertEquals(seaTunnelRow.getField(2), " ");
         Assertions.assertEquals(seaTunnelRow.getField(3), "tyrantlucifer");
         Assertions.assertEquals(data, content);
+    }
+
+    @Test
+    void testMapWithArrayValuesRoundTrip() throws IOException {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"v"},
+                        new SeaTunnelDataType<?>[] {
+                            new MapType<>(STRING_TYPE, ArrayType.INT_ARRAY_TYPE)
+                        });
+        Map<String, Integer[]> values = new LinkedHashMap<>();
+        values.put("k", new Integer[] {1, 2, 3});
+        values.put("other", new Integer[] {4, 5});
+        TextSerializationSchema serializer =
+                TextSerializationSchema.builder().seaTunnelRowType(rowType).build();
+        TextDeserializationSchema deserializer =
+                TextDeserializationSchema.builder().seaTunnelRowType(rowType).build();
+
+        byte[] data = serializer.serialize(new SeaTunnelRow(new Object[] {values}));
+        Map<?, ?> actual = (Map<?, ?>) deserializer.deserialize(data).getField(0);
+        assertEquals(values.keySet(), actual.keySet());
+        Assertions.assertArrayEquals(values.get("k"), (Integer[]) actual.get("k"));
+        Assertions.assertArrayEquals(values.get("other"), (Integer[]) actual.get("other"));
     }
 
     @Test

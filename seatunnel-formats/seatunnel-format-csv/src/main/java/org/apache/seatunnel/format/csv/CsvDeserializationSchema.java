@@ -502,7 +502,8 @@ public class CsvDeserializationSchema implements Serializable {
                 LinkedHashMap<Object, Object> objectMap = new LinkedHashMap<>();
                 String[] kvs = field.split(separators[level + 1]);
                 for (String kv : kvs) {
-                    String[] splits = kv.split(separators[level + 2]);
+                    // Array values use the same separator between elements.
+                    String[] splits = kv.split(separators[level + 2], 2);
                     if (splits.length < 2) {
                         objectMap.put(
                                 convert(splits[0], keyType, level + 1, fieldName, isDefaultValue),
