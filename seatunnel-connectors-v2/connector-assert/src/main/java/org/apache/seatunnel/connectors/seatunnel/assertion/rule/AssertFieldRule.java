@@ -35,19 +35,21 @@ public class AssertFieldRule implements Serializable {
     @Data
     public static class AssertRule implements Serializable {
         private AssertRuleType ruleType;
-        private Double ruleValue;
-        private BigDecimal exactRuleValue;
-        private Object equalTo;
 
-        public BigDecimal getExactRuleValue() {
-            if (exactRuleValue != null) {
-                return exactRuleValue;
-            }
-            if (ruleValue != null) {
-                return BigDecimal.valueOf(ruleValue);
-            }
-            return null;
-        }
+        /**
+         * Legacy double representation used by length/row-count rules and as the compatibility
+         * fallback when a MIN/MAX bound is parsed as an unquoted floating-point number.
+         */
+        private Double ruleValue;
+
+        /**
+         * Exact numeric bound populated for integral, BigDecimal, or quoted numeric string inputs.
+         * Null when the bound was parsed as a floating-point Double/Float so MIN/MAX preserves
+         * legacy double comparison semantics.
+         */
+        private BigDecimal exactRuleValue;
+
+        private Object equalTo;
 
         public void setExactRuleValue(BigDecimal exactRuleValue) {
             this.exactRuleValue = exactRuleValue;
@@ -55,6 +57,10 @@ public class AssertFieldRule implements Serializable {
         }
     }
 
+    /**
+     * Converts supported numeric and numeric-string values to {@link BigDecimal} without
+     * introducing intermediate {@code double} rounding for integral types or strings.
+     */
     public static BigDecimal toBigDecimal(Object rawValue) {
         if (rawValue instanceof BigDecimal) {
             return (BigDecimal) rawValue;

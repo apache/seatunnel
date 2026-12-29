@@ -19,7 +19,9 @@ package org.apache.seatunnel.connectors.seatunnel.assertion.rule;
 
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigObject;
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigRenderOptions;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigValue;
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigValueType;
 
 import org.apache.seatunnel.api.table.catalog.SeaTunnelDataTypeConvertorUtil;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
@@ -115,8 +117,26 @@ public class AssertRuleParser {
                                                 config.getString(RULE_TYPE)));
                             }
                             if (config.hasPath(RULE_VALUE)) {
-                                Object rawValue = config.getValue(RULE_VALUE).unwrapped();
-                                valueRule.setExactRuleValue(AssertFieldRule.toBigDecimal(rawValue));
+                                ConfigValue ruleValue = config.getValue(RULE_VALUE);
+                                if (ruleValue.valueType() == ConfigValueType.NUMBER) {
+                                    String rendered =
+                                            ruleValue.render(ConfigRenderOptions.concise());
+                                    if (rendered.indexOf('.') >= 0
+                                            || rendered.indexOf('e') >= 0
+                                            || rendered.indexOf('E') >= 0) {
+                                        // Unquoted HOCON decimals are already rounded to Double
+                                        // by the tokenizer (and unwrapped() may return Long for
+                                        // whole-number doubles); keep legacy double comparison.
+                                        valueRule.setRuleValue(config.getDouble(RULE_VALUE));
+                                    } else {
+                                        valueRule.setExactRuleValue(
+                                                AssertFieldRule.toBigDecimal(
+                                                        ruleValue.unwrapped()));
+                                    }
+                                } else {
+                                    valueRule.setExactRuleValue(
+                                            AssertFieldRule.toBigDecimal(ruleValue.unwrapped()));
+                                }
                             }
                             if (config.hasPath(EQUALS_TO)) {
                                 valueRule.setEqualTo(config.getValue(EQUALS_TO).unwrapped());

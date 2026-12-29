@@ -82,6 +82,13 @@ public class FakeSourceToAssertIT extends TestSuiteBase {
                 container.executeJob("/assertion/fake_bigint_above_max_fail.conf"));
     }
 
+    @TestTemplate
+    public void testBigintQuotedDecimalFails(TestContainer container)
+            throws IOException, InterruptedException {
+        assertRuleValidationFailed(
+                container.executeJob("/assertion/fake_bigint_quoted_decimal_fail.conf"));
+    }
+
     private void assertRuleValidationFailed(Container.ExecResult result) {
         String output = result.getStdout() + result.getStderr();
         Assertions.assertNotEquals(0, result.getExitCode(), output);

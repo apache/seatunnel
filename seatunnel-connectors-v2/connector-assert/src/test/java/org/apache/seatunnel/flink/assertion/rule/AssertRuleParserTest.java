@@ -129,6 +129,26 @@ public class AssertRuleParserTest {
     }
 
     @Test
+    public void testParseQuotedAndUnquotedDecimalRuleValue() {
+        Config config =
+                ConfigFactory.parseString(
+                        "rules = [{ field_name = id, field_value = ["
+                                + "{ rule_type = MAX, rule_value = \"9007199254740993.0\" },"
+                                + "{ rule_type = MIN, rule_value = 10.5 }"
+                                + "] }]");
+
+        List<AssertFieldRule> rules = parser.parseRules(config.getConfigList("rules"));
+
+        AssertFieldRule.AssertRule quotedRule = rules.get(0).getFieldRules().get(0);
+        assertEquals(
+                0, new BigDecimal("9007199254740993").compareTo(quotedRule.getExactRuleValue()));
+
+        AssertFieldRule.AssertRule unquotedFloatRule = rules.get(0).getFieldRules().get(1);
+        org.junit.jupiter.api.Assertions.assertNull(unquotedFloatRule.getExactRuleValue());
+        assertEquals(10.5, unquotedFloatRule.getRuleValue());
+    }
+
+    @Test
     public void testParseRulesWithoutFieldValueInitializesEmptyRules() {
         Config config = ConfigFactory.parseString("rules = [{field_name = age, field_type = int}]");
 

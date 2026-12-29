@@ -698,6 +698,26 @@ public class AssertExecutorTest {
                 assertExecutor
                         .fail(new SeaTunnelRow(new Object[] {10.51}), doubleSchema, fracMaxRules)
                         .orElse(null));
+
+        // Quoted decimal bound preserves exact precision
+        List<AssertFieldRule> quotedExactMaxPassRules =
+                buildRule("id", "MAX", "9007199254740993.0");
+        assertNull(
+                assertExecutor
+                        .fail(
+                                new SeaTunnelRow(new Object[] {9007199254740993L}),
+                                schema,
+                                quotedExactMaxPassRules)
+                        .orElse(null));
+        List<AssertFieldRule> quotedExactMaxFailRules =
+                buildRule("id", "MAX", "9007199254740992.0");
+        assertNotNull(
+                assertExecutor
+                        .fail(
+                                new SeaTunnelRow(new Object[] {9007199254740993L}),
+                                schema,
+                                quotedExactMaxFailRules)
+                        .orElse(null));
     }
 
     private List<AssertFieldRule> buildRule(String fieldName, String ruleType, Object ruleValue) {

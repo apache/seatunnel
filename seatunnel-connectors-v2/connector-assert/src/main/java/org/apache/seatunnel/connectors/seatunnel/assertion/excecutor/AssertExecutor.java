@@ -153,18 +153,24 @@ public class AssertExecutor {
                     if (Objects.isNull(value) || !(value instanceof Number)) {
                         return Boolean.FALSE;
                     }
-                    return AssertFieldRule.toBigDecimal(value)
-                                    .compareTo(valueRule.getExactRuleValue())
-                            <= 0;
+                    if (valueRule.getExactRuleValue() != null && isFiniteNumber((Number) value)) {
+                        return AssertFieldRule.toBigDecimal(value)
+                                        .compareTo(valueRule.getExactRuleValue())
+                                <= 0;
+                    }
+                    return ((Number) value).doubleValue() <= valueRule.getRuleValue();
                 }
             case MIN:
                 {
                     if (Objects.isNull(value) || !(value instanceof Number)) {
                         return Boolean.FALSE;
                     }
-                    return AssertFieldRule.toBigDecimal(value)
-                                    .compareTo(valueRule.getExactRuleValue())
-                            >= 0;
+                    if (valueRule.getExactRuleValue() != null && isFiniteNumber((Number) value)) {
+                        return AssertFieldRule.toBigDecimal(value)
+                                        .compareTo(valueRule.getExactRuleValue())
+                                >= 0;
+                    }
+                    return ((Number) value).doubleValue() >= valueRule.getRuleValue();
                 }
             case MAX_LENGTH:
                 {
@@ -181,6 +187,16 @@ public class AssertExecutor {
             default:
                 return false;
         }
+    }
+
+    private boolean isFiniteNumber(Number number) {
+        if (number instanceof Double) {
+            return Double.isFinite((Double) number);
+        }
+        if (number instanceof Float) {
+            return Float.isFinite((Float) number);
+        }
+        return true;
     }
 
     private boolean compareValue(
