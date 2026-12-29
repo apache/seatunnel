@@ -220,6 +220,31 @@ public class StringFunctionTest {
         args.add("€A");
         // '€' is 3 bytes and 'A' is 1 byte in UTF-8
         Assertions.assertEquals(4L, StringFunction.octetLength(args));
+        Assertions.assertEquals(32L, StringFunction.bitLength(args));
+
+        // Empty string
+        args.clear();
+        args.add("");
+        Assertions.assertEquals(0L, StringFunction.bitLength(args));
+        Assertions.assertEquals(0L, StringFunction.octetLength(args));
+
+        // Raw BYTES including invalid UTF-8 bytes
+        args.clear();
+        args.add(new byte[] {0, 65, (byte) 255});
+        Assertions.assertEquals(24L, StringFunction.bitLength(args));
+        Assertions.assertEquals(3L, StringFunction.octetLength(args));
+
+        // Empty BYTES
+        args.clear();
+        args.add(new byte[0]);
+        Assertions.assertEquals(0L, StringFunction.bitLength(args));
+        Assertions.assertEquals(0L, StringFunction.octetLength(args));
+
+        // Null input
+        args.clear();
+        args.add(null);
+        Assertions.assertNull(StringFunction.bitLength(args));
+        Assertions.assertNull(StringFunction.octetLength(args));
     }
 
     @Test
