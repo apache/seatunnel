@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.connectors.seatunnel.cassandra;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
 import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
@@ -26,9 +29,13 @@ import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.cassandra.client.CassandraClient;
+import org.apache.seatunnel.connectors.seatunnel.cassandra.source.CassandraSourceFactory;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
+import org.apache.seatunnel.e2e.common.container.AbstractTestContainer;
+import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
+import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 import org.apache.seatunnel.e2e.common.util.ContainerUtil;
 
 import org.awaitility.Awaitility;
@@ -37,22 +44,31 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 import org.testcontainers.containers.CassandraContainer;
 import org.testcontainers.containers.Container;
+import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.output.Slf4jLogConsumer;
+import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.lifecycle.Startables;
 import org.testcontainers.shaded.org.apache.commons.io.IOUtils;
 import org.testcontainers.shaded.org.apache.commons.lang3.tuple.Pair;
 import org.testcontainers.utility.DockerLoggerFactory;
 
 import com.datastax.oss.driver.api.core.CqlSession;
+import com.datastax.oss.driver.api.core.CqlSessionBuilder;
 import com.datastax.oss.driver.api.core.config.DriverConfigLoader;
+import com.datastax.oss.driver.api.core.config.DriverExecutionProfile;
 import com.datastax.oss.driver.api.core.cql.BatchStatement;
 import com.datastax.oss.driver.api.core.cql.BatchType;
 import com.datastax.oss.driver.api.core.cql.BoundStatement;
 import com.datastax.oss.driver.api.core.cql.ResultSet;
 import com.datastax.oss.driver.api.core.cql.Row;
 import com.datastax.oss.driver.api.core.cql.SimpleStatement;
+import com.datastax.oss.driver.api.core.metadata.Node;
+import com.datastax.oss.driver.api.core.session.Request;
+import com.datastax.oss.driver.api.core.tracker.RequestTracker;
 import com.datastax.oss.driver.api.core.uuid.Uuids;
 import com.typesafe.config.Config;
 import com.typesafe.config.ConfigFactory;
@@ -75,12 +91,14 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -94,6 +112,9 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
     private static final String CASSANDRA_JOB_CONFIG = "/cassandra_to_cassandra.conf";
     private static final String CASSANDRA_MULTI_TABLE_JOB_CONFIG =
             "/cassandra_multitable_source.conf";
+    private static final String NULL_PRIMARY_KEY_JOB_CONFIG =
+            "/fake_null_primary_key_to_cassandra.conf";
+    private static final String OVERSIZED_ROW_JOB_CONFIG = "/fake_oversized_row_to_cassandra.conf";
     private static final String CASSANDRA_DRIVER_CONFIG = "/application.conf";
     private static final String DATACENTER = "datacenter1";
     private static final String KEYSPACE = "test";
@@ -103,9 +124,16 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
     private static final String MT_SOURCE_TABLE_A = "mt_source_a";
     private static final String MT_SOURCE_TABLE_B = "mt_source_b";
     private static final String MT_SINK_TABLE = "mt_sink_table";
+
+    private static final String REORDER_SOURCE_TABLE = "reorder_source";
+
+    private static final String REORDER_SINK_TABLE = "reorder_sink";
+
+    private static final String REORDER_JOB_CONFIG = "/cassandra_reordered_fields.conf";
     private static final String MT_INSERT_A = "mt_insert_a";
     private static final String MT_INSERT_B = "mt_insert_b";
     private static final int MT_ROWS_PER_TABLE = 5;
+    private static final long NULL_CELLS_ROW_ID = -1L;
     private static final Pair<SeaTunnelRowType, List<SeaTunnelRow>> TEST_DATASET =
             generateTestDataSet();
     private Config config;
@@ -128,14 +156,327 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
         }
     }
 
+    @Test
+    public void testDryRunSchemaParity() throws Exception {
+        CassandraSourceFactory factory = new CassandraSourceFactory();
+        for (String query :
+                Arrays.asList(
+                        "SELECT * FROM source_table",
+                        "SELECT c_bigint AS \"Alias\", c_text FROM source_table",
+                        "SELECT count(*) AS total FROM source_table",
+                        "SELECT * FROM source_table WHERE id = -1",
+                        "SELECT toTimestamp(c_timeuuid) AS created FROM source_table")) {
+            Map<String, Object> options = dryRunOptions();
+            options.put("cql", query);
+            TableSourceFactoryContext context =
+                    new TableSourceFactoryContext(
+                            ReadonlyConfig.fromMap(options), getClass().getClassLoader());
+            List<CatalogTable> expected =
+                    factory.createSource(context).createSource().getProducedCatalogTables();
+            List<CatalogTable> actual = factory.inferSchemaForDryRun(context);
+            Assertions.assertEquals(expected.size(), actual.size());
+            Assertions.assertEquals(expected.get(0).getTableId(), actual.get(0).getTableId());
+            Assertions.assertEquals(
+                    expected.get(0).getSeaTunnelRowType(), actual.get(0).getSeaTunnelRowType());
+            factory.validateConnectionForDryRun(context, actual);
+        }
+    }
+
+    @Test
+    public void testDryRunPreparesWithoutExecutingApplicationQueries() throws Exception {
+        List<Request> requests = new CopyOnWriteArrayList<>();
+        RequestTracker tracker =
+                new RequestTracker() {
+                    @Override
+                    public void onSuccess(
+                            Request request,
+                            long latencyNanos,
+                            DriverExecutionProfile profile,
+                            Node node) {
+                        requests.add(request);
+                    }
+
+                    @Override
+                    public void close() {}
+                };
+        // The driver tracks executed CQL, not PREPARE requests. Establish a positive control.
+        try (CqlSession control = trackingSessionBuilder(tracker).build()) {
+            control.execute("SELECT * FROM source_table LIMIT 1");
+        }
+        Assertions.assertFalse(requests.isEmpty());
+        requests.clear();
+        Map<String, Object> options = dryRunOptions();
+        options.put("cql", "SELECT * FROM source_table");
+        CqlSessionBuilder builder = trackingSessionBuilder(tracker);
+        // Keep the real driver and server; inject only a request observer.
+        try (MockedStatic<CassandraClient> client = Mockito.mockStatic(CassandraClient.class)) {
+            client.when(
+                            () ->
+                                    CassandraClient.getCqlSessionBuilder(
+                                            Mockito.anyString(),
+                                            Mockito.anyString(),
+                                            Mockito.any(),
+                                            Mockito.any(),
+                                            Mockito.anyString()))
+                    .thenReturn(builder);
+            Assertions.assertEquals(
+                    1,
+                    new CassandraSourceFactory()
+                            .inferSchemaForDryRun(dryRunContext(options))
+                            .size());
+        }
+        Assertions.assertTrue(requests.isEmpty());
+    }
+
+    private CqlSessionBuilder trackingSessionBuilder(RequestTracker tracker) {
+        return CqlSession.builder()
+                .addContactPoint(
+                        new InetSocketAddress(container.getHost(), container.getMappedPort(PORT)))
+                .withKeyspace(KEYSPACE)
+                .withLocalDatacenter(DATACENTER)
+                .withRequestTracker(tracker);
+    }
+
+    @Test
+    public void testDryRunMultipleTables() throws Exception {
+        Map<String, Object> options = dryRunOptions();
+        options.put(
+                "tables_configs",
+                Arrays.asList(
+                        Collections.singletonMap("cql", "SELECT * FROM " + MT_SOURCE_TABLE_A),
+                        Collections.singletonMap("cql", "SELECT * FROM " + MT_SOURCE_TABLE_B)));
+        CassandraSourceFactory factory = new CassandraSourceFactory();
+        TableSourceFactoryContext context = dryRunContext(options);
+        List<CatalogTable> expected =
+                factory.createSource(context).createSource().getProducedCatalogTables();
+        List<CatalogTable> actual = factory.inferSchemaForDryRun(context);
+        Assertions.assertEquals(2, actual.size());
+        Map<String, SeaTunnelRowType> expectedTypes = new HashMap<>();
+        expected.forEach(
+                table ->
+                        expectedTypes.put(
+                                table.getTableId().toString(), table.getSeaTunnelRowType()));
+        actual.forEach(
+                table ->
+                        Assertions.assertEquals(
+                                expectedTypes.get(table.getTableId().toString()),
+                                table.getSeaTunnelRowType()));
+    }
+
+    @Test
+    public void testDryRunMissingKeyspace() {
+        Map<String, Object> options = dryRunOptions();
+        options.put("keyspace", "missing_dry_run_keyspace");
+        options.put("cql", "SELECT * FROM source_table");
+        Assertions.assertThrows(
+                IllegalStateException.class,
+                () -> new CassandraSourceFactory().inferSchemaForDryRun(dryRunContext(options)));
+    }
+
+    private TableSourceFactoryContext dryRunContext(Map<String, Object> options) {
+        return new TableSourceFactoryContext(
+                ReadonlyConfig.fromMap(options), getClass().getClassLoader());
+    }
+
+    @Test
+    public void testDryRunAuthenticatedConnection() throws Exception {
+        try (GenericContainer<?> authenticated =
+                new GenericContainer<>(CASSANDRA_DOCKER_IMAGE)
+                        .withExposedPorts(PORT)
+                        .withCommand(
+                                "bash",
+                                "-ec",
+                                "sed -i 's/^authenticator: .*/authenticator: PasswordAuthenticator/' /etc/cassandra/cassandra.yaml; exec docker-entrypoint.sh cassandra -f")
+                        .waitingFor(
+                                Wait.forLogMessage(".*Starting listening for CQL clients.*\\n", 1)
+                                        .withStartupTimeout(Duration.ofMinutes(3)))) {
+            authenticated.start();
+            Map<String, Object> options = dryRunOptions();
+            options.put("host", authenticated.getHost() + ":" + authenticated.getMappedPort(PORT));
+            options.put("username", "cassandra");
+            options.put("password", "cassandra");
+            options.put("keyspace", "system");
+            options.put("cql", "SELECT key FROM local");
+            // Cassandra creates its initial superuser asynchronously after accepting connections.
+            Awaitility.await()
+                    .ignoreException(IllegalStateException.class)
+                    .atMost(Duration.ofSeconds(90))
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            1,
+                                            new CassandraSourceFactory()
+                                                    .inferSchemaForDryRun(dryRunContext(options))
+                                                    .size()));
+            options.put("password", "incorrect-dry-run-password");
+            IllegalStateException failure =
+                    Assertions.assertThrows(
+                            IllegalStateException.class,
+                            () ->
+                                    new CassandraSourceFactory()
+                                            .inferSchemaForDryRun(dryRunContext(options)));
+            Assertions.assertNull(failure.getCause());
+            Assertions.assertFalse(failure.toString().contains("incorrect-dry-run-password"));
+        }
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.FLINK, EngineType.SPARK})
+    public void testDryRunPackagedCli(TestContainer testContainer) throws Exception {
+        testContainer.executeExtraCommands(
+                engine ->
+                        ContainerUtil.copyConnectorJarToContainer(
+                                engine,
+                                CASSANDRA_JOB_CONFIG,
+                                "seatunnel-connectors-v2",
+                                "connector-",
+                                "seatunnel",
+                                AbstractTestContainer.SEATUNNEL_HOME));
+        testContainer.copyFileToContainer("/cassandra-dry-run.conf", "/tmp/cassandra-dry-run.conf");
+        Container.ExecResult success =
+                testContainer.executeBaseCommand(
+                        new String[] {
+                            "--config",
+                            "/tmp/cassandra-dry-run.conf",
+                            "--dry-run",
+                            "connect",
+                            "-i",
+                            "dry_run_keyspace=test"
+                        });
+        Assertions.assertEquals(0, success.getExitCode());
+        Assertions.assertTrue(success.getStdout().contains("source[0](Cassandra): VALIDATED"));
+        Container.ExecResult failure =
+                testContainer.executeBaseCommand(
+                        new String[] {
+                            "--config",
+                            "/tmp/cassandra-dry-run.conf",
+                            "--dry-run",
+                            "connect",
+                            "-i",
+                            "dry_run_keyspace=missing_dry_run_keyspace"
+                        });
+        Assertions.assertNotEquals(0, failure.getExitCode());
+        Assertions.assertNull(getRow());
+    }
+
+    @Test
+    public void testDryRunMissingTable() {
+        Map<String, Object> options = dryRunOptions();
+        options.put("cql", "SELECT * FROM missing_dry_run_table");
+        Assertions.assertThrows(
+                IllegalStateException.class,
+                () ->
+                        new CassandraSourceFactory()
+                                .inferSchemaForDryRun(
+                                        new TableSourceFactoryContext(
+                                                ReadonlyConfig.fromMap(options),
+                                                getClass().getClassLoader())));
+    }
+
+    private Map<String, Object> dryRunOptions() {
+        Map<String, Object> options = new HashMap<>();
+        options.put("host", container.getHost() + ":" + container.getMappedPort(PORT));
+        options.put("keyspace", KEYSPACE);
+        options.put("datacenter", DATACENTER);
+        return options;
+    }
+
     @TestTemplate
     public void testCassandra(TestContainer container) throws Exception {
+        // The job must clear these values: a NULL cell is written as NULL, not left unset
+        session.execute(
+                SimpleStatement.builder(
+                                String.format(
+                                        "insert into %s (id, c_text, c_int, c_list_int)"
+                                                + " values (%d, 'old value', 7, [1, 2])",
+                                        SINK_TABLE, NULL_CELLS_ROW_ID))
+                        .setKeyspace(KEYSPACE)
+                        .build());
         Container.ExecResult execResult = container.executeJob(CASSANDRA_JOB_CONFIG);
         Assertions.assertEquals(0, execResult.getExitCode());
         Assertions.assertNotNull(getRow());
+        assertNullCellsStayNull();
         compareResult();
         clearSinkTable();
         Assertions.assertNull(getRow());
+    }
+
+    /**
+     * The configured sink field order differs from the input row order, so every value has to be
+     * bound through the cached row position. A writer that reused the configured order would bind
+     * the id into the int column and the values would not match the named assertions below.
+     */
+    @TestTemplate
+    public void testCassandraBindsFieldsByRowPositionWhenTheOrderDiffers(TestContainer container)
+            throws Exception {
+        session.execute(
+                SimpleStatement.builder(
+                                "insert into reorder_source (id, c_text, c_int)"
+                                        + " values (1001, 'kept', 42)")
+                        .setKeyspace(KEYSPACE)
+                        .build());
+        try {
+            Container.ExecResult execResult = container.executeJob(REORDER_JOB_CONFIG);
+            Assertions.assertEquals(0, execResult.getExitCode());
+            Row row =
+                    session.execute(
+                                    SimpleStatement.builder(
+                                                    "select c_int, c_text, id from reorder_sink"
+                                                            + " where id = 1001")
+                                            .setKeyspace(KEYSPACE)
+                                            .build())
+                            .one();
+            Assertions.assertNotNull(row, "the sink row must exist");
+            Assertions.assertEquals(42, row.getInt("c_int"));
+            Assertions.assertEquals("kept", row.getString("c_text"));
+            Assertions.assertEquals(1001L, row.getLong("id"));
+        } finally {
+            session.execute(
+                    SimpleStatement.builder("delete from reorder_source where id = 1001")
+                            .setKeyspace(KEYSPACE)
+                            .build());
+            session.execute(
+                    SimpleStatement.builder("delete from reorder_sink where id = 1001")
+                            .setKeyspace(KEYSPACE)
+                            .build());
+        }
+    }
+
+    @TestTemplate
+    public void testNullPrimaryKeyFailsTheJob(TestContainer container) throws Exception {
+        Container.ExecResult execResult = container.executeJob(NULL_PRIMARY_KEY_JOB_CONFIG);
+        Assertions.assertNotEquals(0, execResult.getExitCode());
+        Assertions.assertTrue(
+                (execResult.getStdout() + execResult.getStderr())
+                        .contains("Primary key column id of table sink_table is NULL"));
+        Assertions.assertNull(getRow());
+    }
+
+    /**
+     * The server rejects the only row, which is larger than its mutation limit. The job has to fail
+     * with either write mode and the default restarts: an asynchronous write used to be only
+     * logged, and a synchronous batch used to be sent only after the final checkpoint, so the
+     * restored job finished without the row (#13286).
+     */
+    @TestTemplate
+    public void testRejectedRowFailsTheJob(TestContainer container) throws Exception {
+        Map<Boolean, String> expectedErrors = new HashMap<>();
+        expectedErrors.put(true, "1 of 1 writes to table sink_table failed");
+        expectedErrors.put(false, "Cannot write a row to table sink_table");
+        for (Map.Entry<Boolean, String> expected : expectedErrors.entrySet()) {
+            Container.ExecResult execResult =
+                    container.executeJob(
+                            OVERSIZED_ROW_JOB_CONFIG,
+                            Collections.singletonList("async_write=" + expected.getKey()));
+            String output = execResult.getStdout() + execResult.getStderr();
+            Assertions.assertNotEquals(
+                    0, execResult.getExitCode(), "async_write = " + expected.getKey());
+            Assertions.assertTrue(
+                    output.contains(expected.getValue()), "async_write = " + expected.getKey());
+            Assertions.assertNull(getRow());
+        }
     }
 
     @TestTemplate
@@ -177,6 +518,7 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
         this.batchInsertData();
         this.initializeMTTables();
         this.batchInsertMTData();
+        this.initializeReorderTables();
     }
 
     private void initializeCassandraTable() {
@@ -257,8 +599,34 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
             }
             session.execute(batchStatement);
             batchStatement.clear();
+            // Every column of this row except the key is NULL.
+            session.execute(
+                    SimpleStatement.builder(
+                                    String.format(
+                                            "insert into %s (id) values (%d)",
+                                            SOURCE_TABLE, NULL_CELLS_ROW_ID))
+                            .setKeyspace(KEYSPACE)
+                            .build());
         } catch (Exception e) {
             throw new RuntimeException("Batch insert data failed!", e);
+        }
+    }
+
+    private void assertNullCellsStayNull() {
+        Row row =
+                session.execute(
+                                SimpleStatement.builder(
+                                                String.format(
+                                                        "select * from %s where id = %d",
+                                                        SINK_TABLE, NULL_CELLS_ROW_ID))
+                                        .setKeyspace(KEYSPACE)
+                                        .build())
+                        .one();
+        Assertions.assertNotNull(row, "The sink table has no row with id " + NULL_CELLS_ROW_ID);
+        for (String column : TEST_DATASET.getKey().getFieldNames()) {
+            if (!"id".equals(column)) {
+                Assertions.assertTrue(row.isNull(column), column);
+            }
         }
     }
 
@@ -279,29 +647,29 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
         Iterator<Row> sourceIterator = sourceResultSet.iterator();
         Iterator<Row> sinkIterator = sinkResultSet.iterator();
         while (sourceIterator.hasNext()) {
-            if (sinkIterator.hasNext()) {
-                Row sourceNext = sourceIterator.next();
-                Row sinkNext = sinkIterator.next();
-                for (String column : columnList) {
-                    Object source = sourceNext.getObject(column);
-                    Object sink = sinkNext.getObject(column);
-                    if (!Objects.deepEquals(source, sink)) {
-                        InputStream sourceAsciiStream =
-                                sourceNext.get(column, ByteArrayInputStream.class);
-                        InputStream sinkAsciiStream =
-                                sinkNext.get(column, ByteArrayInputStream.class);
-                        Assertions.assertNotNull(sourceAsciiStream);
-                        Assertions.assertNotNull(sinkAsciiStream);
-                        String sourceValue =
-                                IOUtils.toString(sourceAsciiStream, StandardCharsets.UTF_8);
-                        String sinkValue =
-                                IOUtils.toString(sinkAsciiStream, StandardCharsets.UTF_8);
-                        Assertions.assertEquals(sourceValue, sinkValue);
-                    }
-                    Assertions.assertTrue(true);
+            Row sourceNext = sourceIterator.next();
+            Assertions.assertTrue(
+                    sinkIterator.hasNext(),
+                    "The sink table has no row for source row id " + sourceNext.getLong("id"));
+            Row sinkNext = sinkIterator.next();
+            for (String column : columnList) {
+                Object source = sourceNext.getObject(column);
+                Object sink = sinkNext.getObject(column);
+                if (!Objects.deepEquals(source, sink)) {
+                    InputStream sourceAsciiStream =
+                            sourceNext.get(column, ByteArrayInputStream.class);
+                    InputStream sinkAsciiStream = sinkNext.get(column, ByteArrayInputStream.class);
+                    Assertions.assertNotNull(sourceAsciiStream);
+                    Assertions.assertNotNull(sinkAsciiStream);
+                    String sourceValue =
+                            IOUtils.toString(sourceAsciiStream, StandardCharsets.UTF_8);
+                    String sinkValue = IOUtils.toString(sinkAsciiStream, StandardCharsets.UTF_8);
+                    Assertions.assertEquals(sourceValue, sinkValue);
                 }
             }
         }
+        Assertions.assertFalse(
+                sinkIterator.hasNext(), "The sink table has more rows than the source table");
     }
 
     private void createKeyspace() {
@@ -430,6 +798,23 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
         }
     }
 
+    private void initializeReorderTables() {
+        try {
+            session.execute(
+                    SimpleStatement.builder(config.getString("reorder_source"))
+                            .setKeyspace(KEYSPACE)
+                            .setTimeout(Duration.ofSeconds(10))
+                            .build());
+            session.execute(
+                    SimpleStatement.builder(config.getString("reorder_sink"))
+                            .setKeyspace(KEYSPACE)
+                            .setTimeout(Duration.ofSeconds(10))
+                            .build());
+        } catch (Exception e) {
+            throw new RuntimeException("Initializing the reordered-field tables failed!", e);
+        }
+    }
+
     private void initializeMTTables() {
         try {
             session.execute(
@@ -518,7 +903,9 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
                 && config.hasPath(MT_SOURCE_TABLE_B)
                 && config.hasPath(MT_SINK_TABLE)
                 && config.hasPath(MT_INSERT_A)
-                && config.hasPath(MT_INSERT_B);
+                && config.hasPath(MT_INSERT_B)
+                && config.hasPath("reorder_source")
+                && config.hasPath("reorder_sink");
         this.config = config;
     }
 
