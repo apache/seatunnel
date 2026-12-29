@@ -344,6 +344,21 @@ public class AbstractReadStrategyTest {
     }
 
     @Test
+    void testParsePartitionsPreservesEqualsInValues() throws IOException {
+        try (TextReadStrategy strategy = new TextReadStrategy()) {
+            Map<String, String> partitions =
+                    strategy.parsePartitionsByPath(
+                            "/data/day=01/tag=us=east/token=YQ==/empty=/part.txt");
+
+            Assertions.assertEquals(4, partitions.size());
+            Assertions.assertEquals("01", partitions.get("day"));
+            Assertions.assertEquals("us=east", partitions.get("tag"));
+            Assertions.assertEquals("YQ==", partitions.get("token"));
+            Assertions.assertEquals("", partitions.get("empty"));
+        }
+    }
+
+    @Test
     public void testSetCatalogTableShouldNotThrowWhenFileListIsEmpty() {
         Config pluginConfig = ConfigFactory.parseMap(buildBasePluginConfigWithPartitions());
         CatalogTable catalogTable = buildCatalogTable();

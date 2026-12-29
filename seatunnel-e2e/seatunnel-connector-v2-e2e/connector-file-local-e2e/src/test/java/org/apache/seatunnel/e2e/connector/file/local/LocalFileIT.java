@@ -133,7 +133,7 @@ public class LocalFileIT extends TestSuiteBase {
 
                 ContainerUtil.copyFileIntoContainers(
                         "/text/e2e.txt",
-                        "/seatunnel/read/text/name=tyrantlucifer/hobby=coding/e2e.txt",
+                        "/seatunnel/read/text/name=tyrantlucifer/hobby=coding=java==/e2e.txt",
                         container);
 
                 Path txtZip =

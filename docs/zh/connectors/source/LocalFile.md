@@ -276,7 +276,8 @@ PDF 特有的解析行为如下：
 
 ### parse_partition_from_path [boolean]
 
-控制是否从文件路径解析分区键和值
+控制是否从文件路径解析分区键和值。
+每个路径段中的第一个 `=` 用于分隔分区键和值。例如，`tag=us=east` 中 `tag` 的值为 `us=east`，`tag=YQ==` 中的值为 `YQ==`，`tag=` 中的值为空字符串。
 
 例如，如果您从路径 `file://hadoop-cluster/tmp/seatunnel/parquet/name=tyrantlucifer/age=26` 读取文件
 

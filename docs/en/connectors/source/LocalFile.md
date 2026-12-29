@@ -277,7 +277,8 @@ default `\n`
 
 ### parse_partition_from_path [boolean]
 
-Control whether parse the partition keys and values from file path
+Controls whether to parse partition keys and values from the file path.
+The first `=` in each path component separates the key from the value. For example, `tag=us=east` gives `tag` the value `us=east`, `tag=YQ==` preserves `YQ==`, and `tag=` gives an empty string.
 
 For example if you read a file from path `file://hadoop-cluster/tmp/seatunnel/parquet/name=tyrantlucifer/age=26`
 
