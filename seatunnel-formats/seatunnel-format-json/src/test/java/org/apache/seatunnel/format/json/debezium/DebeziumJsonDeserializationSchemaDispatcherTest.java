@@ -146,6 +146,45 @@ public class DebeziumJsonDeserializationSchemaDispatcherTest {
         assertEquals(LocalTime.of(0, 1), row.getField(2));
     }
 
+    @Test
+    void testNestedTimeUsesItsOwnLogicalUnit() throws IOException {
+        SeaTunnelRowType nested =
+                new SeaTunnelRowType(new String[] {"t"}, new SeaTunnelDataType[] {LOCAL_TIME_TYPE});
+        SeaTunnelRowType type =
+                new SeaTunnelRowType(
+                        new String[] {"t", "details"},
+                        new SeaTunnelDataType[] {LOCAL_TIME_TYPE, nested});
+        DebeziumJsonDeserializationSchema schema =
+                new DebeziumJsonDeserializationSchema(
+                        CatalogTableUtil.getCatalogTable("default", type), false, true);
+        Map<TablePath, DebeziumJsonDeserializationSchema> tables = new HashMap<>();
+        tables.put(TablePath.of("inventory", null, "products"), schema);
+        DebeziumJsonDeserializationSchemaDispatcher dispatcher =
+                new DebeziumJsonDeserializationSchemaDispatcher(tables, false, true);
+        String message =
+                "{\"schema\":{\"fields\":[{\"fields\":["
+                        + "{\"field\":\"t\",\"name\":\"io.debezium.time.Time\"},"
+                        + "{\"fields\":[{\"name\":\"io.debezium.time.MicroTime\",\"field\":\"t\"}]"
+                        + ",\"field\":\"details\"}],\"field\":\"after\"}]},"
+                        + "\"payload\":{\"after\":{\"t\":3600000,\"details\":{\"t\":3600000}},"
+                        + "\"source\":{\"db\":\"inventory\",\"table\":\"products\"},\"op\":\"c\"}}";
+        byte[] bytes = message.getBytes(StandardCharsets.UTF_8);
+        for (boolean dispatch : new boolean[] {false, true}) {
+            DebeziumJsonSerDeSchemaTest.SimpleCollector rows =
+                    new DebeziumJsonSerDeSchemaTest.SimpleCollector();
+            if (dispatch) {
+                dispatcher.deserialize(bytes, rows);
+            } else {
+                schema.deserialize(bytes, rows);
+            }
+            assertEquals(1, rows.getList().size());
+            SeaTunnelRow row = rows.getList().get(0);
+            assertEquals(LocalTime.of(1, 0), row.getField(0));
+            SeaTunnelRow details = (SeaTunnelRow) row.getField(1);
+            assertEquals(LocalTime.of(0, 0, 3, 600000000), details.getField(0));
+        }
+    }
+
     private List<String> getRowsByTablePath(
             TablePath tablePath, CatalogTable catalogTable, String dataFile) throws IOException {
         Map<TablePath, DebeziumJsonDeserializationSchema> tableDeserializationMap = new HashMap<>();

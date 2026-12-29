@@ -76,14 +76,39 @@ public class DebeziumRowConverter implements Serializable {
 
     public SeaTunnelRow parse(JsonNode node, Map<String, String> fieldSchemaNames)
             throws IOException {
-        return (SeaTunnelRow) getValue(null, rowType, node, fieldSchemaNames);
+        if (fieldSchemaNames.isEmpty()) {
+            return parseWithSchema(node, Collections.emptyMap());
+        }
+        Map<String, FieldSchema> fields = new HashMap<>();
+        fieldSchemaNames.forEach(
+                (name, logicalType) ->
+                        fields.put(name, new FieldSchema(logicalType, Collections.emptyMap())));
+        return parseWithSchema(node, fields);
+    }
+
+    /** Each row owns its field names so a nested TIME cannot inherit a sibling or parent unit. */
+    static final class FieldSchema {
+        final String logicalType;
+        final Map<String, FieldSchema> children;
+
+        FieldSchema(String logicalType, Map<String, FieldSchema> children) {
+            this.logicalType = logicalType;
+            this.children = children;
+        }
+    }
+
+    SeaTunnelRow parseWithSchema(JsonNode node, Map<String, FieldSchema> fields)
+            throws IOException {
+        return (SeaTunnelRow)
+                getValue(
+                        null,
+                        rowType,
+                        node,
+                        fields.isEmpty() ? null : new FieldSchema(null, fields));
     }
 
     private Object getValue(
-            String fieldName,
-            SeaTunnelDataType<?> dataType,
-            JsonNode value,
-            Map<String, String> fieldSchemaNames)
+            String fieldName, SeaTunnelDataType<?> dataType, JsonNode value, FieldSchema schema)
             throws IOException {
         SqlType sqlType = dataType.getSqlType();
         if (value == null || value.isNull()) {
@@ -155,7 +180,7 @@ public class DebeziumRowConverter implements Serializable {
                     long time = Long.parseLong(timeStr);
                     return LocalTime.ofNanoOfDay(
                             convertDebeziumTimeToNanos(
-                                    time, value, fieldSchemaNames.get(fieldName)));
+                                    time, value, schema == null ? null : schema.logicalType));
                 }
 
                 DateTimeFormatter timeFormatter = fieldFormatterMap.get(fieldName);
@@ -211,7 +236,7 @@ public class DebeziumRowConverter implements Serializable {
                     List<Object> arrayValue = new ArrayList<>(value.size());
                     SeaTunnelDataType<?> elementType = ((ArrayType) dataType).getElementType();
                     for (JsonNode o : value) {
-                        arrayValue.add(getValue(fieldName, elementType, o, fieldSchemaNames));
+                        arrayValue.add(getValue(fieldName, elementType, o, schema));
                     }
                     return arrayValue;
                 }
@@ -221,8 +246,7 @@ public class DebeziumRowConverter implements Serializable {
                 for (Iterator<Map.Entry<String, JsonNode>> it = value.fields(); it.hasNext(); ) {
                     Map.Entry<String, JsonNode> entry = it.next();
                     mapValue.put(
-                            entry.getKey(),
-                            getValue(null, mapValueType, entry.getValue(), Collections.emptyMap()));
+                            entry.getKey(), getValue(null, mapValueType, entry.getValue(), null));
                 }
                 return mapValue;
             case ROW:
@@ -241,7 +265,11 @@ public class DebeziumRowConverter implements Serializable {
                     for (int i = 0; i < arity; i++) {
                         String name = fieldNames[i];
                         fields[i] =
-                                getValue(name, fieldTypes[i], value.get(name), fieldSchemaNames);
+                                getValue(
+                                        name,
+                                        fieldTypes[i],
+                                        value.get(name),
+                                        schema == null ? null : schema.children.get(name));
                     }
                     return new SeaTunnelRow(fields);
                 }

@@ -34,11 +34,11 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.exception.CommonError;
 import org.apache.seatunnel.format.json.JsonDeserializationSchema;
+import org.apache.seatunnel.format.json.debezium.DebeziumRowConverter.FieldSchema;
 
 import java.io.IOException;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.Map;
 import java.util.Optional;
 
@@ -120,7 +120,7 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
         try {
             // Only schema-enabled messages need per-field logical type metadata. Keep the
             // schema-less hot path free of metadata maps and continue skipping unused objects.
-            Map<String, Map<String, String>> fieldSchemaNames =
+            Map<String, Map<String, FieldSchema>> fieldSchemaNames =
                     debeziumEnabledSchema ? new HashMap<>() : Collections.emptyMap();
             JsonNode payload = readDebeziumPayload(message, fieldSchemaNames);
             parsePayload(
@@ -171,8 +171,8 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
             Collector<SeaTunnelRow> out,
             TablePath tablePath,
             JsonNode payload,
-            Map<String, String> beforeFieldSchemaNames,
-            Map<String, String> afterFieldSchemaNames)
+            Map<String, FieldSchema> beforeFieldSchemaNames,
+            Map<String, FieldSchema> afterFieldSchemaNames)
             throws IOException {
         String op = payload.get(OP_KEY).asText();
         JsonNode tsNode = payload.get(DATA_TS);
@@ -183,14 +183,15 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
             case OP_CREATE:
             case OP_READ:
                 SeaTunnelRow insert =
-                        debeziumRowConverter.parse(payload.get(DATA_AFTER), afterFieldSchemaNames);
+                        debeziumRowConverter.parseWithSchema(
+                                payload.get(DATA_AFTER), afterFieldSchemaNames);
                 insert.setRowKind(RowKind.INSERT);
                 applyRowMeta(insert, resolvedTableId, eventTime);
                 out.collect(insert);
                 break;
             case OP_UPDATE:
                 SeaTunnelRow before =
-                        debeziumRowConverter.parse(
+                        debeziumRowConverter.parseWithSchema(
                                 payload.get(DATA_BEFORE), beforeFieldSchemaNames);
                 if (before == null) {
                     throw new IllegalStateException(
@@ -200,7 +201,8 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
                 applyRowMeta(before, resolvedTableId, eventTime);
 
                 SeaTunnelRow after =
-                        debeziumRowConverter.parse(payload.get(DATA_AFTER), afterFieldSchemaNames);
+                        debeziumRowConverter.parseWithSchema(
+                                payload.get(DATA_AFTER), afterFieldSchemaNames);
                 after.setRowKind(RowKind.UPDATE_AFTER);
                 applyRowMeta(after, resolvedTableId, eventTime);
                 out.collect(before);
@@ -208,7 +210,7 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
                 break;
             case OP_DELETE:
                 SeaTunnelRow delete =
-                        debeziumRowConverter.parse(
+                        debeziumRowConverter.parseWithSchema(
                                 payload.get(DATA_BEFORE), beforeFieldSchemaNames);
                 if (delete == null) {
                     throw new IllegalStateException(
@@ -223,13 +225,9 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
         }
     }
 
-    /**
-     * Reads immediate column logical types from the selected before/after envelope schema.
-     *
-     * <p>The converter uses these names before its numeric TIME fallback. This flat map does not
-     * traverse nested ROW schemas; missing logical names retain the compatibility fallback.
-     */
-    static Map<String, String> extractFieldSchemaNames(JsonNode root, String envelopeField) {
+    /** Use the streaming descriptor reader for dispatcher input as well. */
+    static Map<String, FieldSchema> extractFieldSchemaNames(JsonNode root, String envelopeField)
+            throws IOException {
         JsonNode schema = root == null ? null : root.get(DATA_SCHEMA);
         JsonNode fields = schema == null ? null : schema.get(SCHEMA_FIELDS);
         if (fields == null || !fields.isArray()) {
@@ -243,17 +241,10 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
             if (envelopeFields == null || !envelopeFields.isArray()) {
                 return Collections.emptyMap();
             }
-            Map<String, String> fieldSchemaNames = new HashMap<>();
-            Iterator<JsonNode> iterator = envelopeFields.elements();
-            while (iterator.hasNext()) {
-                JsonNode envelopeFieldSchema = iterator.next();
-                String fieldName = getText(envelopeFieldSchema, SCHEMA_FIELD);
-                String schemaName = getText(envelopeFieldSchema, SCHEMA_NAME);
-                if (fieldName != null && schemaName != null) {
-                    fieldSchemaNames.put(fieldName, schemaName);
-                }
+            try (JsonParser parser = envelopeFields.traverse()) {
+                parser.nextToken();
+                return readFieldSchemaNames(parser);
             }
-            return fieldSchemaNames;
         }
         return Collections.emptyMap();
     }
@@ -296,7 +287,8 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
      * schema and payload may occur in either order in the envelope.
      */
     private JsonNode readDebeziumPayload(
-            byte[] message, Map<String, Map<String, String>> fieldSchemaNames) throws IOException {
+            byte[] message, Map<String, Map<String, FieldSchema>> fieldSchemaNames)
+            throws IOException {
         ObjectMapper objectMapper = jsonDeserializer.getObjectMapper();
         try (JsonParser parser = objectMapper.getFactory().createParser(message)) {
             if (parser.nextToken() != JsonToken.START_OBJECT) {
@@ -326,11 +318,11 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
     }
 
     /**
-     * Reads only the immediate before/after schema descriptors. Schema attributes and nested
-     * metadata unrelated to TIME conversion remain streaming skips rather than JsonNode trees.
+     * Reads the before/after schema descriptors. Schema attributes and nested metadata unrelated to
+     * TIME conversion remain streaming skips rather than JsonNode trees.
      */
     private static void readEnvelopeFieldSchemaNames(
-            JsonParser parser, Map<String, Map<String, String>> fieldSchemaNames)
+            JsonParser parser, Map<String, Map<String, FieldSchema>> fieldSchemaNames)
             throws IOException {
         if (parser.currentToken() != JsonToken.START_OBJECT) {
             parser.skipChildren();
@@ -359,14 +351,14 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
      * JSON property order must not determine which logical type names reach the converter.
      */
     private static void readEnvelopeFieldSchema(
-            JsonParser parser, Map<String, Map<String, String>> fieldSchemaNames)
+            JsonParser parser, Map<String, Map<String, FieldSchema>> fieldSchemaNames)
             throws IOException {
         if (parser.currentToken() != JsonToken.START_OBJECT) {
             parser.skipChildren();
             return;
         }
         String envelopeField = null;
-        Map<String, String> logicalNames = Collections.emptyMap();
+        Map<String, FieldSchema> logicalNames = Collections.emptyMap();
         while (parser.nextToken() != JsonToken.END_OBJECT) {
             String name = parser.currentName();
             parser.nextToken();
@@ -385,16 +377,14 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
         }
     }
 
-    /**
-     * Extracts only immediate field/name string pairs, matching the dispatcher tree path. Nested
-     * column-schema objects are skipped because the converter retains the existing flat contract.
-     */
-    private static Map<String, String> readFieldSchemaNames(JsonParser parser) throws IOException {
+    /** Keep nested ROW descriptors scoped to their parent, regardless of JSON field order. */
+    private static Map<String, FieldSchema> readFieldSchemaNames(JsonParser parser)
+            throws IOException {
         if (parser.currentToken() != JsonToken.START_ARRAY) {
             parser.skipChildren();
             return Collections.emptyMap();
         }
-        Map<String, String> logicalNames = new HashMap<>();
+        Map<String, FieldSchema> logicalNames = new HashMap<>();
         while (parser.nextToken() != JsonToken.END_ARRAY) {
             if (parser.currentToken() != JsonToken.START_OBJECT) {
                 parser.skipChildren();
@@ -402,6 +392,7 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
             }
             String fieldName = null;
             String schemaName = null;
+            Map<String, FieldSchema> children = Collections.emptyMap();
             while (parser.nextToken() != JsonToken.END_OBJECT) {
                 String name = parser.currentName();
                 parser.nextToken();
@@ -409,11 +400,13 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
                     fieldName = parser.getValueAsString();
                 } else if (SCHEMA_NAME.equals(name)) {
                     schemaName = parser.getValueAsString();
+                } else if (SCHEMA_FIELDS.equals(name)) {
+                    children = readFieldSchemaNames(parser);
                 }
                 parser.skipChildren();
             }
-            if (fieldName != null && schemaName != null) {
-                logicalNames.put(fieldName, schemaName);
+            if (fieldName != null && (schemaName != null || !children.isEmpty())) {
+                logicalNames.put(fieldName, new FieldSchema(schemaName, children));
             }
         }
         return logicalNames;
