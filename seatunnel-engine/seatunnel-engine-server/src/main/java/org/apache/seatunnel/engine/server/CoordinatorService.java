@@ -1069,6 +1069,41 @@ public class CoordinatorService {
     }
 
     /**
+     * Keeps the same restore pending while the resource manager is unavailable. A timed-out release
+     * may already have succeeded, so retry initialization from a fresh worker snapshot instead of
+     * replaying the previous releases.
+     */
+    private boolean awaitWorkersForRestore() {
+        while (!Thread.currentThread().isInterrupted() && seaTunnelServer.isMasterNode()) {
+            try {
+                if (getResourceManager().workerCount(Collections.emptyMap()) > 0) {
+                    return seaTunnelServer.isMasterNode();
+                }
+                logger.info("Waiting for workers to register");
+            } catch (RuntimeException failure) {
+                Throwable cause = ExceptionUtils.getRootException(failure);
+                if (cause instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+                if (!(cause instanceof TimeoutException)
+                        && !ExceptionUtil.isOperationNeedRetryException(cause)) {
+                    throw failure;
+                }
+                logger.warning(
+                        "Resource manager unavailable during master switch, retrying", failure);
+            }
+            try {
+                Thread.sleep(1000L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Restores all distributed running jobs after this node becomes the active master.
      *
      * <p>The restore process scans shared job metadata, skips jobs that are already owned by the
@@ -1133,15 +1168,8 @@ public class CoordinatorService {
         if (needRestoreFromMasterNodeSwitchJobs.isEmpty()) {
             return;
         }
-        // waiting have worker registered
-        while (getResourceManager().workerCount(Collections.emptyMap()) == 0) {
-            try {
-                logger.info("Waiting for worker registered");
-                Thread.sleep(1000);
-            } catch (InterruptedException e) {
-                logger.severe(ExceptionUtils.getMessage(e));
-                throw new SeaTunnelEngineException("wait worker register error", e);
-            }
+        if (!awaitWorkersForRestore()) {
+            return;
         }
         List<CompletableFuture<Void>> collect =
                 needRestoreFromMasterNodeSwitchJobs.stream()

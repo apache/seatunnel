@@ -25,11 +25,13 @@ import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
+import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
 import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
 import org.apache.seatunnel.engine.e2e.jobisolation.CheckpointIsolationProbeLog;
@@ -44,6 +46,11 @@ import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
+import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
+import org.apache.seatunnel.engine.server.resourcemanager.StandaloneResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
@@ -59,6 +66,7 @@ import org.mockito.Mockito;
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.map.IMap;
+import com.hazelcast.spi.impl.NodeEngine;
 import lombok.extern.slf4j.Slf4j;
 
 import java.lang.reflect.Field;
@@ -74,6 +82,8 @@ import java.util.TreeSet;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -144,6 +154,11 @@ public class DynamicSlotMasterFailoverIT {
     }
 
     @Test
+    void processJobSurvivesSlotReleaseTimeoutDuringTakeover() throws Exception {
+        verifyFailover(true, FailoverPoint.SLOT_RELEASE_TIMEOUT, null);
+    }
+
+    @Test
     public void finalCheckpointSurvivesDelayedProcessReports(@TempDir Path dir) throws Exception {
         Path batch = dir.resolve("batch.conf");
         Path probe = dir.resolve("transactions.log");
@@ -185,6 +200,7 @@ public class DynamicSlotMasterFailoverIT {
 
     private enum FailoverPoint {
         RUNNING,
+        SLOT_RELEASE_TIMEOUT,
         CANCELING,
         FINAL_REPORTS
     }
@@ -201,6 +217,7 @@ public class DynamicSlotMasterFailoverIT {
 
     private void verifyFailover(boolean process, FailoverPoint point, Path batch) throws Exception {
         CountDownLatch release = new CountDownLatch(1);
+        SlotReleaseTimeout fault = new SlotReleaseTimeout();
         Queue<TaskExecutionState> held = new ConcurrentLinkedQueue<>();
         String testClusterName = "DynamicSlotMasterFailoverIT_" + System.currentTimeMillis();
 
@@ -211,17 +228,19 @@ public class DynamicSlotMasterFailoverIT {
         try {
             masterNode1 =
                     SeaTunnelServerStarter.createMasterHazelcastInstance(
-                            newSeaTunnelConfig(testClusterName));
+                            newSeaTunnelConfig(testClusterName), fault);
             masterNode2 =
                     SeaTunnelServerStarter.createMasterHazelcastInstance(
-                            newSeaTunnelConfig(testClusterName));
+                            newSeaTunnelConfig(testClusterName), fault);
             SeaTunnelConfig workerConfig = newSeaTunnelConfig(testClusterName);
             if (process) {
                 workerConfig
                         .getEngineConfig()
                         .setWorkerResourceManager(WorkerExecutionMode.PROCESS);
             }
-            if (process && point == FailoverPoint.RUNNING) {
+            if (process
+                    && (point == FailoverPoint.RUNNING
+                            || point == FailoverPoint.SLOT_RELEASE_TIMEOUT)) {
                 workerConfig.getEngineConfig().setJobProcessLimit(2);
             }
             workerNode = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerConfig);
@@ -300,7 +319,8 @@ public class DynamicSlotMasterFailoverIT {
             Set<Integer> slotsBeforeFailover =
                     awaitAssignedDynamicSlots(workerServer, jobId, EXPECTED_TASK_GROUP_SLOTS);
             assertNoFixedSlots(workerServer);
-            assertOwnedSlots(workerNode, workerServer, jobId, slotsBeforeFailover);
+            Map<TaskGroupLocation, SlotProfile> published =
+                    assertOwnedSlots(workerNode, workerServer, jobId, slotsBeforeFailover);
             log.warn("Job {} owns dynamic slots {} before failover", jobId, slotsBeforeFailover);
 
             if (point == FailoverPoint.CANCELING) {
@@ -329,10 +349,31 @@ public class DynamicSlotMasterFailoverIT {
                         workerServer.getSlotService().getWorkerProfile().accepts(jobId + 2));
             }
 
+            if (point == FailoverPoint.SLOT_RELEASE_TIMEOUT) {
+                fault.orphanJobId = jobId + 1;
+            }
+
             // Kill the active master while the worker keeps the job's tasks and slots running.
             activeMaster.shutdown();
             awaitCoordinatorActive(standbyMaster, 60);
 
+            if (point == FailoverPoint.SLOT_RELEASE_TIMEOUT) {
+                Assertions.assertTrue(
+                        fault.retryStarted.await(SLOT_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                Map.Entry<TaskGroupLocation, SlotProfile> live =
+                        published.entrySet().iterator().next();
+                OwnershipClaim claim =
+                        new OwnershipClaim(live.getKey(), live.getValue().getSequence());
+                TaskGroupOwnershipChecker checker =
+                        getServer(standbyMaster)
+                                .getCoordinatorService()
+                                .getTaskGroupOwnershipChecker();
+                Assertions.assertEquals(
+                        TaskGroupOwnershipChecker.RETRYABLE,
+                        checker.check(live.getValue().getWorker(), List.of(claim))[0],
+                        "A release timeout must not revoke a running task's lease");
+                fault.acknowledge.complete(null);
+            }
             awaitJobStatus(jobProxy, JobStatus.RUNNING);
             long checkpointAfterFailover =
                     awaitCheckpointAbove(standbyMaster, jobId, checkpointBeforeFailover);
@@ -381,6 +422,7 @@ public class DynamicSlotMasterFailoverIT {
             awaitJobMasterReleased(standbyMaster, jobId);
             assertNoFixedSlots(workerServer);
         } finally {
+            fault.acknowledge.complete(null);
             release.countDown();
             try {
                 if (engineClient != null) {
@@ -397,6 +439,38 @@ public class DynamicSlotMasterFailoverIT {
                     masterNode1.shutdown();
                 }
             }
+        }
+    }
+
+    /** Time out one unpublished grant and hold the retry acknowledgment for the lease check. */
+    private static final class SlotReleaseTimeout extends ResourceManagerFactory {
+        private volatile long orphanJobId = -1;
+        private final AtomicInteger attempts = new AtomicInteger();
+        private final CountDownLatch retryStarted = new CountDownLatch(1);
+        private final CompletableFuture<Void> acknowledge = new CompletableFuture<>();
+
+        @Override
+        public ResourceManager createResourceManager(NodeEngine node, EngineConfig config) {
+            if (orphanJobId == -1) {
+                return super.createResourceManager(node, config);
+            }
+            return new StandaloneResourceManager(node, config) {
+                @Override
+                public CompletableFuture<Void> releaseResource(long jobId, SlotProfile slot) {
+                    if (jobId != orphanJobId) {
+                        return super.releaseResource(jobId, slot);
+                    }
+                    if (attempts.incrementAndGet() == 1) {
+                        CompletableFuture<Void> failed = new CompletableFuture<>();
+                        failed.completeExceptionally(
+                                new TimeoutException("Slot release timed out"));
+                        return failed;
+                    }
+                    CompletableFuture<Void> released = super.releaseResource(jobId, slot);
+                    retryStarted.countDown();
+                    return CompletableFuture.allOf(released, acknowledge);
+                }
+            };
         }
     }
 
@@ -710,7 +784,7 @@ public class DynamicSlotMasterFailoverIT {
      * Asserts the job's slot ownership record persisted for the restore points at exactly the
      * observed slot ids, one per task group.
      */
-    private static void assertOwnedSlots(
+    private static Map<TaskGroupLocation, SlotProfile> assertOwnedSlots(
             HazelcastInstanceImpl node,
             SeaTunnelServer workerServer,
             long jobId,
@@ -735,6 +809,7 @@ public class DynamicSlotMasterFailoverIT {
                 expectedSlotIds,
                 ownedSlotIds,
                 "the persisted ownership record must point at the adopted dynamic slots");
+        return jobSlots;
     }
 
     private static void assertNoFixedSlots(SeaTunnelServer workerServer) {

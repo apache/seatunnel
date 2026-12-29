@@ -103,6 +103,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -735,6 +736,42 @@ public class CoordinatorServiceTest {
             Assertions.assertSame(retry, coordinator.getResourceManager());
             Assertions.assertSame(retry, coordinator.getInitializedResourceManager());
             Mockito.verify(retry).releaseResources(42L, List.of(grant));
+        } finally {
+            coordinator.shutdown();
+        }
+    }
+
+    @Test
+    void restoreStopsRetryingResourceInitializationAfterLosingMastership() throws Exception {
+        AtomicBoolean master = new AtomicBoolean();
+        SeaTunnelServer server = Mockito.mock(SeaTunnelServer.class);
+        Mockito.when(server.isMasterNode()).thenAnswer(invocation -> master.get());
+        NodeEngineImpl node = Mockito.mock(NodeEngineImpl.class);
+        EngineConfig config = new EngineConfig();
+        ResourceManagerFactory factory = Mockito.mock(ResourceManagerFactory.class);
+        Mockito.when(factory.createResourceManager(node, config))
+                .thenThrow(new CompletionException(new TimeoutException("Slot release timed out")))
+                .thenAnswer(
+                        invocation -> {
+                            master.set(false);
+                            throw new RetryableHazelcastException("Master changed");
+                        });
+
+        CoordinatorService coordinator = newMockCoordinatorService(server, config, node, factory);
+        try {
+            IMap<Long, JobInfo> jobs = Mockito.mock(IMap.class);
+            Mockito.when(jobs.entrySet())
+                    .thenReturn(Set.of(Map.entry(7L, Mockito.mock(JobInfo.class))));
+            Mockito.when(
+                            node.getHazelcastInstance()
+                                    .<Long, JobInfo>getMap(Constant.IMAP_RUNNING_JOB_INFO))
+                    .thenReturn(jobs);
+            master.set(true);
+            invokeCheckNewActiveMaster(coordinator);
+
+            await().atMost(5, TimeUnit.SECONDS).until(() -> !coordinator.isJobRestoreInProgress());
+            Mockito.verify(factory, Mockito.times(2)).createResourceManager(node, config);
+            Assertions.assertNull(coordinator.getInitializedResourceManager());
         } finally {
             coordinator.shutdown();
         }
