@@ -30,7 +30,7 @@ import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions.WorkerServerConfigOptions;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.common.runtime.DeployType;
+import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
@@ -190,7 +190,7 @@ public class WorkerResourceSnapshotRestIT {
             master = SeaTunnelServerStarter.createMasterHazelcastInstance(masterConfig);
             awaitJetty(port);
             SeaTunnelConfig config = buildNodeConfig(cluster, getAvailablePort());
-            config.getEngineConfig().setWorkerResourceManager(DeployType.PROCESS);
+            config.getEngineConfig().setWorkerResourceManager(WorkerExecutionMode.PROCESS);
             config.getEngineConfig().setJobProcessLimit(2);
             config.getEngineConfig().getSlotServiceConfig().setSlotNum(4);
             worker = SeaTunnelServerStarter.createWorkerHazelcastInstance(config);
@@ -227,7 +227,7 @@ public class WorkerResourceSnapshotRestIT {
                                                     .getLocalMember()
                                                     .getAddress()
                                                     .getPort()));
-            replacement.getEngineConfig().setWorkerResourceManager(DeployType.PROCESS);
+            replacement.getEngineConfig().setWorkerResourceManager(WorkerExecutionMode.PROCESS);
             replacement.getEngineConfig().setJobProcessLimit(1);
             replacement.getEngineConfig().getSlotServiceConfig().setSlotNum(2);
             worker = SeaTunnelServerStarter.createWorkerHazelcastInstance(replacement);
@@ -291,7 +291,7 @@ public class WorkerResourceSnapshotRestIT {
                             buildNodeConfig(cluster, port));
             awaitJetty(port);
             SeaTunnelConfig config = buildNodeConfig(cluster, getAvailablePort());
-            config.getEngineConfig().setWorkerResourceManager(DeployType.PROCESS);
+            config.getEngineConfig().setWorkerResourceManager(WorkerExecutionMode.PROCESS);
             config.getEngineConfig().setJobProcessLimit(1);
             config.getEngineConfig().getSlotServiceConfig().setSlotNum(2);
             worker = SeaTunnelServerStarter.createWorkerHazelcastInstance(config);
@@ -360,7 +360,7 @@ public class WorkerResourceSnapshotRestIT {
         } else {
             workerConfig = buildNodeConfig(cluster, getAvailablePort());
         }
-        workerConfig.getEngineConfig().setWorkerResourceManager(DeployType.PROCESS);
+        workerConfig.getEngineConfig().setWorkerResourceManager(WorkerExecutionMode.PROCESS);
         workerConfig.getEngineConfig().setJobProcessLimit(1);
         workerConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(4);
         HazelcastInstanceImpl master;
@@ -471,7 +471,7 @@ public class WorkerResourceSnapshotRestIT {
         SeaTunnelClient client = null;
         try {
             SeaTunnelConfig config = buildNodeConfig(cluster, getAvailablePort());
-            config.getEngineConfig().setWorkerResourceManager(DeployType.PROCESS);
+            config.getEngineConfig().setWorkerResourceManager(WorkerExecutionMode.PROCESS);
             config.getEngineConfig().setJobProcessLimit(2);
             config.getEngineConfig().getSlotServiceConfig().setSlotNum(2);
             config.getEngineConfig().setWorkerLoadEnabled(true);
@@ -510,7 +510,7 @@ public class WorkerResourceSnapshotRestIT {
             awaitView(port, address, 2, 2, 0, Collections.emptyList());
 
             SeaTunnelConfig replacement = buildNodeConfig(cluster, getAvailablePort());
-            replacement.getEngineConfig().setWorkerResourceManager(DeployType.PROCESS);
+            replacement.getEngineConfig().setWorkerResourceManager(WorkerExecutionMode.PROCESS);
             replacement.getEngineConfig().setJobProcessLimit(1);
             replacement.getEngineConfig().getSlotServiceConfig().setSlotNum(2);
             healthy = SeaTunnelServerStarter.createWorkerHazelcastInstance(replacement);
@@ -573,7 +573,7 @@ public class WorkerResourceSnapshotRestIT {
         int port = getAvailablePort();
         SeaTunnelConfig masterConfig = buildNodeConfig(cluster, port);
         SeaTunnelConfig workerConfig = buildNodeConfig(cluster, getAvailablePort());
-        workerConfig.getEngineConfig().setWorkerResourceManager(DeployType.PROCESS);
+        workerConfig.getEngineConfig().setWorkerResourceManager(WorkerExecutionMode.PROCESS);
         workerConfig.getEngineConfig().setJobProcessLimit(1);
         workerConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(16);
         HazelcastInstanceImpl master =

@@ -21,8 +21,8 @@ import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions.WorkerServerConfigOptions;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
-import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
+import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 import org.apache.seatunnel.engine.common.utils.FactoryUtil;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 
@@ -31,7 +31,7 @@ import java.util.function.Supplier;
 /** Creates the parent member for a worker execution mode supplied by a separate module. */
 public interface WorkerProcessFactory {
 
-    /** @return the worker deployment type name used by {@link FactoryUtil} */
+    /** @return the worker execution mode name used by {@link FactoryUtil} */
     String factoryIdentifier();
 
     /** Creates a fresh server whose lifecycle is owned by the Hazelcast node extension. */
@@ -46,10 +46,10 @@ public interface WorkerProcessFactory {
      */
     static Supplier<SeaTunnelServer> resolve(SeaTunnelConfig config) {
         EngineConfig engine = config.getEngineConfig();
-        DeployType type = engine.getWorkerResourceManager();
+        WorkerExecutionMode mode = engine.getWorkerResourceManager();
         if (!engine.getClusterRole().hasWorker()
                 || engine.getMode() == ExecutionMode.LOCAL
-                || type == DeployType.STANDALONE) {
+                || mode == WorkerExecutionMode.STANDALONE) {
             return () -> new SeaTunnelServer(config);
         }
         try {
@@ -57,14 +57,14 @@ public interface WorkerProcessFactory {
                     FactoryUtil.discoverFactory(
                             Thread.currentThread().getContextClassLoader(),
                             WorkerProcessFactory.class,
-                            type.name());
+                            mode.name());
             return () -> factory.createServer(config);
         } catch (SeaTunnelEngineException failure) {
             throw new IllegalArgumentException(
                     "Cannot resolve "
                             + WorkerServerConfigOptions.WORKER_RESOURCE_MANAGER.key()
                             + "="
-                            + type
+                            + mode
                             + " on the worker classpath",
                     failure);
         }

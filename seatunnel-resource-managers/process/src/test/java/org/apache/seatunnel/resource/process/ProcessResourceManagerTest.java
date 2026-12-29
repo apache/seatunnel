@@ -21,8 +21,8 @@ import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions.WorkerServerConfigOptions;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
-import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
+import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
@@ -116,7 +116,7 @@ class ProcessResourceManagerTest {
         EngineConfig engine = config.getEngineConfig();
         assertEquals(SeaTunnelServer.class, WorkerProcessFactory.resolve(config).get().getClass());
 
-        engine.setWorkerResourceManager(DeployType.PROCESS);
+        engine.setWorkerResourceManager(WorkerExecutionMode.PROCESS);
         engine.setClusterRole(EngineConfig.ClusterRole.MASTER);
         assertEquals(SeaTunnelServer.class, WorkerProcessFactory.resolve(config).get().getClass());
         engine.setClusterRole(EngineConfig.ClusterRole.WORKER);

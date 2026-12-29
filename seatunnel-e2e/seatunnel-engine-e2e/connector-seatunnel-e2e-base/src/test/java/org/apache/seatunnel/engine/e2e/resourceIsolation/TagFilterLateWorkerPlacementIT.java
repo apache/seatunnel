@@ -27,7 +27,7 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.common.runtime.DeployType;
+import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 import org.apache.seatunnel.engine.e2e.TestUtils;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
@@ -365,7 +365,7 @@ public class TagFilterLateWorkerPlacementIT {
             for (int i = 0; i < 2; i++) {
                 SeaTunnelConfig worker = getSeaTunnelConfig(cluster, port, MATCHING_TEAM);
                 worker.getEngineConfig().getSlotServiceConfig().setDynamicSlot(true);
-                worker.getEngineConfig().setWorkerResourceManager(DeployType.PROCESS);
+                worker.getEngineConfig().setWorkerResourceManager(WorkerExecutionMode.PROCESS);
                 worker.getEngineConfig().setJobProcessLimit(1);
                 worker.getEngineConfig().setJobProcessMaxSlots(1);
                 workers.add(SeaTunnelServerStarter.createWorkerHazelcastInstance(worker));

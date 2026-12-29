@@ -51,11 +51,13 @@ While both reservations are in use, the master skips worker 1 for job C. Jobs A 
 
 `SeaTunnelServerStarter` starts the Hazelcast member. `WorkerProcessFactory` selects a constructor from the role, execution mode and worker configuration before startup. `SeaTunnelNodeContext` invokes it for each node extension. In process mode, `TaskExecutorRunner` creates a `SeaTunnelProcessWorker`. It inherits startup and shutdown from `SeaTunnelServer` and overrides only the two methods that create the task and slot services. Once node services are ready, its task and slot services share one `ProcessResourceManager`. The coordinator on a combined member still allocates registered workers. Master-only members, embedded clients and the default thread worker skip provider discovery. Kubernetes entry points pass their explicit `ResourceManagerFactory` directly to the standard server.
 
-| Deployment | Master | Parent worker |
+The cluster entry point supplies the deployment type. The worker configuration selects the execution mode.
+
+| Cluster deployment (`DeployType`) | Worker execution (`WorkerExecutionMode`) | Task placement |
 | --- | --- | --- |
-| STANDALONE | Allocate slots on registered workers | Run tasks in local threads |
-| KUBERNETES | Request worker pods, wait for registration and allocate slots | Run tasks in local threads on each pod |
-| PROCESS | Allocate slots on registered workers after checking job capacity | Request one child JVM per job, await the IPC handshake, reuse and release the process |
+| STANDALONE | STANDALONE | Run tasks on threads in each registered worker |
+| STANDALONE | PROCESS | Reserve capacity with the first slot and share one local JVM per job on each worker |
+| KUBERNETES | STANDALONE | The application master requests worker pods. Tasks run on threads in those pods |
 
 ```text
 Client

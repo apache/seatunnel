@@ -53,7 +53,7 @@ import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions.Work
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
 import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.common.runtime.DeployType;
+import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 import org.apache.seatunnel.engine.e2e.jobisolation.CheckpointIsolationProbeLog;
 import org.apache.seatunnel.engine.e2e.jobisolation.CheckpointIsolationProbeLog.Event;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
@@ -341,7 +341,7 @@ public class JobCheckpointIsolationIT {
         String cluster = "SplitRequests-" + UUID.randomUUID();
         SeaTunnelConfig config = getSeaTunnelConfig(cluster);
         SeaTunnelConfig workerConfig = getSeaTunnelConfig(cluster);
-        workerConfig.getEngineConfig().setWorkerResourceManager(DeployType.PROCESS);
+        workerConfig.getEngineConfig().setWorkerResourceManager(WorkerExecutionMode.PROCESS);
         workerConfig.getEngineConfig().setJobProcessLimit(1);
         workerConfig.getEngineConfig().setTaskExecutionThreadShareMode(mode);
         // Exercise periodic IPC and the final handoff during concurrent reader cancellation.
@@ -903,7 +903,7 @@ public class JobCheckpointIsolationIT {
             worker.getEngineConfig().getSlotServiceConfig().setSlotNum(RESTORING_READERS + 2);
         }
         if (processLimit > 0) {
-            worker.getEngineConfig().setWorkerResourceManager(DeployType.PROCESS);
+            worker.getEngineConfig().setWorkerResourceManager(WorkerExecutionMode.PROCESS);
             worker.getEngineConfig().setJobProcessLimit(processLimit);
         }
         return SeaTunnelServerStarter.createWorkerHazelcastInstance(worker);
@@ -930,33 +930,40 @@ public class JobCheckpointIsolationIT {
 
     @Test
     public void testCheckpointErrorInOneJobDoesNotPerturbAnotherJob() throws Exception {
-        runIsolation(DeployType.STANDALONE, Fault.CHECKPOINT_FAILURE, ThreadShareMode.OFF, false);
+        runIsolation(
+                WorkerExecutionMode.STANDALONE,
+                Fault.CHECKPOINT_FAILURE,
+                ThreadShareMode.OFF,
+                false);
     }
 
     @Test
     public void taskExecutorsIsolateJobsWithoutJoiningTheCluster() throws Exception {
-        runIsolation(DeployType.PROCESS, Fault.CHECKPOINT_FAILURE, ThreadShareMode.ALL, false);
+        runIsolation(
+                WorkerExecutionMode.PROCESS, Fault.CHECKPOINT_FAILURE, ThreadShareMode.ALL, false);
     }
 
     /** Four task groups occupy a 1+3 slot layout so one job must cross the worker boundary. */
     @Test
     public void testCheckpointIsolationWithJobProcesses() throws Exception {
-        runIsolation(DeployType.PROCESS, Fault.CHECKPOINT_FAILURE, ThreadShareMode.OFF, true);
+        runIsolation(
+                WorkerExecutionMode.PROCESS, Fault.CHECKPOINT_FAILURE, ThreadShareMode.OFF, true);
     }
 
     @Test
     public void cooperativeWriterClosesBeforeRestoreInJobProcess() throws Exception {
-        runIsolation(DeployType.PROCESS, Fault.CHECKPOINT_FAILURE, ThreadShareMode.ALL, true);
+        runIsolation(
+                WorkerExecutionMode.PROCESS, Fault.CHECKPOINT_FAILURE, ThreadShareMode.ALL, true);
     }
 
     /** Exercises the process watch without a graceful shutdown or a task-side error report. */
     @Test
     public void unexpectedExecutorExitRestoresOnlyTheAffectedJob() throws Exception {
-        runIsolation(DeployType.PROCESS, Fault.EXECUTOR_EXIT, ThreadShareMode.OFF, false);
+        runIsolation(WorkerExecutionMode.PROCESS, Fault.EXECUTOR_EXIT, ThreadShareMode.OFF, false);
     }
 
     private void runIsolation(
-            DeployType type, Fault fault, ThreadShareMode mode, boolean splitWorkers)
+            WorkerExecutionMode type, Fault fault, ThreadShareMode mode, boolean splitWorkers)
             throws Exception {
         int memberCount = splitWorkers ? 3 : 2;
         prepareProbeDirectory();
@@ -972,13 +979,17 @@ public class JobCheckpointIsolationIT {
         try {
             SeaTunnelConfig masterConfig = getSeaTunnelConfig(testClusterName);
             SeaTunnelConfig workerConfig =
-                    type == DeployType.PROCESS
+                    type == WorkerExecutionMode.PROCESS
                             ? getSeaTunnelConfig(testClusterName)
                             : threadWorkerConfig(testClusterName);
-            if (type == DeployType.PROCESS) {
+            if (type == WorkerExecutionMode.PROCESS) {
                 // A shared cluster configuration must not turn a master into a process worker.
-                masterConfig.getEngineConfig().setWorkerResourceManager(DeployType.PROCESS);
-                workerConfig.getEngineConfig().setWorkerResourceManager(DeployType.PROCESS);
+                masterConfig
+                        .getEngineConfig()
+                        .setWorkerResourceManager(WorkerExecutionMode.PROCESS);
+                workerConfig
+                        .getEngineConfig()
+                        .setWorkerResourceManager(WorkerExecutionMode.PROCESS);
                 workerConfig.getEngineConfig().setJobProcessLimit(2);
                 workerConfig.getEngineConfig().setTaskExecutionThreadShareMode(mode);
             }
@@ -987,7 +998,7 @@ public class JobCheckpointIsolationIT {
                 workerConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(1);
                 SeaTunnelConfig other = getSeaTunnelConfig(testClusterName);
                 other.getEngineConfig().getSlotServiceConfig().setSlotNum(3);
-                other.getEngineConfig().setWorkerResourceManager(DeployType.PROCESS);
+                other.getEngineConfig().setWorkerResourceManager(WorkerExecutionMode.PROCESS);
                 other.getEngineConfig().setJobProcessLimit(2);
                 other.getEngineConfig().setTaskExecutionThreadShareMode(mode);
                 workerConfig
@@ -1009,7 +1020,7 @@ public class JobCheckpointIsolationIT {
                     workerNode.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
             Assertions.assertEquals(SeaTunnelServer.class, master.getClass());
             Assertions.assertNull(master.getSlotService());
-            if (type == DeployType.PROCESS) {
+            if (type == WorkerExecutionMode.PROCESS) {
                 Assertions.assertEquals(SeaTunnelProcessWorker.class, worker.getClass());
             } else {
                 Assertions.assertEquals(SeaTunnelServer.class, worker.getClass());
@@ -1041,7 +1052,7 @@ public class JobCheckpointIsolationIT {
 
             long faultyPid = lastWriterPid(FAULTY_PROBE);
             long neighbourPid = lastWriterPid(NEIGHBOUR_PROBE);
-            if (type == DeployType.PROCESS) {
+            if (type == WorkerExecutionMode.PROCESS) {
                 assertWriterHeap(FAULTY_PROBE, 256);
                 assertWriterHeap(
                         NEIGHBOUR_PROBE, workerConfig.getEngineConfig().getJobProcessHeapMb());
@@ -1106,7 +1117,7 @@ public class JobCheckpointIsolationIT {
                             + faultyEvents);
 
             long restoredPid = lastWriterPid(FAULTY_PROBE);
-            if (type == DeployType.PROCESS) {
+            if (type == WorkerExecutionMode.PROCESS) {
                 assertWriterHeap(FAULTY_PROBE, 256);
                 Assertions.assertNotEquals(faultyPid, restoredPid);
                 Assertions.assertNotEquals(neighbourPid, restoredPid);
@@ -1115,7 +1126,7 @@ public class JobCheckpointIsolationIT {
                 Assertions.assertEquals(memberCount, masterNode.getCluster().getMembers().size());
             }
 
-            if (type == DeployType.PROCESS && fault == Fault.CHECKPOINT_FAILURE) {
+            if (type == WorkerExecutionMode.PROCESS && fault == Fault.CHECKPOINT_FAILURE) {
                 // The failed writer must close before the replacement is created.
                 List<Event> writers =
                         faultyEvents.stream()
@@ -1266,7 +1277,7 @@ public class JobCheckpointIsolationIT {
             awaitJobStatus(neighbourJob, JobStatus.CANCELED);
             awaitWriterClose(FAULTY_PROBE, lastWriterId(faultyEvents));
             awaitEventCount(NEIGHBOUR_PROBE, CheckpointIsolationProbeLog.CLOSE, 1);
-            if (type == DeployType.PROCESS) {
+            if (type == WorkerExecutionMode.PROCESS) {
                 Awaitility.await()
                         .atMost(15, TimeUnit.SECONDS)
                         .until(

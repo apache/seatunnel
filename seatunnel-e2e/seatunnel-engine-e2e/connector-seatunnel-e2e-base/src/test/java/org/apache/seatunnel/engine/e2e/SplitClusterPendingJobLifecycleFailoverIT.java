@@ -33,7 +33,7 @@ import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.common.runtime.DeployType;
+import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
@@ -308,13 +308,13 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
 
     @Test
     public void testPendingJobScheduledAfterRunningJobCanceled() {
-        assertPendingJobResumes(DeployType.STANDALONE, JOB_CONFIG_FILE);
+        assertPendingJobResumes(WorkerExecutionMode.STANDALONE, JOB_CONFIG_FILE);
     }
 
     /** The worker has room for two jobs in slots but room for just one job in child JVMs. */
     @Test
     public void pendingJobWaitsForProcessCapacityDespiteFreeSlots() {
-        assertPendingJobResumes(DeployType.PROCESS, TWO_SLOT_STREAMING_JOB_CONFIG_FILE);
+        assertPendingJobResumes(WorkerExecutionMode.PROCESS, TWO_SLOT_STREAMING_JOB_CONFIG_FILE);
     }
 
     private static void assertProcessReservation(SeaTunnelServer worker, long owner, long waiting) {
@@ -328,7 +328,7 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
         Assertions.assertFalse(profile.accepts(waiting));
     }
 
-    private static void assertPendingJobResumes(DeployType type, String jobConfig) {
+    private static void assertPendingJobResumes(WorkerExecutionMode type, String jobConfig) {
         String testClusterName = "SplitClusterPendingJobLifecycleFailoverIT_cancel_" + type;
         HazelcastInstanceImpl masterNode = null;
         HazelcastInstanceImpl workerNode = null;
@@ -340,7 +340,7 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
         SeaTunnelConfig workerNodeConfig = getSeaTunnelConfig(testClusterName);
         configurePendingLifecycleTest(masterNodeConfig);
         configurePendingLifecycleTest(workerNodeConfig);
-        if (type == DeployType.PROCESS) {
+        if (type == WorkerExecutionMode.PROCESS) {
             workerNodeConfig.getEngineConfig().setWorkerResourceManager(type);
             workerNodeConfig.getEngineConfig().setJobProcessLimit(1);
         }
@@ -382,7 +382,7 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
             long pendingJobId = pendingJob.getJobId();
             assertJobStatusWithTimeout(pendingJob, JobStatus.PENDING, 120);
             assertPendingQueueState(activeMaster, pendingJobId, 1);
-            if (type == DeployType.PROCESS) {
+            if (type == WorkerExecutionMode.PROCESS) {
                 // The two free slots would suffice for the queued job. Keep observing across
                 // scheduling passes to exclude a transient PENDING immediately after submission.
                 SeaTunnelServer worker =
@@ -405,7 +405,7 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
 
             assertJobStatusWithTimeout(pendingJob, JobStatus.RUNNING, 180);
             assertPendingQueueNotContainsJob(activeMaster, pendingJobId);
-            if (type == DeployType.PROCESS) {
+            if (type == WorkerExecutionMode.PROCESS) {
                 SeaTunnelServer worker =
                         workerNode.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
                 assertProcessReservation(worker, pendingJobId, holderJob.getJobId());

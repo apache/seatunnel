@@ -31,7 +31,7 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.common.runtime.DeployType;
+import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.e2e.TestUtils;
 import org.apache.seatunnel.engine.e2e.workerrestart.FinalCheckpointCloseHoldGate;
@@ -429,7 +429,7 @@ public class FailedJobStuckCloseIT {
             SeaTunnelConfig workerConfig = getSeaTunnelConfig(testName);
             configureFixedSlotCluster(masterConfig);
             configureFixedSlotCluster(workerConfig);
-            workerConfig.getEngineConfig().setWorkerResourceManager(DeployType.PROCESS);
+            workerConfig.getEngineConfig().setWorkerResourceManager(WorkerExecutionMode.PROCESS);
             workerConfig.getEngineConfig().setJobProcessLimit(1);
             master = SeaTunnelServerStarter.createMasterHazelcastInstance(masterConfig);
             worker = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerConfig);

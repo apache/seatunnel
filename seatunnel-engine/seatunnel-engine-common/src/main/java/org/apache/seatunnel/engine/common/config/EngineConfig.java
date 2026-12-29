@@ -28,8 +28,8 @@ import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.config.server.TelemetryConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
-import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
+import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 
 import lombok.Data;
 
@@ -61,7 +61,7 @@ public class EngineConfig {
             ServerConfigOptions.MasterServerConfigOptions.JOB_METRICS_PARTITION_COUNT
                     .defaultValue();
 
-    private DeployType workerResourceManager =
+    private WorkerExecutionMode workerResourceManager =
             ServerConfigOptions.WorkerServerConfigOptions.WORKER_RESOURCE_MANAGER.defaultValue();
     private String jobProcessCgroupRoot =
             ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_CGROUP_ROOT.defaultValue();

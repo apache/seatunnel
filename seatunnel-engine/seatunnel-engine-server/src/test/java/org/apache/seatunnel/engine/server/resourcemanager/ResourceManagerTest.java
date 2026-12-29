@@ -25,6 +25,7 @@ import org.apache.seatunnel.engine.common.config.server.ApplicationOptions;
 import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions.WorkerServerConfigOptions;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.runtime.DeployType;
+import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.SeaTunnelNodeContext;
@@ -114,7 +115,7 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
     @Test
     void workerModeDoesNotChangeCoordinatorAllocationOrFallBackWhenTheProviderIsMissing() {
         SeaTunnelConfig config = new SeaTunnelConfig();
-        config.getEngineConfig().setWorkerResourceManager(DeployType.PROCESS);
+        config.getEngineConfig().setWorkerResourceManager(WorkerExecutionMode.PROCESS);
         ResourceManagerFactory factory = new ResourceManagerFactory();
         ResourceManager manager =
                 factory.createResourceManager(nodeEngine, config.getEngineConfig());
@@ -136,7 +137,7 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
     @Test
     void workerConfigurationCannotReplaceAnInjectedKubernetesDriver() {
         SeaTunnelConfig config = new SeaTunnelConfig();
-        config.getEngineConfig().setWorkerResourceManager(DeployType.PROCESS);
+        config.getEngineConfig().setWorkerResourceManager(WorkerExecutionMode.PROCESS);
         config.getEngineConfig().setClusterRole(EngineConfig.ClusterRole.MASTER);
         ResourceManagerDriver<ResourceID> driver = mock(ResourceManagerDriver.class);
         ResourceManagerFactory application =
@@ -158,29 +159,13 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
     @Test
     void explicitPlatformWorkerBypassesConfiguredWorkerDiscovery() {
         SeaTunnelConfig config = new SeaTunnelConfig();
-        config.getEngineConfig().setWorkerResourceManager(DeployType.PROCESS);
+        config.getEngineConfig().setWorkerResourceManager(WorkerExecutionMode.PROCESS);
         config.getEngineConfig().setClusterRole(EngineConfig.ClusterRole.WORKER);
         ResourceManagerFactory platform = new ResourceManagerFactory();
         SeaTunnelNodeContext context = new SeaTunnelNodeContext(config, platform);
         SeaTunnelServer worker = context.createNodeExtension(instance.node).getSeaTunnelServer();
         Assertions.assertEquals(SeaTunnelServer.class, worker.getClass());
         Assertions.assertSame(platform, worker.getResourceManagerFactory());
-    }
-
-    @Test
-    void applicationDeploymentIsNotAWorkerExecutionMode() {
-        SeaTunnelConfig config = new SeaTunnelConfig();
-        config.getEngineConfig().setWorkerResourceManager(DeployType.KUBERNETES);
-        IllegalArgumentException failure =
-                Assertions.assertThrows(
-                        IllegalArgumentException.class,
-                        () -> SeaTunnelServerStarter.createWorkerHazelcastInstance(config));
-        Assertions.assertTrue(
-                failure.getMessage()
-                        .contains(
-                                WorkerServerConfigOptions.WORKER_RESOURCE_MANAGER.key()
-                                        + "="
-                                        + DeployType.KUBERNETES));
     }
 
     @Test

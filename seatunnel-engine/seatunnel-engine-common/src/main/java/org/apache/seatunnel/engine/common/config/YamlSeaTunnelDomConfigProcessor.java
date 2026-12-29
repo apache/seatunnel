@@ -37,7 +37,7 @@ import org.apache.seatunnel.engine.common.config.server.TelemetryConfig;
 import org.apache.seatunnel.engine.common.config.server.TelemetryLogsConfig;
 import org.apache.seatunnel.engine.common.config.server.TelemetryMetricConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
-import org.apache.seatunnel.engine.common.runtime.DeployType;
+import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 
 import org.w3c.dom.NamedNodeMap;
 import org.w3c.dom.Node;
@@ -210,8 +210,18 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
             } else if (ServerConfigOptions.WorkerServerConfigOptions.WORKER_RESOURCE_MANAGER
                     .key()
                     .equals(name)) {
-                engineConfig.setWorkerResourceManager(
-                        DeployType.valueOf(getTextContent(node).trim().toUpperCase(Locale.ROOT)));
+                String mode = getTextContent(node).trim();
+                try {
+                    engineConfig.setWorkerResourceManager(
+                            WorkerExecutionMode.valueOf(mode.toUpperCase(Locale.ROOT)));
+                } catch (IllegalArgumentException invalidMode) {
+                    throw new IllegalArgumentException(
+                            ServerConfigOptions.WorkerServerConfigOptions.WORKER_RESOURCE_MANAGER
+                                            .key()
+                                    + " does not support worker execution mode "
+                                    + mode,
+                            invalidMode);
+                }
             } else if (ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_LIMIT
                     .key()
                     .equals(name)) {

@@ -26,7 +26,7 @@ import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.common.runtime.DeployType;
+import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.joiner.LiteNodeDropOutTcpIpJoiner;
@@ -151,7 +151,7 @@ public class WorkerStartupBeforeMasterIT {
             SeaTunnelConfig combinedConfig =
                     getSeaTunnelConfig(testClusterName, memberPort, memberAddressString);
             Assertions.assertEquals(
-                    DeployType.STANDALONE,
+                    WorkerExecutionMode.STANDALONE,
                     combinedConfig.getEngineConfig().getWorkerResourceManager(),
                     "default combined member must stay in thread mode");
 

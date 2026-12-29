@@ -51,11 +51,13 @@ slot 决定任务组能否分配到 Worker，`job-process-limit` 限制该 Worke
 
 `SeaTunnelServerStarter` 负责启动 Hazelcast 成员。`WorkerProcessFactory` 在成员启动前根据角色、运行模式和配置选择构造方法。`SeaTunnelNodeContext` 在创建节点扩展时调用该构造方法。进程模式下，`TaskExecutorRunner` 创建父节点 `SeaTunnelProcessWorker`。它复用 `SeaTunnelServer` 的启动和关闭流程，只替换创建任务执行服务和 Slot 服务的两个方法。节点就绪后，任务执行服务和 Slot 服务共享同一个 `ProcessResourceManager`。混合节点的 Master 仍按已注册的 Worker 分配资源。独立 Master、本地客户端和默认线程模式都跳过插件发现。Kubernetes 入口显式传入的 `ResourceManagerFactory` 直接交给普通成员。
 
-| 部署类型 | Master 负责的资源 | 父 Worker 负责的资源 |
+集群入口选择部署类型，Worker 配置决定任务的执行方式。
+
+| 集群部署类型（`DeployType`） | Worker 执行模式（`WorkerExecutionMode`） | 任务运行位置 |
 | --- | --- | --- |
-| STANDALONE | 已注册 Worker 的 slot | 在本机线程中运行任务 |
-| KUBERNETES | 按应用规格申请 Worker Pod，等待注册，再分配 slot | Pod 中的 Worker 在本机线程中运行任务 |
-| PROCESS | 已注册 Worker 的 slot，按作业检查可用容量 | 按作业申请子 JVM，等待 IPC 握手，复用并回收进程 |
+| STANDALONE | STANDALONE | 已注册 Worker 的本地线程 |
+| STANDALONE | PROCESS | 首个 slot 预留容量，同一 Worker 上同一作业的任务组共用一个子 JVM |
+| KUBERNETES | STANDALONE | Application Master 申请 Worker Pod，任务在 Pod 内的 Worker 线程中运行 |
 
 ```text
 Client

@@ -19,7 +19,7 @@ package org.apache.seatunnel.engine.common.config;
 
 import org.apache.seatunnel.api.metadata.MetadataConfig;
 import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions.WorkerServerConfigOptions;
-import org.apache.seatunnel.engine.common.runtime.DeployType;
+import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 
 import org.junit.jupiter.api.Test;
 
@@ -36,9 +36,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class YamlSeaTunnelDomConfigProcessorTest {
 
     @Test
+    void applicationDeploymentIsNotAWorkerExecutionMode() {
+        String key = WorkerServerConfigOptions.WORKER_RESOURCE_MANAGER.key();
+        String yaml = "seatunnel:\n  engine:\n    " + key + ": kubernetes\n";
+        YamlSeaTunnelConfigBuilder builder =
+                new YamlSeaTunnelConfigBuilder(
+                        new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)));
+        IllegalArgumentException failure =
+                assertThrows(IllegalArgumentException.class, builder::build);
+        assertTrue(failure.getMessage().contains(key));
+        assertTrue(failure.getMessage().contains("kubernetes"));
+    }
+
+    @Test
     void processWorkersRequirePositiveCapacityAndHeap() {
         EngineConfig defaults = new EngineConfig();
-        assertEquals(DeployType.STANDALONE, defaults.getWorkerResourceManager());
+        assertEquals(WorkerExecutionMode.STANDALONE, defaults.getWorkerResourceManager());
         assertEquals(1, defaults.getJobProcessLimit());
         assertEquals(512, defaults.getJobProcessHeapMb());
         assertEquals(0, defaults.getJobProcessMaxSlots());
@@ -60,7 +73,7 @@ public class YamlSeaTunnelDomConfigProcessorTest {
                                 new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)))
                         .build()
                         .getEngineConfig();
-        assertEquals(DeployType.PROCESS, config.getWorkerResourceManager());
+        assertEquals(WorkerExecutionMode.PROCESS, config.getWorkerResourceManager());
         assertEquals(3, config.getJobProcessLimit());
         assertEquals(768, config.getJobProcessHeapMb());
         assertEquals(4, config.getJobProcessMaxSlots());

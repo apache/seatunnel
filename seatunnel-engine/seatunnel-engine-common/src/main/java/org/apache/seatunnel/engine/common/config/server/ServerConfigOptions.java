@@ -22,7 +22,7 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.core.type.TypeReference;
 import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.metadata.MetadataConfig;
-import org.apache.seatunnel.engine.common.runtime.DeployType;
+import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 
 import java.util.Map;
 
@@ -548,10 +548,10 @@ public class ServerConfigOptions {
     /** The options for worker. */
     public static class WorkerServerConfigOptions {
 
-        public static final Option<DeployType> WORKER_RESOURCE_MANAGER =
+        public static final Option<WorkerExecutionMode> WORKER_RESOURCE_MANAGER =
                 Options.key("worker-resource-manager")
-                        .enumType(DeployType.class)
-                        .defaultValue(DeployType.STANDALONE)
+                        .enumType(WorkerExecutionMode.class)
+                        .defaultValue(WorkerExecutionMode.STANDALONE)
                         .withDescription(
                                 "Worker resource manager. Use standalone for threads or process for a local JVM per job.");
 
