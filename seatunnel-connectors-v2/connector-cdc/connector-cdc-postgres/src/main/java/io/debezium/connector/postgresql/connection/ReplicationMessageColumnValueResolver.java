@@ -29,9 +29,11 @@ import io.debezium.connector.postgresql.connection.ReplicationMessage.ColumnValu
 /**
  * Copied from Debezium 1.9.8.Final.
  *
+ * <p>Copyright Debezium Authors. Licensed under the Apache License, Version 2.0.
+ *
  * <p>{@code ltree} is returned as text. Debezium 1.9.8 converts that text with {@code
- * io.debezium.data.Ltree}, but this resolver omitted the type, so streaming treated {@code ltree}
- * as unknown and dropped the value.
+ * io.debezium.connector.postgresql.data.Ltree}, but this resolver omitted the type, so streaming
+ * treated {@code ltree} as unknown and dropped the value.
  */
 public class ReplicationMessageColumnValueResolver {
 

@@ -68,7 +68,9 @@ import io.debezium.jdbc.JdbcConnection;
 import io.debezium.relational.TableId;
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -1411,6 +1413,112 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
         }
     }
 
+    /**
+     * Snapshot reads {@code ltree} through JDBC. After startup, pgoutput delivers the same column
+     * through {@code ReplicationMessageColumnValueResolver}. The e2e classpath is unshaded, so the
+     * loaded resolver must be the connector override that returns {@code ltree} as text.
+     */
+    @TestTemplate
+    public void testPostgresCdcCheckDataWithLtree(TestContainer container) throws Exception {
+        String slotName = createSlotName();
+        String slotVariable = toSlotVariable(slotName);
+        Long jobId = JobIdGenerator.newJobId();
+        try {
+            assertLoadedResolverHandlesLtree();
+            executeSql("CREATE EXTENSION IF NOT EXISTS ltree SCHEMA public");
+            executeSql("DROP TABLE IF EXISTS inventory.sink_ltree_cdc");
+            executeSql("DROP TABLE IF EXISTS inventory.ltree_cdc");
+            executeSql(
+                    "CREATE TABLE inventory.ltree_cdc (id INT PRIMARY KEY, path public.ltree NOT NULL)");
+            executeSql("ALTER TABLE inventory.ltree_cdc REPLICA IDENTITY FULL");
+            executeSql("INSERT INTO inventory.ltree_cdc VALUES (1, 'Top.Science.Astronomy')");
+
+            CompletableFuture<Void> job =
+                    CompletableFuture.runAsync(
+                            () -> {
+                                try {
+                                    container.executeJob(
+                                            "/postgrescdc_to_postgres_with_ltree.conf",
+                                            String.valueOf(jobId),
+                                            slotVariable);
+                                } catch (Exception e) {
+                                    log.error("Commit task exception :" + e.getMessage());
+                                    throw new RuntimeException(e);
+                                }
+                            });
+
+            given().ignoreExceptions()
+                    .await()
+                    .atMost(120, TimeUnit.SECONDS)
+                    .failFast(
+                            "The job ended before the ltree snapshot reached the sink", job::isDone)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertAll(
+                                            () ->
+                                                    Assertions.assertIterableEquals(
+                                                            Collections.singletonList(
+                                                                    Arrays.asList(
+                                                                            1,
+                                                                            "Top.Science.Astronomy")),
+                                                            query(
+                                                                    "SELECT id, path::text FROM inventory.ltree_cdc ORDER BY id")),
+                                            () ->
+                                                    Assertions.assertIterableEquals(
+                                                            query(
+                                                                    "SELECT id, path::text FROM inventory.ltree_cdc ORDER BY id"),
+                                                            query(
+                                                                    "SELECT id, path::text FROM inventory.sink_ltree_cdc ORDER BY id")),
+                                            () ->
+                                                    Assertions.assertIterableEquals(
+                                                            Collections.singletonList(
+                                                                    Collections.singletonList(
+                                                                            "ltree")),
+                                                            query(
+                                                                    "SELECT udt_name FROM information_schema.columns WHERE table_schema = 'inventory' AND table_name = 'sink_ltree_cdc' AND column_name = 'path'"))));
+
+            waitForReplicationSlotActive(slotName);
+            executeSql("UPDATE inventory.ltree_cdc SET path = 'Top.Science.Physics' WHERE id = 1");
+            executeSql("INSERT INTO inventory.ltree_cdc VALUES (2, 'Top.Collections.Pictures')");
+
+            given().ignoreExceptions()
+                    .await()
+                    .atMost(120, TimeUnit.SECONDS)
+                    .failFast(
+                            "The job ended before the pgoutput ltree change reached the sink",
+                            job::isDone)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertAll(
+                                            () ->
+                                                    Assertions.assertIterableEquals(
+                                                            Arrays.asList(
+                                                                    Arrays.asList(
+                                                                            1,
+                                                                            "Top.Science.Physics"),
+                                                                    Arrays.asList(
+                                                                            2,
+                                                                            "Top.Collections.Pictures")),
+                                                            query(
+                                                                    "SELECT id, path::text FROM inventory.ltree_cdc ORDER BY id")),
+                                            () ->
+                                                    Assertions.assertIterableEquals(
+                                                            query(
+                                                                    "SELECT id, path::text FROM inventory.ltree_cdc ORDER BY id"),
+                                                            query(
+                                                                    "SELECT id, path::text FROM inventory.sink_ltree_cdc ORDER BY id"))));
+            Assertions.assertEquals("RUNNING", container.getJobStatus(String.valueOf(jobId)));
+        } finally {
+            try {
+                container.cancelJob(String.valueOf(jobId));
+            } catch (IOException | InterruptedException e) {
+                log.warn("Failed to cancel job " + jobId, e);
+            }
+            executeSql("DROP TABLE IF EXISTS inventory.sink_ltree_cdc");
+            executeSql("DROP TABLE IF EXISTS inventory.ltree_cdc");
+        }
+    }
+
     @Test
     public void testDialectCheckDisabledCDCTable() throws SQLException {
         JdbcSourceConfigFactory factory =
@@ -1818,6 +1926,31 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
 
     private String getQuerySQL(String database, String tableName) {
         return String.format(SOURCE_SQL_TEMPLATE, database, tableName);
+    }
+
+    private void assertLoadedResolverHandlesLtree() throws IOException {
+        Class<?> resolver =
+                io.debezium.connector.postgresql.connection.ReplicationMessageColumnValueResolver
+                        .class;
+        String location =
+                String.valueOf(resolver.getProtectionDomain().getCodeSource().getLocation());
+        Assertions.assertFalse(
+                location.contains("debezium-connector-postgres"),
+                "The Debezium jar supplied the replication resolver: " + location);
+        try (InputStream in =
+                resolver.getResourceAsStream("ReplicationMessageColumnValueResolver.class")) {
+            Assertions.assertNotNull(in, "Resolver class bytes were not found at " + location);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[4096];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                out.write(buffer, 0, read);
+            }
+            String classBytes = new String(out.toByteArray(), StandardCharsets.ISO_8859_1);
+            Assertions.assertTrue(
+                    classBytes.contains("ltree"),
+                    "The loaded resolver does not handle ltree: " + location);
+        }
     }
 
     private String getColumnDataTypeQuery(String schemaName, String tableName, String columnName) {
