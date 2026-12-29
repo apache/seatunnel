@@ -1170,23 +1170,25 @@ def get_connector_detail(name: str, connector_type: str | None = None) -> str | 
         return _format_transform_detail(name, t)
 
     # ── 4. Suggest ──
-    suggestions = route_by_keyword(name)
-    # Filter out the queried name itself from suggestions
-    suggestions = [s for s in suggestions if s.lower() != name.lower()]
+    query = name.lower()
+    candidates = set()
+    if not runtime_meta and query:
+        # An exact static name takes priority over broader keyword hits such as "s3".
+        for aliases in KEYWORD_ALIASES.values():
+            for alias in aliases:
+                if alias.lower() == query:
+                    return (
+                        f"Connector '{name}' is a known connector but its metadata is not available. "
+                        "Run `seatunnel --export-metadata` to generate connector metadata."
+                    )
+                if query in alias.lower():
+                    candidates.add(alias)
+
+    candidates.update(s for s in route_by_keyword(name) if s.lower() != query)
+    suggestions = sorted(candidates)[:6]
     if suggestions:
         return f"Connector '{name}' not found. Did you mean: {', '.join(suggestions)}?\nUse get_connector_info with the exact name."
-
-    if not runtime_meta and any(
-        alias.lower() == name.lower()
-        for aliases in KEYWORD_ALIASES.values()
-        for alias in aliases
-    ):
-        return (
-            f"Connector '{name}' is a known connector but its metadata is not available. "
-            "Run `seatunnel --export-metadata` to generate connector metadata."
-        )
     return f"Connector '{name}' not found. Use list_connectors to see all available connectors."
-
 
 
 def _format_connector_detail_typed(

@@ -432,12 +432,32 @@ class ConnectorMetadataSyncTest(unittest.TestCase):
         self.assertNotIn("--export-metadata", detail)
         self.assertNotIn("Did you mean", detail)
 
+    def test_exact_static_name_precedes_related_keyword_suggestions(self):
+        with patch.object(connectors, "_fetch_option_rules", return_value=None):
+            with patch.object(connectors, "_load_runtime_metadata", return_value={}):
+                detail = connectors.get_connector_detail("S3File")
+
+        self.assertIn("--export-metadata", detail)
+        self.assertNotIn("S3Redshift", detail)
+
+    def test_partial_static_name_suggests_matching_connectors_once(self):
+        with patch.object(connectors, "_fetch_option_rules", return_value=None):
+            with patch.object(connectors, "_load_runtime_metadata", return_value={}):
+                detail = connectors.get_connector_detail("File")
+
+        self.assertIn("Did you mean", detail)
+        self.assertEqual(detail.count("LocalFile"), 1)
+        self.assertEqual(detail.count("S3File"), 1)
+        self.assertNotIn("--export-metadata", detail)
+
     def test_connector_detail_keeps_other_suggestions_when_metadata_missing(self):
         """Suggestions other than the queried name itself are still offered."""
         with patch.object(connectors, "_fetch_option_rules", return_value=None):
             with patch.object(connectors, "_load_runtime_metadata", return_value={}):
-                with patch.object(connectors, "route_by_keyword", return_value=["Doris", "Jdbc"]):
-                    detail = connectors.get_connector_detail("Doris")
+                with patch.object(
+                    connectors, "route_by_keyword", return_value=["Unknown", "Jdbc"]
+                ):
+                    detail = connectors.get_connector_detail("Unknown")
 
         self.assertIn("Did you mean: Jdbc?", detail)
 
