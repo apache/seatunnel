@@ -234,8 +234,15 @@ public class SqlWhereConditionHelper {
      * expressions like COUNT(*), col*2, SUM(a*b).
      */
     public static boolean hasTopLevelSelectWildcard(String sql) {
-        // Remove string literals to avoid false positives
-        String cleaned = sql.replaceAll("'[^']*'|\"[^\"]*\"", "");
+        // Remove string literals to avoid false positives. Quoted identifiers are
+        // replaced by a placeholder identifier instead of being removed, so a
+        // quoted qualifier in "t".* or `t`.* still reads as a qualified wildcard
+        // (and a quoted literal such as "a.*" does not).
+        String cleaned =
+                sql.replaceAll("'([^']|'')*'", "''")
+                        .replaceAll("\"([^\"]|\"\")*\"", "x")
+                        .replaceAll("`[^`]*`", "x")
+                        .replaceAll("\\[[^\\]]*\\]", "x");
 
         // Find the column list between SELECT and FROM.
         // Keywords are matched on the original string so the indices stay aligned with the
@@ -294,8 +301,9 @@ public class SqlWhereConditionHelper {
             if (trimmed.equals("*")) {
                 return true;
             }
-            // Check for table.* pattern
-            if (trimmed.matches("[a-zA-Z_][a-zA-Z0-9_]*\\.\\*")) {
+            // Check for table.* pattern, allowing spaces around the dot and
+            // multi-part qualifiers such as schema.table.* or t . *
+            if (trimmed.matches("([a-zA-Z_][a-zA-Z0-9_]*\\s*\\.\\s*)+\\*")) {
                 return true;
             }
         }

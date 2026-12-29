@@ -1596,6 +1596,32 @@ public class SqlWhereConditionHelperTest {
     }
 
     @Test
+    public void testQuotedAndSpacedQualifiedWildcardIsKept() {
+        // A quoted qualifier or spaces around the dot must still read as a
+        // qualified wildcard; otherwise the missing-column scan adds the
+        // where-condition column again and the query becomes ambiguous.
+        for (String sql :
+                new String[] {
+                    "select \"t\".* from(select id, name from t) \"t\"",
+                    "select t . * from(select id, name from t) t",
+                    "select \"t\" . * from(select id, name from t) \"t\"",
+                    "select `t`.* from(select id, name from t) t",
+                    "select s.t.* from(select id, name from t) t"
+                }) {
+            Assertions.assertTrue(
+                    SqlWhereConditionHelper.hasTopLevelSelectWildcard(sql), sql);
+            Assertions.assertEquals(
+                    "SELECT * FROM (" + sql + ") tmp WHERE name = 'x'",
+                    SqlWhereConditionHelper.applyWhereConditionWithWrap(sql, "name = 'x'", true),
+                    sql);
+        }
+        // A quoted literal is not a wildcard.
+        Assertions.assertFalse(
+                SqlWhereConditionHelper.hasTopLevelSelectWildcard(
+                        "select \"a.*\" from t"));
+    }
+
+    @Test
     public void testFromParenWithoutSpaceKeepsPlainWildcard() {
         String result =
                 SqlWhereConditionHelper.applyWhereConditionWithWrap(
