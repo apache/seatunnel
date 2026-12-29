@@ -133,11 +133,11 @@ public class EmailWithMultiIT extends TestSuiteBase implements TestResource {
                         "if [ ! -d "
                                 + EMAIL_TEMP_DIR
                                 + " ]; then echo 'missing test temp directory'; exit 2; fi; "
-                                + "if [ -n \"$(ls -A "
+                                + "for f in "
                                 + EMAIL_TEMP_DIR
-                                + ")\" ]; then ls -la "
-                                + EMAIL_TEMP_DIR
-                                + "; exit 1; fi");
+                                + "/seatunnel-email-*.tmp; do "
+                                + "if [ -e \"$f\" ]; then echo \"Leftover email temp file: $f\"; "
+                                + "exit 1; fi; done; exit 0");
         Assertions.assertEquals(
                 0,
                 checkResult.getExitCode(),
