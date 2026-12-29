@@ -26,6 +26,7 @@ import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.BlockTask;
 import org.apache.seatunnel.engine.server.execution.ExceptionTestTask;
+import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.FixedCallTestTimeTask;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.StopTimeTestTask;
@@ -41,6 +42,8 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TestTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
+import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupStateOperation;
+import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -84,8 +87,10 @@ import static java.util.Collections.emptySet;
 import static org.apache.seatunnel.engine.server.execution.ExecutionState.CANCELED;
 import static org.apache.seatunnel.engine.server.execution.ExecutionState.FAILED;
 import static org.apache.seatunnel.engine.server.execution.ExecutionState.FINISHED;
+import static org.apache.seatunnel.engine.server.execution.ExecutionState.RUNNING;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
@@ -323,6 +328,65 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                             assertEquals(FINISHED, completionCallback.get().getExecutionState());
                         });
         assertTrue(futureMark.get());
+    }
+
+    /** A new master asks the worker how a task group ended, so the worker must remember it. */
+    @Test
+    public void testGetTaskGroupState() throws Exception {
+        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
+
+        AtomicBoolean stop = new AtomicBoolean(false);
+        TaskGroupLocation finished = newTaskGroupLocation();
+        CompletableFuture<TaskExecutionState> finishedFuture =
+                deployLocalTask(
+                        taskExecutionService,
+                        new TaskGroupDefaultImpl(
+                                finished,
+                                "finished",
+                                Lists.newArrayList(new TestTask(stop, 50, false))));
+        assertEquals(RUNNING, getTaskGroupState(finished));
+        stop.set(true);
+        finishedFuture.get(10, TimeUnit.SECONDS);
+        assertEquals(FINISHED, getTaskGroupState(finished));
+
+        TaskGroupLocation failed = newTaskGroupLocation();
+        deployLocalTask(
+                        taskExecutionService,
+                        new TaskGroupDefaultImpl(
+                                failed,
+                                "failed",
+                                Lists.newArrayList(
+                                        new ExceptionTestTask(
+                                                50,
+                                                "failed",
+                                                Collections.singletonList(
+                                                        new IOException("test"))))))
+                .get(10, TimeUnit.SECONDS);
+        assertEquals(FAILED, getTaskGroupState(failed));
+
+        TaskGroupLocation canceled = newTaskGroupLocation();
+        CompletableFuture<TaskExecutionState> canceledFuture =
+                deployLocalTask(
+                        taskExecutionService,
+                        new TaskGroupDefaultImpl(
+                                canceled,
+                                "canceled",
+                                Lists.newArrayList(
+                                        new TestTask(new AtomicBoolean(false), 50, false))));
+        taskExecutionService.cancelTaskGroup(canceled);
+        canceledFuture.get(10, TimeUnit.SECONDS);
+        assertEquals(CANCELED, getTaskGroupState(canceled));
+
+        assertNull(getTaskGroupState(newTaskGroupLocation()));
+    }
+
+    private ExecutionState getTaskGroupState(TaskGroupLocation location) throws Exception {
+        return (ExecutionState)
+                NodeEngineUtil.sendOperationToMemberNode(
+                                nodeEngine,
+                                new GetTaskGroupStateOperation(location),
+                                nodeEngine.getThisAddress())
+                        .get(10, TimeUnit.SECONDS);
     }
 
     @Test

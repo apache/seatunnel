@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.dag.physical;
 
 import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.common.constants.JobMode;
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
@@ -38,6 +39,8 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
+import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
@@ -66,6 +69,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -137,6 +141,62 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
         Assertions.assertEquals(
                 terminalState,
                 planWithStateMaps.runningJobState.get(vertex.getTaskGroupLocation()));
+    }
+
+    /**
+     * After a master switch the saved state can still be RUNNING although the task already ended.
+     * The new master must use the state from the worker, so a finished task does not run again. An
+     * empty worker state means the worker does not know the task.
+     */
+    @ParameterizedTest
+    @CsvSource({"FINISHED, FINISHED", "RUNNING, RUNNING", "FAILED, FAILING", ", FAILING"})
+    void testRunningTaskUsesWorkerStateAfterMasterSwitch(
+            ExecutionState workerState, ExecutionState expectedState) throws Exception {
+        long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        PlanWithStateMaps planWithStateMaps = createPhysicalPlan(jobId);
+        SubPlan subPlan = planWithStateMaps.physicalPlan.getPipelineList().get(0);
+        JobMaster jobMaster = mockJobMaster();
+        when(jobMaster.isFinishedTaskFinal()).thenReturn(true);
+        subPlan.setJobMaster(jobMaster);
+
+        PhysicalVertex vertex = subPlan.getPhysicalVertexList().get(0);
+        TaskGroupLocation location = vertex.getTaskGroupLocation();
+        planWithStateMaps.runningJobState.put(location, ExecutionState.RUNNING);
+
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfiles =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+        Address worker = instance.getCluster().getLocalMember().getAddress();
+        Map<TaskGroupLocation, SlotProfile> slotProfiles = new HashMap<>();
+        slotProfiles.put(location, new SlotProfile(worker, 0, null, "master-switch-test"));
+        ownedSlotProfiles.put(location.getPipelineLocation(), slotProfiles);
+        Map<TaskGroupLocation, TaskGroupContext> workerContexts = getWorkerExecutionContexts();
+        if (workerState != null) {
+            TaskGroupContext context =
+                    new TaskGroupContext(
+                            jobId,
+                            new TaskGroupDefaultImpl(
+                                    location, "master-switch-test", Collections.emptyList()),
+                            new ConcurrentHashMap<>(),
+                            new ConcurrentHashMap<>());
+            context.setEndState(workerState == ExecutionState.RUNNING ? null : workerState);
+            workerContexts.put(location, context);
+        }
+
+        try {
+            vertex.initStateFuture();
+
+            Assertions.assertEquals(expectedState, planWithStateMaps.runningJobState.get(location));
+        } finally {
+            workerContexts.remove(location);
+            ownedSlotProfiles.remove(location.getPipelineLocation());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<TaskGroupLocation, TaskGroupContext> getWorkerExecutionContexts() {
+        return (Map<TaskGroupLocation, TaskGroupContext>)
+                ReflectionUtils.getField(server.getTaskExecutionService(), "executionContexts")
+                        .get();
     }
 
     @Test
