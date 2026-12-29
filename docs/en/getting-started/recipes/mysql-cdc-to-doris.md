@@ -132,12 +132,12 @@ sink {
 
 The example source table declares `updated_at` as `TIMESTAMP`, and the Doris sink writes it to a `DATETIME` column. Two options control how that value is interpreted:
 
-- `server-time-zone` on the MySQL-CDC source is the session time zone used for the MySQL source connection. If it is not set, SeaTunnel uses the JVM system time zone.
+- `server-time-zone` on the MySQL-CDC source configures the source conversion zone SeaTunnel uses when reading MySQL `TIMESTAMP` values. Setting this option does not itself execute `SET SESSION time_zone` on MySQL or change the MySQL session time zone variable; set it to match the actual zone of your MySQL source connection. If it is not set, SeaTunnel uses the JVM system time zone.
 - `sink.datetime-timezone` on the Doris sink selects the wall-clock conversion for `TIMESTAMP_TZ` values written to Doris `DATETIME` columns. If it is not set, SeaTunnel uses the JVM default time zone.
 
-MySQL `TIMESTAMP` values are represented as SeaTunnel `TIMESTAMP_TZ`, which carries a specific instant. `sink.datetime-timezone` decides how that instant is rendered as a Doris `DATETIME` wall-clock value. The two options therefore describe different things and can have different values. For example, with `server-time-zone = "Asia/Shanghai"` and `sink.datetime-timezone = "UTC"`, times read from a MySQL `Asia/Shanghai` session are written to Doris as UTC wall-clock times.
+MySQL `TIMESTAMP` values are represented as SeaTunnel `TIMESTAMP_TZ`, which carries a specific instant. `sink.datetime-timezone` decides how that instant is rendered as a Doris `DATETIME` wall-clock value. The two options therefore describe different things and can have different values. For example, with `server-time-zone = "Asia/Shanghai"` and `sink.datetime-timezone = "UTC"`, times read with the `Asia/Shanghai` conversion zone are written to Doris as UTC wall-clock times.
 
-`Asia/Shanghai` in the minimal configuration is only an example for both options. Replace it with the session time zone of your MySQL source and the target zone you want for Doris `DATETIME` values. You can inspect the current database zones with `SELECT @@session.time_zone, @@system_time_zone;` in MySQL and `SHOW VARIABLES LIKE 'time_zone';` in Doris.
+`Asia/Shanghai` in the minimal configuration is only an example for both options. Replace `server-time-zone` with the actual source connection zone SeaTunnel should use for conversion, and `sink.datetime-timezone` with the target zone you want for Doris `DATETIME` values. In MySQL, check the actual session settings with `SELECT @@session.time_zone, @@system_time_zone;` and make sure `server-time-zone` matches the zone used by your source connection. In Doris, check the setting with `SHOW VARIABLES LIKE 'time_zone';`.
 
 ## Run the job
 
@@ -186,20 +186,20 @@ SET updated_at = '2026-06-26 00:08:32'
 WHERE id = 1001;
 ```
 
-In a `+08:00` writer session, `2026-06-26 00:08:32` is the same instant as `2026-06-25 16:08:32` UTC. The writer session only turns the literal into that instant; `server-time-zone` is the source session time zone SeaTunnel uses when reading the MySQL `TIMESTAMP` and does not have to be the same session. Query Doris:
+In a `+08:00` writer session, `2026-06-26 00:08:32` is the same instant as `2026-06-25 16:08:32` UTC. The writer session only turns the literal into that instant; `server-time-zone` is the source conversion zone SeaTunnel uses when reading the MySQL `TIMESTAMP` and does not have to be the same session. Query Doris:
 
 ```sql
 SELECT id, updated_at FROM sync_demo.orders WHERE id = 1001;
 ```
 
-With `server-time-zone = "Asia/Shanghai"` in the example config (the MySQL-CDC read time zone) and the `+08:00` writer session above, the expected Doris `updated_at` value depends on your `sink.datetime-timezone` (the values below are examples):
+With `server-time-zone = "Asia/Shanghai"` in the example config ((the MySQL-CDC conversion zone)) and the `+08:00` writer session above, the expected Doris `updated_at` value depends on your `sink.datetime-timezone` (the values below are examples):
 
 | `sink.datetime-timezone` | Expected Doris `updated_at` |
 |---|---|
 | `Asia/Shanghai` | `2026-06-26 00:08:32` |
 | `UTC` | `2026-06-25 16:08:32` |
 
-Replace the example zones with your own values. For any other `sink.datetime-timezone`, the expected value is the same instant (`2026-06-25 16:08:32` UTC) rendered in that zone. If Doris does not show the expected value, first compute the input instant from the explicit writer session used for the `UPDATE`, then check that `server-time-zone` is set to the source session time zone SeaTunnel uses to read the MySQL `TIMESTAMP`, and that `sink.datetime-timezone` is the zone you want for the Doris `DATETIME` column.
+Replace the example zones with your own values. For any other `sink.datetime-timezone`, the expected value is the same instant (`2026-06-25 16:08:32` UTC) rendered in that zone. If Doris does not show the expected value, first compute the input instant from the explicit writer session used for the `UPDATE`, then check that `server-time-zone` is set to the actual source connection zone SeaTunnel should use when reading the MySQL `TIMESTAMP`, and that `sink.datetime-timezone` is the zone you want for the Doris `DATETIME` column.
 
 ## Common pitfalls
 
@@ -209,7 +209,7 @@ Replace the example zones with your own values. For any other `sink.datetime-tim
 - `sink.label-prefix` is reused across multiple running jobs, which can cause Doris stream load conflicts.
 - Delete propagation is enabled, but the Doris table model does not support the expected delete behavior.
 - The source table has no stable primary key, so Doris auto-create and downstream upsert behavior are not deterministic.
-- `server-time-zone` or `sink.datetime-timezone` is omitted or does not match your databases, so `updated_at` is converted with the wrong zone. When these options are unset, both fall back to the SeaTunnel JVM default zone, and MySQL `TIMESTAMP` values stored in Doris `DATETIME` columns can shift if the source session, JVM, and Doris target zones differ. Set both options explicitly and verify the result with [Validation result](#validation-result).
+- `server-time-zone` or `sink.datetime-timezone` is omitted or does not match your databases, so `updated_at` is converted with the wrong zone. When these options are unset, both fall back to the SeaTunnel JVM default zone, and MySQL `TIMESTAMP` values stored in Doris `DATETIME` columns can shift if the source connection, JVM, and Doris target zones differ. Set both options explicitly and verify the result with [Validation result](#validation-result).
 
 ## Related docs
 
