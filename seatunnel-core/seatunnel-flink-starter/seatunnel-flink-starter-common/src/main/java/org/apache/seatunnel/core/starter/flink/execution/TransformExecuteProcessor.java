@@ -44,6 +44,7 @@ import org.apache.flink.api.common.functions.MapFunction;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.streaming.api.datastream.DataStream;
+import org.apache.flink.streaming.api.datastream.SingleOutputStreamOperator;
 import org.apache.flink.streaming.api.operators.StreamMap;
 import org.apache.flink.util.Collector;
 
@@ -141,7 +142,10 @@ public class TransformExecuteProcessor
 
                 transform.setJobContext(jobContext);
                 DataStream<SeaTunnelRow> inputStream =
-                        flinkTransform(transform, stream.getDataStream());
+                        flinkTransform(
+                                transform,
+                                stream.getDataStream(),
+                                stream.isSchemaEvolutionEnabled());
                 String pluginOutputIdentifier =
                         ReadonlyConfig.fromConfig(pluginConfig).get(PLUGIN_OUTPUT);
                 // TODO transform support multi tables
@@ -165,20 +169,42 @@ public class TransformExecuteProcessor
 
     protected DataStream<SeaTunnelRow> flinkTransform(
             SeaTunnelTransform transform, DataStream<SeaTunnelRow> stream) {
+        return flinkTransform(transform, stream, false);
+    }
+
+    protected DataStream<SeaTunnelRow> flinkTransform(
+            SeaTunnelTransform transform,
+            DataStream<SeaTunnelRow> stream,
+            boolean preserveUpstreamParallelism) {
+        int upstreamParallelism = stream.getParallelism();
+        boolean alignParallelism = preserveUpstreamParallelism && upstreamParallelism > 0;
         if (transform instanceof SeaTunnelFlatMapTransform) {
-            return stream.flatMap(
-                    new ArrayFlatMap(transform), TypeInformation.of(SeaTunnelRow.class));
+            SingleOutputStreamOperator<SeaTunnelRow> flatMapped =
+                    stream.flatMap(
+                            new ArrayFlatMap(transform), TypeInformation.of(SeaTunnelRow.class));
+            if (alignParallelism) {
+                flatMapped.setParallelism(upstreamParallelism);
+            }
+            return flatMapped;
         }
 
-        return stream.transform(
+        SingleOutputStreamOperator<SeaTunnelRow> mapped =
+                stream.transform(
                         String.format("%s-Transform", transform.getPluginName()),
                         TypeInformation.of(SeaTunnelRow.class),
                         new StreamMap<>(
                                 flinkRuntimeEnvironment
                                         .getStreamExecutionEnvironment()
-                                        .clean(new TransformMapFunction(transform))))
-                // null value shouldn't be passed to downstream
-                .filter(Objects::nonNull);
+                                        .clean(new TransformMapFunction(transform))));
+        if (alignParallelism) {
+            mapped.setParallelism(upstreamParallelism);
+        }
+        // null value shouldn't be passed to downstream
+        SingleOutputStreamOperator<SeaTunnelRow> filtered = mapped.filter(Objects::nonNull);
+        if (alignParallelism) {
+            filtered.setParallelism(upstreamParallelism);
+        }
+        return filtered;
     }
 
     /**
