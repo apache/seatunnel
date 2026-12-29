@@ -35,6 +35,7 @@ import org.apache.seatunnel.connectors.seatunnel.fake.config.FakeConfig;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.File;
@@ -55,6 +56,28 @@ import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 
 public class FakeDataGeneratorTest {
+
+    @ParameterizedTest
+    @CsvSource({"16777217.0, 2, 16777217.0", "16777217.0, , 16777217.0", "1.125, 2, 1.13"})
+    public void testDoublePrecision(double bound, Integer scale, double expected) {
+        String scaleOption = scale == null ? "" : ", columnScale = " + scale;
+        Config config =
+                ConfigFactory.parseString(
+                        "double.min = "
+                                + bound
+                                + "\n"
+                                + "double.max = "
+                                + bound
+                                + "\n"
+                                + "schema { columns = [{ name = score, type = double"
+                                + scaleOption
+                                + " }] }");
+        FakeConfig fakeConfig = FakeConfig.buildWithConfig(ReadonlyConfig.fromConfig(config));
+        FakeDataGenerator generator = new FakeDataGenerator(fakeConfig, null);
+
+        Assertions.assertEquals(
+                Double.valueOf(expected), generator.generateFakedRows(1).get(0).getField(0));
+    }
 
     @ParameterizedTest
     @ValueSource(strings = {"complex.schema.conf", "simple.schema.conf"})
@@ -123,6 +146,28 @@ public class FakeDataGeneratorTest {
         List<SeaTunnelRow> seaTunnelRows =
                 fakeDataGenerator.generateFakedRows(fakeConfig.getRowNum());
         Assertions.assertIterableEquals(expected, seaTunnelRows);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"fake-data.schema.conf"})
+    public void testCustomRowDataSlice(String conf)
+            throws FileNotFoundException, URISyntaxException {
+        SeaTunnelRow row3 = new SeaTunnelRow(new Object[] {3L, "C", 100});
+        row3.setRowKind(RowKind.INSERT);
+        row3.setTableId(TablePath.DEFAULT.getFullName());
+        SeaTunnelRow row1UpdateBefore = new SeaTunnelRow(new Object[] {1L, "A", 100});
+        row1UpdateBefore.setTableId(TablePath.DEFAULT.getFullName());
+        row1UpdateBefore.setRowKind(RowKind.UPDATE_BEFORE);
+
+        ReadonlyConfig testConfig = getTestConfigFile(conf);
+        FakeConfig fakeConfig = FakeConfig.buildWithConfig(testConfig);
+        FakeDataGenerator fakeDataGenerator = new FakeDataGenerator(fakeConfig, null);
+        List<SeaTunnelRow> seaTunnelRows = new ArrayList<>();
+        long generatedRows = fakeDataGenerator.generateCustomRows(2, 2, seaTunnelRows::add);
+
+        Assertions.assertEquals(6, fakeDataGenerator.getCustomRowCount());
+        Assertions.assertEquals(2, generatedRows);
+        Assertions.assertIterableEquals(Arrays.asList(row3, row1UpdateBefore), seaTunnelRows);
     }
 
     @ParameterizedTest

@@ -16,8 +16,6 @@
  */
 package org.apache.seatunnel.e2e.connector.prometheus;
 
-import org.apache.seatunnel.shade.com.google.common.collect.Lists;
-
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
@@ -29,6 +27,7 @@ import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClients;
 import org.apache.http.util.EntityUtils;
 
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -43,11 +42,11 @@ import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
-import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 @Slf4j
@@ -58,12 +57,14 @@ public class VictoriaMetricsIT extends TestSuiteBase implements TestResource {
 
     private static final String HOST = "victoria-metrics-host";
 
-    private static final long INDEX_REFRESH_MILL_DELAY = 30000L;
+    // VictoriaMetrics hides samples newer than its -search.latencyOffset (30s by default)
+    // from instant queries without an explicit time, so keep the same headroom as the
+    // sibling PrometheusTimerFlushIT instead of a ceiling only just above that offset.
+    private static final long METRICS_QUERY_TIMEOUT_SECONDS = 120L;
 
     @BeforeAll
     @Override
     public void startUp() throws UnknownHostException {
-        String host = InetAddress.getLocalHost().getHostAddress();
         victoriaMetricsContainer =
                 new GenericContainer<>(IMAGE)
                         .withExposedPorts(8428)
@@ -79,8 +80,6 @@ public class VictoriaMetricsIT extends TestSuiteBase implements TestResource {
                                         .withStartupTimeout(Duration.ofMinutes(2)));
         ;
 
-        victoriaMetricsContainer.setPortBindings(
-                Lists.newArrayList(String.format("%s:8428", "8428")));
         Startables.deepStart(Stream.of(victoriaMetricsContainer)).join();
         log.info("victoriaMetrics container started");
     }
@@ -101,24 +100,62 @@ public class VictoriaMetricsIT extends TestSuiteBase implements TestResource {
                 container.executeJob("/victoriaMetrics_remote_write.conf");
         Assertions.assertEquals(0, execResult.getExitCode());
 
-        // waiting  refresh
-        Thread.sleep(INDEX_REFRESH_MILL_DELAY);
-        CloseableHttpClient httpClient = HttpClients.createDefault();
-        String host = InetAddress.getLocalHost().getHostAddress();
-        HttpGet httpGet = new HttpGet("http://" + host + ":8428/api/v1/query?query=metric_1");
-        CloseableHttpResponse response = httpClient.execute(httpGet);
-        String responseContent = EntityUtils.toString(response.getEntity());
-        List<Metric> metrics =
-                JsonUtils.toList(
-                        JsonPath.read(responseContent, "$.data.result.*").toString(), Metric.class);
+        String queryUrl =
+                "http://"
+                        + victoriaMetricsContainer.getHost()
+                        + ":"
+                        + victoriaMetricsContainer.getMappedPort(8428)
+                        + "/api/v1/query?query=metric_1";
+        // Poll until the remote-written samples are queryable, instead of a fixed
+        // sleep that fails when ingestion is slower than expected under CI load.
+        // Every attempt closes its response and the shared client, and a timeout
+        // carries the last response body so the failure stays diagnosable.
+        try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
+            Awaitility.await()
+                    .atMost(METRICS_QUERY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(2, TimeUnit.SECONDS)
+                    .ignoreExceptions()
+                    .untilAsserted(
+                            () -> {
+                                String responseContent;
+                                int statusCode;
+                                try (CloseableHttpResponse response =
+                                        httpClient.execute(new HttpGet(queryUrl))) {
+                                    statusCode = response.getStatusLine().getStatusCode();
+                                    responseContent = EntityUtils.toString(response.getEntity());
+                                }
 
-        Metric metric = metrics.get(0);
+                                Assertions.assertEquals(
+                                        200,
+                                        statusCode,
+                                        "victoriaMetrics query failed, response="
+                                                + responseContent);
 
-        log.info("response:{},metric:{}", responseContent, metrics);
-        Assertions.assertEquals(response.getStatusLine().getStatusCode(), 200);
+                                List<Metric> metrics =
+                                        JsonUtils.toList(
+                                                JsonPath.read(responseContent, "$.data.result.*")
+                                                        .toString(),
+                                                Metric.class);
+                                log.debug(
+                                        "victoriaMetrics query returned {} metric(s): {}",
+                                        metrics.size(),
+                                        responseContent);
+                                Assertions.assertFalse(
+                                        metrics.isEmpty(),
+                                        "metric_1 not queryable yet, response=" + responseContent);
 
-        Assertions.assertEquals(metric.getMetric().get("__name__"), "metric_1");
-        Assertions.assertEquals(metric.getValue().get(1), "1.23");
+                                Metric metric = metrics.get(0);
+                                Assertions.assertEquals(
+                                        "metric_1",
+                                        metric.getMetric().get("__name__"),
+                                        "unexpected metric name, response=" + responseContent);
+                                Assertions.assertEquals(
+                                        "1.23",
+                                        metric.getValue().get(1),
+                                        "unexpected metric value, response=" + responseContent);
+                            });
+        }
+        log.info("metric_1 is queryable in victoriaMetrics");
 
         Container.ExecResult execResultForInstant =
                 container.executeJob("/VictoriaMetrics_instant_json_to_assert.conf");

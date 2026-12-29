@@ -20,13 +20,16 @@ package org.apache.seatunnel.connectors.seatunnel.iotdb.source;
 import org.apache.seatunnel.shade.com.google.common.base.Strings;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.options.ConnectorCommonOptions;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated;
 import org.apache.seatunnel.connectors.seatunnel.iotdb.exception.IotdbConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.iotdb.state.IoTDBSourceState;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -98,18 +101,18 @@ public class IoTDBSourceSplitEnumerator
                 addPendingSplit(newSplits);
                 shouldEnumerate = false;
             }
-
-            assignSplit(readers);
         }
 
+        // A restored enumerator can still have pending splits after enumeration is complete.
+        assignSplit(readers);
         log.debug(
                 "No more splits to assign." + " Sending NoMoreSplitsEvent to reader {}.", readers);
         readers.forEach(context::signalNoMoreSplits);
     }
 
     /**
-     * split the time range into numPartitions parts if numPartitions is 1, use the whole time range
-     * if numPartitions < (end - start), use (start-end) partitions
+     * Splits the inclusive time range into adjacent partitions. The first partitions get one extra
+     * timestamp when the range cannot be divided evenly.
      *
      * <p>eg: start = 1, end = 10, numPartitions = 2 sql = "select * from test where age > 0 and age
      * < 10"
@@ -121,11 +124,26 @@ public class IoTDBSourceSplitEnumerator
      * <p>split 2: select * from test where (time >= 6 and time < 11) and ( age > 0 and age < 10 )
      */
     private Set<IoTDBSourceSplit> getIotDBSplit() {
+        if (!conf.getOptional(ConnectorCommonOptions.TABLE_CONFIGS).isPresent()) {
+            return getIotDBSplit(conf, null);
+        }
+        Set<IoTDBSourceSplit> splits = new HashSet<>();
+        for (ReadonlyConfig tableConfig : IoTDBSourceFactory.tableConfigs(conf)) {
+            String tableId =
+                    CatalogTableUtil.buildWithConfig(tableConfig).getTablePath().toString();
+            splits.addAll(getIotDBSplit(tableConfig, tableId));
+        }
+        return splits;
+    }
+
+    private Set<IoTDBSourceSplit> getIotDBSplit(ReadonlyConfig conf, String tableId) {
         String sql = conf.get(SQL);
         Set<IoTDBSourceSplit> iotDBSourceSplits = new HashSet<>();
         // no need numPartitions, use one partition
         if (!conf.getOptional(NUM_PARTITIONS).isPresent()) {
-            iotDBSourceSplits.add(new IoTDBSourceSplit(DEFAULT_PARTITIONS, sql));
+            iotDBSourceSplits.add(
+                    new IoTDBSourceSplit(
+                            tableId == null ? DEFAULT_PARTITIONS : tableId + ":0", sql, tableId));
             return iotDBSourceSplits;
         }
         long start = conf.get(LOWER_BOUND);
@@ -134,12 +152,13 @@ public class IoTDBSourceSplitEnumerator
         String sqlBase = sql;
         String sqlAlign = null;
         String sqlCondition = null;
-        String[] sqls = sqlBase.split("(?i)" + SQL_ALIGN);
+        String[] sqls =
+                sqlBase.split(tableId == null ? "(?i)" + SQL_ALIGN : "(?i)\\balign\\s+by\\b");
         if (sqls.length > 1) {
             sqlBase = sqls[0];
             sqlAlign = sqls[1];
         }
-        sqls = sqlBase.split("(?i)" + SQL_WHERE);
+        sqls = sqlBase.split(tableId == null ? "(?i)" + SQL_WHERE : "(?i)\\bwhere\\b");
         if (sqls.length > SQL_WHERE_SPLIT_LENGTH) {
             throw new IotdbConnectorException(
                     CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT,
@@ -149,14 +168,28 @@ public class IoTDBSourceSplitEnumerator
             sqlBase = sqls[0];
             sqlCondition = sqls[1];
         }
-        long size = (end - start) / numPartitions + 1;
-        long remainder = (end + 1 - start) % numPartitions;
-        if (end - start < numPartitions) {
-            numPartitions = (int) (end - start);
+        if (numPartitions <= 0 || start > end) {
+            throw new IotdbConnectorException(
+                    CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT,
+                    "Time partitioning requires num_partitions > 0 and lower_bound <= upper_bound");
         }
-        long currentStart = start;
-        int i = 0;
-        while (i < numPartitions) {
+        // The inclusive range can span all 2^64 signed long timestamps.
+        BigInteger currentStart = BigInteger.valueOf(start);
+        BigInteger distance = BigInteger.valueOf(end).subtract(currentStart);
+        BigInteger range = distance.add(BigInteger.ONE);
+        BigInteger maxPartitions = tableId == null ? distance.max(BigInteger.ONE) : range;
+        numPartitions = maxPartitions.min(BigInteger.valueOf(numPartitions)).intValueExact();
+        BigInteger[] division = range.divideAndRemainder(BigInteger.valueOf(numPartitions));
+        int remainder = division[1].intValueExact();
+        for (int i = 0; i < numPartitions; i++) {
+            BigInteger nextStart = currentStart.add(division[0]);
+            if (i < remainder) {
+                nextStart = nextStart.add(BigInteger.ONE);
+            }
+            String upperBound =
+                    i == numPartitions - 1 && end == Long.MAX_VALUE
+                            ? " <= " + end
+                            : " < " + nextStart;
             String query =
                     " where ("
                             + RESERVED_TIME
@@ -164,14 +197,9 @@ public class IoTDBSourceSplitEnumerator
                             + currentStart
                             + " and "
                             + RESERVED_TIME
-                            + " < "
-                            + (currentStart + size)
+                            + upperBound
                             + ") ";
-            i++;
-            currentStart += size;
-            if (i + 1 <= numPartitions) {
-                currentStart = currentStart - remainder;
-            }
+            currentStart = nextStart;
             query = sqlBase + query;
             if (!Strings.isNullOrEmpty(sqlCondition)) {
                 query = query + " and ( " + sqlCondition + " ) ";
@@ -179,7 +207,13 @@ public class IoTDBSourceSplitEnumerator
             if (!Strings.isNullOrEmpty(sqlAlign)) {
                 query = query + " align by " + sqlAlign;
             }
-            iotDBSourceSplits.add(new IoTDBSourceSplit(String.valueOf(query.hashCode()), query));
+            iotDBSourceSplits.add(
+                    new IoTDBSourceSplit(
+                            tableId == null
+                                    ? String.valueOf(query.hashCode())
+                                    : tableId + ":" + (i + 1),
+                            query,
+                            tableId));
         }
         return iotDBSourceSplits;
     }
@@ -248,6 +282,7 @@ public class IoTDBSourceSplitEnumerator
                             reader,
                             e);
                     pendingSplit.put(reader, assignmentForReader);
+                    throw e;
                 }
             }
         }

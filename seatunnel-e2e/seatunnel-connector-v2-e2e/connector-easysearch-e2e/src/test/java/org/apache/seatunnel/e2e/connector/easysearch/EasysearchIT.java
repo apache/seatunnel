@@ -31,7 +31,6 @@ import org.apache.seatunnel.api.table.catalog.exception.DatabaseNotExistExceptio
 import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.connectors.seatunnel.easysearch.catalog.EasysearchCatalog;
 import org.apache.seatunnel.connectors.seatunnel.easysearch.client.EasysearchClient;
-import org.apache.seatunnel.connectors.seatunnel.easysearch.dto.source.IndexDocsCount;
 import org.apache.seatunnel.connectors.seatunnel.easysearch.dto.source.ScrollResult;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
@@ -76,6 +75,9 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
     private static final String HOST = "e2e_easysearch";
 
     private static final int PORT = 9200;
+
+    private static final long INDEX_REFRESH_TIMEOUT_SECONDS = 60L;
+
     private List<String> testDataset;
 
     private GenericContainer<?> easysearchServer;
@@ -93,6 +95,7 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
                 new GenericContainer<>(EZS_DOCKER_IMAGE)
                         .withNetwork(NETWORK)
                         .withNetworkAliases(HOST)
+                        .withExposedPorts(PORT)
                         .withPrivilegedMode(true)
                         .withEnv("cluster.routing.allocation.disk.threshold_enabled", "false")
                         .withStartupAttempts(5)
@@ -100,7 +103,6 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
                         .withLogConsumer(
                                 new Slf4jLogConsumer(
                                         DockerLoggerFactory.getLogger(EZS_DOCKER_IMAGE)));
-        easysearchServer.setPortBindings(Lists.newArrayList(String.format("%s:%s", PORT, PORT)));
         Startables.deepStart(Stream.of(easysearchServer)).join();
         log.info("Easysearch container started");
         // prepare test dataset
@@ -109,14 +111,17 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
         Awaitility.given()
                 .ignoreExceptions()
                 .atLeast(5L, TimeUnit.SECONDS)
+                .pollDelay(5L, TimeUnit.SECONDS)
                 .pollInterval(1L, TimeUnit.SECONDS)
                 .atMost(120L, TimeUnit.SECONDS)
                 .untilAsserted(this::initConnection);
     }
 
     private void initConnection() {
-        String host = easysearchServer.getContainerIpAddress();
-        String endpoint = String.format("https://%s:%d", host, PORT);
+        String endpoint =
+                String.format(
+                        "https://%s:%d",
+                        easysearchServer.getHost(), easysearchServer.getMappedPort(PORT));
         Map<String, Object> config = new HashMap<>();
         config.put("username", "admin");
         config.put("password", "admin");
@@ -150,9 +155,42 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
         Container.ExecResult execResult =
                 container.executeJob("/easysearch/easysearch_source_and_sink.conf");
         Assertions.assertEquals(0, execResult.getExitCode());
-        List<String> sinkData = readSinkData();
-        // for DSL is: {"range":{"c_int":{"gte":10,"lte":20}}}
-        Assertions.assertIterableEquals(mapTestDatasetForDSL(), sinkData);
+        List<String> expected = mapTestDatasetForDSL();
+        Awaitility.given()
+                .ignoreExceptions()
+                .pollInterval(1L, TimeUnit.SECONDS)
+                .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertEquals(
+                                    (long) expected.size(),
+                                    easysearchClient
+                                            .getIndexDocsCount("st_index2")
+                                            .get(0)
+                                            .getDocsCount());
+                            Assertions.assertIterableEquals(expected, readSinkData());
+                        });
+    }
+
+    @TestTemplate
+    public void testCompositeKeyEncodingAvoidsDocumentIdCollisions(TestContainer container)
+            throws Exception {
+        Container.ExecResult result =
+                container.executeJob("/easysearch/easysearch_composite_key_encoding.conf");
+        Assertions.assertEquals(0, result.getExitCode());
+
+        Awaitility.given()
+                .ignoreExceptions()
+                .pollInterval(1L, TimeUnit.SECONDS)
+                .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        2L,
+                                        easysearchClient
+                                                .getIndexDocsCount("st_id_encoding")
+                                                .get(0)
+                                                .getDocsCount()));
     }
 
     @TestTemplate
@@ -163,27 +201,33 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
                 container.executeJob("/easysearch/easysearch_source_and_sink_with_save_mode.conf");
         Assertions.assertEquals(0, execResult.getExitCode());
 
-        // Wait for index refresh
-        Thread.sleep(2000);
-
-        // Verify the index was created with the correct schema
+        // Verify the index was created with the correct schema.
+        // Poll instead of a fixed sleep so a slow index creation or refresh
+        // under CI load does not fail the test.
         String indexName = "st_index_save_mode";
-        try {
-            List<IndexDocsCount> indexDocsCounts = easysearchClient.getIndexDocsCount(indexName);
-            Assertions.assertFalse(indexDocsCounts.isEmpty(), "Index should exist");
-        } catch (Exception e) {
-            Assertions.fail("Index should exist but got exception: " + e.getMessage());
-        }
+        Awaitility.given()
+                .ignoreExceptions()
+                .pollInterval(1L, TimeUnit.SECONDS)
+                .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertFalse(
+                                        easysearchClient.getIndexDocsCount(indexName).isEmpty(),
+                                        "Index should exist"));
 
         // Verify the data was written correctly
-        List<String> sinkData = readSinkDataFromIndex(indexName);
         // for DSL is: {"range":{"c_int":{"gte":10,"lte":20}}}
-        Assertions.assertIterableEquals(mapTestDatasetForDSL(), sinkData);
+        Awaitility.given()
+                .ignoreExceptions()
+                .pollInterval(1L, TimeUnit.SECONDS)
+                .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertIterableEquals(
+                                        mapTestDatasetForDSL(), readSinkDataFromIndex(indexName)));
     }
 
-    private List<String> readSinkDataFromIndex(String indexName) throws InterruptedException {
-        // wait for index refresh
-        Thread.sleep(2000);
+    private List<String> readSinkDataFromIndex(String indexName) {
         List<String> source =
                 Lists.newArrayList(
                         "c_map",
@@ -290,6 +334,9 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
                 };
         List<String> documents = new ArrayList<>();
         ObjectMapper objectMapper = new ObjectMapper();
+        // 2^53 + 1 is not representable as a double, so the round trip only keeps it when the
+        // native response reaches the BIGINT column through its integral node instead of a double.
+        long bigintBoundary = 9007199254740993L;
         for (int i = 0; i < 100; i++) {
             Map<String, Object> doc = new HashMap<>();
             Object[] crow_values =
@@ -307,7 +354,7 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
                         Byte.parseByte("1"),
                         Short.parseShort("1"),
                         i,
-                        Long.parseLong("1"),
+                        i == 15 ? bigintBoundary : Long.parseLong("1"),
                         Float.parseFloat("1.1"),
                         Double.parseDouble("1.1"),
                         BigDecimal.valueOf(11, 1),
@@ -323,9 +370,7 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
         return documents;
     }
 
-    private List<String> readSinkData() throws InterruptedException {
-        // wait for index refresh
-        Thread.sleep(2000);
+    private List<String> readSinkData() {
         List<String> source =
                 Lists.newArrayList(
                         "c_map",

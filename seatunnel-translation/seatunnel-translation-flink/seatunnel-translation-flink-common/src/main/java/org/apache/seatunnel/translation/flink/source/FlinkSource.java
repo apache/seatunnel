@@ -23,6 +23,7 @@ import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.api.source.SupportSchemaEvolution;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.translation.flink.serialization.FlinkSimpleVersionedSerializer;
 
@@ -87,7 +88,9 @@ public class FlinkSource<SplitT extends SourceSplit, EnumStateT extends Serializ
                 new FlinkSourceReaderContext(readerContext, source);
         org.apache.seatunnel.api.source.SourceReader<SeaTunnelRow, SplitT> reader =
                 source.createReader(context);
-        return new FlinkSourceReader<>(reader, context, envConfig);
+        SupportSchemaEvolution schemaEvolutionSource =
+                source instanceof SupportSchemaEvolution ? (SupportSchemaEvolution) source : null;
+        return new FlinkSourceReader<>(reader, context, envConfig, schemaEvolutionSource);
     }
 
     @Override

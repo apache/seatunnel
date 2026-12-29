@@ -13,7 +13,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-
 github:
   description: SeaTunnel is a multimodal, high-performance, distributed, massive data integration tool.
   homepage: https://seatunnel.apache.org/
@@ -35,14 +34,13 @@ github:
   collaborators:
     - ricky2129
     - DanielLeens
-    - LiJie20190102
-    - CosmosNi
-    - fcb-xiaobo
-    - LeonYoah
-    - heye1005
+    - SEPURI-SAI-KRISHNA
+    - JeremyXin
+    - hutiefang76
+    - Nikk8091
     - SEZ9
-    - boy-xiaozhang
-    - nzw921rx
+    - goutamadwant
+    - DaZuiZui
   dependabot_updates: false
   enabled_merge_buttons:
     squash: true
@@ -50,16 +48,162 @@ github:
     rebase: false
   pull_requests:
     allow_update_branch: true
-  protected_branches:
-    dev:
-      required_status_checks:
-        strict: false
-        checks:
-          - context: Build
-            app_id: 15368
-      required_pull_request_reviews:
-        dismiss_stale_reviews: true
-        required_approving_review_count: 1
+  rulesets:
+    - name: Merge Queue
+      target: branch
+      enforcement: active
+      bypass_actors:
+        # apache/root — ASF Infra team.
+        - actor_id: 118420
+          actor_type: Team
+          bypass_mode: always
+        # Apache SeaTunnel public team can bypass the merge queue when necessary.
+        - actor_id: 19408713
+          actor_type: Team
+          bypass_mode: pull_request
+      conditions:
+        ref_name:
+          include:
+            - refs/heads/dev
+          exclude: []
+      rules:
+        # Preserve branch safety in the ruleset so bypass actors cover the full merge gate.
+        - type: deletion
+        - type: non_fast_forward
+        - type: pull_request
+          parameters:
+            allowed_merge_methods:
+              - squash
+            dismiss_stale_reviews_on_push: true
+            require_code_owner_review: false
+            require_extra_approval_for_unattributed_changes: false
+            require_last_push_approval: false
+            required_approving_review_count: 1
+            required_review_thread_resolution: false
+        - type: required_status_checks
+          parameters:
+            strict_required_status_checks_policy: false
+            required_status_checks:
+              - context: Build
+        - type: merge_queue
+          parameters:
+            # Allow enough time for runner scheduling before the 30-minute job starts.
+            check_response_timeout_minutes: 120
+            grouping_strategy: ALLGREEN
+            max_entries_to_build: 5
+            # Phase one merges each PR immediately instead of waiting to form a batch.
+            max_entries_to_merge: 1
+            merge_method: SQUASH
+            min_entries_to_merge: 1
+            min_entries_to_merge_wait_minutes: 0
+    # Keep protected-path approvals independent of the merge queue bypass.
+    - name: Protected paths review
+      target: branch
+      enforcement: active
+      bypass_actors:
+        # apache/root — ASF Infra team.
+        - actor_id: 118420
+          actor_type: Team
+          bypass_mode: always
+      conditions:
+        ref_name:
+          include:
+            - refs/heads/dev
+          exclude: []
+      rules:
+        - type: pull_request
+          parameters:
+            allowed_merge_methods:
+              - squash
+            dismiss_stale_reviews_on_push: true
+            require_code_owner_review: false
+            require_extra_approval_for_unattributed_changes: false
+            require_last_push_approval: false
+            required_approving_review_count: 0
+            required_review_thread_resolution: false
+            required_reviewers:
+              # apache/seatunnel-committers; keep file_patterns in sync with
+              # .github/review-policy-paths, including ordered negations.
+              - reviewer:
+                  id: 5467871
+                  type: Team
+                minimum_approvals: 2
+                file_patterns:
+                  - "seatunnel-engine/**/src/main/**"
+                  - "seatunnel-engine/**/pom.xml"
+                  - "!seatunnel-engine/seatunnel-engine-ui/**"
+                  - "seatunnel-core/**/src/main/**"
+                  - "seatunnel-core/**/pom.xml"
+                  - "seatunnel-translation/**/src/main/**"
+                  - "seatunnel-translation/**/pom.xml"
+                  - "seatunnel-api/src/main/**"
+                  - "seatunnel-api/pom.xml"
+                  - "config/seatunnel.yaml"
+                  - "config/hazelcast*.yaml"
+                  - "config/seatunnel-env.sh"
+                  - "config/seatunnel-env.cmd"
+                  - "config/jvm_options"
+                  - "config/jvm_client_options"
+                  - "config/jvm_master_options"
+                  - "config/jvm_worker_options"
+                  - "config/log4j2.properties"
+                  - "config/log4j2_client.properties"
+                  - "seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/source/*Split*.java"
+                  - "seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/source/JdbcSource.java"
+                  - "seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/source/JdbcSourceReader.java"
+                  - "seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/sink/JdbcSink.java"
+                  - "seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/sink/*Writer.java"
+                  - "seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/sink/*Committer.java"
+                  - "seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/sink/savemode/**"
+                  - "seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/internal/JdbcOutputFormat.java"
+                  - "seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/internal/connection/JdbcTransactionStateManager.java"
+                  - "seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/internal/executor/**"
+                  - "seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/internal/xa/**"
+                  - "seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/state/**"
+                  - "seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/psql/**"
+                  - "seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/psqllow/**"
+                  - "seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/opengauss/**"
+                  - "seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/kingbase/**"
+                  - "seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/highgo/**"
+                  - "seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/greenplum/**"
+                  - "seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/cockroachdb/**"
+                  - "seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/dsql/**"
+                  - "seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/redshift/**"
+                  - "seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/source/KafkaSource.java"
+                  - "seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/source/KafkaSourceSplit*.java"
+                  - "seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/source/*Reader.java"
+                  - "seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/source/KafkaRecordEmitter.java"
+                  - "seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/source/fetch/**"
+                  - "seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/sink/KafkaSink.java"
+                  - "seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/sink/KafkaSinkWriter.java"
+                  - "seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/sink/KafkaSinkCommitter.java"
+                  - "seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/sink/KafkaInternalProducer.java"
+                  - "seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/sink/KafkaSinkSerializer.java"
+                  - "seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/sink/*Sender.java"
+                  - "seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/sink/MessageContentPartitioner.java"
+                  - "seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/state/**"
+                  - "seatunnel-connectors-v2/connector-cdc/connector-cdc-mysql/src/main/**/source/**"
+                  - "seatunnel-connectors-v2/connector-cdc/connector-cdc-mysql/src/main/**/MySqlSpecificOffsetGuards.java"
+                  - "seatunnel-connectors-v2/connector-cdc/connector-cdc-mysql/src/main/java/io/debezium/**"
+                  - "seatunnel-connectors-v2/connector-cdc/connector-cdc-postgres/src/main/**"
+                  - "seatunnel-connectors-v2/connector-cdc/connector-cdc-postgres/pom.xml"
+                  - "seatunnel-connectors-v2/connector-cdc/connector-cdc-opengauss/src/main/**"
+                  - "seatunnel-connectors-v2/connector-cdc/connector-cdc-opengauss/pom.xml"
+                  - "seatunnel-connectors-v2/connector-cdc/connector-cdc-pg-base/src/main/**"
+                  - "seatunnel-connectors-v2/connector-cdc/connector-cdc-pg-base/pom.xml"
+                  - "seatunnel-connectors-v2/connector-cdc/connector-cdc-base/src/main/**/source/**"
+                  - "seatunnel-connectors-v2/connector-cdc/connector-cdc-base/src/main/**/schema/**"
+                  - "seatunnel-connectors-v2/connector-cdc/connector-cdc-base/src/main/**/debezium/**"
+                  - "seatunnel-connectors-v2/connector-file/connector-file-base/src/main/**/file/source/**"
+                  - "seatunnel-connectors-v2/connector-file/connector-file-base/src/main/**/file/sink/**"
+                  - ".asf.yaml"
+                  - ".github/review-policy-paths"
+                  - ".github/workflows/**"
+                  - ".github/actions/**"
+                  - ".github/scripts/review-policy*.cjs"
+  # Classic branch protection is intentionally disabled: the rulesets above own
+  # the dev branch merge requirements.
+  protected_branches: ~
 
 notifications:
   commits:      commits@seatunnel.apache.org

@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.sink.SupportMultiTableSinkWriter;
 import org.apache.seatunnel.api.sink.SupportSchemaEvolutionSinkWriter;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
@@ -35,6 +36,7 @@ import org.apache.seatunnel.connectors.seatunnel.lance.utils.SchemaUtils;
 
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.memory.RootAllocator;
+import org.apache.arrow.vector.types.pojo.Schema;
 
 import com.lancedb.lance.Dataset;
 import com.lancedb.lance.FragmentMetadata;
@@ -54,16 +56,14 @@ public class LanceSinkWriter
                 SupportMultiTableSinkWriter<Void>,
                 SupportSchemaEvolutionSinkWriter {
 
-    private static final int DEFAULT_BATCH_SIZE = 1000;
-
-    private final SeaTunnelRowType seaTunnelRowType;
-    private final TableSchema sourceTableSchema;
+    private SeaTunnelRowType seaTunnelRowType;
+    private TableSchema sourceTableSchema;
     private final LanceSinkConfig config;
     private final LanceCatalog catalog;
     private final int batchSize;
 
     private BufferAllocator allocator;
-    private org.apache.arrow.vector.types.pojo.Schema schema;
+    private Schema schema;
     private Dataset dataset;
     private boolean datasetInitialized = false;
 
@@ -78,9 +78,18 @@ public class LanceSinkWriter
         this.sourceTableSchema = sourceTableSchema;
         this.config = config;
         this.catalog = catalog;
-        this.batchSize = DEFAULT_BATCH_SIZE;
-        this.batchBuffer = new ArrayList<>(batchSize);
+        this.batchSize = config.getBatchSize();
+        this.batchBuffer = new ArrayList<>();
         this.allocator = new RootAllocator(Long.MAX_VALUE);
+    }
+
+    /**
+     * Opens the dataset with the configured storage options, so paths on object storage (e.g.
+     * s3://) authenticate with the same credentials as dataset creation. lance-core resolves
+     * credentials per call, so every open must carry them.
+     */
+    private Dataset openDataset() {
+        return Dataset.open(allocator, config.getDatasetPath(), config.toReadOptions());
     }
 
     private void initializeDataset(SeaTunnelRow firstElement) {
@@ -89,7 +98,7 @@ public class LanceSinkWriter
         }
 
         try {
-            Dataset existingDataset = Dataset.open(config.getDatasetPath(), allocator);
+            Dataset existingDataset = openDataset();
             this.schema = existingDataset.getSchema();
             this.dataset = existingDataset;
             datasetInitialized = true;
@@ -108,7 +117,7 @@ public class LanceSinkWriter
                                 .withStorageOptions(config.getStorageOptions())
                                 .build());
 
-                this.dataset = Dataset.open(config.getDatasetPath(), allocator);
+                this.dataset = openDataset();
                 datasetInitialized = true;
             } catch (Exception createEx) {
                 throw new LanceConnectorException(
@@ -138,14 +147,14 @@ public class LanceSinkWriter
         }
 
         try {
-            List<FragmentMetadata> allFragments = new ArrayList<>();
-
-            for (SeaTunnelRow row : batchBuffer) {
-                List<FragmentMetadata> fragmentMetadata =
-                        FragmentConverter.reconvert(
-                                row, seaTunnelRowType, schema, allocator, config.getDatasetPath());
-                allFragments.addAll(fragmentMetadata);
-            }
+            List<FragmentMetadata> allFragments =
+                    FragmentConverter.reconvert(
+                            batchBuffer,
+                            seaTunnelRowType,
+                            schema,
+                            allocator,
+                            config.getDatasetPath(),
+                            config.getStorageOptions());
 
             if (!allFragments.isEmpty()) {
                 Transaction transaction =
@@ -163,7 +172,7 @@ public class LanceSinkWriter
                 if (dataset != null) {
                     dataset.close();
                 }
-                dataset = Dataset.open(config.getDatasetPath(), allocator);
+                dataset = openDataset();
             }
 
             batchBuffer.clear();
@@ -177,6 +186,17 @@ public class LanceSinkWriter
 
     @Override
     public void applySchemaChange(SchemaChangeEvent event) throws IOException {
+        if (event instanceof RestoreTableSchemaEvent && event.getChangeAfter() != null) {
+            // Finish rows using the old runtime layout before switching to checkpoint state.
+            flushBatch();
+            this.sourceTableSchema = event.getChangeAfter().getTableSchema();
+            this.seaTunnelRowType = sourceTableSchema.toPhysicalRowDataType();
+            log.info(
+                    "Restored runtime schema for Lance dataset {}: {}",
+                    config.getDatasetPath(),
+                    sourceTableSchema);
+            return;
+        }
         SinkWriter.super.applySchemaChange(event);
     }
 

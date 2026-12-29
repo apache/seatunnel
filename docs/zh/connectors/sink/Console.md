@@ -29,6 +29,8 @@ import ChangeLog from '../changelog/connector-console.md';
 
 Console 可以接收多个上游表的数据，也可以处理 Schema 变更事件并用于日志展示。由于它写入的是日志，不向外部系统持久化数据，因此不提供精确一次写入语义，也不属于真正的 CDC 写入目标。
 
+> Console sink 默认启用 schema 演进处理（`ADD_COLUMN`、`DROP_COLUMN`、`RENAME_COLUMN`、`UPDATE_COLUMN`），上游 schema 的变化会反映在打印出的行类型中。
+
 ## 接收器选项
 
 | 名称                       | 类型      | 是否必须 | 默认值  | 描述                                                                 |
@@ -48,7 +50,7 @@ subtaskIndex=<子任务编号>  rowIndex=<行编号>:  SeaTunnelRow#tableId=<表
 
 - `subtaskIndex` 表示打印该行的 Sink 子任务。
 - `rowIndex` 是每个 Sink Writer 内部独立递增的行编号。
-- `tableId` 表示上游表标识。单表任务通常显示为 `-1`。
+- `tableId` 表示上游表标识，是 source 侧解析出的表路径字符串（例如 `test.table1`）；source 未设置时显示为空字符串。旧版本曾打印数字形式的表编号 `-1`，当前版本始终打印字符串。
 - `row-kind` 表示行变更类型，例如 `INSERT`、`UPDATE_BEFORE`、`UPDATE_AFTER` 或 `DELETE`。
 
 ## 任务示例

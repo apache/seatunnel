@@ -22,6 +22,7 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.tuple.Pair;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.common.utils.HashUtils;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.IcebergCatalogLoader;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSourceConfig;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.source.split.IcebergFileScanTaskSplit;
@@ -102,7 +103,7 @@ public abstract class AbstractSplitEnumerator
                                         // TODO: Waiting for old version migration to complete
                                         // before remove
                                         if (split.getTablePath() == null) {
-                                            new IcebergFileScanTaskSplit(
+                                            return new IcebergFileScanTaskSplit(
                                                     catalogTables.values().stream()
                                                             .findFirst()
                                                             .get()
@@ -110,7 +111,7 @@ public abstract class AbstractSplitEnumerator
                                                     split.getTask(),
                                                     split.getRecordOffset());
                                         }
-                                        return null;
+                                        return split;
                                     })
                     .forEach(
                             split ->
@@ -190,7 +191,7 @@ public abstract class AbstractSplitEnumerator
     }
 
     private static int getSplitOwner(String splitId, int numReaders) {
-        return (splitId.hashCode() & Integer.MAX_VALUE) % numReaders;
+        return HashUtils.bucketIndex(splitId.hashCode(), numReaders);
     }
 
     protected void addPendingSplits(Collection<IcebergFileScanTaskSplit> newSplits) {
@@ -200,6 +201,11 @@ public abstract class AbstractSplitEnumerator
             pendingSplits.computeIfAbsent(ownerReader, r -> new ArrayList<>()).add(newSplit);
             log.info("Assigning {} to {} reader.", newSplit, ownerReader);
         }
+    }
+
+    /** Streaming scans periodically retry pending splits. */
+    boolean failOnAssignmentError() {
+        return false;
     }
 
     protected void assignPendingSplits(Set<Integer> pendingReaders) {
@@ -218,6 +224,9 @@ public abstract class AbstractSplitEnumerator
                             pendingReader,
                             e);
                     pendingSplits.put(pendingReader, pendingAssignmentForReader);
+                    if (failOnAssignmentError()) {
+                        throw e;
+                    }
                 }
             }
         }
