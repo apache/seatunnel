@@ -18,7 +18,9 @@
 package org.apache.seatunnel.engine.server.checkpoint.operation;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
@@ -71,16 +73,17 @@ public class CheckpointBarrierTriggerOperation extends TaskOperation {
      * barrier exists, its target task group is already registered on this worker. If it cannot be
      * found, that deployment has ended. The barrier is not retried: a pipeline restore deploys a
      * new task group at the same location, and a retried barrier would reach that deployment, which
-     * belongs to a new checkpoint coordinator and never completes this checkpoint.
+     * belongs to a new checkpoint coordinator and never completes this checkpoint. For the same
+     * reason an error is not reported once the deployment that got the barrier has ended: the
+     * report only names the location, so the restored coordinator would take it as its own.
      */
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        Task task =
-                server.getTaskExecutionService()
-                        .getExecutionContext(taskLocation.getTaskGroupLocation())
-                        .getTaskGroup()
-                        .getTask(taskLocation.getTaskID());
+        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
+        TaskGroupContext context =
+                taskExecutionService.getExecutionContext(taskLocation.getTaskGroupLocation());
+        Task task = context.getTaskGroup().getTask(taskLocation.getTaskID());
         task.getExecutionContext()
                 .getTaskExecutionService()
                 .asyncExecuteFunction(
@@ -90,6 +93,15 @@ public class CheckpointBarrierTriggerOperation extends TaskOperation {
                                 log.debug("CheckpointBarrierTriggerOperation [{}]", taskLocation);
                                 task.triggerBarrier(barrier);
                             } catch (Exception e) {
+                                if (!taskExecutionService.isActiveExecution(context)) {
+                                    log.warn(
+                                            "Barrier {} failed in {} after its deployment {} ended, the error is not reported",
+                                            barrier.getId(),
+                                            taskLocation,
+                                            context.getExecutionId(),
+                                            e);
+                                    return;
+                                }
                                 task.getExecutionContext()
                                         .sendToMaster(
                                                 new CheckpointErrorReportOperation(

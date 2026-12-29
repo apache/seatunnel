@@ -28,6 +28,7 @@ import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointBarrierTriggerOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.BlockTask;
@@ -58,11 +59,14 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import com.hazelcast.flakeidgen.FlakeIdGenerator;
 import com.hazelcast.internal.serialization.Data;
+import com.hazelcast.spi.impl.NodeEngineImpl;
+import com.hazelcast.spi.impl.operationservice.Operation;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
 
@@ -1216,6 +1220,86 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                                             Collections.singletonList(Long.MAX_VALUE),
                                             task.barriers));
         } finally {
+            taskExecutionService.cancelTaskGroup(groupLocation);
+            await().atMost(10, TimeUnit.SECONDS).until(deployment::isDone);
+        }
+    }
+
+    /**
+     * A task that fails to handle a barrier reports the error to the checkpoint coordinator. When
+     * its deployment ended in the meantime, the coordinator at that location belongs to the
+     * restored pipeline, so the error must not be reported.
+     */
+    @ParameterizedTest
+    @CsvSource({"false, false", "true, false", "false, true", "true, true"})
+    public void testBarrierErrorIsReportedOnlyByTheActiveDeployment(
+            boolean fromTask, boolean restored) throws Exception {
+        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
+        TaskGroupLocation groupLocation =
+                new TaskGroupLocation(jobId, pipeLineId, FLAKE_ID_GENERATOR.newId());
+        TaskLocation taskLocation = new TaskLocation(groupLocation, 0, 0);
+        CountDownLatch inBarrier = new CountDownLatch(1);
+        CountDownLatch releaseBarrier = new CountDownLatch(1);
+        List<Operation> reports = new CopyOnWriteArrayList<>();
+        BarrierRecordingTask failingTask =
+                new BarrierRecordingTask(taskLocation.getTaskID()) {
+                    @Override
+                    public TaskExecutionContext getExecutionContext() {
+                        return new TaskExecutionContext(
+                                this, (NodeEngineImpl) nodeEngine, null, taskExecutionService) {
+                            @Override
+                            public <E> InvocationFuture<E> sendToMaster(Operation operation) {
+                                reports.add(operation);
+                                return null;
+                            }
+                        };
+                    }
+
+                    @Override
+                    public void triggerBarrier(Barrier barrier) {
+                        inBarrier.countDown();
+                        try {
+                            releaseBarrier.await(30, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                        throw new IllegalStateException("the reader is gone");
+                    }
+                };
+        PassiveCompletableFuture<TaskExecutionState> deployment =
+                deployLocalTask(
+                        taskExecutionService,
+                        new TaskGroupDefaultImpl(
+                                groupLocation, "ts", Lists.newArrayList(failingTask)));
+        try {
+            sendFinalBarrier(taskLocation, fromTask).get(10, TimeUnit.SECONDS);
+            assertTrue(inBarrier.await(10, TimeUnit.SECONDS));
+            if (restored) {
+                taskExecutionService.cancelTaskGroup(groupLocation);
+                deployment.get(10, TimeUnit.SECONDS);
+                deployment =
+                        deployLocalTask(
+                                taskExecutionService,
+                                new TaskGroupDefaultImpl(
+                                        groupLocation,
+                                        "ts",
+                                        Lists.newArrayList(
+                                                new BarrierRecordingTask(
+                                                        taskLocation.getTaskID()))));
+            }
+            releaseBarrier.countDown();
+
+            if (restored) {
+                await().pollDelay(2, TimeUnit.SECONDS)
+                        .atMost(3, TimeUnit.SECONDS)
+                        .untilAsserted(() -> assertEquals(0, reports.size()));
+            } else {
+                await().atMost(10, TimeUnit.SECONDS)
+                        .untilAsserted(() -> assertEquals(1, reports.size()));
+                assertTrue(reports.get(0) instanceof CheckpointErrorReportOperation);
+            }
+        } finally {
+            releaseBarrier.countDown();
             taskExecutionService.cancelTaskGroup(groupLocation);
             await().atMost(10, TimeUnit.SECONDS).until(deployment::isDone);
         }

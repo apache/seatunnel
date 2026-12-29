@@ -356,6 +356,17 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         return taskGroupContext;
     }
 
+    /**
+     * Checks whether a deployment is still the active one at its location. A location is reused
+     * after a pipeline restore, so an ended deployment must not act in the name of the location.
+     *
+     * @param context the context of the deployment
+     * @return false when the deployment has ended, also when a newer one runs at its location
+     */
+    public boolean isActiveExecution(TaskGroupContext context) {
+        return context.equals(executionContexts.get(context.getTaskGroup().getTaskGroupLocation()));
+    }
+
     public ClassLoaderService getClassLoaderService() {
         return classLoaderService;
     }
