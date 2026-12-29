@@ -421,7 +421,7 @@ Markdown File Source 现在将 `child_ids` 声明为 `ARRAY<STRING>`，每行输
 - **结构化参数值现在只支持严格 JSON**
   - 以 `{` 或 `[` 开头、但不是合法 JSON 的参数值——包括 HOCON 简写（如 `-i k={a = 1}`）以及不平衡/格式错误的形式（如 `-i k=[a,b],c]` 或 `-i k='{"k":}'`）——现在会以 `StructuredValueParseException` 快速失败，而不再被部分解析或静默当作字符串处理。
   - **迁移指南**：请将结构化值改写为严格 JSON，使用双引号包裹的键和 `:` 分隔符，例如 `-i schema='{fields{id=int,name=string}}'` 必须改为 `-i schema='{"fields":{"id":"int","name":"string"}}'`。
-  - 有歧义的写法应加上引号加以区分，如 `-i option=[a-z]` 应根据配置项要求的类型写成 `-i option=["a-z"]` 表示 list 类型，或 `-i option='"[a-z]"'` 表示 string 类型。
+  - 有歧义的写法应加上引号加以区分，如 `-i option=[a-z]` 应根据配置项要求的类型写成 `-i option=[\"a-z\"]` 表示 list 类型，或 `-i option='"[a-z]"'` 表示 string 类型。
 
 - **`-i` key 和 value 现在会 trim，空 key 会被拒绝**
   - `-i 'k1= , k2=v2'` 现在会明确将空格去掉，k1的会变为空字符串，第二个键值对的key会变为`k2`而不是带空格的` k2`。

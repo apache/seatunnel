@@ -469,10 +469,9 @@ The Markdown file source now declares `child_ids` as `ARRAY<STRING>` and emits a
   - For example, `-i k="v"` is now equivalent to `-i k=v` (quotes are stripped). Double quotes are mainly intended for string values that contain structural delimiters such as commas (`,`), curly braces (`{}`), and square brackets (`[]`). Plain values without such characters do not need double quotes.
 
 - **Structured parameter values now support only strict JSON**
-
   - Values that start with `{` or `[` but are not valid JSON — including HOCON shorthand such as `-i k={a = 1}`, and unbalanced/malformed forms such as `-i k=[a,b],c]` or `-i k='{"k":}'` — now fail fast with a `StructuredValueParseException`, instead of being partially parsed or silently treated as a plain string.
   - **Migration guide:** rewrite structured values as strict JSON with double-quoted keys and `:` separators, for example `-i schema='{fields{id=int,name=string}}'` must become `-i schema='{"fields":{"id":"int","name":"string"}}'`.
-  - Ambiguous formats should add quotes to distinguish the option type: `-i option=[a-z]` should be written as `-i option=["a-z"]` for a list, or `-i option='"[a-z]"'` for a string.
+  - Ambiguous formats should add quotes to distinguish the option type: `-i option=[a-z]` should be written as `-i option=[\"a-z\"]` for a list, or `-i option='"[a-z]"'` for a string.
 
 - **`-i` keys and values are now trimmed, and empty keys are rejected**
   - `-i 'k1= , k2=v2'` now explicitly removes whitespace: `k1` becomes an empty string, and the key of the second pair becomes `k2` instead of ` k2`.
