@@ -464,18 +464,91 @@ class HiveSinkAggregatedCommitterOverwriteStreamingTest {
         return committer;
     }
 
+    @Test
+    void shouldCleanOnlyNewPartitionsAfterRestore(@TempDir Path tempDir) throws Exception {
+        Path a = tempDir.resolve("warehouse/pt=1");
+        Path b = tempDir.resolve("warehouse/pt=2");
+        Files.createDirectories(a);
+        Files.createDirectories(b);
+        Files.writeString(a.resolve("old"), "OLD");
+        Files.writeString(b.resolve("old"), "OLD");
+
+        List<String> snapshot;
+        try (TestableCommitter committer = localCommitter(localFileSystem())) {
+            committer.initializeCommitterState(Collections.emptyList());
+            commitPartition(committer, tempDir, a, 1, "A1");
+            commitPartition(committer, tempDir, a, 2, "A2");
+            snapshot = committer.snapshotCommitterState();
+        }
+
+        // The first two checkpoints have no pending moves to replay.
+        try (TestableCommitter committer = localCommitter(localFileSystem())) {
+            committer.initializeCommitterState(snapshot);
+            commitPartition(committer, tempDir, b, 3, "B3");
+            commitPartition(committer, tempDir, a, 4, "A4");
+        }
+        Assertions.assertFalse(Files.exists(a.resolve("old")));
+        Assertions.assertFalse(Files.exists(b.resolve("old")));
+        Assertions.assertEquals("B3", Files.readString(b.resolve("B3")));
+        for (String file : Arrays.asList("A1", "A2", "A4")) {
+            Assertions.assertEquals(file, Files.readString(a.resolve(file)));
+        }
+    }
+
+    @Test
+    void shouldDistinguishEmptyStateFromLegacyRestore(@TempDir Path tempDir) throws Exception {
+        for (boolean initialized : new boolean[] {false, true}) {
+            Path root = tempDir.resolve(Boolean.toString(initialized));
+            Path target = root.resolve("warehouse/pt=1");
+            Files.createDirectories(target);
+            Files.writeString(target.resolve("old"), "OLD");
+            try (TestableCommitter committer = localCommitter(localFileSystem())) {
+                if (initialized) {
+                    committer.initializeCommitterState(Collections.emptyList());
+                }
+                commitPartition(committer, root, target, 2, "A");
+            }
+            Assertions.assertEquals(!initialized, Files.exists(target.resolve("old")));
+            Assertions.assertEquals("A", Files.readString(target.resolve("A")));
+        }
+    }
+
+    private static void commitPartition(
+            TestableCommitter committer, Path root, Path target, long checkpointId, String value)
+            throws Exception {
+        FileAggregatedCommitInfo info = stagedInfo(root, target, 0, checkpointId, value, true);
+        Assertions.assertTrue(committer.commit(Collections.singletonList(info)).isEmpty());
+    }
+
     private static FileAggregatedCommitInfo stagedInfo(
             Path root, Path target, int writer, String value, boolean partitioned)
             throws Exception {
-        Path transaction = root.resolve("staging/T_job_" + writer + "_1");
+        return stagedInfo(root, target, writer, 1, value, partitioned);
+    }
+
+    private static FileAggregatedCommitInfo stagedInfo(
+            Path root,
+            Path target,
+            int writer,
+            long checkpointId,
+            String value,
+            boolean partitioned)
+            throws Exception {
+        Path transaction = root.resolve("staging/T_job_" + writer + "_" + checkpointId);
         Path source = transaction.resolve(value);
         Files.createDirectories(transaction);
         Files.writeString(source, value);
+        String partitionDir = target.getFileName().toString();
+        Map<String, List<String>> partitions =
+                partitioned
+                        ? Collections.singletonMap(
+                                partitionDir,
+                                Collections.singletonList(
+                                        partitionDir.substring(partitionDir.indexOf('=') + 1)))
+                        : Collections.emptyMap();
         return aggregatedCommitInfo(
                 transaction.toString(),
                 Collections.singletonMap(source.toString(), target.resolve(value).toString()),
-                partitioned
-                        ? Collections.singletonMap("pt=1", Collections.singletonList("1"))
-                        : Collections.emptyMap());
+                partitions);
     }
 }

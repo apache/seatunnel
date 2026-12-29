@@ -18,6 +18,7 @@
 package org.apache.seatunnel.connectors.seatunnel.hive.commit;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.sink.SupportCommitterState;
 import org.apache.seatunnel.connectors.seatunnel.file.config.HadoopConf;
 import org.apache.seatunnel.connectors.seatunnel.file.sink.commit.FileAggregatedCommitInfo;
 import org.apache.seatunnel.connectors.seatunnel.file.sink.commit.FileSinkAggregatedCommitter;
@@ -29,6 +30,7 @@ import org.apache.thrift.TException;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,7 +39,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 @Slf4j
-public class HiveSinkAggregatedCommitter extends FileSinkAggregatedCommitter {
+public class HiveSinkAggregatedCommitter extends FileSinkAggregatedCommitter
+        implements SupportCommitterState {
     private final String dbName;
     private final String tableName;
     private final boolean abortDropPartitionMetadata;
@@ -66,6 +69,9 @@ public class HiveSinkAggregatedCommitter extends FileSinkAggregatedCommitter {
      */
     private volatile Long minCheckpointIdSeen = null;
 
+    // A legacy checkpoint has no directory history, so it still needs the checkpoint id guard.
+    private boolean directoryStateInitialized;
+
     private final ReadonlyConfig readonlyConfig;
     private final HiveMetaStoreCatalog hiveMetaStore;
 
@@ -87,12 +93,26 @@ public class HiveSinkAggregatedCommitter extends FileSinkAggregatedCommitter {
     }
 
     @Override
+    public void initializeCommitterState(List<String> state) {
+        deletedTargetDirectories.clear();
+        deletedTargetDirectories.addAll(state);
+        directoryStateInitialized = true;
+    }
+
+    @Override
+    public List<String> snapshotCommitterState() {
+        return new ArrayList<>(deletedTargetDirectories);
+    }
+
+    @Override
     public List<FileAggregatedCommitInfo> commit(
             List<FileAggregatedCommitInfo> aggregatedCommitInfos) throws IOException {
         log.info("Aggregated commit infos: {}", aggregatedCommitInfos);
         if (dataSaveMode == org.apache.seatunnel.api.sink.DataSaveMode.DROP_DATA) {
             updateMinCheckpointIdSeen(aggregatedCommitInfos);
-            if (minCheckpointIdSeen != null && minCheckpointIdSeen > 1) {
+            if (!directoryStateInitialized
+                    && minCheckpointIdSeen != null
+                    && minCheckpointIdSeen > 1) {
                 log.info(
                         "DataSaveMode=DROP_DATA: skip deleting target directories before commit."
                                 + " Recovery is detected, minCheckpointIdSeen={}",

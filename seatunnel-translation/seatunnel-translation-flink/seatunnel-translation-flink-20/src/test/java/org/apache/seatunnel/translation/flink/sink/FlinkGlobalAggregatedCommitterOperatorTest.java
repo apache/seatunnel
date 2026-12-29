@@ -19,6 +19,7 @@ package org.apache.seatunnel.translation.flink.sink;
 
 import org.apache.seatunnel.api.serialization.DefaultSerializer;
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
+import org.apache.seatunnel.api.sink.SupportCommitterState;
 
 import org.apache.flink.runtime.checkpoint.OperatorSubtaskState;
 import org.apache.flink.streaming.api.connector.sink2.CommittableMessage;
@@ -28,12 +29,14 @@ import org.apache.flink.streaming.util.OneInputStreamOperatorTestHarness;
 import org.apache.flink.util.function.SerializableSupplier;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -46,7 +49,8 @@ class FlinkGlobalAggregatedCommitterOperatorTest {
     @Test
     void testLifecycleWithCheckpointRestoreAndCommit() throws Exception {
         // First lifecycle: no restore, only snapshot
-        SinkAggregatedCommitter<String, String> delegate1 = mock(SinkAggregatedCommitter.class);
+        StatefulCommitter delegate1 = mock(StatefulCommitter.class);
+        when(delegate1.snapshotCommitterState()).thenReturn(Collections.singletonList("A"));
         when(delegate1.combine(any()))
                 .thenAnswer(
                         invocation -> {
@@ -63,6 +67,7 @@ class FlinkGlobalAggregatedCommitterOperatorTest {
                 ignored = harness1) {
             harness1.initializeEmptyState();
             harness1.open();
+            verify(delegate1).initializeCommitterState(Collections.emptyList());
 
             // Process checkpoint 0: summary from subtask 0, lineage from subtask 0
             harness1.processElement(new CommittableSummary<>(0, 2, 0L, 1, 1, 0), 0);
@@ -85,7 +90,7 @@ class FlinkGlobalAggregatedCommitterOperatorTest {
         verify(delegate1, times(1)).close();
 
         // Second lifecycle: restore from snapshot0, then checkpoint 1 commit
-        SinkAggregatedCommitter<String, String> delegate2 = mock(SinkAggregatedCommitter.class);
+        StatefulCommitter delegate2 = mock(StatefulCommitter.class);
         when(delegate2.combine(any()))
                 .thenAnswer(
                         invocation -> {
@@ -112,7 +117,9 @@ class FlinkGlobalAggregatedCommitterOperatorTest {
                     0);
 
             // Verify restore called with combined old elements "oldA|oldB"
-            verify(delegate2).restoreCommit(Collections.singletonList("oldA|oldB"));
+            InOrder order = inOrder(delegate2);
+            order.verify(delegate2).initializeCommitterState(Collections.singletonList("A"));
+            order.verify(delegate2).restoreCommit(Collections.singletonList("oldA|oldB"));
             verify(delegate2, never()).commit(any());
 
             // Process checkpoint 1 elements
@@ -136,6 +143,48 @@ class FlinkGlobalAggregatedCommitterOperatorTest {
             verify(delegate2, times(1)).init();
         }
         verify(delegate2, times(1)).close();
+    }
+
+    private interface StatefulCommitter
+            extends SinkAggregatedCommitter<String, String>, SupportCommitterState {}
+
+    @Test
+    void testRestoreEmptyCommitterState() throws Exception {
+        StatefulCommitter first = mock(StatefulCommitter.class);
+        when(first.snapshotCommitterState()).thenReturn(Collections.emptyList());
+        OperatorSubtaskState snapshot = checkpoint(first, null, 1);
+        StatefulCommitter restored = mock(StatefulCommitter.class);
+        checkpoint(restored, snapshot, 2);
+        verify(restored).initializeCommitterState(Collections.emptyList());
+    }
+
+    @Test
+    void testLegacyRestoreDoesNotSavePartialHistory() throws Exception {
+        OperatorSubtaskState legacy = checkpoint(mock(SinkAggregatedCommitter.class), null, 1);
+        StatefulCommitter first = mock(StatefulCommitter.class);
+        OperatorSubtaskState snapshot = checkpoint(first, legacy, 2);
+        verify(first, never()).initializeCommitterState(any());
+        verify(first, never()).snapshotCommitterState();
+        StatefulCommitter restored = mock(StatefulCommitter.class);
+        checkpoint(restored, snapshot, 3);
+        verify(restored, never()).initializeCommitterState(any());
+    }
+
+    private OperatorSubtaskState checkpoint(
+            SinkAggregatedCommitter<String, String> delegate,
+            OperatorSubtaskState restored,
+            long id)
+            throws Exception {
+        try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+                harness = createHarness(createOperator(() -> delegate))) {
+            if (restored == null) {
+                harness.initializeEmptyState();
+            } else {
+                harness.initializeState(restored);
+            }
+            harness.open();
+            return harness.snapshot(id, id);
+        }
     }
 
     private FlinkGlobalAggregatedCommitterOperator<String, String> createOperator(

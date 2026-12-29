@@ -18,12 +18,22 @@
 package org.apache.seatunnel.translation.flink.sink;
 
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
+import org.apache.seatunnel.api.sink.SupportCommitterState;
 
+import org.apache.flink.api.common.state.ListState;
+import org.apache.flink.api.common.state.ListStateDescriptor;
+import org.apache.flink.api.common.typeutils.base.ListSerializer;
+import org.apache.flink.api.common.typeutils.base.StringSerializer;
 import org.apache.flink.api.connector.sink2.Committer;
 import org.apache.flink.core.io.SimpleVersionedSerializer;
 import org.apache.flink.runtime.state.StateInitializationContext;
+import org.apache.flink.runtime.state.StateSnapshotContext;
 import org.apache.flink.streaming.api.connector.sink2.GlobalCommitterOperator;
 import org.apache.flink.util.function.SerializableSupplier;
+
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.List;
 
 /**
  * A {@link GlobalCommitterOperator} that wraps SeaTunnel's {@link SinkAggregatedCommitter}.
@@ -41,6 +51,7 @@ final class FlinkGlobalAggregatedCommitterOperator<C, G>
     private static final long serialVersionUID = 1L;
 
     private final AggregatedCommitterFactory<C, G> factory;
+    private transient ListState<List<String>> committerState;
 
     /**
      * Constructs a new operator.
@@ -66,9 +77,37 @@ final class FlinkGlobalAggregatedCommitterOperator<C, G>
 
     @Override
     public void initializeState(StateInitializationContext context) throws Exception {
-        // Set the restored checkpoint ID on the actual committer before calling super.
         factory.setRestoredCheckpointId(context.getRestoredCheckpointId());
+        if (factory.statefulCommitter != null) {
+            // One list per global committer distinguishes an empty snapshot from a legacy restore.
+            ListState<List<String>> state =
+                    context.getOperatorStateStore()
+                            .getListState(
+                                    new ListStateDescriptor<>(
+                                            "seatunnel-aggregated-committer-state",
+                                            new ListSerializer<>(StringSerializer.INSTANCE)));
+            Iterator<List<String>> entries = state.get().iterator();
+            if (entries.hasNext() || !context.isRestored()) {
+                List<String> restored =
+                        entries.hasNext() ? entries.next() : Collections.emptyList();
+                if (entries.hasNext()) {
+                    throw new IllegalStateException("Expected a single global committer snapshot");
+                }
+                // The parent may replay pending committables during initialization.
+                factory.statefulCommitter.initializeCommitterState(restored);
+                committerState = state;
+            }
+        }
         super.initializeState(context);
+    }
+
+    @Override
+    public void snapshotState(StateSnapshotContext context) throws Exception {
+        super.snapshotState(context);
+        if (committerState != null) {
+            committerState.update(
+                    Collections.singletonList(factory.statefulCommitter.snapshotCommitterState()));
+        }
     }
 
     @Override
@@ -113,6 +152,7 @@ final class FlinkGlobalAggregatedCommitterOperator<C, G>
 
         private final SerializableSupplier<SinkAggregatedCommitter<C, G>> supplier;
         private transient FlinkSimpleAggregatedCommitter<C, G> committer;
+        private transient SupportCommitterState statefulCommitter;
 
         AggregatedCommitterFactory(SerializableSupplier<SinkAggregatedCommitter<C, G>> supplier) {
             this.supplier = supplier;
@@ -121,7 +161,11 @@ final class FlinkGlobalAggregatedCommitterOperator<C, G>
         @Override
         public Committer<CommitWrapper<C>> get() {
             if (committer == null) {
-                committer = new FlinkSimpleAggregatedCommitter<>(supplier.get());
+                SinkAggregatedCommitter<C, G> delegate = supplier.get();
+                committer = new FlinkSimpleAggregatedCommitter<>(delegate);
+                if (delegate instanceof SupportCommitterState) {
+                    statefulCommitter = (SupportCommitterState) delegate;
+                }
             }
             return committer;
         }
