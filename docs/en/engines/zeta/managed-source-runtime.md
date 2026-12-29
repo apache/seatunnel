@@ -120,7 +120,7 @@ Byte values are raw bytes and duration values are milliseconds.
 | `max-command-payload-bytes` | `524288` | Maximum payload before split/report chunking, at most 16 MiB and within the unreserved reader mailbox |
 | `poll-max-records` | `4096` | Maximum records per turn; byte and time budgets can end the turn earlier |
 | `poll-max-bytes` | `1048576` | Maximum estimated output bytes per poll turn |
-| `poll-soft-duration-ms` | `5` | Cooperative poll deadline and warning threshold |
+| `poll-soft-duration-ms` | `5` | Cooperative deadline, not a hard timeout. Fast turns check the clock at most 16 yield checks apart, switching back to every check near the deadline. Record and byte limits are checked every time. |
 | `poll-hard-duration-ms` | `1000` | Threshold before `wakeUp()` is requested |
 | `poll-cancellation-timeout-ms` | `30000` | Additional time before the task is failed and interrupted |
 | `idle-wait-ms` | `10` | Maximum idle wait; commands and asynchronous data notifications wake the owner early |

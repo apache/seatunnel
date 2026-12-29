@@ -58,9 +58,29 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 
 class ManagedSourceCheckpointStateTest {
+
+    @Test
+    void softClockSamplingNeverSkipsRecordOrByteLimits() {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        ManagedPollContext records = new ManagedPollContext(2, 100, deadline);
+        ManagedPollContext bytes = new ManagedPollContext(100, 2, deadline);
+        for (ManagedPollContext context : Arrays.asList(records, bytes)) {
+            Assertions.assertFalse(context.shouldYield());
+            context.recordEmitted(1);
+            Assertions.assertFalse(context.shouldYield());
+            context.recordEmitted(3);
+            Assertions.assertTrue(context.shouldYield());
+            Assertions.assertEquals(2, context.emittedRecords());
+            Assertions.assertEquals(4L, context.emittedBytes());
+        }
+        Assertions.assertEquals(0, records.remainingRecords());
+        Assertions.assertEquals(0L, bytes.remainingBytes());
+        Assertions.assertTrue(new ManagedPollContext(1, 1L, System.nanoTime()).shouldYield());
+    }
 
     @Test
     void shouldLatchGracefulCloseUntilSchemaCheckpointEnds() {

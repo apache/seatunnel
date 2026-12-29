@@ -22,8 +22,11 @@ import org.apache.seatunnel.api.source.managed.PollContext;
 /** Mutable poll budget owned by one Reader event-loop turn. */
 public final class ManagedPollContext implements PollContext {
     private final long deadlineNanos;
-    private int remainingRecords;
-    private long remainingBytes;
+    private static final int MAX_CLOCK_INTERVAL = 16;
+    private final int maxRecords;
+    private final long maxBytes;
+    private int skippedChecks;
+    private long previousCheck;
     private int emittedRecords;
     private long emittedBytes;
 
@@ -31,19 +34,19 @@ public final class ManagedPollContext implements PollContext {
         if (maxRecords <= 0 || maxBytes <= 0) {
             throw new IllegalArgumentException("Managed poll budgets must be positive");
         }
-        this.remainingRecords = maxRecords;
-        this.remainingBytes = maxBytes;
+        this.maxRecords = maxRecords;
+        this.maxBytes = maxBytes;
         this.deadlineNanos = deadlineNanos;
     }
 
     @Override
     public int remainingRecords() {
-        return remainingRecords;
+        return Math.max(0, maxRecords - emittedRecords);
     }
 
     @Override
     public long remainingBytes() {
-        return remainingBytes;
+        return Math.max(0L, maxBytes - emittedBytes);
     }
 
     @Override
@@ -53,7 +56,22 @@ public final class ManagedPollContext implements PollContext {
 
     @Override
     public boolean shouldYield() {
-        return remainingRecords <= 0 || remainingBytes <= 0 || System.nanoTime() >= deadlineNanos;
+        if (emittedRecords >= maxRecords || emittedBytes >= maxBytes) {
+            return true;
+        }
+        if (skippedChecks > 0) {
+            skippedChecks--;
+            return false;
+        }
+        long now = System.nanoTime();
+        long remaining = deadlineNanos - now;
+        // Only amortize the soft deadline for fast turns. Count checks, not rows: a filter
+        // may consume input without ever emitting. The independent hard watchdog stays active.
+        if (previousCheck != 0L && now - previousCheck < 50000L && remaining > 500000L) {
+            skippedChecks = MAX_CLOCK_INTERVAL - 1;
+        }
+        previousCheck = now;
+        return remaining <= 0L;
     }
 
     @Override
@@ -61,8 +79,6 @@ public final class ManagedPollContext implements PollContext {
         long boundedBytes = Math.max(0L, estimatedBytes);
         emittedRecords++;
         emittedBytes = Math.addExact(emittedBytes, boundedBytes);
-        remainingRecords = Math.max(0, remainingRecords - 1);
-        remainingBytes = Math.max(0L, remainingBytes - boundedBytes);
     }
 
     /** Returns the number of records emitted by this turn. */

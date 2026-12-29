@@ -107,7 +107,7 @@ seatunnel:
 | `reader-reserved-control-bytes` | `262144` | 为 checkpoint 和 terminal control 保留的字节 |
 | `worker-mailbox-max-bytes` | `268435456` | Worker 级受管 Source 共享内存上限 |
 | `max-command-payload-bytes` | `524288` | split/report 分片前的最大 payload，上限为 16 MiB，且不能超过 Reader 邮箱的非预留容量 |
-| `poll-max-records` | `4096` | 单次轮询记录数上限，达到字节或时间上限时提前结束 |
+| `poll-max-records` | `4096` | 单次轮询记录数上限。每次检查记录和字节预算；快速处理时最多间隔 16 次让出判断读取一次时钟，接近软截止时间后恢复逐次计时。 |
 | `poll-max-bytes` | `1048576` | 单次 poll turn 最大估算输出字节数 |
 | `poll-soft-duration-ms` | `5` | 协作式 poll deadline 和告警阈值 |
 | `poll-hard-duration-ms` | `1000` | 触发 `wakeUp()` 的阈值 |
