@@ -28,6 +28,11 @@ Sql Server CDC 连接器允许从 SqlServer 数据库读取快照数据和增量
 
 当 `startup.mode = initial` 时，连接器会先按并行 split 读取每个被监控表的快照，然后从快照结束时记录的 LSN 切换到增量流式读取。下游应当把快照阶段视为一次性的引导数据，不要依赖它做稳态读取。
 
+快照回补会读取各分片 LOW 与 HIGH 水位之间的 CDC 变更。HIGH 是数据库级的位置，因此其他表的变更可能推动 HIGH，
+而当前表在该区间没有变更。只要完整、有效的区间读取完成，当前表没有变更时回补也会正常结束，无需额外写入该表。
+超过 HIGH 的变更由后续增量阶段读取。
+若 CDC 清理或捕获实例替换导致所需区间已不可读，快照分片会报错。查询、事务清理和完成通知成功后才推进读取位置。
+
 :::tip
 
 在通过 JDBC 元数据发现表列信息时，SeaTunnel 会按精确的 schema/table 标识符对返回结果做二次过滤，以避免混入其他表的列（部分驱动会将
@@ -94,8 +99,8 @@ Sql Server CDC 连接器允许从 SqlServer 数据库读取快照数据和增量
 | connection.pool.size                           | Integer  | 否       | 20      | 连接池大小。                                                                                                                                                                                                                                                                                                        |
 | chunk-key.even-distribution.factor.upper-bound | Double   | 否       | 100     | 分块键分布因子的上界。此因子用于确定表数据是否均匀分布。如果计算的分布因子小于或等于此上界（即，(MAX(id) - MIN(id) + 1) / 行数），表分块将被优化以实现均匀分布。否则，如果分布因子较大，如果估计的分片数超过 `sample-sharding.threshold` 指定的值，表将被视为不均匀分布并使用基于采样的分片策略。默认值为 100.0。   |
 | chunk-key.even-distribution.factor.lower-bound | Double   | 否       | 0.05    | 分块键分布因子的下界。此因子用于确定表数据是否均匀分布。如果计算的分布因子大于或等于此下界（即，(MAX(id) - MIN(id) + 1) / 行数），表分块将被优化以实现均匀分布。否则，如果分布因子较小，如果估计的分片数超过 `sample-sharding.threshold` 指定的值，表将被视为不均匀分布并使用基于采样的分片策略。默认值为 0.05。    |
-| sample-sharding.threshold                      | int      | 否       | 1000    | 此配置指定了触发采样分片策略的估计分片数阈值。当分布因子超出 `chunk-key.even-distribution.factor.upper-bound` 和 `chunk-key.even-distribution.factor.lower-bound` 指定的范围，并且估计的分片数（计算为近似行数 / 分块大小）超过此阈值时，将使用采样分片策略。这可以帮助更有效地处理大型数据集。默认值为 1000 分片。 |
-| inverse-sampling.rate                          | int      | 否       | 1000    | 采样分片策略中使用的采样率的倒数。例如，如果此值设置为 1000，则意味着在采样过程中应用 1/1000 的采样率。此选项提供了控制采样粒度的灵活性，从而影响最终的分片数量。对于非常大的数据集，首选较低的采样率时，此选项特别有用。默认值为 1000。                                                                            |
+| sample-sharding.threshold                      | Integer      | 否       | 1000    | 此配置指定了触发采样分片策略的估计分片数阈值。当分布因子超出 `chunk-key.even-distribution.factor.upper-bound` 和 `chunk-key.even-distribution.factor.lower-bound` 指定的范围，并且估计的分片数（计算为近似行数 / 分块大小）超过此阈值时，将使用采样分片策略。这可以帮助更有效地处理大型数据集。默认值为 1000 分片。 |
+| inverse-sampling.rate                          | Integer      | 否       | 1000    | 采样分片策略中使用的采样率的倒数。例如，如果此值设置为 1000，则意味着在采样过程中应用 1/1000 的采样率。此选项提供了控制采样粒度的灵活性，从而影响最终的分片数量。对于非常大的数据集，首选较低的采样率时，此选项特别有用。默认值为 1000。                                                                            |
 | split.allow-sampling                         | Boolean  | 否       | true    | 是否启用基于采样的分片策略。当设置为 false 时，无论预估分片数是否超过阈值，系统都将回退到非均匀分片方式（迭代查询方式）。默认值为 true。 |
 | enable_concurrent_read                       | Boolean  | 否       | true    | 是否在快照阶段启用基于分片的并发读取。当设置为 false 时，source 会跳过分片分析，并以单个 split 读取整张表，适合没有索引的表。默认值为 true。 |
 | exactly_once                                   | Boolean  | 否       | false   | 启用精确一次语义。                                                                                                                                                                                                                                                                                                  |

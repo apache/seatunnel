@@ -212,25 +212,25 @@ public class ExpressionUtilsTest {
                                 Types.StructType.of(
                                         Types.NestedField.optional(
                                                 3, "other", Types.StringType.get()))));
-        for (String predicate :
-                new String[] {"info.name IS NULL", "INFO.name IS NULL", "t.info.name IS NULL"}) {
-            Delete delete = (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE " + predicate);
-            Assertions.assertThrows(
-                    IllegalArgumentException.class,
-                    () -> ExpressionUtils.convert(delete.getWhere(), schema, false),
-                    predicate);
+        for (boolean caseSensitive : new boolean[] {false, true}) {
+            for (String predicate :
+                    new String[] {
+                        "info.name IS NULL", "INFO.name IS NULL", "t.info.name IS NULL"
+                    }) {
+                Delete delete = (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE " + predicate);
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () -> ExpressionUtils.convert(delete.getWhere(), schema, caseSensitive),
+                        predicate + ", case_sensitive=" + caseSensitive);
+            }
+            // A plain table qualifier still binds the top-level field.
+            Delete qualifiedDelete =
+                    (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE t.name IS NULL");
+            assertEquals(
+                    Expressions.isNull("name").toString(),
+                    ExpressionUtils.convert(qualifiedDelete.getWhere(), schema, caseSensitive)
+                            .toString());
         }
-        Delete sensitiveDelete =
-                (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE info.name IS NULL");
-        Assertions.assertThrows(
-                IllegalArgumentException.class,
-                () -> ExpressionUtils.convert(sensitiveDelete.getWhere(), schema, true));
-        // A plain table qualifier still binds the top-level field.
-        Delete qualifiedDelete =
-                (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE t.name IS NULL");
-        assertEquals(
-                Expressions.isNull("name").toString(),
-                ExpressionUtils.convert(qualifiedDelete.getWhere(), schema, false).toString());
     }
 
     @Test

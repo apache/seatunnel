@@ -346,6 +346,8 @@ class SeaTunnelCLI:
             )
 
     def _cmd_resume(self, session_id: str):
+        from .memory import SessionLoadError
+
         if not session_id:
             sessions = self.session_manager.list_sessions(limit=5)
             for s in sessions:
@@ -368,6 +370,15 @@ class SeaTunnelCLI:
             )
         except FileNotFoundError:
             self.console.print(f"  Session not found: {session_id}", style="error")
+        except SessionLoadError:
+            # A kill mid-save can truncate a session file. json.load() would
+            # otherwise raise a bare JSONDecodeError here, which escapes this
+            # method uncaught and crashes the whole CLI process -- the main
+            # loop only guards the prompt call, not command handling.
+            self.console.print(
+                f"  Session {session_id} is damaged and cannot be resumed.",
+                style="error",
+            )
 
     def _cmd_new_session(self):
         if self.orchestrator.conversation_history:
@@ -1041,16 +1052,43 @@ class SeaTunnelCLI:
         elif result["type"] == "config":
             config = result["config"]
             explanation = result.get("explanation", "")
+            # Set when the repair budget ran out with the config still failing
+            # validation -- most often an engine `--check` rejection. It is
+            # still handed over, because a config needing one edit beats
+            # nothing, but it must not be presented as a finished one.
+            validation_failure = result.get("validation_failure")
 
             self.console.print()
             self.console.print(
                 Panel(
                     Syntax(config, "properties", theme="monokai", line_numbers=True),
-                    title="📋 Generated SeaTunnel Config",
-                    border_style="green",
+                    title=(
+                        "⚠ Generated SeaTunnel Config (did not pass validation)"
+                        if validation_failure
+                        else "📋 Generated SeaTunnel Config"
+                    ),
+                    border_style="yellow" if validation_failure else "green",
                     padding=(1, 2),
                 )
             )
+
+            if validation_failure:
+                self.console.print()
+                self.console.print(
+                    Panel(
+                        # The diagnostic is data, not markup -- it can come from a
+                        # config option/path name or quoted invalid input and may
+                        # contain brackets. Rendered as a plain str, Console would
+                        # parse it as Rich markup: a lowercase tag like [endpoint]
+                        # is silently dropped, and an unmatched closing tag like
+                        # [/opt/seatunnel/conf] raises MarkupError, so the panel
+                        # built to show the failure could hide it or crash instead.
+                        Text(validation_failure),
+                        title="⚠ Unresolved validation failure",
+                        border_style="yellow",
+                        padding=(1, 2),
+                    )
+                )
 
             if explanation:
                 self.console.print()
@@ -1247,8 +1285,24 @@ class SeaTunnelCLI:
         elif phase2 == "PASS":
             self.console.print("  [2] Engine --check:   [bold green]PASS[/bold green]", style="info")
         else:
-            self.console.print("  [2] Engine --check:   [bold red]FAIL[/bold red]", style="error")
-            self.console.print(f"      {phase2}", style="error")
+            # Label by what the verdict actually is. Only "FAIL:" is the engine
+            # rejecting the config; a TIMEOUT or an ERROR means the check never
+            # produced a verdict, and calling those FAIL is the exact confusion
+            # `_engine_rejection` exists to avoid.
+            engine_rejected = phase2.startswith("FAIL:")
+            if engine_rejected:
+                label = "[bold red]FAIL[/bold red]"
+            elif phase2.startswith("TIMEOUT"):
+                label = "[bold yellow]TIMEOUT[/bold yellow] (no verdict)"
+            else:
+                label = "[bold yellow]ERROR[/bold yellow] (did not run)"
+            self.console.print(f"  [2] Engine --check:   {label}", style="info")
+            # Text(), not a plain str: this is engine stderr, and Console parses
+            # a bare string as Rich markup. A diagnostic holding [endpoint]
+            # loses that text and one holding [/opt/seatunnel/conf] raises
+            # MarkupError -- and command dispatch has no try/except around it,
+            # so that would take down the REPL.
+            self.console.print(Text(f"      {phase2}"), style="error")
 
         # Overall
         self.console.print()
@@ -1256,11 +1310,35 @@ class SeaTunnelCLI:
             self.console.print(
                 Panel("Config is ready to execute.", title="Dry-run PASSED", border_style="green")
             )
-        else:
-            self.console.print(
-                Panel(result["summary"], title="Dry-run Issues Found", border_style="red")
+            return
+
+        # Something is only worth diagnosing if a gate actually produced an
+        # error to work from: local validation finding real problems, or the
+        # engine rejecting the config. A TIMEOUT or an ERROR means no gate
+        # reached a verdict, so there is nothing to repair from.
+        local_failed = not phase1.startswith("VALID")
+        engine_rejected = phase2 is not None and phase2.startswith("FAIL:")
+        diagnosable = local_failed or engine_rejected
+
+        self.console.print(
+            Panel(
+                Text(result["summary"]),
+                title=("Dry-run Issues Found" if diagnosable
+                       else "Dry-run Incomplete"),
+                border_style="red" if diagnosable else "yellow",
             )
-            self._show_error_and_diagnose(result["summary"])
+        )
+        if not diagnosable:
+            # Nothing evaluated this config, so there is no error text to
+            # repair from. Diagnosing anyway spends an LLM round on empty
+            # input and can hand back a gratuitously rewritten config -- the
+            # same invariant the generation path already honours.
+            self.console.print(
+                "  No gate reached a verdict, so the config was not diagnosed.",
+                style="warning",
+            )
+            return
+        self._show_error_and_diagnose(result["summary"])
 
     def _run_config(self):
         """Execute config with SeaTunnel engine (REST API or CLI fallback).

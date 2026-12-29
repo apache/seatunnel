@@ -103,7 +103,7 @@ public abstract class AbstractSplitEnumerator
                                         // TODO: Waiting for old version migration to complete
                                         // before remove
                                         if (split.getTablePath() == null) {
-                                            new IcebergFileScanTaskSplit(
+                                            return new IcebergFileScanTaskSplit(
                                                     catalogTables.values().stream()
                                                             .findFirst()
                                                             .get()
@@ -111,7 +111,7 @@ public abstract class AbstractSplitEnumerator
                                                     split.getTask(),
                                                     split.getRecordOffset());
                                         }
-                                        return null;
+                                        return split;
                                     })
                     .forEach(
                             split ->
@@ -203,6 +203,11 @@ public abstract class AbstractSplitEnumerator
         }
     }
 
+    /** Streaming scans periodically retry pending splits. */
+    boolean failOnAssignmentError() {
+        return false;
+    }
+
     protected void assignPendingSplits(Set<Integer> pendingReaders) {
         for (int pendingReader : pendingReaders) {
             List<IcebergFileScanTaskSplit> pendingAssignmentForReader =
@@ -219,6 +224,9 @@ public abstract class AbstractSplitEnumerator
                             pendingReader,
                             e);
                     pendingSplits.put(pendingReader, pendingAssignmentForReader);
+                    if (failOnAssignmentError()) {
+                        throw e;
+                    }
                 }
             }
         }

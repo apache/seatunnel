@@ -291,10 +291,10 @@ public class ExpressionUtils {
      * IllegalArgumentException} instead of silently binding to the first match, so a delete filter
      * can never target a different column than intended. Qualified nested references (for example
      * {@code info.name}) resolve segment by segment and keep their full canonical path; a leading
-     * qualifier that is not a schema field is treated as a table qualifier and dropped. Unresolved
-     * references return {@code null} here; {@link #resolveColumnName} then rejects unresolved
-     * nested references outright and emits other unresolved names by their leaf name, leaving those
-     * for Iceberg's binder to reject.
+     * qualifier that matches no schema field even ignoring case is treated as a table qualifier and
+     * dropped. Unresolved references return {@code null} here; {@link #resolveColumnName} then
+     * rejects unresolved nested references outright and emits other unresolved names by their leaf
+     * name, leaving those for Iceberg's binder to reject.
      */
     private static Types.NestedField resolveField(
             org.apache.iceberg.Schema schema, String columnName, boolean caseSensitive) {
@@ -306,7 +306,7 @@ public class ExpressionUtils {
             return field;
         }
         String[] segments = columnName.split("\\.");
-        if (segments.length > 1 && !isTopLevelField(schema, segments[0], caseSensitive)) {
+        if (segments.length > 1 && !isTopLevelField(schema, segments[0])) {
             // Leading table qualifier (for example t.id): resolve the remainder.
             String remainder = columnName.substring(segments[0].length() + 1);
             field = schema.findField(remainder);
@@ -354,10 +354,10 @@ public class ExpressionUtils {
         return column.getFullyQualifiedName();
     }
 
-    private static boolean isTopLevelField(
-            org.apache.iceberg.Schema schema, String name, boolean caseSensitive) {
+    // A differently cased struct name must never be stripped as a table qualifier.
+    private static boolean isTopLevelField(org.apache.iceberg.Schema schema, String name) {
         for (Types.NestedField column : schema.columns()) {
-            if (caseSensitive ? column.name().equals(name) : column.name().equalsIgnoreCase(name)) {
+            if (column.name().equalsIgnoreCase(name)) {
                 return true;
             }
         }
@@ -402,7 +402,7 @@ public class ExpressionUtils {
         // top-level leaf either. A qualifier alone (t.name) is not nested.
         String[] segments = qualifiedName.split("\\.");
         for (int i = 0; i < segments.length - 1; i++) {
-            if (isTopLevelField(schema, segments[i], false)) {
+            if (isTopLevelField(schema, segments[i])) {
                 return true;
             }
         }

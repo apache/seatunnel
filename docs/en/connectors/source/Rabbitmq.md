@@ -145,7 +145,7 @@ The schema fields of upstream data. For more details, please refer to [Schema Fe
 
 Used to read from multiple queues simultaneously. Each object in the array must contain `queue_name` and `schema`.
 
-### format [string]
+### format [enum]
 
 The message payload format. Supported values are `json` and `protobuf`. The default value is `json`.
 

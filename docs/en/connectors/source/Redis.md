@@ -70,7 +70,7 @@ downloaded from Maven Central.
 | single_field_name | string | yes when read_key_enabled=true | -      | Field name used for the value in the output row when reading single-value types (`string`, `list`, `set`, `zset`) |
 | batch_size     | int    | no                      | 10            | Batch size used to control the number of items fetched from Redis per round |
 | format         | string | no                      | json          | The format of upstream data: `json` or `text` |
-| schema         | config | no                      | -             | Schema of the produced rows. Required for `hash_key_parse_mode = kv`; optional for `format = text` (when omitted, the whole text value is read into one column) |
+| schema         | config | no                      | -             | Schema of the produced rows. Optional; it is needed for `hash_key_parse_mode = kv` to take effect (without it, hash data is emitted as a single JSON string column regardless of the parse mode). For `format = text`, when omitted the whole text value is read into one column |
 | field_delimiter | string | no                      | ,             | The separator between columns in a row of data. Only needed for `text` format |
 | common-options |        | no                      | -             | Source plugin common parameters, please refer to [Source Common Options](../common-options/source-common-options.md) for details |
 

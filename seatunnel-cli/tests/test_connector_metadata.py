@@ -390,5 +390,56 @@ class ConnectorMetadataSyncTest(unittest.TestCase):
         self.assertEqual(required_options[0]["connector_type"], "transform")
 
 
+class ValidateConnectorOptionsTest(unittest.TestCase):
+    """A required option can still carry a defaultValue -- e.g.
+    JdbcSinkOptions.SCHEMA_SAVE_MODE, which JdbcSinkFactory lists in
+    `.required(...)` while the Option itself defaults to
+    CREATE_SCHEMA_WHEN_NOT_EXIST. Omitting it is valid; the engine supplies
+    the default. `validate_connector_options` used to flag it as missing
+    regardless, and since it runs at the local (phase 1) gate, that false
+    positive stopped the config from ever reaching the engine's own
+    `--check`.
+    """
+
+    def test_a_required_option_with_a_default_is_not_reported_missing(self):
+        metadata = {
+            "required": [
+                {"key": "url", "rule_type": "absolutely_required"},
+                {
+                    "key": "schema_save_mode",
+                    "rule_type": "absolutely_required",
+                    "default": "CREATE_SCHEMA_WHEN_NOT_EXIST",
+                },
+            ],
+            "optional": [],
+        }
+        with patch(
+            "seatunnel_cli.connectors.fetch_connector_metadata",
+            return_value=metadata,
+        ):
+            result = connectors.validate_connector_options(
+                "Jdbc", {"url"}, connector_type="sink"
+            )
+
+        self.assertEqual(result["missing_required"], [])
+        self.assertTrue(result["valid"])
+
+    def test_a_required_option_without_a_default_is_still_reported_missing(self):
+        metadata = {
+            "required": [{"key": "url", "rule_type": "absolutely_required"}],
+            "optional": [],
+        }
+        with patch(
+            "seatunnel_cli.connectors.fetch_connector_metadata",
+            return_value=metadata,
+        ):
+            result = connectors.validate_connector_options(
+                "Jdbc", set(), connector_type="sink"
+            )
+
+        self.assertEqual(result["missing_required"], ["url"])
+        self.assertFalse(result["valid"])
+
+
 if __name__ == "__main__":
     unittest.main()

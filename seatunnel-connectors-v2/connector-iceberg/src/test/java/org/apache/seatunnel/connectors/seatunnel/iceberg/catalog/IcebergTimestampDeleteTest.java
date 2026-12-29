@@ -165,9 +165,16 @@ class IcebergTimestampDeleteTest {
 
     @Test
     void deleteWithUnresolvedNestedReferenceFailsBeforeCommit() throws Exception {
+        for (boolean caseSensitive : new boolean[] {false, true}) {
+            assertUnresolvedDeleteFailsBeforeCommit(caseSensitive);
+        }
+    }
+
+    private void assertUnresolvedDeleteFailsBeforeCommit(boolean caseSensitive) throws Exception {
         Map<String, Object> config = new HashMap<>();
         config.put(IcebergCommonOptions.KEY_CATALOG_NAME.key(), "test");
         config.put(IcebergCommonOptions.CATALOG_PROPS.key(), Collections.emptyMap());
+        config.put(IcebergCommonOptions.KEY_CASE_SENSITIVE.key(), caseSensitive);
         try (InMemoryCatalog setup = new InMemoryCatalog();
                 MockedConstruction<IcebergCatalogLoader> ignored =
                         Mockito.mockConstruction(
@@ -199,14 +206,19 @@ class IcebergTimestampDeleteTest {
             try {
                 TablePath path = TablePath.of("test", "events");
                 long snapshotId = table.currentSnapshot().snapshotId();
-                assertThrows(
-                        IllegalArgumentException.class,
-                        () ->
-                                catalog.executeSql(
-                                        path, "DELETE FROM test.events WHERE info.name IS NULL"));
-                table.refresh();
-                assertEquals(snapshotId, table.currentSnapshot().snapshotId());
-                assertEquals(new HashSet<>(Arrays.asList(1, 2)), readIds(table));
+                for (String column : new String[] {"info.name", "INFO.name"}) {
+                    assertThrows(
+                            IllegalArgumentException.class,
+                            () ->
+                                    catalog.executeSql(
+                                            path,
+                                            "DELETE FROM test.events WHERE "
+                                                    + column
+                                                    + " IS NULL"));
+                    table.refresh();
+                    assertEquals(snapshotId, table.currentSnapshot().snapshotId());
+                    assertEquals(new HashSet<>(Arrays.asList(1, 2)), readIds(table));
+                }
             } finally {
                 catalog.close();
             }
