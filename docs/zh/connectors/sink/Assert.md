@@ -104,7 +104,7 @@ Assert 是一个用于校验任务输出结果的数据接收器。它可以按�
 
 与规则类型相关的值。当`rule_type`为`MIN`、`MAX`、`MIN_LENGTH`、`MAX_LENGTH`、`MIN_ROW`或`MAX_ROW`时，用户需要为`rule_value`分配一个值。
 
-对于 `MIN` 和 `MAX`，边界值为闭区间（包含边界本身），并使用精确数值比较，从而确保 64 位整数（例如超过 `2^53` 的 `bigint` 值）以及小数边界都不会因 `double` 精度丢失而产生误判。
+对于 `MIN` 和 `MAX`，边界值为闭区间（包含边界本身）。整数边界以及带引号的数字字符串边界（例如 `"9007199254740993.0"`）会使用精确的 `BigDecimal` 进行比较，从而避免 64 位整数（超过 `2^53` 的 `bigint` 值）因 `double` 精度丢失而产生误判；不带引号的小数字面量（例如 `9007199254740993.0`）在 HOCON 解析阶段会被解析为 `double`，仍沿用 `double` 比较语义。
 
 ### equals_to [boolean | numeric | string | ConfigList | ConfigMap]
 

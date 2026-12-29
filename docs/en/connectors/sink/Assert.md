@@ -104,7 +104,7 @@ The following rules are supported for now
 
 The value related to rule type. When the `rule_type` is `MIN`, `MAX`, `MIN_LENGTH`, `MAX_LENGTH`, `MIN_ROW` or `MAX_ROW`, users need to assign a value to the `rule_value`.
 
-For `MIN` and `MAX`, bounds are inclusive and compared with exact numeric precision so 64-bit integers (such as `bigint` values beyond `2^53`) and fractional bounds are both evaluated without `double` rounding loss.
+For `MIN` and `MAX`, bounds are inclusive. Integer bounds and quoted numeric string bounds (such as `"9007199254740993.0"`) are compared with exact `BigDecimal` precision so 64-bit integers (`bigint` values beyond `2^53`) do not suffer `double` rounding loss. Unquoted decimal literals (such as `9007199254740993.0`) are parsed as `double` by HOCON and retain `double` comparison semantics.
 
 ### equals_to [boolean | numeric | string | ConfigList | ConfigMap]
 
