@@ -247,9 +247,42 @@ class SlotAllocationStrategyTest {
     }
 
     @Test
-    void systemLoadDoesNotApplyTheDefaultToOccupiedWorkersWithoutSamples() {
-        // No usage estimate was available at selection time. Only the slot count changes.
-        assertSame(workerOne, selectAfterFirstLoadReports(5));
+    void systemLoadEstimatesOccupiedSlotsWhenFirstReportsArriveBetweenSelections() {
+        // A costs 0.20 / 5 per slot. Its weight drops to 0.652, below B's 0.675.
+        assertSame(workerTwo, selectAfterFirstLoadReports(5));
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void systemLoadChargesAllEarlierSelectionsAgainstTheOriginalSlotCount() {
+        setSlots(workerOne, 5, 5);
+        SystemLoadStrategy strategy = new SystemLoadStrategy();
+        Map<Address, SlotAssignedProfile> assignments = new HashMap<>();
+        strategy.setWorkerAssignedSlots(assignments);
+        assertSame(workerOne, strategy.selectWorker(workers).orElseThrow());
+        assertSame(workerOne, strategy.selectWorker(workers).orElseThrow());
+
+        setSlots(workerOne, 7, 3);
+        strategy.updateWorkerLoad(workerOneAddress, new SystemLoadInfo(0.20, 0.20));
+        // Both slots cost 0.04, even if the worker now reports seven occupied slots.
+        assertEquals(0.594, strategy.calculateWeight(workerOne, assignments), 1e-9);
+        assertEquals(2, legacyAssignedSlots(strategy));
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void systemLoadRetainsTheFirstEstimateAfterTheSampleLeavesTheWindow() {
+        setSlots(workerOne, 5, 5);
+        SystemLoadStrategy strategy = new SystemLoadStrategy();
+        Map<Address, SlotAssignedProfile> assignments = new HashMap<>();
+        strategy.setWorkerAssignedSlots(assignments);
+        assertSame(workerOne, strategy.selectWorker(workers).orElseThrow());
+        strategy.updateWorkerLoad(workerOneAddress, new SystemLoadInfo(0.20, 0.20));
+        for (int i = 0; i < 5; i++) {
+            strategy.updateWorkerLoad(workerOneAddress, new SystemLoadInfo(0.50, 0.50));
+        }
+        assertSame(workerOne, strategy.selectWorker(workers).orElseThrow());
+        assertEquals(0.04, assignments.get(workerOneAddress).getSingleSlotUseResource());
     }
 
     @Test

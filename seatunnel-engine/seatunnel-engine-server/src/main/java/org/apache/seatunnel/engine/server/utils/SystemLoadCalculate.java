@@ -172,6 +172,12 @@ public class SystemLoadCalculate {
         return new WorkerScore(workerProfile, true, weight, singleSlotUseResource);
     }
 
+    public static double estimateSlotUsage(SystemLoadInfo firstLoad, int assignedSlots) {
+        SystemLoadCalculate calculate = new SystemLoadCalculate();
+        calculate.addUtilizationData(firstLoad.getCpuPercentage(), firstLoad.getMemPercentage());
+        return estimateSlotUsage(calculate.calculateSchedulingPriority(), assignedSlots);
+    }
+
     private static double estimateSlotUsage(double idleRate, int assignedSlots) {
         return assignedSlots == 0
                 ? DEFAULT_SLOT_USAGE
