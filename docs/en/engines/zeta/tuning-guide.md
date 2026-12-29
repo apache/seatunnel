@@ -316,7 +316,7 @@ Before making any configuration changes, collect the following data to establish
 
 #### 4.1 Health Monitor Logs
 
-SeaTunnel outputs health monitor logs periodically (every 60 seconds by default). These contain critical metrics:
+SeaTunnel outputs health monitor logs periodically (every 20 seconds by default, configurable via the Hazelcast property `hazelcast.health.monitoring.delay.seconds`). These contain critical metrics:
 
 ```log
 [] 2025-07-04 16:42:54,818 INFO  [c.h.i.d.HealthMonitor] [hz.main.HealthMonitor] -

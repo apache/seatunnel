@@ -97,6 +97,7 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | custom_sql                   | String  | 否       | -                            | 当data_save_mode选择CUSTOM_PROCESSING时，您应该填写CUSTOM_SQL参数。此参数通常填充可以执行的SQL。SQL将在同步任务之前执行。                                       |
 | enable_upsert                | Boolean | 否       | true                         | 通过 `primary_keys` 启用 upsert，如果任务没有重复键数据，将此参数设置为 `false` 可以加快数据导入                                                                                                          |
 | multi_table_sink_replica     | Int     | 否       | 1                            | 多表写入时使用的 Sink Writer 副本数量。                                                                                                          |
+| oracle_insert_mode           | Enum    | 否       | CONVENTIONAL                 | Oracle 写入模式。`CONVENTIONAL` 使用普通 insert 语句；`APPEND_VALUES` 在仅插入写入时添加 Oracle `APPEND_VALUES` 提示。                                                                                                           |
 
 ### 提示
 

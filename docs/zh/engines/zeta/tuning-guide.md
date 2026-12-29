@@ -312,7 +312,7 @@ seatunnel:
 
 #### 4.1 健康监控日志
 
-SeaTunnel 定期输出健康监控日志（默认每 60 秒一次）。这些日志包含关键指标：
+SeaTunnel 定期输出健康监控日志（默认每 20 秒一次，可通过 Hazelcast 属性 `hazelcast.health.monitoring.delay.seconds` 配置）。这些日志包含关键指标：
 
 ```log
 [] 2025-07-04 16:42:54,818 INFO  [c.h.i.d.HealthMonitor] [hz.main.HealthMonitor] -
