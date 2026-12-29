@@ -52,17 +52,26 @@ final class ProcessSlotService extends DefaultSlotService {
     }
 
     /**
-     * Hold the same monitor used by the heartbeat snapshot until both resources are assigned. The
-     * slot service generates the assignment token. If process admission fails, return the slot
-     * before any caller can observe a partial grant.
+     * Hold the heartbeat monitor until both resources are assigned. A retried request returns its
+     * original grant without charging the job twice. Roll back a refused reservation before any
+     * caller can observe a partial grant.
      *
      * @param jobId requesting job
      * @param requested resources needed by one task group
+     * @param sequence unique identity shared by the request and its slot
      * @return a snapshot reflecting both the slot and the process decision
      */
     @Override
-    public synchronized SlotAndWorkerProfile requestSlot(long jobId, ResourceProfile requested) {
-        SlotAndWorkerProfile result = super.requestSlot(jobId, requested);
+    public synchronized SlotAndWorkerProfile requestSlot(
+            long jobId, ResourceProfile requested, String sequence) {
+        SlotProfile existing = findAssignment(sequence);
+        if (existing != null) {
+            if (existing.getOwnerJobID() != jobId) {
+                throw new IllegalStateException("Slot request already belongs to another job");
+            }
+            return new SlotAndWorkerProfile(getWorkerProfile(), existing);
+        }
+        SlotAndWorkerProfile result = super.requestSlot(jobId, requested, sequence);
         SlotProfile slot = result.getSlotProfile();
         if (slot == null) {
             return result;
@@ -90,18 +99,11 @@ final class ProcessSlotService extends DefaultSlotService {
         return profile;
     }
 
-    /**
-     * Capture the token before the fixed slot is cleared. Only a successful, validated release may
-     * return capacity. Waiting for process termination must not block unrelated slot grants.
-     */
+    /** Release process capacity only after validation, outside the slot service monitor. */
     @Override
     public void releaseSlot(long jobId, SlotProfile slot) {
-        String sequence;
-        synchronized (this) {
-            sequence = slot.getSequence();
-            super.releaseSlot(jobId, slot);
-        }
-        resources.releaseSlot(jobId, sequence);
+        super.releaseSlot(jobId, slot);
+        resources.releaseSlot(jobId, slot.getSequence());
     }
 
     /** A reset discards the old assignment map, including reservations without a deployment. */

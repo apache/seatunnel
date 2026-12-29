@@ -71,10 +71,14 @@ import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
+import org.apache.seatunnel.engine.server.task.operation.CancelTaskOperation;
+import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import org.apache.seatunnel.resource.process.SeaTunnelProcessWorker;
 import org.apache.seatunnel.resource.process.lease.JobProcessLease;
 
@@ -366,7 +370,20 @@ public class JobCheckpointIsolationIT {
             SeaTunnelServer owner = worker.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
             awaitJobStatus(job, JobStatus.RUNNING);
             awaitEventCount(NEIGHBOUR_PROBE, CheckpointIsolationProbeLog.SNAPSHOT, 3);
+            JobMaster jobMaster = server.getCoordinatorService().getJobMaster(job.getJobId());
+            TaskGroupLocation group =
+                    jobMaster
+                            .getPhysicalPlan()
+                            .getPipelineList()
+                            .get(0)
+                            .getPhysicalVertexList()
+                            .get(0)
+                            .getTaskGroupLocation();
+            String executionKey = PhysicalVertex.executionIdKey(group);
             for (int attempt = 1; attempt <= 2; attempt++) {
+                Long previous = (Long) jobMaster.getRunningJobStateIMap().get(executionKey);
+                Assertions.assertNotNull(previous);
+                CancelTaskOperation delayedCancel = new CancelTaskOperation(group, previous);
                 Files.createFile(CheckpointIsolationProbeLog.pauseMarker(NEIGHBOUR_PROBE, attempt));
                 awaitEventCount(NEIGHBOUR_PROBE, CheckpointIsolationProbeLog.PAUSED, attempt);
                 List<Event> before = events(NEIGHBOUR_PROBE);
@@ -407,6 +424,16 @@ public class JobCheckpointIsolationIT {
                 child.onExit().get(15, TimeUnit.SECONDS);
                 awaitEventCount(NEIGHBOUR_PROBE, CheckpointIsolationProbeLog.RESTORED, attempt);
                 awaitJobStatus(job, JobStatus.RUNNING);
+                // Deliver the previous JVM's cancellation after the same group has restarted.
+                // The replacement must keep checkpointing and still accept the real job cancel.
+                Long replacement = (Long) jobMaster.getRunningJobStateIMap().get(executionKey);
+                Assertions.assertNotNull(replacement);
+                Assertions.assertNotEquals(previous, replacement);
+                NodeEngineUtil.sendOperationToMemberNode(
+                                master.node.getNodeEngine(),
+                                delayedCancel,
+                                worker.getCluster().getLocalMember().getAddress())
+                        .get(30, TimeUnit.SECONDS);
                 long generation = attempt + 1L;
                 Awaitility.await()
                         .atMost(60, TimeUnit.SECONDS)
@@ -439,6 +466,8 @@ public class JobCheckpointIsolationIT {
                                 .orElseThrow();
                 Assertions.assertEquals(committedRows, probeRows(restored));
                 Assertions.assertEquals(generation, lastWriterId(after));
+                Assertions.assertEquals(
+                        replacement, jobMaster.getRunningJobStateIMap().get(executionKey));
                 Assertions.assertEquals(
                         "1",
                         owner.getSlotService().getWorkerProfile().processSummary().get("reserved"));

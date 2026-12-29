@@ -29,6 +29,15 @@ public interface SlotService {
 
     SlotAndWorkerProfile requestSlot(long jobID, ResourceProfile resourceProfile);
 
+    /**
+     * Requests a slot with an assignment sequence chosen before dispatch. Implementations that do
+     * not advertise process reservations retain their existing allocation protocol.
+     */
+    default SlotAndWorkerProfile requestSlot(
+            long jobId, ResourceProfile resourceProfile, String sequence) {
+        return requestSlot(jobId, resourceProfile);
+    }
+
     SlotContext getSlotContext(SlotProfile slotProfile);
 
     void releaseSlot(long jobId, SlotProfile slotProfile);

@@ -39,6 +39,8 @@ import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
 import org.apache.seatunnel.engine.server.service.slot.SlotService;
 import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
+import org.apache.seatunnel.engine.server.task.operation.CancelTaskOperation;
+import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
@@ -190,10 +192,10 @@ public class SaturatedSlotPoolRestoreIT {
             sampler = new RestoreWindowSampler(masterNode, workerNode, jobId);
             sampler.start();
 
-            // The worker reuses its fixed slot objects. Retain the pre-restore assignment tokens.
-            Map<Integer, String> originalAssignments = new HashMap<>();
+            // Keep the actual objects returned locally. Copying the tokens would hide aliasing.
+            Map<Integer, SlotProfile> originalAssignments = new HashMap<>();
             for (SlotProfile slot : liveWorkerProfile(workerNode).getAssignedSlots()) {
-                originalAssignments.put(slot.getSlotID(), slot.getSequence());
+                originalAssignments.put(slot.getSlotID(), slot);
             }
             Assertions.assertEquals(POOL_SIZE, originalAssignments.size());
             TaskGroupLocation group =
@@ -206,6 +208,7 @@ public class SaturatedSlotPoolRestoreIT {
                             .getTaskGroupLocation();
             TaskExecutionService tasks = seaTunnelServer(workerNode).getTaskExecutionService();
             long failedExecution = tasks.getActiveExecutionContext(group).getExecutionId();
+            CancelTaskOperation delayedCancel = new CancelTaskOperation(group, failedExecution);
             recorder.arm();
             awaitFailure(recorder);
             awaitRestoredWriter(recorder);
@@ -255,6 +258,11 @@ public class SaturatedSlotPoolRestoreIT {
             // The replacement must keep its slot and keep writing after the old FAILED arrives.
             long replacement = tasks.getActiveExecutionContext(group).getExecutionId();
             Assertions.assertNotEquals(failedExecution, replacement);
+            NodeEngineUtil.sendOperationToMemberNode(
+                            masterNode.node.getNodeEngine(),
+                            delayedCancel,
+                            workerNode.getCluster().getLocalMember().getAddress())
+                    .get(30, TimeUnit.SECONDS);
             Method report =
                     TaskExecutionService.class.getDeclaredMethod(
                             "reportCompletion", long.class, TaskExecutionState.class);
@@ -271,16 +279,9 @@ public class SaturatedSlotPoolRestoreIT {
             // Replaying an old token must leave the new assignment intact, even for the same job.
             SlotService slots = seaTunnelServer(workerNode).getSlotService();
             for (SlotProfile current : liveWorkerProfile(workerNode).getAssignedSlots()) {
-                String oldToken = originalAssignments.get(current.getSlotID());
-                Assertions.assertNotNull(oldToken);
-                Assertions.assertNotEquals(oldToken, current.getSequence());
-                SlotProfile original =
-                        new SlotProfile(
-                                current.getWorker(),
-                                current.getSlotID(),
-                                current.getResourceProfile(),
-                                oldToken);
-                original.assign(jobId);
+                SlotProfile original = originalAssignments.get(current.getSlotID());
+                Assertions.assertNotNull(original);
+                Assertions.assertNotEquals(original.getSequence(), current.getSequence());
                 Assertions.assertThrows(
                         WrongTargetSlotException.class, () -> slots.getSlotContext(original));
                 Assertions.assertThrows(

@@ -436,11 +436,12 @@ final class ProcessResourceManager extends AbstractResourceManager
      * Cancels only the current attempt. An unresponsive executor is retired after the cancellation
      * deadline.
      */
-    void cancel(TaskGroupLocation group) {
+    void cancel(TaskGroupLocation group, long executionId) {
         JobAllocation job = lookup(group.getJobId());
         if (job != null) {
             job.cancel(
                     group,
+                    executionId,
                     () -> retire(job, "Executor did not acknowledge cancellation of " + group));
         }
     }

@@ -40,6 +40,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfi
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOperationStats;
 
 import org.junit.jupiter.api.Assertions;
@@ -69,6 +70,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -241,6 +243,65 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
         } finally {
             manager.close();
         }
+    }
+
+    /** A failed request can reach the worker after its caller has already abandoned it. */
+    @Test
+    void reclaimOnlyTheLostGrantAndRetryAfterReleaseFailure() throws Exception {
+        Address address = new Address("localhost", 5801);
+        WorkerProfile worker = processProfile(address, UUID.randomUUID(), 1, 0);
+        ProcessSlotRequests requests = new ProcessSlotRequests();
+        SlotProfile[] slots = new SlotProfile[2];
+        for (int i = 0; i < slots.length; i++) {
+            int id = i;
+            CompletableFuture<SlotAndWorkerProfile> reply = new CompletableFuture<>();
+            CompletableFuture<SlotAndWorkerProfile> result =
+                    requests.request(
+                            worker,
+                            sequence -> {
+                                slots[id] =
+                                        new SlotProfile(
+                                                address, id, new ResourceProfile(), sequence);
+                                slots[id].assign(91L);
+                                return reply;
+                            });
+            if (id == 0) {
+                reply.complete(new SlotAndWorkerProfile(worker, slots[id]));
+                Assertions.assertSame(slots[id], result.join().getSlotProfile());
+            } else {
+                reply.completeExceptionally(new IOException("Connection closed"));
+                Assertions.assertTrue(result.isCompletedExceptionally());
+            }
+        }
+
+        worker.setAssignedSlots(slots);
+        // Neither a wrong job nor a wrong slot with a copied sequence can revoke a sibling.
+        requests.release(92L, slots[0]);
+        SlotProfile wrong =
+                new SlotProfile(address, 1, new ResourceProfile(), slots[0].getSequence());
+        wrong.assign(91L);
+        requests.release(91L, wrong);
+        CompletableFuture<Void> pending = new CompletableFuture<>();
+        List<SlotProfile> released = new ArrayList<>();
+        Function<SlotProfile, CompletableFuture<Void>> release =
+                slot -> {
+                    released.add(slot);
+                    return pending;
+                };
+        // Another master reconciles inherited assignments against the published pipeline map.
+        new ProcessSlotRequests().reclaim(worker, release);
+        Assertions.assertTrue(released.isEmpty());
+        requests.reclaim(worker, release);
+        requests.reclaim(worker, release);
+        Assertions.assertEquals(List.of(slots[1]), released);
+        pending.completeExceptionally(new IOException("Release failed"));
+        requests.reclaim(
+                worker,
+                slot -> {
+                    released.add(slot);
+                    return CompletableFuture.completedFuture(null);
+                });
+        Assertions.assertEquals(List.of(slots[1], slots[1]), released);
     }
 
     private static WorkerProfile processProfile(Address address, UUID id, long sequence, int free) {

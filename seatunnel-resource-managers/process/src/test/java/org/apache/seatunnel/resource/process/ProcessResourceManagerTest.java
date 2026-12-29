@@ -330,8 +330,12 @@ class ProcessResourceManagerTest {
             slots.init();
             try {
                 ResourceProfile request = new ResourceProfile();
-                SlotProfile first = slots.requestSlot(1L, request).getSlotProfile();
+                SlotProfile first = slots.requestSlot(1L, request, "original").getSlotProfile();
                 assertNotNull(first);
+                assertEquals(first, slots.requestSlot(1L, request, "original").getSlotProfile());
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> slots.requestSlot(2L, request, "original"));
                 SlotAndWorkerProfile denied = slots.requestSlot(2L, request);
                 assertNull(denied.getSlotProfile());
                 assertEquals(1, denied.getWorkerProfile().getAssignedSlots().length);
@@ -674,7 +678,7 @@ class ProcessResourceManagerTest {
             long otherPid = pid(output, 3);
             assertNotEquals(firstPid, otherPid);
             assertNotEquals(ProcessHandle.current().pid(), firstPid);
-            manager.cancel(a.getTaskGroupLocation());
+            manager.cancel(a.getTaskGroupLocation(), a.getExecutionId());
             TaskExecutionState cancelled = events.poll(20, TimeUnit.SECONDS);
             assertNotNull(cancelled);
             assertEquals(ExecutionState.CANCELED, cancelled.getExecutionState());
@@ -690,7 +694,7 @@ class ProcessResourceManagerTest {
             assertTrue(manager.isActive(c.getTaskGroupLocation()));
             ProcessHandle other = ProcessHandle.of(otherPid).orElseThrow();
             assertTrue(other.isAlive());
-            manager.cancel(c.getTaskGroupLocation());
+            manager.cancel(c.getTaskGroupLocation(), c.getExecutionId());
             assertNotNull(events.poll(20, TimeUnit.SECONDS));
             manager.releaseSlot(22, "c");
             other.onExit().get(10, TimeUnit.SECONDS);

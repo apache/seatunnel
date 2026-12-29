@@ -106,6 +106,11 @@ public class WorkerProfile implements IdentifiedDataSerializable {
         return admission != null;
     }
 
+    /** Member identity used to retire requests when a process worker leaves its address. */
+    public String processWorkerId() {
+        return admission == null ? null : admission.get(INSTANCE);
+    }
+
     /** Records capacity without a global refusal reason. */
     public void setProcessCapacity(int free, Set<Long> jobs, Set<Long> reusable) {
         setProcessCapacity(free, jobs, reusable, null);

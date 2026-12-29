@@ -24,7 +24,6 @@ import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
-import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
@@ -338,9 +337,7 @@ public class ResourceRequestHandler {
                 };
         final CompletableFuture<SlotAndWorkerProfile> future;
         try {
-            future =
-                    resourceManager.sendToMember(
-                            new RequestSlotOperation(jobId, r), workerProfile.getAddress());
+            future = resourceManager.requestSlot(jobId, r, workerProfile);
         } catch (Throwable sendError) {
             releaseReservation.run();
             rethrow(sendError);

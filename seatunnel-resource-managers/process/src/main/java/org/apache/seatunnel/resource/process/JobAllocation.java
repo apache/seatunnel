@@ -300,11 +300,16 @@ final class JobAllocation implements TaskIpcListener {
      * timeout cannot retire a replacement.
      *
      * @param group task group selected by the master
+     * @param executionId deployment selected before sending the cancellation
      * @param timeout action that releases an unresponsive executor outside the job monitor
      */
-    synchronized void cancel(TaskGroupLocation group, Runnable timeout) {
+    synchronized void cancel(TaskGroupLocation group, long executionId, Runnable timeout) {
         TaskGroupDeployment deployment = groups.get(group);
-        if (retiring || deployment == null || deployment.terminal || deployment.cancelled) {
+        if (retiring
+                || deployment == null
+                || deployment.id != executionId
+                || deployment.terminal
+                || deployment.cancelled) {
             return;
         }
         deployment.cancelled = true;

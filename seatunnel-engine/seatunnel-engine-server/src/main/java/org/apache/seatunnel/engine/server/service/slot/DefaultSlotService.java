@@ -168,14 +168,17 @@ public class DefaultSlotService implements SlotService {
     }
 
     @Override
+    public SlotAndWorkerProfile requestSlot(long jobId, ResourceProfile resourceProfile) {
+        return requestSlot(jobId, resourceProfile, UUID.randomUUID().toString());
+    }
+
+    @Override
     public synchronized SlotAndWorkerProfile requestSlot(
-            long jobId, ResourceProfile resourceProfile) {
+            long jobId, ResourceProfile resourceProfile, String sequence) {
         initStatus = false;
-        SlotProfile profile = selectBestMatchSlot(resourceProfile);
+        SlotProfile profile = selectBestMatchSlot(resourceProfile, sequence);
         if (profile != null) {
-            // A fixed slot can return to the same job after release, so every assignment needs a
-            // new identity instead of reusing the worker-service sequence.
-            profile.assign(jobId, UUID.randomUUID().toString());
+            profile.assign(jobId);
             assignedResource.accumulateAndGet(profile.getResourceProfile(), ResourceProfile::merge);
             unassignedResource.accumulateAndGet(
                     profile.getResourceProfile(), ResourceProfile::subtract);
@@ -190,6 +193,16 @@ public class DefaultSlotService implements SlotService {
                         "received slot request, jobID: %d, resource profile: %s, return: %s",
                         jobId, resourceProfile, profile));
         return new SlotAndWorkerProfile(getWorkerProfile(), profile);
+    }
+
+    /** Looks up the live grant when a worker receives the same request more than once. */
+    protected synchronized SlotProfile findAssignment(String sequence) {
+        for (SlotProfile slot : assignedSlots.values()) {
+            if (sequence.equals(slot.getSequence())) {
+                return slot;
+            }
+        }
+        return null;
     }
 
     @Override
@@ -226,9 +239,16 @@ public class DefaultSlotService implements SlotService {
                 assignedSlot.getResourceProfile(), ResourceProfile::subtract);
         unassignedResource.accumulateAndGet(
                 assignedSlot.getResourceProfile(), ResourceProfile::merge);
-        assignedSlot.unassigned();
         if (!config.isDynamicSlot()) {
-            unassignedSlots.put(assignedSlot.getSlotID(), assignedSlot);
+            // Local RPCs can return the very same object to the master. Never recycle a grant
+            // that a delayed release or a previous worker snapshot may still reference.
+            unassignedSlots.put(
+                    assignedSlot.getSlotID(),
+                    new SlotProfile(
+                            assignedSlot.getWorker(),
+                            assignedSlot.getSlotID(),
+                            assignedSlot.getResourceProfile(),
+                            slotServiceSequence));
         }
         assignedSlots.remove(assignedSlot.getSlotID());
         contexts.remove(assignedSlot.getSlotID());
@@ -246,7 +266,7 @@ public class DefaultSlotService implements SlotService {
      *
      * @return the best match slot, null if no suitable slot found.
      */
-    private SlotProfile selectBestMatchSlot(ResourceProfile profile) {
+    private SlotProfile selectBestMatchSlot(ResourceProfile profile, String sequence) {
         if (unassignedSlots.isEmpty() && !config.isDynamicSlot()) {
             return null;
         }
@@ -256,7 +276,7 @@ public class DefaultSlotService implements SlotService {
                         nodeEngine.getThisAddress(),
                         (int) idGenerator.getNextId(),
                         profile,
-                        slotServiceSequence);
+                        sequence);
             }
         } else {
             Optional<SlotProfile> result =
@@ -282,7 +302,15 @@ public class DefaultSlotService implements SlotService {
                                                     - slot2.getResourceProfile().getCpu().getCore();
                                         }
                                     });
-            return result.orElse(null);
+            // A heartbeat may still reference the free slot. Publish a distinct assignment.
+            return result.map(
+                            slot ->
+                                    new SlotProfile(
+                                            slot.getWorker(),
+                                            slot.getSlotID(),
+                                            slot.getResourceProfile(),
+                                            sequence))
+                    .orElse(null);
         }
         return null;
     }

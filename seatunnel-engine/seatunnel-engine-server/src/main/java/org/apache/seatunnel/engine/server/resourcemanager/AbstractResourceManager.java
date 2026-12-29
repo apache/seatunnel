@@ -27,11 +27,13 @@ import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.Sl
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ReleaseSlotOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ResetResourceOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerProfileOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOperationStats;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
@@ -74,6 +76,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
     @Getter private final SlotAllocationStrategy slotAllocationStrategy;
 
     private final FixedSlotReservations fixedSlotReservations = new FixedSlotReservations();
+    private final ProcessSlotRequests processSlotRequests = new ProcessSlotRequests();
 
     /**
      * Refresh round opened by the caller for one resource pre-apply round. Handlers created on the
@@ -260,6 +263,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
                         + event.getMember().getAddress());
         Address workerAddress = event.getMember().getAddress();
         registerWorker.remove(workerAddress);
+        processSlotRequests.removeWorker(event.getMember().getUuid());
         releaseFixedSlotReservationsForWorker(workerAddress);
     }
 
@@ -324,6 +328,20 @@ public abstract class AbstractResourceManager implements ResourceManager {
                 NodeEngineUtil.sendOperationToMemberNode(nodeEngine, operation, address));
     }
 
+    /** Correlate a process reservation with its request before the worker can publish it. */
+    CompletableFuture<SlotAndWorkerProfile> requestSlot(
+            long jobId, ResourceProfile resources, WorkerProfile worker) {
+        if (worker.processWorkerId() == null) {
+            return sendToMember(new RequestSlotOperation(jobId, resources), worker.getAddress());
+        }
+        return processSlotRequests.request(
+                worker,
+                sequence ->
+                        sendToMember(
+                                new RequestSlotOperation(jobId, resources, sequence),
+                                worker.getAddress()));
+    }
+
     void recordRequestSlotOperationSuccess(long elapsedMillis) {
         updateRequestSlotOperationLatency(elapsedMillis);
         requestSlotOperationSuccessCount.incrementAndGet();
@@ -379,7 +397,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
         if (nodeEngine.getClusterService().getMember(profile.getWorker()) != null) {
             CompletableFuture<WorkerProfile> future =
                     sendToMember(new ReleaseSlotOperation(jobId, profile), profile.getWorker());
-            return future.thenAccept(this::heartbeat);
+            return future.thenAccept(this::heartbeat)
+                    .whenComplete((ignored, error) -> processSlotRequests.release(jobId, profile));
         } else {
             return CompletableFuture.completedFuture(null);
         }
@@ -420,6 +439,10 @@ public abstract class AbstractResourceManager implements ResourceManager {
             sendToMember(new ResetResourceOperation(), address).join();
         }
         updateWorkerProfile(workerProfile);
+        if (isRunning && registerWorker.get(address) == workerProfile) {
+            processSlotRequests.reclaim(
+                    workerProfile, slot -> releaseResource(slot.getOwnerJobID(), slot));
+        }
     }
 
     private Member lookupMember(Address address) {

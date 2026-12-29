@@ -905,15 +905,20 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         }
     }
 
-    /**
-     * JobMaster call this method to cancel a task, and then {@link TaskExecutionService} cancel
-     * this task and send the {@link TaskExecutionState} to JobMaster.
-     *
-     * @param taskGroupLocation TaskGroup.getTaskGroupLocation()
-     */
+    /** Cancels the current local execution when the caller already owns its lifecycle. */
     public void cancelTaskGroup(TaskGroupLocation taskGroupLocation) {
-        logger.info(String.format("Task (%s) need cancel.", taskGroupLocation));
+        cancelTaskGroup(taskGroupLocation, null);
+    }
+
+    /**
+     * Resolves the context once so that a concurrent restore cannot redirect cancellation to a
+     * replacement. Legacy thread deployments have no execution ID on the master.
+     */
+    public void cancelTaskGroup(TaskGroupLocation taskGroupLocation, Long executionId) {
         TaskGroupContext context = executionContexts.get(taskGroupLocation);
+        if (context != null && executionId != null && context.getExecutionId() != executionId) {
+            return;
+        }
         CompletableFuture<Void> cancellationFuture =
                 context == null ? null : cancellationFutures.get(context);
         if (cancellationFuture != null) {

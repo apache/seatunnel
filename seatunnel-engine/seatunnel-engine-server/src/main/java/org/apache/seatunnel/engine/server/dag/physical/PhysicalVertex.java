@@ -528,9 +528,10 @@ public class PhysicalVertex {
     }
 
     private void noticeTaskExecutionServiceCancel() {
-        // Check whether the node exists, and whether the Task on the node exists. If there is no
-        // direct update state
-        if (!checkTaskGroupIsExecuting(taskGroupLocation, null)) {
+        // A restored pipeline can reuse both the location and the worker. Keep the same
+        // deployment identity across the liveness check and every retry of this cancellation.
+        Long executionId = currentExecutionId;
+        if (awaitingDeployment || !checkTaskGroupIsExecuting(taskGroupLocation, null)) {
             updateTaskState(ExecutionState.CANCELED);
             return;
         }
@@ -551,7 +552,7 @@ public class PhysicalVertex {
                         .getOperationService()
                         .createInvocationBuilder(
                                 Constant.SEATUNNEL_SERVICE_NAME,
-                                new CancelTaskOperation(taskGroupLocation),
+                                new CancelTaskOperation(taskGroupLocation, executionId),
                                 executionAddress)
                         .invoke()
                         .get();

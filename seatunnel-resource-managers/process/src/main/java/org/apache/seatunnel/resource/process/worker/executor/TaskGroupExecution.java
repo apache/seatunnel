@@ -111,9 +111,7 @@ final class TaskGroupExecution {
                 updateTaskState(ExecutionState.FAILED);
                 break;
             case CANCELING:
-                // The attempt lock prevents terminal cleanup and replacement until the
-                // cancellation is bound to the current local task group.
-                tasks.cancelTaskGroup(group);
+                tasks.cancelTaskGroup(group, executionId);
                 break;
             case RUNNING:
             case FINISHED:

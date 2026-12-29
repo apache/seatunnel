@@ -93,10 +93,16 @@ final class WorkerTaskExecutionService extends TaskExecutionService {
         return resources.probeTaskGroup(group);
     }
 
-    /** Delegates cancellation to the allocation that currently owns the task group. */
+    /** Every process deployment has an ID. A location alone cannot identify its owner. */
     @Override
-    public void cancelTaskGroup(TaskGroupLocation group) {
-        resources.cancel(group);
+    public void cancelTaskGroup(TaskGroupLocation group, Long executionId) {
+        if (executionId == null) {
+            log.warn(
+                    "Ignoring cancellation without an execution ID for process task group {}",
+                    group);
+            return;
+        }
+        resources.cancel(group, executionId);
     }
 
     /** Acknowledge cleanup only after the matching executor has released its context. */

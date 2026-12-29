@@ -32,13 +32,32 @@ import java.io.IOException;
 
 public class RequestSlotOperation extends TracingOperation implements IdentifiedDataSerializable {
 
+    // Keep the original payload for thread workers. The operation factory selects the layout
+    // before deserialization so a truncated sequence cannot turn into an untracked grant.
+    private final int typeId;
     private ResourceProfile resourceProfile;
     private long jobID;
+    private String sequence;
     private SlotAndWorkerProfile result;
 
-    public RequestSlotOperation() {}
+    public RequestSlotOperation() {
+        this(ResourceDataSerializerHook.REQUEST_SLOT_TYPE);
+    }
+
+    public RequestSlotOperation(int typeId) {
+        this.typeId = typeId;
+    }
 
     public RequestSlotOperation(long jobID, ResourceProfile resourceProfile) {
+        this(jobID, resourceProfile, null);
+    }
+
+    public RequestSlotOperation(long jobID, ResourceProfile resourceProfile, String sequence) {
+        this(
+                sequence == null
+                        ? ResourceDataSerializerHook.REQUEST_SLOT_TYPE
+                        : ResourceDataSerializerHook.REQUEST_SLOT_WITH_SEQUENCE_TYPE);
+        this.sequence = sequence;
         this.resourceProfile = resourceProfile;
         this.jobID = jobID;
     }
@@ -55,7 +74,10 @@ public class RequestSlotOperation extends TracingOperation implements Identified
                 throw new IllegalStateException(
                         "Slot request from former master " + getCallerAddress());
             }
-            result = slots.requestSlot(jobID, resourceProfile);
+            result =
+                    sequence == null
+                            ? slots.requestSlot(jobID, resourceProfile)
+                            : slots.requestSlot(jobID, resourceProfile, sequence);
         }
     }
 
@@ -64,6 +86,9 @@ public class RequestSlotOperation extends TracingOperation implements Identified
         super.writeInternal(out);
         out.writeObject(resourceProfile);
         out.writeLong(jobID);
+        if (sequence != null) {
+            out.writeString(sequence);
+        }
     }
 
     @Override
@@ -76,6 +101,12 @@ public class RequestSlotOperation extends TracingOperation implements Identified
         super.readInternal(in);
         resourceProfile = in.readObject();
         jobID = in.readLong();
+        if (typeId == ResourceDataSerializerHook.REQUEST_SLOT_WITH_SEQUENCE_TYPE) {
+            sequence = in.readString();
+            if (sequence == null || sequence.isEmpty()) {
+                throw new IOException("Missing slot request sequence for job " + jobID);
+            }
+        }
     }
 
     @Override
@@ -90,6 +121,6 @@ public class RequestSlotOperation extends TracingOperation implements Identified
 
     @Override
     public int getClassId() {
-        return ResourceDataSerializerHook.REQUEST_SLOT_TYPE;
+        return typeId;
     }
 }
