@@ -195,7 +195,7 @@ public class JdbcSinkFactory implements TableSinkFactory, SupportSinkDryRunValid
             Map<String, String> map, CatalogTable catalogTable, List<String> primaryKeys) {
         validatePrimaryKeyColumns(primaryKeys, catalogTable.getTablePath().getTableName());
         map.put(JdbcSinkOptions.PRIMARY_KEYS.key(), String.join(",", primaryKeys));
-        return buildCatalogTableWithPrimaryKey(catalogTable, primaryKeys);
+        return buildCatalogTableWithPrimaryKey(catalogTable, primaryKeys, true);
     }
 
     /**
@@ -203,30 +203,39 @@ public class JdbcSinkFactory implements TableSinkFactory, SupportSinkDryRunValid
      * left untouched, so a caller that resolved the columns from the existing configuration keeps
      * the value the user wrote.
      *
-     * <p>Source {@link ConstraintKey.ConstraintType#UNIQUE_KEY} constraints whose columns are all
-     * contained in the new primary key are dropped: they are implied by the primary key and would
-     * otherwise reject rows that the wider primary key intentionally allows. For example, mapping a
-     * table to {@code (id_txn_ctrl, DATA_SOURCE)} must not keep the copied {@code
-     * UNIQUE(id_txn_ctrl)}, because an upsert from another data source would then overwrite the
-     * existing row instead of inserting a new one. Other constraints, and unique keys that are not
-     * covered by the primary key, are kept unchanged.
+     * <p>When {@code filterUniqueKeysCoveredByPrimaryKey} is set, source {@link
+     * ConstraintKey.ConstraintType#UNIQUE_KEY} constraints whose columns are all contained in the
+     * new primary key are dropped: they are implied by the primary key and would otherwise reject
+     * rows that the wider primary key intentionally allows. For example, mapping a table to {@code
+     * (id_txn_ctrl, DATA_SOURCE)} must not keep the copied {@code UNIQUE(id_txn_ctrl)}, because an
+     * upsert from another data source would then overwrite the existing row instead of inserting a
+     * new one. Other constraints, and unique keys that are not covered by the primary key, are kept
+     * unchanged. The filter is enabled only for a {@code multi_table_config} mapping hit; the
+     * legacy fallback keeps copying the source constraints as before.
      *
      * @param catalogTable the table being processed
      * @param primaryKeys the resolved key columns
+     * @param filterUniqueKeysCoveredByPrimaryKey whether to drop unique keys covered by the new
+     *     primary key
      * @return a new catalog table whose primary key is replaced with the resolved columns
      */
     private CatalogTable buildCatalogTableWithPrimaryKey(
-            CatalogTable catalogTable, List<String> primaryKeys) {
+            CatalogTable catalogTable,
+            List<String> primaryKeys,
+            boolean filterUniqueKeysCoveredByPrimaryKey) {
         PrimaryKey configPk =
                 PrimaryKey.of(
                         catalogTable.getTablePath().getTableName() + "_config_pk", primaryKeys);
         TableSchema tableSchema = catalogTable.getTableSchema();
+        List<ConstraintKey> constraintKeys =
+                filterUniqueKeysCoveredByPrimaryKey
+                        ? retainConstraintsNotImpliedByPrimaryKey(tableSchema, primaryKeys)
+                        : tableSchema.getConstraintKeys();
         return CatalogTable.of(
                 catalogTable.getTableId(),
                 TableSchema.builder()
                         .primaryKey(configPk)
-                        .constraintKey(
-                                retainConstraintsNotImpliedByPrimaryKey(tableSchema, primaryKeys))
+                        .constraintKey(constraintKeys)
                         .columns(tableSchema.getColumns())
                         .build(),
                 catalogTable.getOptions(),
@@ -299,9 +308,10 @@ public class JdbcSinkFactory implements TableSinkFactory, SupportSinkDryRunValid
             return catalogTable;
         }
         // The legacy explicit primary_keys branch keeps the pre-existing behaviour: only the
-        // catalog primary key is rebuilt, the option value is neither rewritten nor re-validated.
+        // catalog primary key is rebuilt, the option value is neither rewritten nor re-validated,
+        // and the source constraints are copied unchanged.
         return buildCatalogTableWithPrimaryKey(
-                catalogTable, config.get(JdbcSinkOptions.PRIMARY_KEYS));
+                catalogTable, config.get(JdbcSinkOptions.PRIMARY_KEYS), false);
     }
 
     /**

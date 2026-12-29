@@ -904,9 +904,13 @@ class JdbcSinkFactoryTest {
         Assertions.assertTrue(constraints.contains("idx_name"), "A non-unique index must be kept");
     }
 
-    /** The shared rebuild applies the same unique-key filtering to the top-level primary_keys. */
+    /**
+     * The legacy top-level primary_keys fallback keeps the original DDL behaviour: the catalog
+     * primary key is rebuilt, but every source constraint (including unique keys covered by the new
+     * primary key) is still copied unchanged.
+     */
     @Test
-    void testTopLevelPrimaryKeysDropSourceUniqueKeysCoveredByNewPrimaryKey() {
+    void testTopLevelPrimaryKeysKeepSourceUniqueKeysOnLegacyFallback() {
         Map<String, Object> cfg = baseConfig();
         cfg.put("primary_keys", Arrays.asList("name", "DATA_SOURCE"));
 
@@ -917,8 +921,38 @@ class JdbcSinkFactoryTest {
                 Arrays.asList("name", "DATA_SOURCE"),
                 writeTable.getTableSchema().getPrimaryKey().getColumnNames());
         List<String> constraints = constraintNames(writeTable);
-        Assertions.assertFalse(constraints.contains("uk_name"));
-        Assertions.assertFalse(constraints.contains("uk_name_data_source"));
+        Assertions.assertTrue(
+                constraints.contains("uk_name"), "Legacy fallback keeps the source constraints");
+        Assertions.assertTrue(constraints.contains("uk_name_data_source"));
+        Assertions.assertTrue(constraints.contains("uk_id"));
+        Assertions.assertTrue(constraints.contains("uk_name_id"));
+        Assertions.assertTrue(constraints.contains("idx_name"));
+    }
+
+    /**
+     * A multi_table_config mapping that does not match the table falls back to the legacy path, so
+     * the source constraints are preserved as before and the configured top-level primary_keys is
+     * applied.
+     */
+    @Test
+    void testUnmatchedMultiTableConfigKeepsSourceUniqueKeysOnFallback() {
+        Map<String, Object> cfg = baseConfig();
+        cfg.put("primary_keys", Arrays.asList("name", "DATA_SOURCE"));
+        Map<String, Object> primaryKeys = new LinkedHashMap<>();
+        primaryKeys.put("^OTHER_TABLE$", Arrays.asList("name", "DATA_SOURCE"));
+        Map<String, Object> multiTableConfig = new LinkedHashMap<>();
+        multiTableConfig.put("primary_keys", primaryKeys);
+        cfg.put("multi_table_config", multiTableConfig);
+
+        JdbcSink sink = createJdbcSink(cfg, createCatalogTableWithSourceUniqueKeys());
+        CatalogTable writeTable = sink.getWriteCatalogTable().get();
+
+        Assertions.assertEquals(
+                Arrays.asList("name", "DATA_SOURCE"),
+                writeTable.getTableSchema().getPrimaryKey().getColumnNames());
+        List<String> constraints = constraintNames(writeTable);
+        Assertions.assertTrue(constraints.contains("uk_name"));
+        Assertions.assertTrue(constraints.contains("uk_name_data_source"));
         Assertions.assertTrue(constraints.contains("uk_id"));
         Assertions.assertTrue(constraints.contains("uk_name_id"));
         Assertions.assertTrue(constraints.contains("idx_name"));

@@ -386,7 +386,7 @@ multi_table_config {
 - 每个 value 是列名列表。仅在该选项内支持 `${primary_key}` 和 `${unique_key}` 占位符，且可与静态列混用。`${primary_key}` 展开为上游主键列，`${unique_key}` 展开为上游第一组唯一键列。
 - 若一张表同时匹配多个模式，按声明顺序取第一个匹配。
 - 若命中的表使用了 `${primary_key}`（或 `${unique_key}`）但上游没有主键（或唯一键），任务会以清晰错误信息失败。
-- 由 Sink 自动建表时，列全部包含在解析后主键内的源表 `UNIQUE` 约束不会复制到目标表，避免更宽的映射主键被源表窄唯一键重新收窄；其他约束保持不变。
+- 当表命中 `multi_table_config.primary_keys` 中的模式、由 Sink 自动建表时，列全部包含在解析后主键内的源表 `UNIQUE` 约束不会复制到目标表，避免更宽的映射主键被源表窄唯一键重新收窄；其他约束保持不变。顶层 `primary_keys` 的 legacy 回退路径仍按原行为复制源表约束。
 - 两个占位符替换阶段的顺序是固定的：引擎层的表占位符替换先执行，且不会修改该选项（它只处理顶层的 `String` 值和单元素 `String` 列表）；随后由 JDBC Sink 在创建每个表时展开 `multi_table_config.primary_keys` 中的 `${primary_key}` / `${unique_key}`。通用规则见 [Sink 占位符说明](../../introduction/configuration/sink-options-placeholders.md)。
 - 所有提交方式都支持正则 key：配置文件，以及 REST submit-job 接口的 JSON body 和 HOCON body。
 

@@ -60,6 +60,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -120,6 +121,9 @@ public class JdbcMysqlMultipleTablesIT extends TestSuiteBase implements TestReso
     private static final String UPSERT_SOURCE_DATABASE_A = "source_upsert_a";
     private static final String UPSERT_SOURCE_DATABASE_B = "source_upsert_b";
     private static final String UPSERT_SOURCE_TABLE = "mtc_upsert_src";
+    // Dedicated fixture for the legacy path: a table whose source UNIQUE(id_txn_ctrl) must still be
+    // copied when only the top-level primary_keys option is used (no multi_table_config match).
+    private static final String LEGACY_UNIQUE_KEY_TABLE = "mtc_legacy_src";
     private static final int UPSERT_ROWS_PER_SOURCE = 2;
     private static final String CREATE_UPSERT_SOURCE_TABLE_SQL =
             "CREATE TABLE IF NOT EXISTS %s\n"
@@ -335,6 +339,40 @@ public class JdbcMysqlMultipleTablesIT extends TestSuiteBase implements TestReso
                                             + " the target table"));
         } finally {
             dropTable(SINK_DATABASE, UPSERT_SOURCE_TABLE);
+        }
+    }
+
+    /**
+     * The legacy top-level {@code primary_keys} path keeps the original DDL behaviour: when the
+     * sink auto-creates the target table, the source {@code UNIQUE(id_txn_ctrl)} is still copied
+     * even though the new primary key {@code (id_txn_ctrl, DATA_SOURCE)} covers it. Only a
+     * multi_table_config mapping hit drops the narrower unique key.
+     */
+    @TestTemplate
+    public void testMysqlJdbcLegacyPrimaryKeysKeepsSourceUniqueKeyE2e(TestContainer container)
+            throws IOException, InterruptedException, SQLException {
+        dropTable(SINK_DATABASE, LEGACY_UNIQUE_KEY_TABLE);
+        try {
+            Container.ExecResult execResult =
+                    container.executeJob(
+                            "/jdbc_mysql_source_and_sink_legacy_primary_keys_unique_key.conf");
+            Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+
+            Assertions.assertAll(
+                    () ->
+                            Assertions.assertIterableEquals(
+                                    Arrays.asList("id_txn_ctrl", "DATA_SOURCE"),
+                                    queryPrimaryKeyColumns(SINK_DATABASE, LEGACY_UNIQUE_KEY_TABLE)),
+                    () ->
+                            Assertions.assertEquals(
+                                    2, queryRowCount(SINK_DATABASE, LEGACY_UNIQUE_KEY_TABLE)),
+                    () ->
+                            Assertions.assertIterableEquals(
+                                    Collections.singletonList("uk_id_txn_ctrl"),
+                                    queryUniqueIndexes(SINK_DATABASE, LEGACY_UNIQUE_KEY_TABLE),
+                                    "The legacy fallback must keep copying the source unique key"));
+        } finally {
+            dropTable(SINK_DATABASE, LEGACY_UNIQUE_KEY_TABLE);
         }
     }
 
@@ -733,6 +771,15 @@ public class JdbcMysqlMultipleTablesIT extends TestSuiteBase implements TestReso
                             "INSERT INTO %s.%s (`id`, `id_txn_ctrl`, `DATA_SOURCE`, `c_varchar`)"
                                     + " VALUES (3, 7, 2, 'source_b_7'), (4, 8, 2, 'source_b_8')",
                             UPSERT_SOURCE_DATABASE_B, UPSERT_SOURCE_TABLE));
+            statement.execute(
+                    String.format(
+                            CREATE_UPSERT_SOURCE_TABLE_SQL,
+                            SOURCE_DATABASE + "." + LEGACY_UNIQUE_KEY_TABLE));
+            statement.execute(
+                    String.format(
+                            "INSERT INTO %s.%s (`id`, `id_txn_ctrl`, `DATA_SOURCE`, `c_varchar`)"
+                                    + " VALUES (1, 7, 1, 'legacy_7_1'), (2, 8, 1, 'legacy_8_1')",
+                            SOURCE_DATABASE, LEGACY_UNIQUE_KEY_TABLE));
         }
     }
 
