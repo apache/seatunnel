@@ -153,4 +153,4 @@ flowchart LR
 - [快速入门总览](../getting-started/overview.md)
 - [SeaTunnel 引擎快速开始](../getting-started/locally/quick-start-seatunnel-engine.md)
 - [架构概览](../architecture/overview.md)
-- [数据连接器总览](../connectors)
+- [数据连接器总览](../connectors/overview.md)

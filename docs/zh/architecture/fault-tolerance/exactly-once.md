@@ -378,8 +378,8 @@ sink {
     topic = "output_topic"
 
     # Kafka 事务
-    transaction.id = "seatunnel-kafka-sink"
-    enable.idempotence = true
+    semantics = "EXACTLY_ONCE"
+    transaction_prefix = "seatunnel-kafka-sink"
   }
 }
 ```

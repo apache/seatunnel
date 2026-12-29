@@ -35,6 +35,7 @@ import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.UUID;
 
@@ -128,6 +129,9 @@ public class TypeConvertUtil {
             return record.asDate();
         } else if (dataType.equals(LocalTimeType.LOCAL_DATE_TIME_TYPE)) {
             return record.asDateTime();
+        } else if (dataType.equals(LocalTimeType.OFFSET_DATE_TIME_TYPE)) {
+            // The source projects zoned columns to UTC before the client decodes them.
+            return record.asInstant().atOffset(ZoneOffset.UTC);
         } else if (dataType.equals(BasicType.STRING_TYPE)) {
             return record.asString();
         } else if (dataType.equals(BasicType.FLOAT_TYPE)) {

@@ -23,7 +23,9 @@ import org.apache.seatunnel.api.common.metrics.Metric;
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
 
 import org.apache.flink.api.common.functions.RuntimeContext;
+import org.apache.flink.metrics.Gauge;
 import org.apache.flink.metrics.MeterView;
+import org.apache.flink.metrics.MetricGroup;
 import org.apache.flink.streaming.api.operators.StreamingRuntimeContext;
 
 import org.slf4j.Logger;
@@ -79,6 +81,14 @@ public class FlinkMetricContext implements MetricsContext {
     public <M extends Meter> M meter(String name, M meter) {
         this.addMetric(name, meter);
         return meter;
+    }
+
+    /** Registers a Flink gauge on the underlying operator metric group when available. */
+    public <T> void gauge(String name, Gauge<T> gauge) {
+        MetricGroup group = runtimeContext == null ? null : runtimeContext.getMetricGroup();
+        if (group != null) {
+            group.gauge(name, gauge);
+        }
     }
 
     protected void addMetric(String name, Metric metric) {
