@@ -544,7 +544,7 @@ public class CsvDeserializationSchema implements Serializable {
             case DATE:
                 return isDefaultValue ? DateUtils.parse(field) : parseDate(field, fieldName);
             case TIME:
-                return parseTime(field);
+                return parseTime(field, fieldName);
             case TIMESTAMP:
                 return isDefaultValue
                         ? DateTimeUtils.parse(field)
@@ -573,25 +573,50 @@ public class CsvDeserializationSchema implements Serializable {
     }
 
     private LocalDate parseDate(String field, String fieldName) {
-        DateTimeFormatter dateFormatter = fieldFormatterMap.get(fieldName);
-        if (dateFormatter == null) {
-            dateFormatter = DateUtils.matchDateFormatter(field);
-            fieldFormatterMap.put(fieldName, dateFormatter);
+        DateTimeFormatter cachedFormatter = fieldFormatterMap.get(fieldName);
+        if (cachedFormatter != null) {
+            try {
+                return requireLocalDate(cachedFormatter.parse(field), field, fieldName);
+            } catch (DateTimeParseException ignored) {
+                // A cached formatter is only a hint: a column may mix supported formats, so
+                // re-detect the format of the current value before reporting an error.
+            }
         }
+        DateTimeFormatter dateFormatter = DateUtils.matchDateFormatter(field);
         if (dateFormatter == null) {
             throw CommonError.formatDateError(field, fieldName);
         }
-
-        return dateFormatter.parse(field).query(TemporalQueries.localDate());
+        try {
+            LocalDate parsed = requireLocalDate(dateFormatter.parse(field), field, fieldName);
+            fieldFormatterMap.put(fieldName, dateFormatter);
+            return parsed;
+        } catch (DateTimeParseException e) {
+            // The pattern matched but the value is not a real calendar date (for example
+            // 2024-13-45), so report a format error instead of leaking a parsing exception.
+            throw CommonError.formatDateError(field, fieldName, e);
+        }
     }
 
-    private LocalTime parseTime(String field) {
+    /**
+     * A DATE value has to resolve to a local date. A time-shaped value can match one of the
+     * time-only patterns of {@link DateUtils}: the parse itself succeeds, but the parsed value
+     * carries no date part, so the query below returns {@code null}. Report that as an unsupported
+     * DATE value instead of letting a {@code null} reach the row.
+     */
+    private LocalDate requireLocalDate(TemporalAccessor parsed, String field, String fieldName) {
+        LocalDate date = parsed.query(TemporalQueries.localDate());
+        if (date == null) {
+            throw CommonError.formatDateError(field, fieldName);
+        }
+        return date;
+    }
+
+    private LocalTime parseTime(String field, String fieldName) {
         try {
             TemporalAccessor parsedTime = TIME_FORMAT.parse(field);
             return parsedTime.query(TemporalQueries.localTime());
         } catch (DateTimeParseException e) {
-            throw new SeaTunnelCsvFormatException(
-                    CommonErrorCode.UNSUPPORTED_DATA_TYPE, "Invalid time format: " + field, e);
+            throw CommonError.formatTimeError(field, fieldName, e);
         }
     }
 
@@ -600,11 +625,7 @@ public class CsvDeserializationSchema implements Serializable {
                 fieldFormatterMap.computeIfAbsent(
                         fieldName, f -> DateTimeUtils.matchDateTimeFormatter(field));
         if (dateTimeFormatter == null) {
-            throw new SeaTunnelCsvFormatException(
-                    CommonErrorCode.UNSUPPORTED_DATA_TYPE,
-                    String.format(
-                            "SeaTunnel can not parse this date format [%s] of field [%s]",
-                            field, fieldName));
+            throw CommonError.formatDateTimeError(field, fieldName);
         }
         TemporalAccessor parsedTimestamp = dateTimeFormatter.parse(field);
         return LocalDateTime.of(
