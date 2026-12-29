@@ -39,12 +39,14 @@ import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelFactoryDiscovery
 import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelSourcePluginDiscovery;
 import org.apache.seatunnel.translation.flink.schema.SchemaOperator;
 import org.apache.seatunnel.translation.flink.source.FlinkSource;
+import org.apache.seatunnel.translation.flink.source.FlinkSourceReader;
 
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.streaming.api.CheckpointingMode;
 import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.datastream.DataStreamSource;
+import org.apache.flink.streaming.api.datastream.SingleOutputStreamOperator;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 
 import scala.Tuple2;
@@ -87,20 +89,6 @@ public abstract class AbstractSourceExecuteProcessor
             SeaTunnelSource internalSource = sourceTableInfo.getSource();
             Config pluginConfig = pluginConfigs.get(i);
 
-            DataStreamSource<SeaTunnelRow> sourceStream =
-                    executionEnvironment.fromSource(
-                            new FlinkSource<>(
-                                    internalSource,
-                                    enableSourceKeepAliveIfNeeded(
-                                            internalSource, pluginConfig, envConfig)),
-                            WatermarkStrategy.noWatermarks(),
-                            String.format("%s-Source", internalSource.getPluginName()));
-
-            if (pluginConfig.hasPath(EnvCommonOptions.PARALLELISM.key())) {
-                int parallelism = pluginConfig.getInt(EnvCommonOptions.PARALLELISM.key());
-                sourceStream.setParallelism(parallelism);
-            }
-
             boolean isStreaming =
                     envConfig.hasPath("job.mode")
                             && STREAMING
@@ -110,20 +98,59 @@ public abstract class AbstractSourceExecuteProcessor
             boolean enableSchemaChange =
                     pluginConfig.hasPath("schema-changes.enabled")
                             && pluginConfig.getBoolean("schema-changes.enabled");
-            // add schema evolution functionality to cdc source
-            DataStream<SeaTunnelRow> evolvedStream = null;
-            if (isStreaming
-                    && enableSchemaChange
-                    && sourceTableInfo.getSource() instanceof SupportSchemaEvolution) {
+            boolean enableFlinkSchemaEvolution =
+                    isStreaming
+                            && enableSchemaChange
+                            && internalSource instanceof SupportSchemaEvolution;
+            if (enableFlinkSchemaEvolution) {
                 validateSchemaEvolutionIncrementalParallelism(pluginConfig);
-                evolvedStream =
+                if (!isCheckpointingEnabled()) {
+                    throw new IllegalArgumentException(
+                            "Flink streaming schema evolution requires checkpointing to be enabled.");
+                }
+            }
+
+            DataStreamSource<SeaTunnelRow> sourceStream =
+                    executionEnvironment.fromSource(
+                            new FlinkSource<>(
+                                    internalSource,
+                                    enableSourceKeepAliveIfNeeded(
+                                            internalSource, pluginConfig, envConfig)),
+                            WatermarkStrategy.noWatermarks(),
+                            String.format("%s-Source", internalSource.getPluginName()));
+
+            Integer sourceParallelism = null;
+            if (pluginConfig.hasPath(EnvCommonOptions.PARALLELISM.key())) {
+                sourceParallelism = pluginConfig.getInt(EnvCommonOptions.PARALLELISM.key());
+                sourceStream.setParallelism(sourceParallelism);
+            }
+
+            DataStream<SeaTunnelRow> evolvedStream = null;
+            if (enableFlinkSchemaEvolution) {
+                Config schemaOperatorConfig =
+                        pluginConfig
+                                .withValue(
+                                        SchemaOperator.SCHEMA_CHANGE_BUFFER_MAX_RECORDS.key(),
+                                        ConfigValueFactory.fromAnyRef(
+                                                SchemaOperator.resolveBufferMaxRecords(
+                                                        pluginConfig, envConfig)))
+                                .withValue(
+                                        SchemaOperator.SCHEMA_CHANGE_BUFFER_MAX_BYTES.key(),
+                                        ConfigValueFactory.fromAnyRef(
+                                                SchemaOperator.resolveBufferMaxBytes(
+                                                        pluginConfig, envConfig)));
+                SingleOutputStreamOperator<SeaTunnelRow> schemaStream =
                         sourceStream.transform(
                                 "schema-evolution",
                                 TypeInformation.of(SeaTunnelRow.class),
                                 createSchemaOperator(
                                         jobContext.getJobId(),
-                                        (SupportSchemaEvolution) sourceTableInfo.getSource(),
-                                        pluginConfig));
+                                        (SupportSchemaEvolution) internalSource,
+                                        schemaOperatorConfig));
+                if (sourceParallelism != null) {
+                    schemaStream.setParallelism(sourceParallelism);
+                }
+                evolvedStream = schemaStream;
             }
 
             if (evolvedStream != null) {
@@ -171,7 +198,7 @@ public abstract class AbstractSourceExecuteProcessor
         if (isStreaming && enableSchemaChange && source instanceof SupportSchemaEvolution) {
             currentEnvConfig =
                     currentEnvConfig.withValue(
-                            "schema-changes.source-flow-control",
+                            FlinkSourceReader.SOURCE_FLOW_CONTROL_CONFIG,
                             ConfigValueFactory.fromAnyRef(true));
         }
         boolean shouldEnableKeepAlive =
@@ -194,6 +221,14 @@ public abstract class AbstractSourceExecuteProcessor
     protected SchemaOperator createSchemaOperator(
             String jobId, SupportSchemaEvolution source, Config pluginConfig) {
         return new SchemaOperator(jobId, source, pluginConfig, isExactlyOnceCheckpointMode());
+    }
+
+    /** Returns whether Flink checkpointing is enabled on the execution environment. */
+    protected boolean isCheckpointingEnabled() {
+        return flinkRuntimeEnvironment
+                .getStreamExecutionEnvironment()
+                .getCheckpointConfig()
+                .isCheckpointingEnabled();
     }
 
     /** Returns the effective checkpoint mode configured on the Flink execution environment. */
