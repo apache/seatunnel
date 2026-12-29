@@ -985,6 +985,140 @@ public class ArrowToSeatunnelRowReaderTest {
         arrayWriter.setValueCount(batchSize);
     }
 
+    /**
+     * An arrow column that has no field in the SeaTunnel row type must be ignored, and it must not
+     * disturb the conversion of the columns around it.
+     *
+     * <p>Columns are converted through a plan resolved once per column. The unmapped column is the
+     * one case where no plan exists, so it is the case that would silently shift the plan of a
+     * later column if the resolution went wrong. Two record batches are used because the plan is
+     * reused across batches, not only within one.
+     */
+    @Test
+    public void testArrowColumnOutsideTheSchemaIsIgnored() throws Exception {
+        int[] batchPlan = {2, 2};
+        List<Integer> expectedIds = Arrays.asList(1, 2, 3, 4);
+        List<List<Integer>> expectedValues =
+                Arrays.asList(
+                        Collections.singletonList(1),
+                        Arrays.asList(2, 2),
+                        Arrays.asList(3, 3, 3),
+                        Arrays.asList(4));
+
+        byte[] payload;
+        try (RootAllocator allocator = new RootAllocator(Integer.MAX_VALUE)) {
+            IntVector idVector = new IntVector("mapped_id", allocator);
+            VarCharVector unmappedVector = new VarCharVector("unmapped_extra", allocator);
+            ListVector valueVector = ListVector.empty("mapped_values", allocator);
+            List<FieldVector> vectors = Arrays.asList(idVector, unmappedVector, valueVector);
+
+            // The list child type only exists after a value went through the writer, so the first
+            // batch is written before the schema is derived.
+            fillUnmappedBatch(
+                    idVector,
+                    unmappedVector,
+                    valueVector,
+                    0,
+                    batchPlan[0],
+                    expectedIds,
+                    expectedValues);
+            List<Field> fields =
+                    vectors.stream().map(FieldVector::getField).collect(Collectors.toList());
+
+            try (VectorSchemaRoot unmappedRoot =
+                            new VectorSchemaRoot(new Schema(fields), vectors, batchPlan[0]);
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    ArrowStreamWriter writer =
+                            new ArrowStreamWriter(
+                                    unmappedRoot,
+                                    /*DictionaryProvider=*/ null,
+                                    Channels.newChannel(out))) {
+                writer.start();
+                int written = 0;
+                for (int batchIndex = 0; batchIndex < batchPlan.length; batchIndex++) {
+                    int batchSize = batchPlan[batchIndex];
+                    if (batchIndex > 0) {
+                        fillUnmappedBatch(
+                                idVector,
+                                unmappedVector,
+                                valueVector,
+                                written,
+                                batchSize,
+                                expectedIds,
+                                expectedValues);
+                    }
+                    unmappedRoot.setRowCount(batchSize);
+                    writer.writeBatch();
+                    written += batchSize;
+                }
+                writer.end();
+                out.flush();
+                payload = out.toByteArray();
+            }
+        }
+
+        // mapped_values is declared although the stream also carries unmapped_extra, so the extra
+        // column has no field index while the following column still has one.
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"mapped_id", "mapped_values"},
+                        new SeaTunnelDataType[] {BasicType.INT_TYPE, ArrayType.INT_ARRAY_TYPE});
+
+        List<Object> actualIds = new ArrayList<>();
+        List<Object> actualValues = new ArrayList<>();
+        int readRowCount;
+        try (ArrowToSeatunnelRowReader reader =
+                new ArrowToSeatunnelRowReader(payload, rowType).readArrow()) {
+            while (reader.hasNext()) {
+                SeaTunnelRow row = reader.next();
+                actualIds.add(row.getField(0));
+                Integer[] values = (Integer[]) row.getField(1);
+                actualValues.add(values == null ? null : Arrays.asList(values));
+            }
+            readRowCount = reader.getReadRowCount();
+        }
+
+        Assertions.assertEquals(expectedIds.size(), actualIds.size());
+        for (int i = 0; i < expectedIds.size(); i++) {
+            Assertions.assertEquals(
+                    (int) expectedIds.get(i),
+                    actualIds.get(i),
+                    "the mapped column at absolute row " + i + " must be read");
+            Assertions.assertEquals(
+                    expectedValues.get(i),
+                    actualValues.get(i),
+                    "the column after the unmapped one must keep its own values at row " + i);
+        }
+        Assertions.assertEquals(expectedIds.size(), readRowCount);
+    }
+
+    /** Replaces the contents of the three vectors with one batch of rows. */
+    private static void fillUnmappedBatch(
+            IntVector idVector,
+            VarCharVector unmappedVector,
+            ListVector valueVector,
+            int firstRow,
+            int batchSize,
+            List<Integer> ids,
+            List<List<Integer>> values) {
+        idVector.reset();
+        unmappedVector.reset();
+        valueVector.reset();
+        UnionListWriter valueWriter = valueVector.getWriter();
+        for (int i = 0; i < batchSize; i++) {
+            int row = firstRow + i;
+            idVector.setSafe(i, ids.get(row));
+            unmappedVector.setSafe(i, ("extra" + row).getBytes(StandardCharsets.UTF_8));
+            valueWriter.setPosition(i);
+            valueWriter.startList();
+            for (int element : values.get(row)) {
+                valueWriter.writeInt(element);
+            }
+            valueWriter.endList();
+        }
+        valueWriter.setValueCount(batchSize);
+    }
+
     private SeaTunnelRowType getSeatunnelRowType(boolean allType) {
         String[] fieldNames =
                 seaTunnelDataTypeHolder.stream()

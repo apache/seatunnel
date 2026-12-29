@@ -19,7 +19,7 @@ Embedding 转换插件利用 embedding 模型将文本和多模态数据转换�
 | single_vectorized_input_number | int    | 否    | 1      | 单次请求向量化的输入数量。默认值为1。                                              |
 | vectorization_fields           | map    | 是    | -      | 输入字段和相应的输出向量字段之间的映射。                                             |
 | model                          | string | 是    | -      | 要使用的具体embedding模型。例如，如果提供商为OPENAI，可以指定 `text-embedding-3-small`。 |
-| api_path                       | string | 否    | -      | embedding服务的API。通常由模型提供商提供。旧别名：`openai.api_path`。                |
+| api_path                       | string | 否    | 提供商相关，见下方说明 | embedding服务的API。通常由模型提供商提供。旧别名：`openai.api_path`。                |
 | dimension                      | int    | 条件必填 | 2048   | 向量维度默认为 2048。当 `model_provider` 为 `AMAZON` 或 `ZHIPU` 时必填。Embedding-3模型支持自定义向量维度，建议选择256、512、1024或2048维度。     |
 | oauth_path                     | string | 条件必填 | -      | oauth 服务的 API。当 `model_provider` 为 `QIANFAN` 时必填。                |
 | custom_config                  | map    | 条件必填 |        | 模型的自定义配置。当 `model_provider` 为 `CUSTOM` 时必填。                      |
@@ -220,6 +220,12 @@ vectorization_fields {
 ### api_path
 
 用于向 embedding 服务发送请求的API。根据提供商和所用模型的不同可能有所变化。通常由模型提供商提供。
+
+未配置时会使用各提供商内置的默认地址，例如 OPENAI `https://api.openai.com/v1/embeddings`、
+DOUBAO `https://ark.cn-beijing.volces.com/api/v3/embeddings`（多模态字段使用
+`https://ark.cn-beijing.volces.com/api/v3/embeddings/multimodal`）、QIANFAN
+`https://aip.baidubce.com/rpc/2.0/ai_custom/v1/wenxinworkshop/embeddings`、ZHIPU
+`https://open.bigmodel.cn/api/paas/v4/embeddings`。其他提供商没有内置默认值，需要配置该选项。
 
 ### oauth_path
 

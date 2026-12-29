@@ -15,27 +15,19 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.connectors.seatunnel.nebulagraph.sink;
+package org.apache.seatunnel.api.sink;
 
-import java.util.Collections;
-import java.util.LinkedHashMap;
-import java.util.Map;
+/**
+ * Signals that a collector observed at least the configured fatal dirty-record threshold.
+ *
+ * <p>Execution adapters treat this as a deterministic data-policy failure rather than a transient
+ * infrastructure fault so non-durable per-task counters do not enter restart replay loops.
+ */
+public class DirtyRecordThresholdExceededException extends RuntimeException {
 
-final class NebulaGraphVertex {
+    private static final long serialVersionUID = 1L;
 
-    private final Object vid;
-    private final Map<String, Object> properties;
-
-    NebulaGraphVertex(Object vid, Map<String, Object> properties) {
-        this.vid = vid;
-        this.properties = Collections.unmodifiableMap(new LinkedHashMap<>(properties));
-    }
-
-    Object getVid() {
-        return vid;
-    }
-
-    Map<String, Object> getProperties() {
-        return properties;
+    public DirtyRecordThresholdExceededException(String message) {
+        super(message);
     }
 }
