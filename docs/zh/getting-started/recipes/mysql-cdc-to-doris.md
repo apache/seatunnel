@@ -176,7 +176,7 @@ SELECT id, order_status, amount FROM sync_demo.orders ORDER BY id;
 
 此时你应该能看到 `1001` 变成 `PAID`，`1003` 成功插入，`1002` 已经消失。如果 MySQL 的新增、更新、删除都能体现在 Doris 里，这条链路就是通的。
 
-4. 用一条已知的源端时间点检查时区转换。先在 MySQL 中显式设置会话时区，并写入一个固定的 `TIMESTAMP` 值：
+4. 用一条已知的源端时间点检查时区转换。先在 MySQL 中显式设置**写入会话**的时区，并写入一个固定的 `TIMESTAMP` 值：
 
 ```sql
 SET SESSION time_zone = '+08:00';
@@ -186,20 +186,20 @@ SET updated_at = '2026-06-26 00:08:32'
 WHERE id = 1001;
 ```
 
-在 `+08:00` 会话中，`2026-06-26 00:08:32` 和 UTC 时间 `2026-06-25 16:08:32` 是同一个时间点。然后查询 Doris：
+在 `+08:00` 的写入会话中，`2026-06-26 00:08:32` 和 UTC 时间 `2026-06-25 16:08:32` 是同一个时间点。写入会话只用于把字面值编码成这个时间点；`server-time-zone` 是 SeaTunnel 读取 MySQL `TIMESTAMP` 时使用的源端会话时区，不需要和写入会话相同。然后查询 Doris：
 
 ```sql
 SELECT id, updated_at FROM sync_demo.orders WHERE id = 1001;
 ```
 
-在示例配置 `server-time-zone = "Asia/Shanghai"` 和上面 MySQL 会话的前提下，Doris 中 `updated_at` 的期望值取决于你的 `sink.datetime-timezone`（下表只是示例）：
+在示例配置 `server-time-zone = "Asia/Shanghai"`（MySQL-CDC 的读取时区）和上面的 `+08:00` 写入会话前提下，Doris 中 `updated_at` 的期望值取决于你的 `sink.datetime-timezone`（下表只是示例）：
 
 | `sink.datetime-timezone` | Doris `updated_at` 期望值 |
 |---|---|
 | `Asia/Shanghai` | `2026-06-26 00:08:32` |
 | `UTC` | `2026-06-25 16:08:32` |
 
-请把示例时区替换成你自己的配置。如果 `sink.datetime-timezone` 是其他时区，期望值就是同一时间点（UTC `2026-06-25 16:08:32`）在该时区下的本地日期时间。如果 Doris 显示的值不符合预期，请检查 `server-time-zone` 是否和写入 MySQL `TIMESTAMP` 时所处的会话时区一致，以及 `sink.datetime-timezone` 是否是你希望 Doris `DATETIME` 使用的时区。
+请把示例时区替换成你自己的配置。如果 `sink.datetime-timezone` 是其他时区，期望值就是同一时间点（UTC `2026-06-25 16:08:32`）在该时区下的本地日期时间。如果 Doris 显示的值不符合预期，请先根据执行 `UPDATE` 时使用的显式写入会话算出输入时间点，再检查 `server-time-zone` 是否设置为 SeaTunnel 读取该 MySQL `TIMESTAMP` 时使用的源端会话时区，以及 `sink.datetime-timezone` 是否是你希望 Doris `DATETIME` 使用的时区。
 
 ## 常见坑
 

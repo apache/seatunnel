@@ -176,7 +176,7 @@ SELECT id, order_status, amount FROM sync_demo.orders ORDER BY id;
 
 You should now see row `1001` with status `PAID`, row `1003` with status `CREATED`, and no remaining row `1002`. If inserts, updates, and deletes from MySQL are reflected in Doris, the pipeline is working.
 
-4. Check the time zone conversion with one known source instant. In MySQL, set an explicit session time zone and write a fixed `TIMESTAMP` value:
+4. Check the time zone conversion with one known source instant. In MySQL, set an explicit **writer session** time zone and write a fixed `TIMESTAMP` value:
 
 ```sql
 SET SESSION time_zone = '+08:00';
@@ -186,20 +186,20 @@ SET updated_at = '2026-06-26 00:08:32'
 WHERE id = 1001;
 ```
 
-In a `+08:00` session, `2026-06-26 00:08:32` is the same instant as `2026-06-25 16:08:32` UTC. Query Doris:
+In a `+08:00` writer session, `2026-06-26 00:08:32` is the same instant as `2026-06-25 16:08:32` UTC. The writer session only turns the literal into that instant; `server-time-zone` is the source session time zone SeaTunnel uses when reading the MySQL `TIMESTAMP` and does not have to be the same session. Query Doris:
 
 ```sql
 SELECT id, updated_at FROM sync_demo.orders WHERE id = 1001;
 ```
 
-With `server-time-zone = "Asia/Shanghai"` as in the example, the expected Doris `updated_at` value depends on your `sink.datetime-timezone` (the values below are examples):
+With `server-time-zone = "Asia/Shanghai"` in the example config (the MySQL-CDC read time zone) and the `+08:00` writer session above, the expected Doris `updated_at` value depends on your `sink.datetime-timezone` (the values below are examples):
 
 | `sink.datetime-timezone` | Expected Doris `updated_at` |
 |---|---|
 | `Asia/Shanghai` | `2026-06-26 00:08:32` |
 | `UTC` | `2026-06-25 16:08:32` |
 
-Replace the example zones with your own values. For any other `sink.datetime-timezone`, the expected value is the same instant (`2026-06-25 16:08:32` UTC) rendered in that zone. If Doris does not show the expected value, check that `server-time-zone` matches the session time zone where you write the MySQL `TIMESTAMP` and that `sink.datetime-timezone` is the zone you want for the Doris `DATETIME` column.
+Replace the example zones with your own values. For any other `sink.datetime-timezone`, the expected value is the same instant (`2026-06-25 16:08:32` UTC) rendered in that zone. If Doris does not show the expected value, first compute the input instant from the explicit writer session used for the `UPDATE`, then check that `server-time-zone` is set to the source session time zone SeaTunnel uses to read the MySQL `TIMESTAMP`, and that `sink.datetime-timezone` is the zone you want for the Doris `DATETIME` column.
 
 ## Common pitfalls
 
