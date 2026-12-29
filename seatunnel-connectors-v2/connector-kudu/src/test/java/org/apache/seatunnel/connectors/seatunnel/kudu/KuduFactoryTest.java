@@ -122,14 +122,15 @@ class KuduFactoryTest {
     }
 
     private static Stream<Arguments> blankMasters() {
-        return masterValues("", "   ", "\t", " \t\r\n ");
+        return masterValues("", "   ", "\t", " \t\r\n ", "\u3000", " \u00a0\t\u3000");
     }
 
     private static Stream<Arguments> nonblankMasters() {
         return masterValues(
                 "kudu-master:7051",
                 "kudu-master-1:7051,kudu-master-2:7051",
-                "  kudu-master:7051  ");
+                "  kudu-master:7051  ",
+                "\u3000kudu-master:7051\u3000");
     }
 
     private static Stream<Arguments> masterValues(String... masters) {
