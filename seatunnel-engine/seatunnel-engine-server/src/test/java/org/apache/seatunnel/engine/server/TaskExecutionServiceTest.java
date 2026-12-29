@@ -258,16 +258,28 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
      * closed, the tasks after it are neither initialized nor closed, a sibling that was already
      * initialized and running is closed exactly once and then never called again, and the context
      * is removed. When closing the failing task or the sibling throws, the group still completes
-     * and the error of {@code init()} stays the reported one.
+     * and the error of {@code init()} stays the reported one, also when {@code close()} throws the
+     * same object as {@code init()}.
      */
     @ParameterizedTest
-    @CsvSource({"0, false, false", "1, false, false", "1, true, false", "1, false, true"})
+    @CsvSource({
+        "0, false, false, false",
+        "1, false, false, false",
+        "1, true, false, false",
+        "1, false, true, false",
+        "1, false, true, true"
+    })
     public void testThreadShareTaskInitFailureCompletesTheGroup(
-            int failingTaskIndex, boolean throwError, boolean closeThrows) throws Exception {
+            int failingTaskIndex,
+            boolean throwError,
+            boolean closeThrows,
+            boolean closeThrowsInitFailure)
+            throws Exception {
         TaskExecutionService service = server.getTaskExecutionService();
         SeaTunnelConfig config = getField(service, "seaTunnelConfig");
         ThreadShareMode originalMode = config.getEngineConfig().getTaskExecutionThreadShareMode();
         String failureMessage = "Source permission denied during initialization";
+        IllegalStateException initFailure = new IllegalStateException(failureMessage);
         AtomicInteger initAfterFailure = new AtomicInteger();
         AtomicInteger failingTaskCloses = new AtomicInteger();
         AtomicInteger skippedTaskCloses = new AtomicInteger();
@@ -293,7 +305,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                                 if (throwError) {
                                     throw new NoClassDefFoundError(failureMessage);
                                 }
-                                throw new IllegalStateException(failureMessage);
+                                throw initFailure;
                             }
                             if (afterFailure) {
                                 initAfterFailure.incrementAndGet();
@@ -317,6 +329,9 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                         public void close() throws IOException {
                             if (failing) {
                                 failingTaskCloses.incrementAndGet();
+                                if (closeThrowsInitFailure) {
+                                    throw initFailure;
+                                }
                                 if (closeThrows) {
                                     throw new IOException(failingCloseMessage);
                                 }
@@ -354,7 +369,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             assertEquals(FAILED, state.getExecutionState());
             assertTrue(state.getThrowableMsg().contains(failureMessage), state.getThrowableMsg());
             assertEquals(0, initAfterFailure.get());
-            if (closeThrows) {
+            if (closeThrows && !closeThrowsInitFailure) {
                 // The close error of the failing task is kept as suppressed, under the init error.
                 assertTrue(
                         state.getThrowableMsg().indexOf(failureMessage)

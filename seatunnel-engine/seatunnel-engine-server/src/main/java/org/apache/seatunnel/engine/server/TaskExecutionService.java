@@ -416,7 +416,11 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             task.close();
         } catch (Throwable closeFailure) {
             logger.warning("Close task error after a failed init of " + task, closeFailure);
-            initFailure.addSuppressed(closeFailure);
+            // A throwable cannot suppress itself: addSuppressed would throw, and the task would
+            // never be reported done
+            if (closeFailure != initFailure) {
+                initFailure.addSuppressed(closeFailure);
+            }
         }
     }
 
