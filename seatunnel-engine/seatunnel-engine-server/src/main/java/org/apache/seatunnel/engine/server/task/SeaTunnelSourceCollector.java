@@ -23,6 +23,7 @@ import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.signal.FlushSignal;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.schema.handler.DataTypeChangeEventDispatcher;
 import org.apache.seatunnel.api.table.schema.handler.DataTypeChangeEventHandler;
@@ -408,6 +409,20 @@ public class SeaTunnelSourceCollector<T> implements Collector<T> {
 
     public void sendRecordToNext(Record<?> record) throws IOException {
         synchronized (checkpointLock) {
+            if (record.getData() instanceof RestoreTableSchemaEvent && outputs.size() > 1) {
+                // Transforms replace changeAfter in place. A sibling must see the source schema,
+                // independent of the order in which the branches run.
+                RestoreTableSchemaEvent source = (RestoreTableSchemaEvent) record.getData();
+                for (OneInputFlowLifeCycle<Record<?>> output : outputs) {
+                    RestoreTableSchemaEvent branch =
+                            new RestoreTableSchemaEvent(source.getRestoredTable().copy());
+                    branch.setJobId(source.getJobId());
+                    branch.setStatement(source.getStatement());
+                    branch.setSourceDialectName(source.getSourceDialectName());
+                    output.received(new Record<>(branch));
+                }
+                return;
+            }
             for (OneInputFlowLifeCycle<Record<?>> output : outputs) {
                 output.received(record);
             }

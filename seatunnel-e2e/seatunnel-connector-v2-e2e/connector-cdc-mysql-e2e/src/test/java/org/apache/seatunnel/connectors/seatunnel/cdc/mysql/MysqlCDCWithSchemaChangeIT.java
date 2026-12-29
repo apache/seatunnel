@@ -410,6 +410,15 @@ public class MysqlCDCWithSchemaChangeIT extends TestSuiteBase implements TestRes
                                 }
                             });
             assertReplaceAndSplitRow(execution, "prefix", "restored", "after recovered");
+            // A subsequent record must still use the restored field positions.
+            try (Connection connection = getJdbcConnection();
+                    Statement statement = connection.createStatement()) {
+                statement.execute(
+                        "UPDATE shop."
+                                + REPLACE_SOURCE_TABLE
+                                + " SET name='before next', title='before updated' WHERE id=1");
+            }
+            assertReplaceAndSplitRow(execution, "prefix", "next", "after updated");
         } catch (Exception | AssertionError failure) {
             testFailure = failure;
             throw failure;
