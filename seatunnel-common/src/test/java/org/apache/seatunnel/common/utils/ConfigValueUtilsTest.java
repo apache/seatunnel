@@ -154,7 +154,7 @@ public class ConfigValueUtilsTest {
 
     @Test
     void testParseValueThrowsForNestedHoconShorthand() {
-        // Exact case from PR #12810 review: nested HOCON shorthand must not be parsed.
+        // nested HOCON shorthand must not be parsed.
         String value = "{fields{id=int,name=string}}";
         Assertions.assertFalse(isStructured(value));
         Assertions.assertThrows(
@@ -296,8 +296,8 @@ public class ConfigValueUtilsTest {
 
     @Test
     void testParseValueExceptionDoesNotLeakRawValue() {
-        // Security regression (PR #12810 F2): the error must not echo the raw value or keep the
-        // original exception as a cause.
+        // Security regression: the error must not echo the raw value or keep the original exception
+        // as a cause.
         String secret = "s3cr3t-password";
         String value = "{\"password\":" + secret;
         ConfigValueUtils.StructuredValueParseException ex =
