@@ -28,6 +28,8 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
   - [x] json
   - [x] excel
   - [x] xml
+  - [x] parquet
+  - [x] orc
   - [x] binary
   - [x] markdown
   - [x] pdf
@@ -111,7 +113,7 @@ The File does not have a specific type list, and we can indicate which SeaTunnel
 | xml_use_attr_format | boolean | conditional | - | Specifies whether to process data using the tag attribute format, only used when file_format is xml. Required when reading `xml` files. |
 | csv_use_header_line        | boolean | no       | false                         | Whether to use the header line to parse the file, only used when the file_format is `csv` and the file contains the header line that match RFC 4180                                                                                                                                                                                                                             |
 | schema                     | Config  | No       | -                             | Please check #schema below                                                                                                                                                                                                                                                                                                                                                      |
-| compress_codec             | String  | No       | None                          | The compress codec of files and the details that supported as the following shown: <br/> - txt: `lzo` `None` <br/> - json: `lzo` `None` <br/> - csv: `lzo` `None` <br/> - orc: `lzo` `snappy` `lz4` `zlib` `None` <br/> - parquet: `lzo` `snappy` `lz4` `gzip` `brotli` `zstd` `None` <br/> Tips: excel type does Not support any compression format                            |
+| compress_codec             | String  | No       | None                          | Which compress codec the files used. Supported: `lzo` `none` for `txt` `json` `csv`. Compression of `orc` and `parquet` files is auto-detected on read, no additional setting is required. Tips: excel type does Not support any compression format                            |
 | archive_compress_codec     | string  | no       | none                          | Which archive compress codec the files used. Supported: `none` `zip` `tar` `tar.gz` `gz`. |
 | encoding                   | string  | no       | UTF-8                         | File encoding, only used when `file_format_type` is `json`, `text`, `csv`, or `xml`. |
 | null_format                | string  | no       | -                             | Used when `file_format_type` is `text` or `csv`. Defines which field value represents null. For CSV with a configured `schema.columns[].defaultValue`, a matching `null_format` value or a column absent from the file header uses that default. An empty CSV field still produces null unless it matches `null_format`; columns without a default keep their existing behavior. CSV defaults are converted to the column type when the reader is created. A default that cannot be converted fails the job even if no field needs it. DATE and TIMESTAMP defaults may use a different supported format from the file data. e.g. `\N` |
