@@ -112,9 +112,6 @@ public class ParallelPartialAckCheckpointIT {
      */
     private static final long HOLD_MILLIS = 4_000L;
 
-    /** Settling time after the job is terminal before sampling for post-terminal snapshots. */
-    private static final long TERMINAL_SETTLE_MILLIS = 1_500L;
-
     private static final long POLL_INTERVAL_MILLIS = 100L;
     private static final long JOB_START_TIMEOUT_SECONDS = 120L;
     private static final long CHECKPOINT_PROGRESS_TIMEOUT_SECONDS = 60L;
@@ -322,10 +319,20 @@ public class ParallelPartialAckCheckpointIT {
                                         org.apache.seatunnel.engine.e2e.partialack
                                                 .PartialAckProbeStorage.storeCount(
                                                 heldCheckpointId),
-                                        "the released checkpoint must be stored exactly once, "
+                                        "the released checkpoint must be handed to storage "
+                                                + "exactly once, "
                                                 + "stored="
                                                 + org.apache.seatunnel.engine.e2e.partialack
                                                         .PartialAckProbeStorage.storedIds());
+                                Assertions.assertEquals(
+                                        1,
+                                        org.apache.seatunnel.engine.e2e.partialack
+                                                .PartialAckProbeStorage.completedStoreCount(
+                                                heldCheckpointId),
+                                        "the released checkpoint must be persisted "
+                                                + "successfully exactly once, completed="
+                                                + org.apache.seatunnel.engine.e2e.partialack
+                                                        .PartialAckProbeStorage.completedIds());
                             });
             List<PartialAckWriterState> storedStates =
                     org.apache.seatunnel.engine.e2e.partialack.PartialAckProbeStorage
@@ -426,9 +433,23 @@ public class ParallelPartialAckCheckpointIT {
             }
 
             // 6. Cancelling must reach CANCELED and release the pipeline's fixed slot ownership.
+            //    The slot removal happens after the pipeline's tasks are terminal, so it is the
+            //    deterministic boundary for the snapshot observation: a snapshot that was already
+            //    running when the cancel arrived still lands before the slots disappear, and once
+            //    the slots are gone no writer can be asked for another snapshot.
             jobProxy.cancelJob();
             awaitJobStatus(jobProxy, JobStatus.CANCELED);
-            Thread.sleep(TERMINAL_SETTLE_MILLIS);
+            IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfiles =
+                    finalNode.getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+            Awaitility.await()
+                    .atMost(CHECKPOINT_PROGRESS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertFalse(
+                                            ownedSlotProfiles.containsKey(
+                                                    new PipelineLocation(jobId, PIPELINE_ID)),
+                                            "the cancelled job must release its fixed slots"));
             int snapshotCallsAfterDrain =
                     PartialAckProbeSink.snapshotIdsOf(0).size()
                             + PartialAckProbeSink.snapshotIdsOf(
@@ -441,20 +462,8 @@ public class ParallelPartialAckCheckpointIT {
                             + PartialAckProbeSink.snapshotIdsOf(
                                             PartialAckProbeSink.PARK_SUBTASK_INDEX)
                                     .size(),
-                    "the writers must not be asked for another snapshot after the job reached "
-                            + "its terminal state");
-
-            IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfiles =
-                    finalNode.getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
-            Awaitility.await()
-                    .atMost(CHECKPOINT_PROGRESS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                    .pollInterval(POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS)
-                    .untilAsserted(
-                            () ->
-                                    Assertions.assertFalse(
-                                            ownedSlotProfiles.containsKey(
-                                                    new PipelineLocation(jobId, PIPELINE_ID)),
-                                            "the cancelled job must release its fixed slots"));
+                    "the writers must not be asked for another snapshot after the terminal "
+                            + "cleanup released the pipeline's fixed slots");
         } finally {
             PartialAckProbeSink.release();
             if (engineClient != null) {
