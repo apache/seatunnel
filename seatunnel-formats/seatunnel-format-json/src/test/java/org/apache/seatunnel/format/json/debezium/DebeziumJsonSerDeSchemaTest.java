@@ -36,6 +36,8 @@ import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import lombok.Getter;
 
@@ -199,8 +201,9 @@ public class DebeziumJsonSerDeSchemaTest {
                 "Missing payload field in schema-included Debezium JSON", rootCause.getMessage());
     }
 
-    @Test
-    public void testDeserializeArrayFieldsAsTypedArrays() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testDeserializeArrayFieldsAsTypedArrays(boolean schemaIncluded) throws Exception {
         SeaTunnelRowType nestedType =
                 new SeaTunnelRowType(
                         new String[] {"names"},
@@ -219,18 +222,19 @@ public class DebeziumJsonSerDeSchemaTest {
                         });
         DebeziumJsonDeserializationSchema deserializationSchema =
                 new DebeziumJsonDeserializationSchema(
-                        CatalogTableUtil.getCatalogTable("test", rowType), false, false);
+                        CatalogTableUtil.getCatalogTable("test", rowType), false, schemaIncluded);
         SimpleCollector collector = new SimpleCollector();
-        String before =
-                "{\"id\":1,\"tags\":[],\"nums\":null,\"prices\":null,\"days\":null,"
-                        + "\"matrix\":null,\"nested\":null}";
+        // An empty array, a null array and fields that are not in the message
+        String before = "{\"id\":1,\"tags\":[],\"nums\":null}";
         String after =
                 "{\"id\":1,\"tags\":[\"a\",null],\"nums\":[1,2],\"prices\":[1.25],\"days\":[1],"
                         + "\"matrix\":[[1],[2,3]],\"nested\":{\"names\":[\"x\"]}}";
-        deserializationSchema.deserialize(
-                ("{\"before\":" + before + ",\"after\":" + after + ",\"op\":\"u\",\"ts_ms\":1}")
-                        .getBytes(StandardCharsets.UTF_8),
-                collector);
+        String message =
+                "{\"before\":" + before + ",\"after\":" + after + ",\"op\":\"u\",\"ts_ms\":1}";
+        if (schemaIncluded) {
+            message = "{\"schema\":{\"type\":\"struct\"},\"payload\":" + message + "}";
+        }
+        deserializationSchema.deserialize(message.getBytes(StandardCharsets.UTF_8), collector);
 
         assertEquals(2, collector.getList().size());
         for (SeaTunnelRow row : collector.getList()) {
@@ -240,6 +244,7 @@ public class DebeziumJsonSerDeSchemaTest {
         SeaTunnelRow updateBefore = collector.getList().get(0);
         Assertions.assertArrayEquals(new String[0], (String[]) updateBefore.getField(1));
         Assertions.assertNull(updateBefore.getField(2));
+        Assertions.assertNull(updateBefore.getField(3));
         SeaTunnelRow updateAfter = collector.getList().get(1);
         Assertions.assertArrayEquals(new String[] {"a", null}, (String[]) updateAfter.getField(1));
         Assertions.assertArrayEquals(new Integer[] {1, 2}, (Integer[]) updateAfter.getField(2));
