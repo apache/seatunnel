@@ -103,6 +103,8 @@ For the runtime graph design boundary and large-DAG fallback rules, see [Runtime
 
 The "Finished Jobs" section displays jobs that have reached a terminal state, such as finished, failed, cancelled, or savepoint done. Users can review historical records and open the detail page to inspect configuration, exception text, metrics retained by the engine, and logs.
 
+If a refresh fails, the table keeps the last successful results, which may belong to a different page. A warning appears above the table until the selected page loads successfully. The UI retries every five seconds.
+
 ![finished.png](../../../images/ui/finished.png)
 
 ## Monitoring

@@ -18,6 +18,8 @@
 export default {
   runningJobs: 'Running Jobs',
   finishedJobs: 'Finished Jobs',
+  finishedJobsRefreshFailed:
+    'Failed to load this page. Results may be from a previous page. Retrying automatically.',
   operations: {
     title: 'Submit Job',
     submissionNotice:

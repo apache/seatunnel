@@ -251,6 +251,53 @@ describe('jobs', () => {
       vi.useRealTimers()
     }
   })
+  test('Finished Jobs warns on a failed page change until polling recovers and ignores late errors', async () => {
+    vi.useFakeTimers()
+    try {
+      const job = (name: string) => ({ jobId: name, jobName: name, jobStatus: 'FINISHED' }) as Job
+      let rejectPageTwo!: (error: Error) => void
+      const getJobs = vi
+        .spyOn(JobsService, 'getFinishedJobs')
+        .mockResolvedValueOnce({ data: [job('First page')], total: 30 })
+        .mockImplementationOnce(
+          () =>
+            new Promise<JobPage>((_, reject) => {
+              rejectPageTwo = reject
+            })
+        )
+        .mockRejectedValueOnce(new Error('Page three unavailable'))
+        .mockResolvedValue({ data: [job('Third page')], total: 25 })
+
+      const wrapper = mount(finishedJobs, { global: { plugins: [i18n] } })
+      await flushPromises()
+      const pagination = () =>
+        wrapper.getComponent(NDataTable).props('pagination') as {
+          itemCount: number
+          onUpdatePage: (page: number) => void
+        }
+      pagination().onUpdatePage(2)
+      pagination().onUpdatePage(3)
+      await flushPromises()
+      expect(wrapper.text()).toContain('Failed to load this page')
+      expect(wrapper.text()).toContain('First page')
+      expect(pagination().itemCount).toBe(30)
+
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(getJobs).toHaveBeenLastCalledWith(3, 10)
+      expect(wrapper.text()).not.toContain('Failed to load this page')
+      expect(wrapper.text()).toContain('Third page')
+      expect(pagination().itemCount).toBe(25)
+
+      rejectPageTwo(new Error('Late request error'))
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('Failed to load this page')
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(getJobs).toHaveBeenCalledTimes(5)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
   test('Finished Jobs ignores stale responses and does not re-arm polling after unmount', async () => {
     vi.useFakeTimers()
     try {

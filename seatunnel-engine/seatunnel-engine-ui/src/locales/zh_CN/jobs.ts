@@ -18,6 +18,7 @@
 export default {
   runningJobs: '运行中',
   finishedJobs: '已结束',
+  finishedJobsRefreshFailed: '当前页加载失败，列表可能仍显示之前页面的数据。系统将自动重试。',
   operations: {
     title: '提交任务',
     submissionNotice:
