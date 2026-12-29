@@ -338,6 +338,7 @@ public final class SeatunnelApplicationConfig {
         checkpoint.setCheckpointInterval(previous.getCheckpointInterval());
         checkpoint.setCheckpointTimeout(previous.getCheckpointTimeout());
         checkpoint.setCheckpointMinPause(previous.getCheckpointMinPause());
+        checkpoint.setMonitorHistorySize(previous.getMonitorHistorySize());
         checkpoint.setSchemaChangeCheckpointTimeout(previous.getSchemaChangeCheckpointTimeout());
         checkpoint.setRetainAfterJobCancelled(true);
         checkpoint.setCheckpointEnable(previous.isCheckpointEnable());

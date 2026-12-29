@@ -31,18 +31,26 @@ import org.apache.seatunnel.connectors.seatunnel.clickhouse.util.ClickhouseProxy
 import org.apache.seatunnel.connectors.seatunnel.clickhouse.util.ClickhouseUtil;
 
 import com.clickhouse.client.ClickHouseException;
+import com.clickhouse.client.ClickHouseRecord;
 import com.clickhouse.client.ClickHouseResponse;
+import com.clickhouse.client.ClickHouseUtils;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.Serializable;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
+import java.time.temporal.ChronoField;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -67,11 +75,20 @@ public class ClickhouseValueReader implements Serializable {
     private static final DateTimeFormatter TS_FORMATTER =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
+    private static final DateTimeFormatter TIMESTAMP_TZ_CURSOR_FORMATTER =
+            new DateTimeFormatterBuilder()
+                    .append(TS_FORMATTER)
+                    .appendFraction(ChronoField.NANO_OF_SECOND, 0, 9, true)
+                    .toFormatter();
+
     private final ClickhouseSourceSplit clickhouseSourceSplit;
     private final SeaTunnelRowType rowTypeInfo;
     private final ClickhouseSourceTable clickhouseSourceTable;
+    private final Map<String, Integer> timestampTzScales;
+    private final String timestampTzReplacements;
     private StreamValueReader streamValueReader;
     private ClickhouseProxy proxy;
+    private final boolean nullableTimestampSortKey;
     private final boolean shouldUseStreamReader;
 
     protected int currentPartIndex = 0;
@@ -88,7 +105,16 @@ public class ClickhouseValueReader implements Serializable {
         this.clickhouseSourceSplit = clickhouseSourceSplit;
         this.rowTypeInfo = seaTunnelRowType;
         this.clickhouseSourceTable = clickhouseSourceTable;
+        this.timestampTzScales =
+                Optional.ofNullable(clickhouseSourceTable.getTimestampTzScales())
+                        .orElseGet(Collections::emptyMap);
+        this.timestampTzReplacements =
+                timestampTzScales.keySet().stream()
+                        .map(column -> "`" + ClickHouseUtils.escape(column, '`') + "`")
+                        .map(column -> "toTimeZone(" + column + ", 'UTC') AS " + column)
+                        .collect(Collectors.joining(", "));
         this.proxy = new ClickhouseProxy(clickhouseSourceSplit.getShard().getNode());
+        this.nullableTimestampSortKey = hasNullableTimestampSortKey();
         this.shouldUseStreamReader = shouldUseStreamReader();
     }
 
@@ -208,18 +234,39 @@ public class ClickhouseValueReader implements Serializable {
     }
 
     public void close() {
-        if (proxy != null) {
-            proxy.close();
-        }
         if (streamValueReader != null) {
             streamValueReader.close();
+        }
+        if (proxy != null) {
+            proxy.close();
         }
     }
 
     private boolean shouldUseStreamReader() {
         return clickhouseSourceTable.isComplexSql()
                 || StringUtils.isEmpty(clickhouseSourceTable.getClickhouseTable().getSortingKey())
-                || !isAllSortKeyInRowType();
+                || !isAllSortKeyInRowType()
+                || nullableTimestampSortKey;
+    }
+
+    private boolean hasNullableTimestampSortKey() {
+        ClickhouseTable table = clickhouseSourceTable.getClickhouseTable();
+        if (timestampTzScales.isEmpty()
+                || table == null
+                || StringUtils.isEmpty(table.getSortingKey())) {
+            return false;
+        }
+        Set<String> keys =
+                Arrays.stream(table.getSortingKey().split(","))
+                        .map(String::trim)
+                        .collect(Collectors.toSet());
+        // A tuple > cursor predicate cannot advance through NULL values in the ordering key.
+        return clickhouseSourceTable.getCatalogTable().getTableSchema().getColumns().stream()
+                .anyMatch(
+                        column ->
+                                column.isNullable()
+                                        && keys.contains(column.getName())
+                                        && timestampTzScales.containsKey(column.getName()));
     }
 
     /** Verify if all sorting key exists in roTypeInfo */
@@ -288,6 +335,7 @@ public class ClickhouseValueReader implements Serializable {
                             clickhouseSourceTable.getBatchSize());
         }
 
+        sql = projectTimestamps(sql, orderByClause);
         log.info("generate batch part sql: {}", sql);
 
         return sql;
@@ -318,21 +366,11 @@ public class ClickhouseValueReader implements Serializable {
 
         String orderByClause = " ORDER BY " + sortingKey;
 
-        String sql;
-        if (sqlLastOrderingKeyValues != null) {
-            // key cursor mode: no OFFSET, only LIMIT
-            sql =
-                    String.format(
-                            "%s %s %s LIMIT %d WITH TIES",
-                            base, whereClause, orderByClause, clickhouseSourceTable.getBatchSize());
-        } else {
-            // for the first sql creation, sqlLastOrderingKeyValues is null
-            sql =
-                    String.format(
-                            "%s %s LIMIT %d, %d WITH TIES",
-                            base, orderByClause, 0, clickhouseSourceTable.getBatchSize());
-        }
-
+        String sql =
+                String.format(
+                        "%s %s %s LIMIT %d WITH TIES",
+                        base, whereClause, orderByClause, clickhouseSourceTable.getBatchSize());
+        sql = projectTimestamps(sql, orderByClause);
         log.info("generate batch query sql: {}", sql);
 
         return sql;
@@ -398,6 +436,14 @@ public class ClickhouseValueReader implements Serializable {
                     return quoteString(value.toString());
                 }
                 return quoteString(String.valueOf(value));
+            case TIMESTAMP_TZ:
+                OffsetDateTime utc = ((OffsetDateTime) value).withOffsetSameInstant(ZoneOffset.UTC);
+                int scale = timestampTzScales.get(rowTypeInfo.getFieldName(idx));
+                return "toDateTime64('"
+                        + TIMESTAMP_TZ_CURSOR_FORMATTER.format(utc)
+                        + "', "
+                        + scale
+                        + ", 'UTC')";
             case TIMESTAMP:
                 if (value instanceof LocalDateTime) {
                     return quoteString(TS_FORMATTER.format((LocalDateTime) value));
@@ -417,6 +463,20 @@ public class ClickhouseValueReader implements Serializable {
             keyValues.add(row.getField(idx));
         }
         return keyValues;
+    }
+
+    private String projectTimestamps(String query, String orderByClause) {
+        if (timestampTzReplacements.isEmpty()) {
+            return query;
+        }
+        // Keep filters and page boundaries in the original column timezone. The projection
+        // changes the timezone only in the result, before the binary client decodes it.
+        return "SELECT * REPLACE("
+                + timestampTzReplacements
+                + ") FROM ("
+                + query
+                + ")"
+                + orderByClause;
     }
 
     private String quoteString(String s) {
@@ -455,33 +515,38 @@ public class ClickhouseValueReader implements Serializable {
                                 String executeSql = "";
                                 try {
                                     for (String sql : sqlList) {
-                                        executeSql = sql;
+                                        if (eos.get()) {
+                                            break;
+                                        }
+                                        executeSql = projectTimestamps(sql, "");
                                         log.info("execute stream sql: {}", executeSql);
                                         try (ClickHouseResponse response =
                                                 proxy.getClickhouseConnection()
-                                                        .query(sql)
+                                                        .query(executeSql)
                                                         .executeAndWait()) {
-                                            response.records()
-                                                    .forEach(
-                                                            record -> {
-                                                                SeaTunnelRow seaTunnelRow =
-                                                                        ClickhouseUtil
-                                                                                .convertToSeaTunnelRow(
-                                                                                        record,
-                                                                                        rowTypeInfo,
-                                                                                        clickhouseSourceTable
-                                                                                                .getTablePath()
-                                                                                                .getFullName());
-                                                                try {
-                                                                    rowQueue.put(seaTunnelRow);
-                                                                } catch (InterruptedException e) {
-                                                                    throw new ClickhouseConnectorException(
-                                                                            ClickhouseConnectorErrorCode
-                                                                                    .ROW_BATCH_GET_FAILED,
-                                                                            e);
-                                                                }
-                                                            });
+                                            for (ClickHouseRecord record : response.records()) {
+                                                if (eos.get()) {
+                                                    break;
+                                                }
+                                                rowQueue.put(
+                                                        ClickhouseUtil.convertToSeaTunnelRow(
+                                                                record,
+                                                                rowTypeInfo,
+                                                                clickhouseSourceTable
+                                                                        .getTablePath()
+                                                                        .getFullName()));
+                                            }
                                         }
+                                    }
+                                } catch (InterruptedException e) {
+                                    Thread.currentThread().interrupt();
+                                    if (!eos.get()) {
+                                        asyncFailure.compareAndSet(
+                                                null,
+                                                new ClickhouseConnectorException(
+                                                        ClickhouseConnectorErrorCode
+                                                                .ROW_BATCH_GET_FAILED,
+                                                        e));
                                     }
                                 } catch (ClickHouseException e) {
                                     asyncFailure.compareAndSet(
@@ -554,7 +619,17 @@ public class ClickhouseValueReader implements Serializable {
 
         private List<String> buildSqlList() {
             if (clickhouseSourceTable.isSqlStrategyRead()) {
-                return Collections.singletonList(clickhouseSourceSplit.getSplitQuery());
+                String query = clickhouseSourceSplit.getSplitQuery();
+                if (nullableTimestampSortKey
+                        && StringUtils.isNotEmpty(clickhouseSourceTable.getFilterQuery())) {
+                    query =
+                            "SELECT * FROM ("
+                                    + query
+                                    + ") AS t WHERE ("
+                                    + clickhouseSourceTable.getFilterQuery()
+                                    + ")";
+                }
+                return Collections.singletonList(query);
             } else {
                 return clickhouseSourceSplit.getParts().stream()
                         .map(this::buildStreamPartQuery)
@@ -576,10 +651,9 @@ public class ClickhouseValueReader implements Serializable {
         }
 
         public void close() {
-            if (rowQueue != null) {
-                rowQueue.clear();
-            }
             eos.set(true);
+            asyncReadThread.interrupt();
+            rowQueue.clear();
         }
     }
 }
