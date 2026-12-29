@@ -1453,6 +1453,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             thisTaskFuture = futureBlockingQueue.take();
             futureBlockingQueue = null;
             myThread = currentThread();
+            ClassLoader originalClassLoader = myThread.getContextClassLoader();
             while (keep.get() && isRunning) {
                 TaskTracker taskTracker =
                         null != exclusiveTaskTracker.get()
@@ -1461,8 +1462,17 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 TaskGroupExecutionTracker taskGroupExecutionTracker =
                         taskTracker.taskGroupExecutionTracker;
                 if (taskGroupExecutionTracker.executionCompletedExceptionally()) {
-                    closeUnfinishedTask(taskTracker.task);
-                    taskGroupExecutionTracker.taskDone(taskTracker.task);
+                    // A slow close must not hold the other tasks, so it is timed like a call
+                    if (null == exclusiveTaskTracker.get()) {
+                        timer.timerStart(taskTracker);
+                    }
+                    try {
+                        myThread.setContextClassLoader(getTaskClassLoader(taskTracker));
+                        dropUnfinishedTask(taskTracker);
+                    } finally {
+                        timer.timerStop();
+                        myThread.setContextClassLoader(originalClassLoader);
+                    }
                     if (null != exclusiveTaskTracker.get()) {
                         // If it's exclusive need to end the work
                         break;
@@ -1480,11 +1490,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 ProgressState call = null;
                 try {
                     // run task
-                    myThread.setContextClassLoader(
-                            executionContexts
-                                    .get(taskGroupExecutionTracker.taskGroup.getTaskGroupLocation())
-                                    .getClassLoaders()
-                                    .get(taskTracker.task.getTaskID()));
+                    myThread.setContextClassLoader(getTaskClassLoader(taskTracker));
                     call = taskTracker.task.call();
                     synchronized (timer) {
                         timer.timerStop();
@@ -1494,8 +1500,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                             && !taskGroupExecutionTracker.isCancel.get()) {
                         taskGroupExecutionTracker.exception(e);
                     }
-                    closeUnfinishedTask(taskTracker.task);
-                    taskGroupExecutionTracker.taskDone(taskTracker.task);
+                    dropUnfinishedTask(taskTracker);
                     logger.warning("Exception in " + taskTracker.task, e);
                     if (null != exclusiveTaskTracker.get()) {
                         break;
@@ -1503,8 +1508,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 } catch (Throwable e) {
                     // task Failure and complete
                     taskGroupExecutionTracker.exception(e);
-                    closeUnfinishedTask(taskTracker.task);
-                    taskGroupExecutionTracker.taskDone(taskTracker.task);
+                    dropUnfinishedTask(taskTracker);
                     // If it's exclusive need to end the work
                     logger.warning("Exception in " + taskTracker.task, e);
                     if (null != exclusiveTaskTracker.get()) {
@@ -1532,6 +1536,26 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         }
                     }
                 }
+            }
+        }
+
+        private ClassLoader getTaskClassLoader(TaskTracker taskTracker) {
+            return executionContexts
+                    .get(taskTracker.taskGroupExecutionTracker.taskGroup.getTaskGroupLocation())
+                    .getClassLoaders()
+                    .get(taskTracker.task.getTaskID());
+        }
+
+        /**
+         * Closes a task that will not be called again and reports it done. The timer is stopped
+         * under its lock, so it cannot make this task exclusive after the caller checked that,
+         * which would close the task twice.
+         */
+        private void dropUnfinishedTask(TaskTracker taskTracker) {
+            closeUnfinishedTask(taskTracker.task);
+            taskTracker.taskGroupExecutionTracker.taskDone(taskTracker.task);
+            synchronized (timer) {
+                timer.timerStop();
             }
         }
     }

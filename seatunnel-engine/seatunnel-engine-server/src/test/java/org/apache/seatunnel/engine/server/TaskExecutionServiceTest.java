@@ -89,6 +89,7 @@ import static org.apache.seatunnel.engine.server.execution.ExecutionState.FAILED
 import static org.apache.seatunnel.engine.server.execution.ExecutionState.FINISHED;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
@@ -495,6 +496,116 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             deployer.shutdownNow();
             deployer.awaitTermination(10, TimeUnit.SECONDS);
         }
+    }
+
+    /**
+     * A cancelled thread-share task that a cooperative worker closes must not hold the tasks of
+     * other groups while its {@code close()} blocks, and it is closed with its own class loader,
+     * not with the one of the task the worker ran before.
+     */
+    @Test
+    public void testThreadShareSlowCloseDoesNotHoldOtherGroups() throws Exception {
+        // Start with one fresh shared worker, whatever the tests before this one did to it
+        restartServer();
+        TaskExecutionService service = server.getTaskExecutionService();
+        SeaTunnelConfig config = getField(service, "seaTunnelConfig");
+        ThreadShareMode originalMode = config.getEngineConfig().getTaskExecutionThreadShareMode();
+        CountDownLatch inInit = new CountDownLatch(1);
+        CountDownLatch releaseInit = new CountDownLatch(1);
+        CountDownLatch inClose = new CountDownLatch(1);
+        CountDownLatch releaseClose = new CountDownLatch(1);
+        AtomicInteger closes = new AtomicInteger();
+        AtomicInteger otherCalls = new AtomicInteger();
+        AtomicReference<Thread> closeThread = new AtomicReference<>();
+        AtomicReference<ClassLoader> closeClassLoader = new AtomicReference<>();
+        Task other =
+                new TestTask(new AtomicBoolean(false), 10, true) {
+                    @NonNull @Override
+                    public ProgressState call() {
+                        otherCalls.incrementAndGet();
+                        return super.call();
+                    }
+                };
+        Task cancelled =
+                new TestTask(new AtomicBoolean(false), 10, true) {
+                    @Override
+                    public void init() throws Exception {
+                        inInit.countDown();
+                        assertTrue(releaseInit.await(10, TimeUnit.SECONDS));
+                        super.init();
+                    }
+
+                    @Override
+                    public void close() throws IOException {
+                        closes.incrementAndGet();
+                        closeThread.set(Thread.currentThread());
+                        closeClassLoader.set(Thread.currentThread().getContextClassLoader());
+                        inClose.countDown();
+                        try {
+                            releaseClose.await(30, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            throw new IOException(e);
+                        }
+                    }
+                };
+        TaskGroupLocation otherLocation = newTaskGroupLocation();
+        TaskGroupLocation location = newTaskGroupLocation();
+        ExecutorService deployer = Executors.newSingleThreadExecutor();
+        config.getEngineConfig().setTaskExecutionThreadShareMode(ThreadShareMode.PART);
+        try (URLClassLoader otherClassLoader = new URLClassLoader(new URL[0]);
+                URLClassLoader classLoader = new URLClassLoader(new URL[0])) {
+            PassiveCompletableFuture<TaskExecutionState> otherResult =
+                    deployThreadShareTask(service, otherLocation, other, otherClassLoader);
+            await().atMost(10, TimeUnit.SECONDS).until(() -> otherCalls.get() > 0);
+            Future<PassiveCompletableFuture<TaskExecutionState>> deployment =
+                    deployer.submit(
+                            () -> deployThreadShareTask(service, location, cancelled, classLoader));
+            assertTrue(inInit.await(10, TimeUnit.SECONDS));
+            service.cancelTaskGroup(location);
+            releaseInit.countDown();
+            assertTrue(inClose.await(10, TimeUnit.SECONDS));
+
+            int callsAtClose = otherCalls.get();
+            await().atMost(10, TimeUnit.SECONDS).until(() -> otherCalls.get() > callsAtClose + 5);
+            PassiveCompletableFuture<TaskExecutionState> result =
+                    deployment.get(10, TimeUnit.SECONDS);
+            Assertions.assertFalse(result.isDone());
+            assertSame(classLoader, closeClassLoader.get());
+
+            releaseClose.countDown();
+            assertEquals(CANCELED, result.get(10, TimeUnit.SECONDS).getExecutionState());
+            assertEquals(1, closes.get());
+            await().atMost(10, TimeUnit.SECONDS)
+                    .until(() -> closeThread.get().getContextClassLoader() != classLoader);
+
+            service.cancelTaskGroup(otherLocation);
+            otherResult.get(10, TimeUnit.SECONDS);
+        } finally {
+            releaseInit.countDown();
+            releaseClose.countDown();
+            config.getEngineConfig().setTaskExecutionThreadShareMode(originalMode);
+            service.cancelTaskGroup(location);
+            service.cancelTaskGroup(otherLocation);
+            deployer.shutdownNow();
+            deployer.awaitTermination(10, TimeUnit.SECONDS);
+        }
+    }
+
+    private static PassiveCompletableFuture<TaskExecutionState> deployThreadShareTask(
+            TaskExecutionService service,
+            TaskGroupLocation location,
+            Task task,
+            ClassLoader classLoader) {
+        ConcurrentHashMap<Long, ClassLoader> classLoaders = new ConcurrentHashMap<>();
+        classLoaders.put(task.getTaskID(), classLoader);
+        return service.deployLocalTask(
+                FLAKE_ID_GENERATOR.newId(),
+                new TaskGroupDefaultImpl(
+                        location, "thread-share-slow-close", Lists.newArrayList(task)),
+                classLoaders,
+                new ConcurrentHashMap<>(),
+                () -> {},
+                failure -> {});
     }
 
     /**
