@@ -22,6 +22,7 @@ from unittest.mock import Mock
 import pytest
 
 from seatunnel_cli.cli import SeaTunnelCLI
+from seatunnel_cli.memory import SessionLoadError
 
 
 @pytest.fixture
@@ -49,6 +50,22 @@ def test_failed_resume_preserves_pending_clarification(cli):
     cli._cmd_resume("missing")
     assert cli._pending_request == "Sync old source to old sink"
     assert cli.last_config == "old config"
+
+
+def test_resuming_a_damaged_session_does_not_crash_the_cli(cli):
+    # load_session() raises SessionLoadError (not a bare JSONDecodeError) for
+    # a session file truncated by a kill mid-save. _cmd_resume must report
+    # it instead of letting it escape -- the main input loop only guards the
+    # prompt call, not command handling, so an uncaught exception here would
+    # take down the whole process.
+    cli.session_manager.load_session.side_effect = SessionLoadError("damaged")
+    cli._cmd_resume("dmg")
+    assert cli._pending_request == "Sync old source to old sink"
+    assert cli.last_config == "old config"
+    cli.console.print.assert_called_once()
+    message = cli.console.print.call_args.args[0]
+    assert "damaged" in message
+    assert "dmg" in message
 
 
 def test_non_session_command_preserves_pending_clarification(cli):

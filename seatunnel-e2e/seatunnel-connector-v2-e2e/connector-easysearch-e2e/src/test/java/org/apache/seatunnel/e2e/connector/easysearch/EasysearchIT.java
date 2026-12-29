@@ -155,15 +155,21 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
         Container.ExecResult execResult =
                 container.executeJob("/easysearch/easysearch_source_and_sink.conf");
         Assertions.assertEquals(0, execResult.getExitCode());
-        // for DSL is: {"range":{"c_int":{"gte":10,"lte":20}}}
+        List<String> expected = mapTestDatasetForDSL();
         Awaitility.given()
                 .ignoreExceptions()
                 .pollInterval(1L, TimeUnit.SECONDS)
                 .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .untilAsserted(
-                        () ->
-                                Assertions.assertIterableEquals(
-                                        mapTestDatasetForDSL(), readSinkData()));
+                        () -> {
+                            Assertions.assertEquals(
+                                    (long) expected.size(),
+                                    easysearchClient
+                                            .getIndexDocsCount("st_index2")
+                                            .get(0)
+                                            .getDocsCount());
+                            Assertions.assertIterableEquals(expected, readSinkData());
+                        });
     }
 
     @TestTemplate
@@ -328,6 +334,9 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
                 };
         List<String> documents = new ArrayList<>();
         ObjectMapper objectMapper = new ObjectMapper();
+        // 2^53 + 1 is not representable as a double, so the round trip only keeps it when the
+        // native response reaches the BIGINT column through its integral node instead of a double.
+        long bigintBoundary = 9007199254740993L;
         for (int i = 0; i < 100; i++) {
             Map<String, Object> doc = new HashMap<>();
             Object[] crow_values =
@@ -345,7 +354,7 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
                         Byte.parseByte("1"),
                         Short.parseShort("1"),
                         i,
-                        Long.parseLong("1"),
+                        i == 15 ? bigintBoundary : Long.parseLong("1"),
                         Float.parseFloat("1.1"),
                         Double.parseDouble("1.1"),
                         BigDecimal.valueOf(11, 1),

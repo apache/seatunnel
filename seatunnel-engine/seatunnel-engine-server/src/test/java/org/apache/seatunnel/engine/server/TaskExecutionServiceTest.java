@@ -314,13 +314,14 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                                         jobId, pipeLineId, FLAKE_ID_GENERATOR.newId()),
                                 "ts",
                                 Lists.newArrayList(testTask1, testTask2)));
-        completableFuture.whenComplete((unused, throwable) -> futureMark.set(true));
+        final CompletableFuture<TaskExecutionState> completionCallback =
+                completableFuture.whenComplete((unused, throwable) -> futureMark.set(true));
         stop.set(true);
 
         await().atMost(sleepTime + 10000, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> {
-                            assertEquals(FINISHED, completableFuture.get().getExecutionState());
+                            assertEquals(FINISHED, completionCallback.get().getExecutionState());
                         });
         assertTrue(futureMark.get());
     }
@@ -541,13 +542,51 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         await().atMost(10, TimeUnit.SECONDS)
                 .untilAsserted(
                         () -> {
-                            // Worker completed after call()+close() both threw RuntimeException;
-                            // fallback close was logged (unchecked close still caught as Exception
-                            // after the Error-policy change). Classloader restore lives in the
-                            // worker's nested finally and is not observable from this test thread
-                            // (Awaitility runs here), so we do not assert it.
+                            // The failure future can complete before fallback close starts.
                             assertEquals(FAILED, future.get().getExecutionState());
                             assertTrue(task.getCloseCalled().get());
+                        });
+    }
+
+    @Test
+    public void testBlockingWorkerRestoresClassLoaderWhenFallbackCloseThrowsError()
+            throws Exception {
+        ClassLoader taskLoader = new ClassLoader(getClass().getClassLoader()) {};
+        AtomicReference<Thread> closingThread = new AtomicReference<>();
+        AtomicReference<ClassLoader> loaderAtClose = new AtomicReference<>();
+        Task task =
+                new CallAndCloseThrowRuntimeExceptionTask() {
+                    @Override
+                    public void close() {
+                        loaderAtClose.set(Thread.currentThread().getContextClassLoader());
+                        closingThread.set(Thread.currentThread());
+                        // Bypass the Exception handler so only the outer finally can restore the
+                        // loader.
+                        throw new AssertionError("close-fail");
+                    }
+                };
+        ConcurrentHashMap<Long, ClassLoader> loaders = new ConcurrentHashMap<>();
+        loaders.put(task.getTaskID(), taskLoader);
+        TaskGroup group =
+                new TaskGroupDefaultImpl(
+                        newTaskGroupLocation(), "close-error", Lists.newArrayList(task));
+        PassiveCompletableFuture<TaskExecutionState> result =
+                server.getTaskExecutionService()
+                        .deployLocalTask(
+                                FLAKE_ID_GENERATOR.newId(),
+                                group,
+                                loaders,
+                                new ConcurrentHashMap<>(),
+                                () -> {},
+                                failure -> {});
+        assertEquals(FAILED, result.get(10, TimeUnit.SECONDS).getExecutionState());
+        await().atMost(10, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Thread worker = closingThread.get();
+                            Assertions.assertNotNull(worker);
+                            Assertions.assertSame(taskLoader, loaderAtClose.get());
+                            Assertions.assertNotSame(taskLoader, worker.getContextClassLoader());
                         });
     }
 
