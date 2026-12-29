@@ -41,6 +41,7 @@ import com.hazelcast.map.IMap;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -184,23 +185,55 @@ public class FileMapStoreTest {
     }
 
     @Test
+    public void testSingleAndBulkLoadsPreservePersistedExpirationTime() {
+        // Use a sub-second deadline to catch precision loss before Hazelcast converts it to a TTL.
+        long expirationTime = Instant.parse("2100-01-01T00:00:00.123Z").toEpochMilli();
+        Properties properties = buildLocalFsProperties(tempDir.toString());
+        HazelcastInstance member = mock(HazelcastInstance.class);
+        FileMapStore writer = new FileMapStore();
+        writer.init(member, properties, "test-map");
+        try {
+            writer.store(1L, new MetadataAwareValue<>("finished", expirationTime));
+        } finally {
+            writer.destroy();
+        }
+
+        FileMapStore reader = new FileMapStore();
+        reader.init(member, properties, "test-map");
+        try {
+            MetadataAwareValue<Object> loaded = reader.load(1L);
+            Assertions.assertNotNull(loaded);
+            Assertions.assertEquals("finished", loaded.getValue());
+            Assertions.assertEquals(expirationTime, loaded.getExpirationTime());
+            Assertions.assertEquals(
+                    expirationTime,
+                    reader.loadAll(Collections.singleton(1L)).get(1L).getExpirationTime());
+        } finally {
+            reader.destroy();
+        }
+    }
+
+    @Test
     public void testSingleKeyReloadAfterEviction() {
         String clusterName = "file-map-store-eviction-" + System.nanoTime();
         HazelcastInstance member = Hazelcast.newHazelcastInstance(hazelcastConfig(clusterName));
         try {
             IMap<Long, String> map = member.getMap(Constant.IMAP_FINISHED_JOB_STATE);
             map.put(1L, "finished", 10, TimeUnit.MINUTES);
-            long expirationTime = map.getEntryView(1L).getExpirationTime();
+            long originalTtl = map.getEntryView(1L).getTtl();
+            Assertions.assertEquals(TimeUnit.MINUTES.toMillis(10), originalTtl);
 
             // Evict before each read so both paths have to consult the same persisted entry.
             Assertions.assertTrue(map.evict(1L));
             Assertions.assertEquals(
                     Collections.singletonMap(1L, "finished"),
                     map.getAll(Collections.singleton(1L)));
+            long bulkTtl = map.getEntryView(1L).getTtl();
+            Assertions.assertTrue(bulkTtl > 0 && bulkTtl <= originalTtl);
             Assertions.assertTrue(map.evict(1L));
             Assertions.assertEquals("finished", map.get(1L));
-            long drift = Math.abs(map.getEntryView(1L).getExpirationTime() - expirationTime);
-            Assertions.assertTrue(drift <= TimeUnit.SECONDS.toMillis(2));
+            long singleKeyTtl = map.getEntryView(1L).getTtl();
+            Assertions.assertTrue(singleKeyTtl > 0 && singleKeyTtl <= bulkTtl);
 
             map.delete(1L);
             Assertions.assertNull(map.get(1L));
@@ -219,7 +252,7 @@ public class FileMapStoreTest {
     public void testEntriesKeepExpirationTimeAcrossRestart() {
         String clusterName = "file-map-store-expiration-" + System.nanoTime();
         String mapName = Constant.IMAP_FINISHED_JOB_STATE;
-        long expirationTimeBeforeRestart;
+        long originalTtl;
 
         HazelcastInstance writer = Hazelcast.newHazelcastInstance(hazelcastConfig(clusterName));
         try {
@@ -227,7 +260,8 @@ public class FileMapStoreTest {
             map.put(1L, "expired", 1, TimeUnit.SECONDS);
             map.put(2L, "expiring", 10, TimeUnit.MINUTES);
             map.put(3L, "never-expiring");
-            expirationTimeBeforeRestart = map.getEntryView(2L).getExpirationTime();
+            originalTtl = map.getEntryView(2L).getTtl();
+            Assertions.assertEquals(TimeUnit.MINUTES.toMillis(10), originalTtl);
             await().atMost(10, TimeUnit.SECONDS).until(() -> !map.containsKey(1L));
         } finally {
             writer.shutdown();
@@ -243,11 +277,7 @@ public class FileMapStoreTest {
 
             EntryView<Long, String> expiring = map.getEntryView(2L);
             Assertions.assertEquals("expiring", expiring.getValue());
-            // Hazelcast keeps record times at second granularity.
-            long drift = Math.abs(expiring.getExpirationTime() - expirationTimeBeforeRestart);
-            Assertions.assertTrue(
-                    drift <= TimeUnit.SECONDS.toMillis(2),
-                    "expiration time moved by " + drift + " ms across the restart");
+            Assertions.assertTrue(expiring.getTtl() > 0 && expiring.getTtl() <= originalTtl);
 
             EntryView<Long, String> neverExpiring = map.getEntryView(3L);
             Assertions.assertEquals("never-expiring", neverExpiring.getValue());

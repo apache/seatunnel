@@ -1413,11 +1413,12 @@ public class ClusterFaultToleranceIT {
                                             finalNode
                                                     .getMap(Constant.IMAP_FINISHED_JOB_STATE)
                                                     .getEntryView(jobId)));
-            long expirationTime =
-                    node.getMap(Constant.IMAP_FINISHED_JOB_STATE)
-                            .getEntryView(jobId)
-                            .getExpirationTime();
-            Assertions.assertNotEquals(Long.MAX_VALUE, expirationTime);
+            long originalTtl =
+                    node.getMap(Constant.IMAP_FINISHED_JOB_STATE).getEntryView(jobId).getTtl();
+            Assertions.assertEquals(
+                    TimeUnit.MINUTES.toMillis(
+                            seaTunnelConfig.getEngineConfig().getHistoryJobExpireMinutes()),
+                    originalTtl);
 
             engineClient.close();
             engineClient = null;
@@ -1427,20 +1428,18 @@ public class ClusterFaultToleranceIT {
             IMap<Long, Object> finishedJobs = node.getMap(Constant.IMAP_FINISHED_JOB_STATE);
             EntryView<Long, Object> restored = finishedJobs.getEntryView(jobId);
             Assertions.assertNotNull(restored);
-            // Hazelcast keeps record times at second granularity.
-            long drift = Math.abs(restored.getExpirationTime() - expirationTime);
+            // Hazelcast derives a remaining TTL in whole seconds from the persisted deadline.
             Assertions.assertTrue(
-                    drift <= TimeUnit.SECONDS.toMillis(2),
-                    "expiration time moved by " + drift + " ms across the restart");
+                    restored.getTtl() > 0 && restored.getTtl() <= originalTtl,
+                    "restart must preserve the remaining history TTL");
 
             // Force a single-key lookup of the same persisted job after EAGER recovery.
             Assertions.assertTrue(finishedJobs.evict(jobId));
             Assertions.assertEquals(restored.getValue(), finishedJobs.get(jobId));
-            long reloadDrift =
-                    Math.abs(finishedJobs.getEntryView(jobId).getExpirationTime() - expirationTime);
+            long reloadedTtl = finishedJobs.getEntryView(jobId).getTtl();
             Assertions.assertTrue(
-                    reloadDrift <= TimeUnit.SECONDS.toMillis(2),
-                    "expiration time moved by " + reloadDrift + " ms after eviction");
+                    reloadedTtl > 0 && reloadedTtl <= restored.getTtl(),
+                    "single-key reload must preserve the remaining history TTL");
         } finally {
             if (engineClient != null) {
                 engineClient.close();
