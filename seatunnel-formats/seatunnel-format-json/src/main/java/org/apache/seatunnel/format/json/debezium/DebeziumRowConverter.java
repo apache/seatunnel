@@ -32,6 +32,7 @@ import org.apache.seatunnel.format.json.exception.SeaTunnelJsonFormatException;
 
 import java.io.IOException;
 import java.io.Serializable;
+import java.lang.reflect.Array;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.time.Instant;
@@ -42,11 +43,9 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.TemporalAccessor;
 import java.time.temporal.TemporalQueries;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -197,10 +196,17 @@ public class DebeziumRowConverter implements Serializable {
                 return LocalDateTime.of(localDate, localTime);
             case ARRAY:
                 {
-                    List<Object> arrayValue = new ArrayList<>(value.size());
-                    SeaTunnelDataType<?> elementType = ((ArrayType) dataType).getElementType();
-                    for (JsonNode o : value) {
-                        arrayValue.add(getValue(fieldName, elementType, o));
+                    if (!value.isArray()) {
+                        throw new SeaTunnelJsonFormatException(
+                                CommonErrorCodeDeprecated.UNSUPPORTED_DATA_TYPE,
+                                String.format("Field [%s] expects a JSON array", fieldName));
+                    }
+                    // A row holds a typed Java array, readers of the row cast to it
+                    SeaTunnelDataType<?> elementType =
+                            ((ArrayType<?, ?>) dataType).getElementType();
+                    Object arrayValue = Array.newInstance(elementType.getTypeClass(), value.size());
+                    for (int i = 0; i < value.size(); i++) {
+                        Array.set(arrayValue, i, getValue(fieldName, elementType, value.get(i)));
                     }
                     return arrayValue;
                 }

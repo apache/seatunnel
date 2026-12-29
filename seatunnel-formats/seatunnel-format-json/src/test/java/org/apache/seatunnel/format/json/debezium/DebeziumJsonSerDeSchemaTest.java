@@ -24,6 +24,7 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
+import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.RowKind;
@@ -45,6 +46,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -195,6 +197,83 @@ public class DebeziumJsonSerDeSchemaTest {
         assertEquals(IOException.class, rootCause.getClass());
         assertEquals(
                 "Missing payload field in schema-included Debezium JSON", rootCause.getMessage());
+    }
+
+    @Test
+    public void testDeserializeArrayFieldsAsTypedArrays() throws Exception {
+        SeaTunnelRowType nestedType =
+                new SeaTunnelRowType(
+                        new String[] {"names"},
+                        new SeaTunnelDataType[] {ArrayType.STRING_ARRAY_TYPE});
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "tags", "nums", "prices", "days", "matrix", "nested"},
+                        new SeaTunnelDataType[] {
+                            INT_TYPE,
+                            ArrayType.STRING_ARRAY_TYPE,
+                            ArrayType.INT_ARRAY_TYPE,
+                            ArrayType.of(new DecimalType(10, 2)),
+                            ArrayType.of(LOCAL_DATE_TYPE),
+                            ArrayType.of(ArrayType.INT_ARRAY_TYPE),
+                            nestedType
+                        });
+        DebeziumJsonDeserializationSchema deserializationSchema =
+                new DebeziumJsonDeserializationSchema(
+                        CatalogTableUtil.getCatalogTable("test", rowType), false, false);
+        SimpleCollector collector = new SimpleCollector();
+        String before =
+                "{\"id\":1,\"tags\":[],\"nums\":null,\"prices\":null,\"days\":null,"
+                        + "\"matrix\":null,\"nested\":null}";
+        String after =
+                "{\"id\":1,\"tags\":[\"a\",null],\"nums\":[1,2],\"prices\":[1.25],\"days\":[1],"
+                        + "\"matrix\":[[1],[2,3]],\"nested\":{\"names\":[\"x\"]}}";
+        deserializationSchema.deserialize(
+                ("{\"before\":" + before + ",\"after\":" + after + ",\"op\":\"u\",\"ts_ms\":1}")
+                        .getBytes(StandardCharsets.UTF_8),
+                collector);
+
+        assertEquals(2, collector.getList().size());
+        for (SeaTunnelRow row : collector.getList()) {
+            // The engines calculate the size of every row, which casts to the typed array
+            assertTrue(row.getBytesSize(rowType) > 0);
+        }
+        SeaTunnelRow updateBefore = collector.getList().get(0);
+        Assertions.assertArrayEquals(new String[0], (String[]) updateBefore.getField(1));
+        Assertions.assertNull(updateBefore.getField(2));
+        SeaTunnelRow updateAfter = collector.getList().get(1);
+        Assertions.assertArrayEquals(new String[] {"a", null}, (String[]) updateAfter.getField(1));
+        Assertions.assertArrayEquals(new Integer[] {1, 2}, (Integer[]) updateAfter.getField(2));
+        Assertions.assertArrayEquals(
+                new BigDecimal[] {new BigDecimal("1.25")}, (BigDecimal[]) updateAfter.getField(3));
+        Assertions.assertArrayEquals(
+                new LocalDate[] {LocalDate.of(1970, 1, 2)}, (LocalDate[]) updateAfter.getField(4));
+        Assertions.assertArrayEquals(
+                new Integer[][] {{1}, {2, 3}}, (Integer[][]) updateAfter.getField(5));
+        Assertions.assertArrayEquals(
+                new String[] {"x"},
+                (String[]) ((SeaTunnelRow) updateAfter.getField(6)).getField(0));
+    }
+
+    @Test
+    public void testDeserializeArrayFieldRejectsOtherJsonValue() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"tags"},
+                        new SeaTunnelDataType[] {ArrayType.STRING_ARRAY_TYPE});
+        DebeziumJsonDeserializationSchema deserializationSchema =
+                new DebeziumJsonDeserializationSchema(
+                        CatalogTableUtil.getCatalogTable("test", rowType), false, false);
+        SimpleCollector collector = new SimpleCollector();
+        SeaTunnelRuntimeException exception =
+                assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () ->
+                                deserializationSchema.deserialize(
+                                        "{\"before\":null,\"after\":{\"tags\":\"a,b\"},\"op\":\"c\"}"
+                                                .getBytes(StandardCharsets.UTF_8),
+                                        collector));
+        assertTrue(exception.getCause().getMessage().contains("Field [tags] expects a JSON array"));
+        assertEquals(0, collector.getList().size());
     }
 
     @Test
