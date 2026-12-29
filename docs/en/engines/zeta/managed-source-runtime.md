@@ -214,11 +214,15 @@ After installing the matching dependencies, run each mode in a fresh JVM from th
 ./mvnw -nsu -Dmaven.gitcommitid.skip=true -pl seatunnel-engine/seatunnel-engine-server -Dtest=SourceRuntimePerformanceTest -Dsource.benchmark=managed test
 ```
 
-This opt-in test runs FakeSource to Console without row logging, with one reader, 1,000 splits and
-5-second checkpoints. After warm-up, use the five `ST11557` windows: divide total `out` by total
+This opt-in test runs FakeSource to Console without row logging, with three readers, 1,000 splits
+per reader and 5-second checkpoints. After a 10-second warm-up, use all ten 6-second
+`ST11557` windows: divide total `out` by total
 `ns` in seconds, and compare process `cpuNs` per output row. Do not add per-table metrics to
 task totals. The test checks that managed poll counters advance only in managed mode. Alternate
-the run order. This is a short single-node comparison, not the production gate below.
+the run order. `heapAfterGc` sums heap pool usage in bytes after the latest GC event (-1 if no GC
+has run), without forcing GC. `admissionMaxNs` is the maximum reported admission time in nanoseconds (-1 if unavailable);
+`admissionOver` is the cumulative over-budget count, not a per-window delta. These short single-node
+measurements do not establish steady-state heap or replace the production gate below.
 
 ## Production Gate
 

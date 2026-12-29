@@ -199,10 +199,12 @@ admission 超预算、async timeout 出现，或 wakeup timeout 非零，应停�
 ./mvnw -nsu -Dmaven.gitcommitid.skip=true -pl seatunnel-engine/seatunnel-engine-server -Dtest=SourceRuntimePerformanceTest -Dsource.benchmark=managed test
 ```
 
-手动测试使用 FakeSource 写入 Console，关闭逐行打印，单 Reader、1,000 个 split、每 5 秒一次 checkpoint。
-预热后汇总 5 个 `ST11557` 窗口，以总输出行数 `out` 除以总耗时 `ns` 换算的秒数，并对比每行消耗的
+手动测试使用 FakeSource 写入 Console，关闭逐行打印，3 个 Reader、每个 Reader 1,000 个 split、每 5 秒一次 checkpoint。
+预热 10 秒后汇总 10 个各 6 秒的 `ST11557` 窗口，以总输出行数 `out` 除以总耗时 `ns` 换算的秒数，并对比每行消耗的
 进程 CPU 时间 `cpuNs`。不要把按表计数叠加到任务总数。测试会检查受管轮询计数是否只在开启时增长。
-建议交替运行顺序。这是单节点短时对比，不能替代下面的生产验收。
+建议交替运行顺序。`heapAfterGc` 汇总最近一次 GC 后各堆内存池的用量（字节，未发生 GC 时为 -1），不强制触发 GC。
+`admissionMaxNs` 是上报的最大准入耗时（纳秒，缺失时为 -1），`admissionOver` 是累计超预算次数，
+不是窗口增量。单节点短测无法确定稳态堆用量，也不能替代下面的生产验收。
 
 ## 生产准入
 

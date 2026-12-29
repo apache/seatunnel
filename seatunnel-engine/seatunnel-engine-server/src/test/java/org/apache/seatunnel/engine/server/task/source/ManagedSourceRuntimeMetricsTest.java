@@ -18,9 +18,14 @@
 package org.apache.seatunnel.engine.server.task.source;
 
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.task.SeaTunnelSourceCollector;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SOURCE_MANAGED_ADMISSION_TOTAL;
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SOURCE_MANAGED_POLL_BYTES;
@@ -35,6 +40,36 @@ class ManagedSourceRuntimeMetricsTest {
     private static final long SOURCE_RUNTIME_ID = 1L;
     private static final long ATTEMPT_ID = 101L;
     private static final long NEXT_ATTEMPT_ID = 102L;
+
+    @Test
+    void shouldOnlyChargeSuccessfulEmissionsOnTheActiveOwner() throws Exception {
+        SeaTunnelSourceCollector<String> delegate = Mockito.mock(SeaTunnelSourceCollector.class);
+        Mockito.when(delegate.collectAndGetSize("ok")).thenReturn(12);
+        Mockito.when(delegate.collectAndGetSize("failed"))
+                .thenThrow(new IllegalArgumentException());
+        ManagedSourceReaderRuntime.BudgetedCollector<String> output =
+                new ManagedSourceReaderRuntime.BudgetedCollector<>(delegate, null);
+        ManagedPollContext poll = new ManagedPollContext(4, 12, Long.MAX_VALUE);
+        output.beginPoll(poll);
+        FutureTask<Void> other =
+                new FutureTask<>(
+                        () -> {
+                            Assertions.assertThrows(
+                                    IllegalStateException.class, () -> output.collect("foreign"));
+                            return null;
+                        });
+        new Thread(other).start();
+        other.get(5, TimeUnit.SECONDS);
+        Assertions.assertThrows(IllegalArgumentException.class, () -> output.collect("failed"));
+        output.collect("ok");
+        output.endPoll(poll);
+        Assertions.assertThrows(IllegalStateException.class, () -> output.collect("late"));
+        Mockito.verify(delegate, Mockito.never()).collectAndGetSize("foreign");
+        Mockito.verify(delegate, Mockito.never()).collectAndGetSize("late");
+        Assertions.assertEquals(1, poll.emittedRecords());
+        Assertions.assertEquals(12, poll.emittedBytes());
+        Assertions.assertEquals(0, poll.remainingBytes());
+    }
 
     @Test
     void shouldRecordManagedPollMetricsForOneAttempt() {

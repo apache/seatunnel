@@ -24,10 +24,19 @@ import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
+import com.sun.management.GarbageCollectorMXBean;
+import com.sun.management.GcInfo;
 import com.sun.management.OperatingSystemMXBean;
 
 import java.lang.management.ManagementFactory;
+import java.lang.management.MemoryType;
+import java.lang.management.MemoryUsage;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.LongStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -89,8 +98,17 @@ class SourceRuntimePerformanceTest
                             after::toString);
                 }
                 System.out.printf(
-                        "ST11557 managed=%s window=%d in=%d out=%d poll=%d ns=%d cpuNs=%d%n",
-                        MANAGED, window, input, output, managed, end - start, endCpu - cpu);
+                        "ST11557 managed=%s window=%d in=%d out=%d poll=%d ns=%d cpuNs=%d heapAfterGc=%d admissionMaxNs=%d admissionOver=%d%n",
+                        MANAGED,
+                        window,
+                        input,
+                        output,
+                        managed,
+                        end - start,
+                        endCpu - cpu,
+                        heapAfterGc(),
+                        attemptValues(after, "SourceManagedAdmissionMaxNs").max().orElse(-1L),
+                        attemptValues(after, "SourceManagedAdmissionBudgetExceededTotal").sum());
                 before = after;
                 start = end;
                 cpu = endCpu;
@@ -105,16 +123,38 @@ class SourceRuntimePerformanceTest
         return server.getCoordinatorService().getJobMetrics(JOB);
     }
 
-    private static long count(JobMetrics metrics, String name) {
+    /** Use a single GC event: per-pool collection usage may omit the old generation. */
+    private static long heapAfterGc() {
+        GcInfo latest =
+                ManagementFactory.getPlatformMXBeans(GarbageCollectorMXBean.class).stream()
+                        .map(GarbageCollectorMXBean::getLastGcInfo)
+                        .filter(Objects::nonNull)
+                        .max(Comparator.comparingLong(GcInfo::getEndTime))
+                        .orElse(null);
+        if (latest == null) {
+            return -1L;
+        }
+        Map<String, MemoryUsage> after = latest.getMemoryUsageAfterGc();
+        return ManagementFactory.getMemoryPoolMXBeans().stream()
+                .filter(pool -> pool.getType() == MemoryType.HEAP)
+                .map(pool -> after.get(pool.getName()))
+                .mapToLong(MemoryUsage::getUsed)
+                .sum();
+    }
+
+    private static LongStream attemptValues(JobMetrics metrics, String name) {
         return metrics.getMetrics().entrySet().stream()
-                // Table counters duplicate the task totals; only managed polls carry an attempt
-                // suffix.
-                .filter(
-                        e ->
-                                name.equals("SourceManagedPollRecords")
-                                        ? e.getKey().startsWith(name + "#")
-                                        : e.getKey().equals(name))
+                .filter(e -> e.getKey().startsWith(name + "#"))
                 .flatMap(e -> e.getValue().stream())
+                .mapToLong(m -> ((Number) m.value()).longValue());
+    }
+
+    private static long count(JobMetrics metrics, String name) {
+        if (name.equals("SourceManagedPollRecords")) {
+            return attemptValues(metrics, name).sum();
+        }
+        // Table counters duplicate the task totals.
+        return metrics.getMetrics().getOrDefault(name, Collections.emptyList()).stream()
                 .mapToLong(m -> ((Number) m.value()).longValue())
                 .sum();
     }

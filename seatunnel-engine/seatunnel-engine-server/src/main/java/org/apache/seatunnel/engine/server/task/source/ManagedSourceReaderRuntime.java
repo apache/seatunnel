@@ -1687,31 +1687,34 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
         }
     }
 
-    private static final class BudgetedCollector<T> implements Collector<T> {
+    static final class BudgetedCollector<T> implements Collector<T> {
         private final SeaTunnelSourceCollector<T> delegate;
         private final ManagedSourceRuntimeMetrics metrics;
         private ManagedPollContext pollContext;
+        private Thread pollOwner;
         private long collectNanos;
 
-        private BudgetedCollector(
+        BudgetedCollector(
                 SeaTunnelSourceCollector<T> delegate, ManagedSourceRuntimeMetrics metrics) {
             this.delegate = delegate;
             this.metrics = metrics;
         }
 
-        private void beginPoll(ManagedPollContext currentPollContext) {
+        void beginPoll(ManagedPollContext currentPollContext) {
             if (pollContext != null) {
                 throw new IllegalStateException("Managed Source collector poll already active");
             }
             pollContext = currentPollContext;
+            pollOwner = Thread.currentThread();
             collectNanos = 0L;
         }
 
-        private void endPoll(ManagedPollContext currentPollContext) {
+        void endPoll(ManagedPollContext currentPollContext) {
             if (pollContext != currentPollContext) {
                 throw new IllegalStateException("Managed Source collector poll ownership mismatch");
             }
             pollContext = null;
+            pollOwner = null;
             if (metrics != null && collectNanos != 0L) {
                 metrics.recordCollectBlocked(collectNanos);
             }
@@ -1760,16 +1763,18 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
 
         @Override
         public boolean isEmptyThisPollNext() {
+            requireActivePoll();
             return delegate.isEmptyThisPollNext();
         }
 
         @Override
         public void resetEmptyThisPollNext() {
+            requireActivePoll();
             delegate.resetEmptyThisPollNext();
         }
 
         private ManagedPollContext requireActivePoll() {
-            if (pollContext == null) {
+            if (pollContext == null || pollOwner != Thread.currentThread()) {
                 throw new IllegalStateException(
                         "Managed Source connector emitted outside its poll owner turn");
             }
