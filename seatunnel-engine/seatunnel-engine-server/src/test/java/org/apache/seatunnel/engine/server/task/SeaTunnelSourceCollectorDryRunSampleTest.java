@@ -36,6 +36,7 @@ import org.mockito.Mockito;
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -63,11 +64,12 @@ class SeaTunnelSourceCollectorDryRunSampleTest {
                         completionCount::incrementAndGet);
 
         collector.collect("first");
-        collector.collect("second");
+        assertEquals(1, collector.collectAndGetSize("second"));
         collector.collect("ignored");
+        assertEquals(0, collector.collectAndGetSize("also ignored"));
 
         verify(output, times(2)).received(Mockito.any());
-        org.junit.jupiter.api.Assertions.assertEquals(1, completionCount.get());
+        assertEquals(1, completionCount.get());
     }
 
     private static SeaTunnelTask sourceTask() {

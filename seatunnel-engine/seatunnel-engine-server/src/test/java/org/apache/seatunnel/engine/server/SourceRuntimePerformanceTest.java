@@ -38,12 +38,15 @@ class SourceRuntimePerformanceTest
         extends AbstractSeaTunnelServerTest<SourceRuntimePerformanceTest> {
     private static final boolean MANAGED = "managed".equals(System.getProperty("source.benchmark"));
     private static final long JOB = 11557001L;
+    private int pollMaxRecords;
 
     @Override
     public SeaTunnelConfig loadSeaTunnelConfig() {
         SeaTunnelConfig config = super.loadSeaTunnelConfig();
         config.getEngineConfig().setTaskExecutionThreadShareMode(ThreadShareMode.OFF);
         config.getEngineConfig().getManagedSourceRuntimeConfig().setEnabled(MANAGED);
+        pollMaxRecords =
+                config.getEngineConfig().getManagedSourceRuntimeConfig().getPollMaxRecords();
         return config;
     }
 
@@ -62,9 +65,11 @@ class SourceRuntimePerformanceTest
             }
             Thread.sleep(10000);
             JobMetrics before = metrics();
+            int readers = before.getMetrics().get("SourceReceivedCount").size();
+            assertEquals(3, readers, before::toString);
             long start = System.nanoTime();
             long cpu = os.getProcessCpuTime();
-            for (int window = 0; window < 5; window++) {
+            for (int window = 0; window < 10; window++) {
                 Thread.sleep(6000);
                 JobMetrics after = metrics();
                 long end = System.nanoTime();
@@ -78,8 +83,10 @@ class SourceRuntimePerformanceTest
                 assertTrue(input > 0 && output > 0, after::toString);
                 assertEquals(MANAGED, managed > 0, after::toString);
                 if (MANAGED) {
-                    // Poll counters are published at turn boundaries, not per record.
-                    assertTrue(Math.abs(input - managed) <= 2L * 4096, after::toString);
+                    // Each reader can have an unpublished turn at either window boundary.
+                    assertTrue(
+                            Math.abs(input - managed) <= 2L * readers * pollMaxRecords,
+                            after::toString);
                 }
                 System.out.printf(
                         "ST11557 managed=%s window=%d in=%d out=%d poll=%d ns=%d cpuNs=%d%n",

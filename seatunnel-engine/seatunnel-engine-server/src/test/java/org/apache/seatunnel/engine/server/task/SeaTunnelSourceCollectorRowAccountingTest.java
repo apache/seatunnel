@@ -43,6 +43,7 @@ import java.util.Map;
 
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SOURCE_RECEIVED_BYTES;
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SOURCE_RECEIVED_COUNT;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -131,6 +132,12 @@ class SeaTunnelSourceCollectorRowAccountingTest {
                 verify(tableBytes).inc(expectedBytes);
             }
             verify(output).received(Mockito.argThat(record -> record.getData() == row));
+
+            // A fresh row must get the same typed size on the managed entry point.
+            SeaTunnelRow managedRow = new SeaTunnelRow(fields);
+            managedRow.setTableId(tablePath.getFullName());
+            assertEquals(expectedBytes, collector.collectAndGetSize(managedRow));
+            verify(output).received(Mockito.argThat(record -> record.getData() == managedRow));
         }
     }
 }
