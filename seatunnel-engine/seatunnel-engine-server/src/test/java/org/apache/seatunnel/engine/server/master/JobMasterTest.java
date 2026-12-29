@@ -67,6 +67,7 @@ import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static org.awaitility.Awaitility.await;
 
@@ -133,6 +134,7 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
         long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
         JobMaster jobMaster = newJobInstanceWithRunningState(jobId);
 
+        assertRunningStateRecorded(jobId, jobMaster);
         jobMaster.neverNeedRestore();
         // call checkpoint timeout
         jobMaster.handleCheckpointError(1, false);
@@ -159,81 +161,74 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
                                                                         .get()
                                                                         .getStatus()))));
 
-        testIMapRemovedAfterJobComplete(jobId, jobMaster);
+        assertJobStateRemoved(jobId, jobMaster);
     }
 
-    private void testIMapRemovedAfterJobComplete(long jobId, JobMaster jobMaster) {
-        runningJobInfoIMap = nodeEngine.getHazelcastInstance().getMap("runningJobInfo");
-        runningJobStateIMap = nodeEngine.getHazelcastInstance().getMap("runningJobState");
-        runningJobStateTimestampsIMap = nodeEngine.getHazelcastInstance().getMap("stateTimestamps");
-        ownedSlotProfilesIMap = nodeEngine.getHazelcastInstance().getMap("ownedSlotProfilesIMap");
+    private void assertRunningStateRecorded(long jobId, JobMaster jobMaster) {
+        IMap<Object, Object> state = jobMaster.getRunningJobStateIMap();
+        Assertions.assertEquals(JobStatus.RUNNING, state.get(jobId));
+        for (SubPlan pipeline : jobMaster.getPhysicalPlan().getPipelineList()) {
+            Assertions.assertNotNull(
+                    instance.getMap(Constant.IMAP_OWNED_SLOT_PROFILES)
+                            .get(pipeline.getPipelineLocation()));
+            CheckpointCoordinator coordinator =
+                    jobMaster
+                            .getCheckpointManager()
+                            .getCheckpointCoordinator(pipeline.getPipelineId());
+            Assertions.assertNotNull(state.get(coordinator.getHandoverKey()));
+            taskGroups(pipeline)
+                    .forEach(
+                            group ->
+                                    Assertions.assertNotNull(
+                                            state.get(PhysicalVertex.executionIdKey(group)),
+                                            group.toString()));
+        }
+    }
 
-        await().atMost(60000, TimeUnit.MILLISECONDS)
+    private static Stream<TaskGroupLocation> taskGroups(SubPlan pipeline) {
+        return Stream.concat(
+                        pipeline.getCoordinatorVertexList().stream(),
+                        pipeline.getPhysicalVertexList().stream())
+                .map(PhysicalVertex::getTaskGroupLocation);
+    }
+
+    private void assertJobStateRemoved(long jobId, JobMaster jobMaster) {
+        IMap<Object, Object> state = jobMaster.getRunningJobStateIMap();
+        IMap<Object, Long[]> timestamps = instance.getMap(Constant.IMAP_STATE_TIMESTAMPS);
+        IMap<PipelineLocation, ?> slots = instance.getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+
+        await().atMost(60, TimeUnit.SECONDS)
                 .untilAsserted(
                         () -> {
-                            Assertions.assertNull(runningJobInfoIMap.get(jobId));
-                            Assertions.assertNull(runningJobStateIMap.get(jobId));
-                            Assertions.assertTrue(
-                                    runningJobStateIMap.keySet().stream()
-                                            .noneMatch(
-                                                    key ->
-                                                            key instanceof String
-                                                                    && ((String) key)
-                                                                            .startsWith(
-                                                                                    PhysicalVertex
-                                                                                            .executionIdPrefix(
-                                                                                                    jobId))));
-                            Assertions.assertNull(runningJobStateTimestampsIMap.get(jobId));
-                            Assertions.assertNull(ownedSlotProfilesIMap.get(jobId));
-
-                            jobMaster
-                                    .getPhysicalPlan()
-                                    .getPipelineList()
-                                    .forEach(
-                                            pipeline -> {
-                                                Assertions.assertNull(
-                                                        runningJobStateIMap.get(
-                                                                pipeline.getPipelineLocation()));
-
-                                                Assertions.assertNull(
-                                                        runningJobStateTimestampsIMap.get(
-                                                                pipeline.getPipelineLocation()));
-                                            });
-                            jobMaster
-                                    .getPhysicalPlan()
-                                    .getPipelineList()
-                                    .forEach(
-                                            pipeline -> {
-                                                pipeline.getCoordinatorVertexList()
-                                                        .forEach(
-                                                                coordinator -> {
-                                                                    Assertions.assertNull(
-                                                                            runningJobStateIMap.get(
-                                                                                    coordinator
-                                                                                            .getTaskGroupLocation()));
-
-                                                                    Assertions.assertNull(
-                                                                            runningJobStateTimestampsIMap
-                                                                                    .get(
-                                                                                            coordinator
-                                                                                                    .getTaskGroupLocation()));
-                                                                });
-
-                                                pipeline.getPhysicalVertexList()
-                                                        .forEach(
-                                                                task -> {
-                                                                    Assertions.assertNull(
-                                                                            runningJobStateIMap.get(
-                                                                                    task
-                                                                                            .getTaskGroupLocation()));
-
-                                                                    Assertions.assertNull(
-                                                                            runningJobStateTimestampsIMap
-                                                                                    .get(
-                                                                                            task
-                                                                                                    .getTaskGroupLocation()));
-                                                                });
-                                            });
+                            Assertions.assertNull(
+                                    instance.getMap(Constant.IMAP_RUNNING_JOB_INFO).get(jobId));
+                            Assertions.assertNull(state.get(jobId));
+                            Assertions.assertNull(timestamps.get(jobId));
+                            for (SubPlan pipeline : jobMaster.getPhysicalPlan().getPipelineList()) {
+                                PipelineLocation location = pipeline.getPipelineLocation();
+                                Assertions.assertNull(slots.get(location));
+                                Assertions.assertNull(state.get(location));
+                                Assertions.assertNull(timestamps.get(location));
+                                CheckpointCoordinator coordinator =
+                                        jobMaster
+                                                .getCheckpointManager()
+                                                .getCheckpointCoordinator(pipeline.getPipelineId());
+                                Assertions.assertNull(
+                                        state.get(coordinator.getCheckpointStateImapKey()));
+                                Assertions.assertNull(
+                                        state.get(coordinator.getReadyToCloseImapKey()));
+                                Assertions.assertNull(state.get(coordinator.getHandoverKey()));
+                                taskGroups(pipeline)
+                                        .forEach(
+                                                group -> {
+                                                    Assertions.assertNull(
+                                                            state.get(
+                                                                    PhysicalVertex.executionIdKey(
+                                                                            group)));
+                                                    Assertions.assertNull(state.get(group));
+                                                    Assertions.assertNull(timestamps.get(group));
+                                                });
+                            }
                         });
     }
 
@@ -316,7 +311,7 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
                             () -> Assertions.assertFalse(hasMetricsForPipeline(pipelineLocation)));
         } finally {
             server.getCoordinatorService().cancelJob(jobId).join();
-            testIMapRemovedAfterJobComplete(jobId, jobMaster);
+            assertJobStateRemoved(jobId, jobMaster);
         }
     }
 

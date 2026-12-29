@@ -30,6 +30,7 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineExecutionState;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
@@ -47,10 +48,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 @Data
 @Slf4j
@@ -414,8 +417,41 @@ public class SubPlan {
         }
     }
 
+    /** Bind the final barrier to every deployed group, including enumerators and committers. */
+    public List<String> finalCheckpointExecutions() {
+        Map<Long, String> executions = new TreeMap<>();
+        List<PhysicalVertex> vertices = new ArrayList<>(getPhysicalVertexList());
+        vertices.addAll(getCoordinatorVertexList());
+        for (PhysicalVertex vertex : vertices) {
+            long group = vertex.getTaskGroupLocation().getTaskGroupId();
+            Long execution = vertex.executionForCheckpoint();
+            if (execution == null
+                    || execution < 0
+                    || executions.put(group, group + ":" + execution) != null) {
+                return List.of();
+            }
+        }
+        return List.copyOf(executions.values());
+    }
+
+    public boolean allVerticesFinished() {
+        return getPhysicalVertexList().stream()
+                        .allMatch(v -> v.getExecutionState() == ExecutionState.FINISHED)
+                && getCoordinatorVertexList().stream()
+                        .allMatch(v -> v.getExecutionState() == ExecutionState.FINISHED);
+    }
+
+    private CheckpointCoordinator checkpointCoordinator() {
+        return jobMaster.getCheckpointManager() == null
+                ? null
+                : jobMaster.getCheckpointManager().getCheckpointCoordinator(pipelineId);
+    }
+
     public boolean canRestorePipeline() {
-        return jobMaster.isNeedRestore() && getPipelineRestoreNum() < pipelineMaxRestoreNum;
+        CheckpointCoordinator coordinator = checkpointCoordinator();
+        return (coordinator == null || !coordinator.preventsRetry())
+                && jobMaster.isNeedRestore()
+                && getPipelineRestoreNum() < pipelineMaxRestoreNum;
     }
 
     public synchronized void updatePipelineState(@NonNull PipelineStatus targetState) {
@@ -489,6 +525,12 @@ public class SubPlan {
         this.cancelRequested = true;
     }
 
+    /** Reattach terminal callbacks without replaying DEPLOYING on the new master. */
+    synchronized void resumeCancellation() {
+        cancelPipeline();
+        startSubPlanStateProcess();
+    }
+
     public synchronized void cancelPipeline() {
         // Record the request before cancelCheckpointCoordinator() can block, so the
         // failed-task callback and the end-state computation honor this cancel even though
@@ -525,6 +567,8 @@ public class SubPlan {
         coordinatorVertexList.forEach(PhysicalVertex::reset);
 
         physicalVertexList.forEach(PhysicalVertex::reset);
+        // Publish the new checkpoint attempt before accepting a delayed failure callback.
+        jobMaster.getCheckpointManager().reportedPipelineRunning(pipelineId, false);
     }
 
     private void updateStateTimestamps(@NonNull PipelineStatus targetState) {
@@ -618,8 +662,11 @@ public class SubPlan {
                                 "Restore time %s, pipeline %s",
                                 pipelineRestoreNum + "", pipelineFullName));
                 jobMaster.clearPipelineMetricsForRestore(getPipelineLocation());
+                CheckpointCoordinator coordinator = checkpointCoordinator();
+                if (coordinator != null) {
+                    coordinator.prepareRetry();
+                }
                 reset();
-                jobMaster.getCheckpointManager().reportedPipelineRunning(pipelineId, false);
                 jobMaster.getPhysicalPlan().addPipelineEndCallback(this);
                 log.info(
                         "Wait {}s and then restore the pipeline {}",
@@ -687,6 +734,14 @@ public class SubPlan {
 
     /** restore the pipeline state after new Master Node active */
     public synchronized void restorePipelineState() {
+        CheckpointCoordinator coordinator = checkpointCoordinator();
+        boolean handled =
+                coordinator != null
+                        && coordinator.recoverFinalCheckpoint(
+                                this,
+                                areAllVerticesRunningOrFinished(
+                                        getCoordinatorVertexList(), getPhysicalVertexList()));
+
         // if PipelineStatus is less than RUNNING, we need cancel it and reschedule.
         getPhysicalVertexList()
                 .forEach(
@@ -702,7 +757,7 @@ public class SubPlan {
 
         if (getPipelineState().ordinal() < PipelineStatus.RUNNING.ordinal()) {
             updatePipelineState(PipelineStatus.CANCELING);
-        } else if (PipelineStatus.RUNNING.equals(getPipelineState())) {
+        } else if (!handled && PipelineStatus.RUNNING.equals(getPipelineState())) {
             jobMaster
                     .getCheckpointManager()
                     .reportedPipelineRunning(
@@ -776,6 +831,13 @@ public class SubPlan {
     }
 
     public void handleCheckpointError() {
+        handleCheckpointError(() -> true);
+    }
+
+    public synchronized void handleCheckpointError(BooleanSupplier sameAttempt) {
+        if (!sameAttempt.getAsBoolean()) {
+            return;
+        }
         log.warn(
                 String.format(
                         "%s checkpoint have error, cancel the pipeline", getPipelineFullName()));

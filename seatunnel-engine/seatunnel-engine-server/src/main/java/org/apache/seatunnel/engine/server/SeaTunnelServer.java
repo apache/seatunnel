@@ -27,6 +27,7 @@ import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineRetryableException;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
+import org.apache.seatunnel.engine.server.checkpoint.FinalCheckpointHandover;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
@@ -282,7 +283,11 @@ public class SeaTunnelServer
         }
         BaseService.releaseRunningJobDagJsonCache();
         if (taskExecutionService != null) {
-            taskExecutionService.shutdown();
+            try {
+                taskExecutionService.shutdown();
+            } catch (RuntimeException failure) {
+                log.error("Task execution shutdown failed. Continuing server cleanup.", failure);
+            }
         }
         if (classLoaderService != null) {
             classLoaderService.close();
@@ -430,6 +435,16 @@ public class SeaTunnelServer
 
         Object taskState = runningJobState.get(taskGroupLocation);
         return taskState != null && ((ExecutionState) taskState).isEndState();
+    }
+
+    @Override
+    public boolean acceptsFinalBarrier(
+            TaskGroupLocation location, long executionId, long timestamp) {
+        return FinalCheckpointHandover.acceptsBarrier(
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE),
+                location,
+                executionId,
+                timestamp);
     }
 
     public boolean isMasterNode() {

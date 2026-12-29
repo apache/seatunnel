@@ -46,6 +46,9 @@ public final class CheckpointIsolationProbeLog {
     /** The engine drove a checkpoint barrier into the writer's {@code snapshotState}. */
     public static final String SNAPSHOT = "SNAPSHOT";
 
+    /** A real writer transaction reached its task-local committer. */
+    public static final String COMMIT = "COMMIT";
+
     /** The writer has not returned this snapshot to the coordinator yet. */
     public static final String PAUSED = "PAUSED";
 

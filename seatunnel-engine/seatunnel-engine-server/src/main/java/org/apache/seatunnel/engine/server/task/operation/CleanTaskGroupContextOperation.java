@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.task.operation;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.process.JobProcessManager;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -31,6 +32,7 @@ public class CleanTaskGroupContextOperation extends TracingOperation
         implements IdentifiedDataSerializable {
 
     private TaskGroupLocation taskGroupLocation;
+    private transient boolean asynchronous;
 
     public CleanTaskGroupContextOperation() {}
 
@@ -43,7 +45,21 @@ public class CleanTaskGroupContextOperation extends TracingOperation
 
         // remove TaskGroupContext for TaskExecutionService
         SeaTunnelServer service = getService();
-        service.getTaskExecutionService().notifyCleanTaskGroupContext(taskGroupLocation);
+        JobProcessManager processes = service.getTaskExecutionService().getProcesses();
+        if (processes == null) {
+            service.getTaskExecutionService().notifyCleanTaskGroupContext(taskGroupLocation);
+            return;
+        }
+        // Set only after submission succeeds. Rejection uses Hazelcast's normal error response.
+        java.util.concurrent.CompletionStage<Void> cleanup =
+                processes.cleanAsync(taskGroupLocation);
+        asynchronous = true;
+        cleanup.whenComplete((ignored, failure) -> sendResponse(failure));
+    }
+
+    @Override
+    public boolean returnsResponse() {
+        return !asynchronous;
     }
 
     @Override

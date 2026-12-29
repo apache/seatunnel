@@ -91,6 +91,7 @@ import static org.apache.seatunnel.engine.server.task.AbstractTask.serializeStat
 public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFlowLifeCycle
         implements InternalCheckpointListener {
 
+    private volatile boolean noMoreElements;
     private static final long SCHEMA_CHANGE_SLEEP_MS = 200L;
     private static final long SCHEMA_CHANGE_SLEEP_NS =
             TimeUnit.MILLISECONDS.toNanos(SCHEMA_CHANGE_SLEEP_MS);
@@ -362,6 +363,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      * @throws RuntimeException if the deregistration message fails to send
      */
     public void signalNoMoreElement() {
+        noMoreElements = true;
         // ready close this reader
         try {
             this.prepareClose = true;
@@ -538,6 +540,11 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         try {
             // Block the reader from adding barrier to the collector.
             synchronized (collector.getCheckpointLock()) {
+                // A delayed close request carries a location, not an execution ID.
+                if (barrier.getId() == Barrier.PREPARE_CLOSE_BARRIER_ID && !noMoreElements) {
+                    throw new IllegalStateException(
+                            "Final checkpoint before source completion: " + currentTaskLocation);
+                }
                 if (barrier.prepareClose(this.currentTaskLocation)) {
                     this.prepareClose = true;
                 }

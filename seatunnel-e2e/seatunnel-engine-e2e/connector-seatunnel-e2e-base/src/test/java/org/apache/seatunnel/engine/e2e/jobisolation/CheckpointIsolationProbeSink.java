@@ -18,10 +18,11 @@
 package org.apache.seatunnel.engine.e2e.jobisolation;
 
 import org.apache.seatunnel.api.serialization.Serializer;
+import org.apache.seatunnel.api.sink.SeaTunnelSink;
+import org.apache.seatunnel.api.sink.SinkCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
-import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSimpleSink;
-import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSinkWriter;
+import org.apache.seatunnel.engine.server.task.record.Barrier;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -44,7 +45,8 @@ import java.util.Optional;
  * state when {@code SeaTunnelSink#getWriterStateSerializer()} is present; without it the restore
  * would create a fresh writer and the test could not distinguish "restored" from "started again".
  */
-public class CheckpointIsolationProbeSink extends AbstractSimpleSink<SeaTunnelRow, Integer> {
+public class CheckpointIsolationProbeSink
+        implements SeaTunnelSink<SeaTunnelRow, Integer, String, Void> {
 
     private final String probeFile;
     private final String failMarker;
@@ -58,15 +60,15 @@ public class CheckpointIsolationProbeSink extends AbstractSimpleSink<SeaTunnelRo
     }
 
     @Override
-    public AbstractSinkWriter<SeaTunnelRow, Integer> createWriter(SinkWriter.Context context) {
-        return new CheckpointIsolationProbeSinkWriter(path(probeFile), path(failMarker));
+    public CheckpointIsolationProbeSinkWriter createWriter(SinkWriter.Context context) {
+        return new CheckpointIsolationProbeSinkWriter(path(probeFile), path(failMarker), context);
     }
 
     @Override
-    public SinkWriter<SeaTunnelRow, Void, Integer> restoreWriter(
+    public SinkWriter<SeaTunnelRow, String, Integer> restoreWriter(
             SinkWriter.Context context, List<Integer> states) throws IOException {
         CheckpointIsolationProbeSinkWriter writer =
-                new CheckpointIsolationProbeSinkWriter(path(probeFile), path(failMarker));
+                new CheckpointIsolationProbeSinkWriter(path(probeFile), path(failMarker), context);
         try {
             writer.restored(states, restoreGateMillis);
         } catch (InterruptedException e) {
@@ -74,6 +76,27 @@ public class CheckpointIsolationProbeSink extends AbstractSimpleSink<SeaTunnelRo
             throw new IOException("interrupted while restoring the probe sink writer", e);
         }
         return writer;
+    }
+
+    @Override
+    public Optional<SinkCommitter<String>> createCommitter() {
+        return Optional.of(
+                new SinkCommitter<String>() {
+                    @Override
+                    public List<String> commit(List<String> transactions) {
+                        for (String transaction : transactions) {
+                            CheckpointIsolationProbeLog.append(
+                                    path(probeFile),
+                                    CheckpointIsolationProbeLog.COMMIT,
+                                    Barrier.PREPARE_CLOSE_BARRIER_ID,
+                                    transaction);
+                        }
+                        return List.of();
+                    }
+
+                    @Override
+                    public void abort(List<String> transactions) {}
+                });
     }
 
     @Override

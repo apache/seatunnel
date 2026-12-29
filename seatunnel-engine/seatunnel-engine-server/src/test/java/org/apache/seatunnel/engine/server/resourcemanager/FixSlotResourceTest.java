@@ -137,11 +137,11 @@ public class FixSlotResourceTest extends AbstractSeaTunnelServerTest<FixSlotReso
         resourceProfiles.add(new ResourceProfile());
         resourceProfiles.add(new ResourceProfile());
         resourceProfiles.add(new ResourceProfile());
-        try {
-            resourceManager.applyResources(jobId, resourceProfiles, null).get();
-        } catch (ExecutionException e) {
-            Assertions.assertTrue(e.getMessage().contains("NoEnoughResourceException"));
-        }
+        ExecutionException failure =
+                Assertions.assertThrows(
+                        ExecutionException.class,
+                        () -> resourceManager.applyResources(jobId, resourceProfiles, null).get());
+        Assertions.assertTrue(failure.getMessage().contains("NoEnoughResourceException"));
         // wait for release resource complete
         await().atMost(20000, TimeUnit.MILLISECONDS)
                 .untilAsserted(

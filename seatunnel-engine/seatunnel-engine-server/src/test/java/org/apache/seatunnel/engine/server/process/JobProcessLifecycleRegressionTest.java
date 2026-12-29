@@ -490,6 +490,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         Mockito.when(services.getTaskExecutionService()).thenReturn(tasks);
         Mockito.doReturn(task).when(tasks).getTask(loc);
         var context = tasks.getExecutionContext(loc.getTaskGroupLocation());
+        Mockito.doReturn(context).when(tasks).getActiveExecutionContext(loc.getTaskGroupLocation());
         var group = context.getTaskGroup();
         Mockito.doReturn(task).when(group).getTask(loc.getTaskID());
         Mockito.doReturn(getClass().getClassLoader())
@@ -1246,6 +1247,29 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
     }
 
     /** A flushed checkpoint still occupies the peer's buffer until its master RPC finishes. */
+    @Test
+    void disconnectFailureStillCompletesEveryInflightRequest() throws Exception {
+        InternalSerializationService serializer =
+                (InternalSerializationService) nodeEngine.getSerializationService();
+        try (PipedInputStream requests = new PipedInputStream();
+                PipedInputStream replies = new PipedInputStream();
+                PipedOutputStream output = new PipedOutputStream(requests);
+                JobProcessChannel channel =
+                        new JobProcessChannel(
+                                serializer,
+                                replies,
+                                output,
+                                failure -> {
+                                    throw new IllegalStateException("termination failed");
+                                })) {
+            CompletableFuture<Boolean> first = channel.request("first");
+            CompletableFuture<Boolean> second = channel.request("second");
+            assertThrows(IllegalStateException.class, channel::close);
+            assertTrue(first.isCompletedExceptionally());
+            assertTrue(second.isCompletedExceptionally());
+        }
+    }
+
     @Test
     @Timeout(30)
     void slowCheckpointHandlerRetainsBytesButDoesNotDisconnectLease() throws Exception {
@@ -2902,6 +2926,50 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         @Override
         protected void reportTaskStatus(SeaTunnelTaskState status) {
             throw new IllegalStateException(status + " pid=" + ProcessHandle.current().pid());
+        }
+    }
+
+    @Test
+    void snapshotAdmissionCoversStateCreationAndReleasesOnFailure() {
+        JobProcessRunner runner = Mockito.mock(JobProcessRunner.class, Mockito.CALLS_REAL_METHODS);
+        Semaphore snapshots = new Semaphore(1);
+        ReflectionUtils.setField(runner, "snapshots", snapshots);
+        assertThrows(
+                IllegalStateException.class,
+                () ->
+                        runner.runReaderSnapshot(
+                                () -> {
+                                    assertEquals(0, snapshots.availablePermits());
+                                    throw new IllegalStateException("snapshot failed");
+                                }));
+        assertEquals(1, snapshots.availablePermits());
+        runner.runReaderSnapshot(() -> assertEquals(0, snapshots.availablePermits()));
+        assertEquals(1, snapshots.availablePermits());
+    }
+
+    @Test
+    void restorePermitIsHeldUntilCompletionFailureOrCancellation() {
+        JobProcessRunner runner = Mockito.mock(JobProcessRunner.class, Mockito.CALLS_REAL_METHODS);
+        Semaphore permits = new Semaphore(1);
+        ReflectionUtils.setField(runner, "restores", permits);
+        TaskExecutionService tasks =
+                Mockito.mock(TaskExecutionService.class, Mockito.CALLS_REAL_METHODS);
+        ReflectionUtils.setField(tasks, "runner", runner);
+        for (int outcome = 0; outcome < 3; outcome++) {
+            CompletableFuture<Void> active = new CompletableFuture<>();
+            assertTrue(tasks.tryStartProcessRestore(active));
+            CompletableFuture<Void> deferred = new CompletableFuture<>();
+            assertFalse(tasks.tryStartProcessRestore(deferred));
+            deferred.cancel(false);
+            assertEquals(0, permits.availablePermits());
+            if (outcome == 0) {
+                active.complete(null);
+            } else if (outcome == 1) {
+                active.completeExceptionally(new IOException("restore failed"));
+            } else {
+                active.cancel(false);
+            }
+            assertEquals(1, permits.availablePermits());
         }
     }
 

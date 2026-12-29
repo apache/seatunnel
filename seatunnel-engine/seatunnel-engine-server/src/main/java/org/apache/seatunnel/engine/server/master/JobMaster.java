@@ -118,7 +118,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static com.hazelcast.jet.impl.util.ExceptionUtil.withTryCatch;
 import static org.apache.seatunnel.api.common.SeaTunnelAPIErrorCode.HANDLE_SAVE_MODE_FAILED;
@@ -363,6 +365,11 @@ public class JobMaster {
                         runningJobStateIMap,
                         seaTunnelServer.getEngineContext(),
                         seaTunnelServer.getCheckpointMonitorService());
+        for (SubPlan pipeline : physicalPlan.getPipelineList()) {
+            checkpointManager
+                    .getCheckpointCoordinator(pipeline.getPipelineId())
+                    .initializeHandover(pipeline, restart);
+        }
     }
 
     private CheckpointStorage resolveCheckpointStorageOrFallback(boolean restart) {
@@ -720,49 +727,28 @@ public class JobMaster {
             Set<SlotProfile> reusedSlotProfiles,
             boolean skipFinishedGroups) {
 
-        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> coordinatorFutures = new HashMap<>();
-        subPlan.getCoordinatorVertexList().stream()
+        // Preserve the deployment order. Both kinds of vertex use the same grant and rollback
+        // rules.
+        vertices(subPlan)
                 .filter(
                         vertex ->
                                 !skipFinishedGroups
                                         || vertex.getExecutionState() != ExecutionState.FINISHED)
                 .forEach(
-                        coordinator -> {
-                            SlotProfile reusableSlot =
-                                    getReusableSlot(coordinator.getTaskGroupLocation());
-                            coordinatorFutures.put(
-                                    coordinator.getTaskGroupLocation(),
-                                    reusableSlot == null
-                                            ? ResourceUtils.applyResourceForTask(
-                                                    resourceManager, coordinator, subPlan.getTags())
-                                            : CompletableFuture.completedFuture(reusableSlot));
-                            if (reusableSlot != null) {
-                                reusedSlotProfiles.add(reusableSlot);
+                        vertex -> {
+                            TaskGroupLocation location = vertex.getTaskGroupLocation();
+                            SlotProfile retained = getReusableSlot(location);
+                            if (retained != null) {
+                                reusedSlotProfiles.add(retained);
+                                preApplyResourceFutures.put(
+                                        location, CompletableFuture.completedFuture(retained));
+                            } else {
+                                preApplyResourceFutures.put(
+                                        location,
+                                        ResourceUtils.applyResourceForTask(
+                                                resourceManager, vertex, subPlan.getTags()));
                             }
                         });
-
-        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> taskFutures = new HashMap<>();
-        subPlan.getPhysicalVertexList().stream()
-                .filter(
-                        vertex ->
-                                !skipFinishedGroups
-                                        || vertex.getExecutionState() != ExecutionState.FINISHED)
-                .forEach(
-                        task -> {
-                            SlotProfile reusableSlot = getReusableSlot(task.getTaskGroupLocation());
-                            taskFutures.put(
-                                    task.getTaskGroupLocation(),
-                                    reusableSlot == null
-                                            ? ResourceUtils.applyResourceForTask(
-                                                    resourceManager, task, subPlan.getTags())
-                                            : CompletableFuture.completedFuture(reusableSlot));
-                            if (reusableSlot != null) {
-                                reusedSlotProfiles.add(reusableSlot);
-                            }
-                        });
-
-        preApplyResourceFutures.putAll(coordinatorFutures);
-        preApplyResourceFutures.putAll(taskFutures);
         LOGGER.fine("preApplyResourceFutures size: " + preApplyResourceFutures.size());
     }
 
@@ -876,17 +862,26 @@ public class JobMaster {
     }
 
     public void handleCheckpointError(long pipelineId, boolean neverRestore) {
+        handleCheckpointError(pipelineId, neverRestore, () -> true);
+    }
+
+    public void handleCheckpointError(
+            long pipelineId, boolean neverRestore, BooleanSupplier sameAttempt) {
         if (neverRestore) {
             this.neverNeedRestore();
         }
-        this.physicalPlan
-                .getPipelineList()
-                .forEach(
-                        pipeline -> {
-                            if (pipeline.getPipelineLocation().getPipelineId() == pipelineId) {
-                                pipeline.handleCheckpointError();
-                            }
-                        });
+        for (SubPlan pipeline : physicalPlan.getPipelineList()) {
+            if (pipeline.getPipelineId() == pipelineId) {
+                pipeline.handleCheckpointError(sameAttempt);
+                return;
+            }
+        }
+    }
+
+    private static Stream<PhysicalVertex> vertices(SubPlan pipeline) {
+        return Stream.concat(
+                pipeline.getCoordinatorVertexList().stream(),
+                pipeline.getPhysicalVertexList().stream());
     }
 
     private JobCleanupRecord createJobCleanupRecord() {
@@ -902,34 +897,22 @@ public class JobMaster {
                         pipeline -> {
                             stateKeys.add(pipeline.getPipelineLocation());
                             timestampKeys.add(pipeline.getPipelineLocation());
-                            pipeline.getCoordinatorVertexList()
+                            vertices(pipeline)
+                                    .map(PhysicalVertex::getTaskGroupLocation)
                                     .forEach(
-                                            coordinator -> {
-                                                stateKeys.add(coordinator.getTaskGroupLocation());
+                                            location -> {
+                                                stateKeys.add(location);
                                                 stateKeys.add(
-                                                        PhysicalVertex.executionIdKey(
-                                                                coordinator
-                                                                        .getTaskGroupLocation()));
-                                                timestampKeys.add(
-                                                        coordinator.getTaskGroupLocation());
+                                                        PhysicalVertex.executionIdKey(location));
+                                                timestampKeys.add(location);
                                             });
-
-                            pipeline.getPhysicalVertexList()
-                                    .forEach(
-                                            task -> {
-                                                stateKeys.add(task.getTaskGroupLocation());
-                                                stateKeys.add(
-                                                        PhysicalVertex.executionIdKey(
-                                                                task.getTaskGroupLocation()));
-                                                timestampKeys.add(task.getTaskGroupLocation());
-                                            });
-
                             if (checkpointManager != null) {
                                 CheckpointCoordinator checkpointCoordinator =
                                         checkpointManager.getCheckpointCoordinator(
                                                 pipeline.getPipelineId());
                                 stateKeys.add(checkpointCoordinator.getCheckpointStateImapKey());
                                 stateKeys.add(checkpointCoordinator.getReadyToCloseImapKey());
+                                stateKeys.add(checkpointCoordinator.getHandoverKey());
                             }
                         });
         return new JobCleanupRecord(

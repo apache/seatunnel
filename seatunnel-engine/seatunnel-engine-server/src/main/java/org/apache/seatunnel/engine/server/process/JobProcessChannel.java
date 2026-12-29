@@ -77,6 +77,7 @@ public final class JobProcessChannel implements AutoCloseable {
     // Full terminal snapshots use ordinary capacity without waiting for lifecycle permits.
     static final String TERMINAL = "terminal";
     static final String CHECKPOINT_CALLBACK = "checkpoint-callback";
+    static final String FINAL_BARRIER = "final-barrier";
     static final String CHECKPOINT_MASTER = "checkpoint-master";
     static final int MAX_PENDING = 256;
     static final int RESERVED_CONTROL_PENDING = 8;
@@ -309,7 +310,9 @@ public final class JobProcessChannel implements AutoCloseable {
     }
 
     private static boolean isCheckpoint(String command) {
-        return CHECKPOINT_CALLBACK.equals(command) || CHECKPOINT_MASTER.equals(command);
+        return CHECKPOINT_CALLBACK.equals(command)
+                || CHECKPOINT_MASTER.equals(command)
+                || FINAL_BARRIER.equals(command);
     }
 
     private static boolean isControl(String command) {
@@ -734,18 +737,25 @@ public final class JobProcessChannel implements AutoCloseable {
             checkpoints.shutdownNow();
             control.shutdownNow();
             lease.shutdownNow();
-            disconnected.accept(error);
-            List<CompletableFuture<Object>> futures;
-            synchronized (pending) {
-                futures = new ArrayList<>(pending.size());
-                for (PendingRequest req : pending.values()) {
-                    futures.add(req.future);
-                }
-                pending.clear();
-                ordinaryPending = 0;
-                checkpointPending = 0;
+            try {
+                disconnected.accept(error);
+            } finally {
+                failPending(error);
             }
-            futures.forEach(f -> f.completeExceptionally(error));
         }
+    }
+
+    private void failPending(Throwable error) {
+        List<CompletableFuture<Object>> futures;
+        synchronized (pending) {
+            futures = new ArrayList<>(pending.size());
+            for (PendingRequest req : pending.values()) {
+                futures.add(req.future);
+            }
+            pending.clear();
+            ordinaryPending = 0;
+            checkpointPending = 0;
+        }
+        futures.forEach(f -> f.completeExceptionally(error));
     }
 }

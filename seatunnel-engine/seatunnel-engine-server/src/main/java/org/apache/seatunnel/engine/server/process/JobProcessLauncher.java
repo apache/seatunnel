@@ -75,11 +75,16 @@ final class JobProcessLauncher {
             // Do not release a charge on a signal alone. If installing the normal observer
             // failed, keep tracking this process through its handle until it actually exits.
             cleanup = CompletableFuture.completedFuture(false);
-            abort();
-            cleanup =
-                    process.toHandle()
-                            .onExit()
-                            .thenApplyAsync(ignored -> remove(group), CompletableFuture.EXECUTOR);
+            try {
+                cleanup =
+                        process.toHandle()
+                                .onExit()
+                                .thenApplyAsync(
+                                        ignored -> remove(group), CompletableFuture.EXECUTOR);
+            } catch (RuntimeException | Error fallbackFailure) {
+                error.addSuppressed(fallbackFailure);
+            }
+            // The manager aborts the launch and tracks OS liveness if both observers failed.
             throw error;
         }
         SupplierWithException<InputStream, IOException> replies = JobProcessReplies.worker(process);

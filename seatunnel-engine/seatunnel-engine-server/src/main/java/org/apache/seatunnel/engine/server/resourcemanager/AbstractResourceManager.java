@@ -482,16 +482,18 @@ public abstract class AbstractResourceManager implements ResourceManager {
         registerWorker.compute(
                 snapshot.getAddress(),
                 (address, current) -> {
-                    if (!acceptsProcessSnapshot(snapshot)) {
+                    if (!acceptsProcessSnapshot(snapshot)
+                            || (current != null && current.isNewerProcessSnapshotThan(snapshot))) {
                         return current;
                     }
+                    // Apply load and capacity from the same accepted member snapshot.
                     updateWorkerLoad(snapshot);
                     if (current == null) {
                         registered.set(true);
                         return snapshot;
                     }
                     updated.set(true);
-                    return current.isNewerProcessSnapshotThan(snapshot) ? current : snapshot;
+                    return snapshot;
                 });
         if (registered.get()) {
             onWorkerRegistered(snapshot.getAddress());

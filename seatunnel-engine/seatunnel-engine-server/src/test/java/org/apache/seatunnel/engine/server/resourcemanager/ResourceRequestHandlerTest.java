@@ -19,13 +19,16 @@ package org.apache.seatunnel.engine.server.resourcemanager;
 
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 
@@ -468,7 +471,10 @@ class ResourceRequestHandlerTest {
     @Test
     void staleHeartbeatCannotOverwriteNewerProcessSlotReply() throws Exception {
         Address address = new Address("localhost", 5801);
-        AbstractResourceManager manager = new AbstractResourceManager(null, new EngineConfig()) {};
+        EngineConfig config = new EngineConfig();
+        config.getSlotServiceConfig().setAllocateStrategy(AllocateStrategy.SYSTEM_LOAD);
+        AbstractResourceManager manager = new AbstractResourceManager(null, config) {};
+        SystemLoadStrategy load = (SystemLoadStrategy) manager.getSlotAllocationStrategy();
         SlotProfile occupied = slot(address, 1);
         occupied.assign(42L, "grant-1");
 
@@ -483,7 +489,9 @@ class ResourceRequestHandlerTest {
         staleHeartbeat.setAssignedSlots(new SlotProfile[0]);
         staleHeartbeat.setProcessCapacity(1, Set.of(), Set.of(), null);
         staleHeartbeat.recordProcessUsage(0, 0, "worker-a", 2, 0);
+        staleHeartbeat.setSystemLoadInfo(new SystemLoadInfo(0.9, 0.9));
         manager.heartbeat(staleHeartbeat);
+        assertFalse(load.hasLoadInfo(address));
         assertSame(newerReply, manager.getRegisterWorker().get(address));
 
         // A newer heartbeat from the same worker incarnation advances the view.
@@ -491,7 +499,9 @@ class ResourceRequestHandlerTest {
         freshHeartbeat.setAssignedSlots(new SlotProfile[] {occupied});
         freshHeartbeat.setProcessCapacity(0, Set.of(42L), Set.of(42L), null);
         freshHeartbeat.recordProcessUsage(1, 0, "worker-a", 4, 0);
+        freshHeartbeat.setSystemLoadInfo(new SystemLoadInfo(0.1, 0.1));
         manager.heartbeat(freshHeartbeat);
+        assertTrue(load.hasLoadInfo(address));
         assertSame(freshHeartbeat, manager.getRegisterWorker().get(address));
 
         // A restarted worker with a new incarnation resets sequence ordering cleanly.

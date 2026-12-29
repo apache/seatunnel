@@ -96,6 +96,16 @@ public final class JobProcessOwnershipBatcher {
                 batch = drainWaitingLocked();
             }
         }
+        // A stalled transport owns its physical request until it completes. It must
+        // not retain expired callers in the next batch for the lifetime of the Worker.
+        waiter.future.whenComplete(
+                (ignored, error) -> {
+                    if (error != null) {
+                        synchronized (this) {
+                            waiting.remove(waiter);
+                        }
+                    }
+                });
         if (batch != null) {
             dispatch(batch);
         }

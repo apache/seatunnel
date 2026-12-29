@@ -17,10 +17,10 @@
 
 package org.apache.seatunnel.engine.server.checkpoint.operation;
 
-import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TaskServices;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
@@ -63,46 +63,39 @@ public class CheckpointBarrierTriggerOperation extends TaskOperation {
     @Override
     protected void readInternal(ObjectDataInput in) throws IOException {
         super.readInternal(in);
-        // TODO: support another barrier
         barrier = in.readObject();
+    }
+
+    /** Resolve once. A second lookup by position could target a replacement deployment. */
+    protected final boolean acceptsBarrier(TaskServices services, TaskGroupContext group) {
+        if (barrier.getId() != Barrier.PREPARE_CLOSE_BARRIER_ID) {
+            return true;
+        }
+        return barrier instanceof CheckpointBarrier
+                && services.acceptsFinalBarrier(
+                        taskLocation.getTaskGroupLocation(),
+                        group.getExecutionId(),
+                        ((CheckpointBarrier) barrier).getTimestamp());
     }
 
     @Override
     public void runInternal() throws Exception {
         TaskServices services = getService();
-        RetryUtils.retryWithException(
+        TaskExecutionService tasks = services.getTaskExecutionService();
+        TaskGroupContext group =
+                tasks.getActiveExecutionContext(taskLocation.getTaskGroupLocation());
+        Task task = group.getTaskGroup().getTask(taskLocation.getTaskID());
+        tasks.asyncExecuteBarrier(
+                group,
+                task,
                 () -> {
-                    Task task =
-                            services.getTaskExecutionService()
-                                    .getExecutionContext(taskLocation.getTaskGroupLocation())
-                                    .getTaskGroup()
-                                    .getTask(taskLocation.getTaskID());
-                    task.getExecutionContext()
-                            .getTaskExecutionService()
-                            .asyncExecuteFunction(
-                                    taskLocation.getTaskGroupLocation(),
-                                    () -> {
-                                        try {
-                                            log.debug(
-                                                    "CheckpointBarrierTriggerOperation [{}]",
-                                                    taskLocation);
-                                            task.triggerBarrier(barrier);
-                                        } catch (Exception e) {
-                                            task.getExecutionContext()
-                                                    .sendToMaster(
-                                                            new CheckpointErrorReportOperation(
-                                                                    taskLocation, e));
-                                        }
-                                    });
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        exception ->
-                                exception instanceof TaskGroupContextNotFoundException
-                                        && !services.taskIsEnded(
-                                                taskLocation.getTaskGroupLocation()),
-                        Constant.OPERATION_RETRY_SLEEP));
+                    try {
+                        if (acceptsBarrier(services, group) && tasks.isActiveExecution(group)) {
+                            task.triggerBarrier(barrier);
+                        }
+                    } catch (Exception e) {
+                        tasks.reportCheckpointErrorIfActive(group, taskLocation, e);
+                    }
+                });
     }
 }

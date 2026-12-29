@@ -24,4 +24,7 @@ public interface TaskServices {
     TaskExecutionService getTaskExecutionService();
 
     boolean taskIsEnded(TaskGroupLocation location);
+
+    /** Resolve a final barrier against the parent Worker's view of the active checkpoint. */
+    boolean acceptsFinalBarrier(TaskGroupLocation location, long executionId, long timestamp);
 }

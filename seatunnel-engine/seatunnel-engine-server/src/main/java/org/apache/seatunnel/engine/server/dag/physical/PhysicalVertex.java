@@ -137,7 +137,11 @@ public class PhysicalVertex {
     private volatile Long currentExecutionId;
 
     // A reset must fence the previous attempt even before the replacement is dispatched.
-    private boolean awaitingDeployment;
+    private volatile boolean awaitingDeployment;
+
+    Long executionForCheckpoint() {
+        return awaitingDeployment ? null : currentExecutionId;
+    }
 
     public static String executionIdPrefix(long jobId) {
         return "task_execution_id_" + jobId + "_";
@@ -508,7 +512,10 @@ public class PhysicalVertex {
      * stopped for pipeline restore.
      */
     public synchronized void cancel() {
-        if (!getExecutionState().isEndState()) {
+        if (getExecutionState() == ExecutionState.CANCELING && !taskFuture.isDone()) {
+            // A master switch may interrupt the original cancellation before its RPC.
+            stateProcess();
+        } else if (!getExecutionState().isEndState()) {
             updateTaskState(ExecutionState.CANCELING);
         } else if (!taskFuture.isDone()) {
             // A late terminal callback may arrive before this vertex resumes. Its new completion

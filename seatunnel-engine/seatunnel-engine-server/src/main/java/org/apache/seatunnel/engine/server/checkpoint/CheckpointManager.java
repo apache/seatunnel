@@ -61,6 +61,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -266,6 +267,11 @@ public class CheckpointManager {
                 .toArray(PassiveCompletableFuture[]::new);
     }
 
+    boolean isCurrentMaster() {
+        return nodeEngine.isRunning()
+                && nodeEngine.getThisAddress().equals(nodeEngine.getMasterAddress());
+    }
+
     public void reportedPipelineRunning(int pipelineId, boolean alreadyStarted) {
         log.debug(
                 "reported pipeline running stack: {}",
@@ -278,6 +284,11 @@ public class CheckpointManager {
 
     protected void handleCheckpointError(int pipelineId, boolean neverRestore) {
         jobMaster.handleCheckpointError(pipelineId, neverRestore);
+    }
+
+    // The pipeline transition lock protects the check and the cancellation decision together.
+    void handleCheckpointError(int pipelineId, BooleanSupplier sameAttempt) {
+        jobMaster.handleCheckpointError(pipelineId, false, sameAttempt);
     }
 
     private CheckpointCoordinator getCheckpointCoordinator(TaskLocation taskLocation) {

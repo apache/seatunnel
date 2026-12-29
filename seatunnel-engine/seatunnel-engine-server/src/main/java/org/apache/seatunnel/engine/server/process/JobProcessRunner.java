@@ -55,18 +55,18 @@ import java.util.concurrent.Semaphore;
  */
 public final class JobProcessRunner implements CounterStateStore<String> {
     final JobProcessChannel channel;
-    // WAITING_RESTORE pulls the state from the master before we know its size. Allow for a
-    // full frame, its deserialized state and nested split RPCs, with at least one slot for
-    // progress. The enumerator and committer do not consume these permits.
-    final Semaphore restores =
-            new Semaphore(
-                    (int)
-                            Math.max(
-                                    1,
-                                    Math.min(
-                                            8,
-                                            Runtime.getRuntime().maxMemory()
-                                                    / (4L * JobProcessChannel.MAX_FRAME))));
+    // Budget for a full frame, decoded state and nested RPCs per reader. Restores and
+    // snapshots must progress independently when different pipelines share the child.
+    private static final int CONCURRENT_READERS =
+            (int)
+                    Math.max(
+                            1,
+                            Math.min(
+                                    8,
+                                    Runtime.getRuntime().maxMemory()
+                                            / (4L * JobProcessChannel.MAX_FRAME)));
+    private final Semaphore restores = new Semaphore(CONCURRENT_READERS);
+    private final Semaphore snapshots = new Semaphore(CONCURRENT_READERS, true);
     private final long jobId;
     private final String leaf;
     private final TaskExecutionService tasks;
@@ -83,6 +83,24 @@ public final class JobProcessRunner implements CounterStateStore<String> {
 
     public void releaseRestorePermit() {
         restores.release();
+    }
+
+    /**
+     * Bound the live reader states before serialization. The outbound frame limit alone cannot
+     * bound snapshots already waiting to encode their ACK. Run only on an async task thread.
+     */
+    public void runReaderSnapshot(Runnable snapshot) {
+        try {
+            snapshots.acquire();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted waiting for reader snapshot", interrupted);
+        }
+        try {
+            snapshot.run();
+        } finally {
+            snapshots.release();
+        }
     }
 
     public SeaTunnelMetricsContext loadMetrics(TaskLocation location) {
@@ -173,6 +191,17 @@ public final class JobProcessRunner implements CounterStateStore<String> {
                     @Override
                     public boolean taskIsEnded(TaskGroupLocation location) {
                         return channel.<Boolean>request("ended", location).join();
+                    }
+
+                    @Override
+                    public boolean acceptsFinalBarrier(
+                            TaskGroupLocation location, long executionId, long timestamp) {
+                        return channel.<Boolean>request(
+                                        JobProcessChannel.FINAL_BARRIER,
+                                        location,
+                                        executionId,
+                                        timestamp)
+                                .join();
                     }
                 };
     }
