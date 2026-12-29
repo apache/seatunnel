@@ -871,6 +871,8 @@ or state format migration is required.
 
 ### Transform Changes
 
+- **Split and RegexExtract reject duplicate output names.** Previously, a later value silently overwrote an earlier one. Jobs now fail validation if a name appears twice in the same `output_fields` list, including within a `table_transform` entry. Rename the duplicate in place, for example from `["part", "part"]` to `["part", "code"]`, to preserve the split limit or capture group positions.
+
 - **Behavior change: every `table_transform` entry is validated at submission time**
   - **Affected component**: all transforms that support `table_transform`: `Copy`, `Calcite`, `DataValidator`, `DefineSinkType`, `DynamicCompile`, `FieldEncrypt`, `FieldMapper`, `Filter`, `FilterRowKind`, `JsonPath`, `Metadata`, `Python`, `RegexExtract`, `Replace`, `Sql`, `Split`, `TableMerge` and `TextChunk`.
   - **Description**: An entry without a non-blank `table_path` used to be filtered out silently, so the entry was ignored and the job ran anyway; entries were not checked against the per-table rule until a row was processed. Entries are now validated before the job starts: each one has to select its table with a non-blank `table_path` and to be a complete single-table rule of that transform, and the transform-level rule has to be either absent or complete.

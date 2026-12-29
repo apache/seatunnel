@@ -107,6 +107,27 @@ class RegexExtractTransformFactoryTest {
     }
 
     @Test
+    void testDuplicateOutputFieldsFail() {
+        Map<String, Object> cfg = validConfig();
+        cfg.put("output_fields", Arrays.asList("part", "part"));
+        OptionValidationException error =
+                Assertions.assertThrows(OptionValidationException.class, () -> validate(cfg));
+        Assertions.assertTrue(error.getMessage().contains("Duplicate output field 'part'"));
+    }
+
+    @Test
+    void testDuplicateOutputFieldsInTableTransformFail() {
+        Map<String, Object> entry = tableRule();
+        entry.put("output_fields", Arrays.asList("part", "code", "part"));
+        Map<String, Object> cfg = new HashMap<>();
+        cfg.put(TransformCommonOptions.MULTI_TABLES.key(), Collections.singletonList(entry));
+        OptionValidationException error =
+                Assertions.assertThrows(OptionValidationException.class, () -> validate(cfg));
+        Assertions.assertTrue(error.getMessage().contains("test.xyz"));
+        Assertions.assertTrue(error.getMessage().contains("Duplicate output field 'part'"));
+    }
+
+    @Test
     void testTableTransformOnlyConfigPasses() {
         Map<String, Object> cfg = new HashMap<>();
         cfg.put(TransformCommonOptions.MULTI_TABLES.key(), Collections.singletonList(tableRule()));

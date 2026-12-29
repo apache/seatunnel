@@ -25,6 +25,7 @@ import org.apache.seatunnel.api.table.factory.TableTransformFactory;
 import org.apache.seatunnel.api.table.factory.TableTransformFactoryContext;
 import org.apache.seatunnel.transform.common.TableTransformRuleValidator;
 import org.apache.seatunnel.transform.common.TransformCommonOptions;
+import org.apache.seatunnel.transform.common.UniqueOutputFieldsValidator;
 
 import com.google.auto.service.AutoService;
 
@@ -44,7 +45,10 @@ public class SplitTransformFactory implements TableTransformFactory {
                         .required(SplitTransformConfig.KEY_SPLIT_FIELD)
                         .required(
                                 SplitTransformConfig.KEY_OUTPUT_FIELDS,
-                                Conditions.notEmpty(SplitTransformConfig.KEY_OUTPUT_FIELDS))
+                                Conditions.notEmpty(SplitTransformConfig.KEY_OUTPUT_FIELDS),
+                                Conditions.extension(
+                                        SplitTransformConfig.KEY_OUTPUT_FIELDS,
+                                        new UniqueOutputFieldsValidator()))
                         .build();
         return OptionRule.builder()
                 .optional(
