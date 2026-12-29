@@ -12,18 +12,35 @@ SQL 转换使用内存中的 SQL 引擎，我们可以通过 SQL 函数和 SQL �
 
 |        名称         |   类型   | 是否必须 | 默认值 |
 |-------------------|--------|------|-----|
-| plugin_input | string | no   | -   |
+| plugin_input | `list<string>` | no   | -   |
 | plugin_output | string | no   | -   |
-| query             | string | yes  | -   |
+| query             | string | 条件必填 | -   |
 | engine            | string | no   | ZETA |
+| table_match_regex | string | no   | `.*` |
+| table_transform   | array  | no   | `[]`   |
+| rule_match_mode   | string | no   | `FIRST_MATCH` |
 
-### plugin_input [string]
+### table_match_regex [string]
 
-源表名称，查询 SQL 表名称必须与此字段匹配。如果不配置，将使用输入目录表的表名。
+转换级别规则所适用的表路径的正则表达式。默认值 `.*` 匹配所有表。
+
+### table_transform [array]
+
+针对单表的规则，参见 [多表转换](transform-multi-table.md)。
+
+### rule_match_mode [string]
+
+当多个 `table_transform` 条目的 `table_path` 相同时，决定它们的匹配方式。
+
+### plugin_input [`list<string>`]
+
+上游插件标识符列表。查询 SQL 必须以列表中的第一个标识符引用输入表，该标识符会被用作 SQL 中的关系名（别名）。如果不配置，将使用输入目录表的表名。在多表场景下该选项接受一组上游标识符，但只有第一项会被使用，作为上述关系名。SQL 转换按输入目录表（CatalogTable）逐表应用——每个连接的输入表都会被处理，其行按 table ID 路由——因此该列表不是把转换限定到第一张表的过滤器。
 
 ### query [string]
 
 查询 SQL，它是一个简单的 SQL，支持基本的函数和条件过滤操作。但是，复杂的 SQL 尚不支持，包括：多源表/行连接和聚合操作等。
+
+单表用法下必填。改用多表 `table_transform` 规则时，不需要在 transform 层配置 `query`，此时每个 `table_transform` 条目必须自带自己的 `query`。
 
 查询表达式可以是`select [table_name.]column_a`，这时会去查询列为`column_a`的列，`table_name`为可选项
 也可以是`select c_row.c_inner_row.column_b`，这时会去查询列`c_row`下的`c_inner_row`的`column_b`。**嵌套结构查询中，不能存在`table_name`**
@@ -31,6 +48,14 @@ SQL 转换使用内存中的 SQL 引擎，我们可以通过 SQL 函数和 SQL �
 ### engine [string]
 
 该 Transform 使用的 SQL 引擎。支持 `ZETA` 和 `INTERNAL`。如果不配置，默认使用 `ZETA`。
+
+## 条件中的 NULL
+
+与标准 SQL 一致，与 NULL 比较的结果是未知。`WHERE` 会丢弃该行，`CASE WHEN`、`IF` 和 `MULTI_IF` 视为条件不成立。
+
+- `status <> 'deleted'` 不保留 `status` 为 NULL 的行。如需保留，请使用 `status <> 'deleted' OR status IS NULL`。
+- 左侧为 NULL 时，`IN` 和 `NOT IN` 都不保留该行。
+- 列表中包含 NULL 时，`NOT IN` 不保留任何行。`IN` 仍会保留与列表中其他值匹配的行。
 
 ## 数值比较
 

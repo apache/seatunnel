@@ -17,18 +17,45 @@
 
 package org.apache.seatunnel.translation.flink.sink;
 
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
+
+import org.apache.seatunnel.api.common.metrics.Counter;
+import org.apache.seatunnel.api.common.metrics.Meter;
+import org.apache.seatunnel.api.common.metrics.MetricNames;
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
+import org.apache.seatunnel.api.common.metrics.Unit;
 import org.apache.seatunnel.api.event.EventListener;
+import org.apache.seatunnel.api.sink.DirtyDataAwareSinkWriter;
+import org.apache.seatunnel.api.sink.DirtyDataValidator;
+import org.apache.seatunnel.api.sink.DirtyRecordCollector;
+import org.apache.seatunnel.api.sink.DirtyRecordThresholdExceededException;
+import org.apache.seatunnel.api.sink.LogDirtyRecordCollector;
+import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.sink.SupportSchemaEvolutionSinkWriter;
+import org.apache.seatunnel.api.sink.ValidatingDirtyRecordCollector;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.schema.SchemaChangeType;
+import org.apache.seatunnel.api.table.schema.event.AlterColumnCommentEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
+import org.apache.seatunnel.api.table.schema.event.AlterTableColumnsEvent;
+import org.apache.seatunnel.api.table.schema.event.AlterTableCommentEvent;
+import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
+import org.apache.seatunnel.api.table.schema.exception.SchemaChangePolicyException;
+import org.apache.seatunnel.api.table.schema.exception.SinkWriterSchemaException;
+import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.translation.flink.schema.SchemaEvolutionControlMessage;
 
+import org.apache.flink.api.connector.sink.Sink;
+import org.apache.flink.runtime.execution.SuppressRestartsException;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -37,7 +64,17 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
+/**
+ * Protects Flink sink coordination acknowledgements, policy failure, and writer compatibility.
+ *
+ * <p>The real coordinator observes both successful metadata drops and deterministic negative
+ * acknowledgements without sink mutation.
+ */
 class FlinkSinkWriterTest {
 
     @Test
@@ -102,12 +139,7 @@ class FlinkSinkWriterTest {
                 AlterTableAddColumnEvent.add(
                         TableIdentifier.of("catalog", "database", "table"),
                         PhysicalColumn.of(
-                                "added_col",
-                                org.apache.seatunnel.api.table.type.BasicType.STRING_TYPE,
-                                64L,
-                                true,
-                                null,
-                                null));
+                                "added_col", BasicType.STRING_TYPE, 64L, true, null, null));
         event.setJobId("job-under-test");
         SeaTunnelRow schemaEvent = new SeaTunnelRow(0);
         Map<String, Object> options = new LinkedHashMap<>();
@@ -125,6 +157,262 @@ class FlinkSinkWriterTest {
         Assertions.assertEquals(Collections.emptyList(), delegate.prepareCommitCalls);
         Assertions.assertEquals(1, delegate.appliedSchemaChanges.size());
         Assertions.assertEquals(event, delegate.appliedSchemaChanges.get(0));
+    }
+
+    @Test
+    void testInheritedNoOpWriterDropsSchemaChangeDuringCompatibilityWindow() throws Exception {
+        RecordingSinkWriter delegate = new RecordingSinkWriter();
+        RecordingContext context = new RecordingContext();
+        FlinkSinkWriter<SeaTunnelRow, String, String> flinkSinkWriter =
+                new FlinkSinkWriter<>(delegate, 7L, context);
+
+        flinkSinkWriter.write(createSchemaChangeRow(createAddColumnEvent()), null);
+
+        Assertions.assertTrue(delegate.writtenRows.isEmpty());
+    }
+
+    @Test
+    void testDirtyWrappedInheritedNoOpWriterStillDropsSchemaChange() throws Exception {
+        RecordingSinkWriter delegate = new RecordingSinkWriter();
+        RecordingContext context = new RecordingContext();
+        LogDirtyRecordCollector logCollector = new LogDirtyRecordCollector();
+        logCollector.init(ConfigFactory.empty());
+        CatalogTable initialTable =
+                CatalogTable.of(
+                        TableIdentifier.of("catalog", "database", "table"),
+                        TableSchema.builder()
+                                .column(
+                                        PhysicalColumn.of(
+                                                "id", BasicType.INT_TYPE, 4L, false, null, null))
+                                .build(),
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        "test");
+        List<CatalogTable> observedTables = new ArrayList<>();
+        DirtyDataValidator validator =
+                (row, table) -> {
+                    observedTables.add(table);
+                    return DirtyDataValidator.ValidationResult.clean();
+                };
+        SinkWriter<SeaTunnelRow, String, String> wrapped =
+                DirtyDataAwareSinkWriter.wrap(
+                        delegate,
+                        new ValidatingDirtyRecordCollector(logCollector, validator),
+                        0,
+                        initialTable,
+                        context);
+        FlinkSinkWriter<SeaTunnelRow, String, String> flinkSinkWriter =
+                new FlinkSinkWriter<>(wrapped, 7L, context);
+
+        flinkSinkWriter.write(createSchemaChangeRow(createAddColumnEvent()), null);
+        flinkSinkWriter.write(new SeaTunnelRow(new Object[] {1}), null);
+
+        Assertions.assertEquals(1, delegate.writtenRows.size());
+        Assertions.assertEquals(Collections.singletonList(initialTable), observedTables);
+    }
+
+    @Test
+    void testDirtyRejectedRowsExcludeWriteMetricsAndSuppressThresholdRestarts() throws Exception {
+        RecordingSinkWriter delegate = new RecordingSinkWriter();
+        NoopMetricsContext metrics = new NoopMetricsContext();
+        RecordingContext context =
+                new RecordingContext() {
+                    @Override
+                    public MetricsContext getMetricsContext() {
+                        return metrics;
+                    }
+                };
+        LogDirtyRecordCollector logCollector = new LogDirtyRecordCollector();
+        logCollector.init(
+                ConfigFactory.parseString("log_level=ERROR\nthreshold=2\nfail_on_threshold=true"));
+        DirtyDataValidator validator =
+                (row, table) -> {
+                    if (((Integer) row.getField(0)) < 0) {
+                        return DirtyDataValidator.ValidationResult.dirty("negative id");
+                    }
+                    return DirtyDataValidator.ValidationResult.clean();
+                };
+        SinkWriter<SeaTunnelRow, String, String> wrapped =
+                DirtyDataAwareSinkWriter.wrap(
+                        delegate,
+                        new ValidatingDirtyRecordCollector(logCollector, validator),
+                        0,
+                        null,
+                        context);
+        FlinkSinkWriter<SeaTunnelRow, String, String> flinkSinkWriter =
+                new FlinkSinkWriter<>(wrapped, 1L, context);
+
+        flinkSinkWriter.write(new SeaTunnelRow(new Object[] {-1}), null);
+        Assertions.assertTrue(delegate.writtenRows.isEmpty());
+        Assertions.assertEquals(0L, metrics.counter(MetricNames.SINK_WRITE_COUNT).getCount());
+        Assertions.assertEquals(
+                1L, metrics.counter(MetricNames.SINK_DIRTY_RECORD_COUNT).getCount());
+
+        flinkSinkWriter.write(new SeaTunnelRow(new Object[] {10}), null);
+        Assertions.assertEquals(1, delegate.writtenRows.size());
+        Assertions.assertEquals(1L, metrics.counter(MetricNames.SINK_WRITE_COUNT).getCount());
+        Assertions.assertEquals(
+                1L, metrics.counter(MetricNames.SINK_DIRTY_RECORD_COUNT).getCount());
+
+        SuppressRestartsException failure =
+                Assertions.assertThrows(
+                        SuppressRestartsException.class,
+                        () -> flinkSinkWriter.write(new SeaTunnelRow(new Object[] {-2}), null));
+        Assertions.assertInstanceOf(
+                DirtyRecordThresholdExceededException.class, failure.getCause());
+    }
+
+    @Test
+    void testPlainWriterDoesNotRegisterDirtyMetricAndFactoryFailureClosesCollector() {
+        NoopMetricsContext metrics = new NoopMetricsContext();
+        RecordingContext context =
+                new RecordingContext() {
+                    @Override
+                    public MetricsContext getMetricsContext() {
+                        return metrics;
+                    }
+                };
+        new FlinkSinkWriter<>(new RecordingSinkWriter(), 1L, context);
+        Assertions.assertFalse(metrics.counters.containsKey(MetricNames.SINK_DIRTY_RECORD_COUNT));
+
+        FactoryCloseTrackingCollector.CLOSE_COUNT.set(0);
+        SeaTunnelSink<SeaTunnelRow, String, String, String> failingSink =
+                new SeaTunnelSink<SeaTunnelRow, String, String, String>() {
+                    @Override
+                    public String getPluginName() {
+                        return "FailingCreateSink";
+                    }
+
+                    @Override
+                    public SinkWriter<SeaTunnelRow, String, String> createWriter(
+                            SinkWriter.Context writerContext) throws IOException {
+                        throw new IOException("create-writer-failed");
+                    }
+                };
+        FlinkSink<SeaTunnelRow, String, String, String> flinkSink =
+                new FlinkSink<>(
+                        failingSink,
+                        Collections.emptyList(),
+                        1,
+                        new FactoryCloseTrackingCollector());
+        Sink.InitContext initContext = Mockito.mock(Sink.InitContext.class);
+        IOException failure =
+                Assertions.assertThrows(
+                        IOException.class,
+                        () -> flinkSink.createWriter(initContext, Collections.emptyList()));
+        Assertions.assertEquals("create-writer-failed", failure.getMessage());
+        Assertions.assertEquals(1, FactoryCloseTrackingCollector.CLOSE_COUNT.get());
+    }
+
+    private static final class FactoryCloseTrackingCollector implements DirtyRecordCollector {
+        private static final long serialVersionUID = 1L;
+        private static final AtomicInteger CLOSE_COUNT = new AtomicInteger();
+
+        @Override
+        public void collect(
+                int subTaskIndex,
+                Object dirtyRecord,
+                Throwable exception,
+                String errorMessage,
+                CatalogTable catalogTable) {}
+
+        @Override
+        public void close() {
+            CLOSE_COUNT.incrementAndGet();
+        }
+    }
+
+    @Test
+    void testExplicitDeprecatedSchemaChangeOverrideRemainsSupported() throws Exception {
+        LegacySchemaChangeWriter delegate = new LegacySchemaChangeWriter();
+        RecordingContext context = new RecordingContext();
+        FlinkSinkWriter<SeaTunnelRow, String, String> flinkSinkWriter =
+                new FlinkSinkWriter<>(delegate, 7L, context);
+
+        flinkSinkWriter.write(createSchemaChangeRow(createAddColumnEvent()), null);
+
+        Assertions.assertEquals(1, delegate.appliedSchemaChanges.size());
+    }
+
+    @Test
+    void testSchemaChangeEventFailsWhenSinkApplyFails() {
+        FailingSchemaAwareSinkWriter delegate = new FailingSchemaAwareSinkWriter();
+        RecordingContext context = new RecordingContext();
+        FlinkSinkWriter<SeaTunnelRow, String, String> flinkSinkWriter =
+                new FlinkSinkWriter<>(delegate, 7L, context);
+
+        SinkWriterSchemaException error =
+                Assertions.assertThrows(
+                        SinkWriterSchemaException.class,
+                        () ->
+                                flinkSinkWriter.write(
+                                        createSchemaChangeRow(createAddColumnEvent()), null));
+
+        Assertions.assertTrue(error.getMessage().contains("Failed to apply schema change"));
+        Assertions.assertTrue(delegate.writtenRows.isEmpty());
+    }
+
+    @Test
+    void testUnsupportedCommentDroppedWithoutSinkMutation() throws Exception {
+        SchemaAwareRecordingSinkWriter delegate = new SchemaAwareRecordingSinkWriter();
+        FlinkSinkWriter<SeaTunnelRow, String, String> writer =
+                new FlinkSinkWriter<>(
+                        delegate,
+                        7L,
+                        new RecordingContext(),
+                        Collections.singletonList(SchemaChangeType.DROP_COLUMN));
+        TableIdentifier table = TableIdentifier.of("catalog", "database", "table");
+        SchemaChangeEvent[] events = {
+            AlterTableCommentEvent.of(table, "old", "new"),
+            new AlterTableColumnsEvent(
+                    table,
+                    Collections.singletonList(
+                            AlterColumnCommentEvent.of(table, "id", "old", "new")))
+        };
+        for (SchemaChangeEvent event : events) {
+            event.setJobId(UUID.randomUUID().toString());
+            writer.write(createSchemaChangeRow(event), null);
+            Assertions.assertTrue(delegate.appliedSchemaChanges.isEmpty());
+            Assertions.assertTrue(delegate.writtenRows.isEmpty());
+        }
+    }
+
+    @Test
+    void testSchemaChangeEventFailsWithoutRestart() {
+        SchemaAwareRecordingSinkWriter delegate = new SchemaAwareRecordingSinkWriter();
+        FlinkSinkWriter<SeaTunnelRow, String, String> writer =
+                new FlinkSinkWriter<>(
+                        delegate,
+                        7L,
+                        new RecordingContext(),
+                        Collections.singletonList(SchemaChangeType.DROP_COLUMN));
+        SuppressRestartsException error =
+                Assertions.assertThrows(
+                        SuppressRestartsException.class,
+                        () -> writer.write(createSchemaChangeRow(createAddColumnEvent()), null));
+        Assertions.assertInstanceOf(SchemaChangePolicyException.class, error.getCause());
+        Assertions.assertTrue(error.getCause().getMessage().contains("not supported end to end"));
+        Assertions.assertTrue(delegate.writtenRows.isEmpty());
+        Assertions.assertTrue(delegate.appliedSchemaChanges.isEmpty());
+    }
+
+    private static AlterTableAddColumnEvent createAddColumnEvent() {
+        AlterTableAddColumnEvent event =
+                AlterTableAddColumnEvent.add(
+                        TableIdentifier.of("catalog", "database", "table"),
+                        PhysicalColumn.of(
+                                "added_col", BasicType.STRING_TYPE, 64L, true, null, null));
+        event.setJobId("job-under-test");
+        return event;
+    }
+
+    private static SeaTunnelRow createSchemaChangeRow(SchemaChangeEvent event) {
+        SeaTunnelRow schemaEvent = new SeaTunnelRow(0);
+        Map<String, Object> options = new LinkedHashMap<>();
+        options.put("schema_change_event", event);
+        options.put("schema_subtask_id", 0L);
+        schemaEvent.setOptions(options);
+        return schemaEvent;
     }
 
     private static class RecordingSinkWriter implements SinkWriter<SeaTunnelRow, String, String> {
@@ -166,13 +454,29 @@ class FlinkSinkWriterTest {
     private static class SchemaAwareRecordingSinkWriter extends RecordingSinkWriter
             implements SupportSchemaEvolutionSinkWriter {
 
-        private final List<org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent>
-                appliedSchemaChanges = new ArrayList<>();
+        private final List<SchemaChangeEvent> appliedSchemaChanges = new ArrayList<>();
 
         @Override
-        public void applySchemaChange(
-                org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent event) {
+        public void applySchemaChange(SchemaChangeEvent event) {
             appliedSchemaChanges.add(event);
+        }
+    }
+
+    private static class LegacySchemaChangeWriter extends RecordingSinkWriter {
+        private final List<SchemaChangeEvent> appliedSchemaChanges = new ArrayList<>();
+
+        @Override
+        public void applySchemaChange(SchemaChangeEvent event) {
+            appliedSchemaChanges.add(event);
+        }
+    }
+
+    private static class FailingSchemaAwareSinkWriter extends RecordingSinkWriter
+            implements SupportSchemaEvolutionSinkWriter {
+
+        @Override
+        public void applySchemaChange(SchemaChangeEvent event) throws IOException {
+            throw new IOException("apply failed");
         }
     }
 
@@ -196,50 +500,66 @@ class FlinkSinkWriterTest {
 
     private static class NoopMetricsContext implements MetricsContext {
 
+        private final Map<String, Counter> counters = new ConcurrentHashMap<>();
+
         @Override
-        public org.apache.seatunnel.api.common.metrics.Counter counter(String name) {
-            return new org.apache.seatunnel.api.common.metrics.Counter() {
-                @Override
-                public void inc() {}
+        public Counter counter(String name) {
+            return counters.computeIfAbsent(
+                    name,
+                    key ->
+                            new Counter() {
+                                private final AtomicLong value = new AtomicLong();
 
-                @Override
-                public void inc(long n) {}
+                                @Override
+                                public void inc() {
+                                    value.incrementAndGet();
+                                }
 
-                @Override
-                public void dec() {}
+                                @Override
+                                public void inc(long n) {
+                                    value.addAndGet(n);
+                                }
 
-                @Override
-                public void dec(long n) {}
+                                @Override
+                                public void dec() {
+                                    value.decrementAndGet();
+                                }
 
-                @Override
-                public void set(long n) {}
+                                @Override
+                                public void dec(long n) {
+                                    value.addAndGet(-n);
+                                }
 
-                @Override
-                public long getCount() {
-                    return 0;
-                }
+                                @Override
+                                public void set(long n) {
+                                    value.set(n);
+                                }
 
-                @Override
-                public String name() {
-                    return name;
-                }
+                                @Override
+                                public long getCount() {
+                                    return value.get();
+                                }
 
-                @Override
-                public org.apache.seatunnel.api.common.metrics.Unit unit() {
-                    return org.apache.seatunnel.api.common.metrics.Unit.COUNT;
-                }
-            };
+                                @Override
+                                public String name() {
+                                    return key;
+                                }
+
+                                @Override
+                                public Unit unit() {
+                                    return Unit.COUNT;
+                                }
+                            });
         }
 
         @Override
-        public <C extends org.apache.seatunnel.api.common.metrics.Counter> C counter(
-                String name, C counter) {
+        public <C extends Counter> C counter(String name, C counter) {
             return counter;
         }
 
         @Override
-        public org.apache.seatunnel.api.common.metrics.Meter meter(String name) {
-            return new org.apache.seatunnel.api.common.metrics.Meter() {
+        public Meter meter(String name) {
+            return new Meter() {
                 @Override
                 public void markEvent() {}
 
@@ -262,15 +582,14 @@ class FlinkSinkWriterTest {
                 }
 
                 @Override
-                public org.apache.seatunnel.api.common.metrics.Unit unit() {
-                    return org.apache.seatunnel.api.common.metrics.Unit.COUNT;
+                public Unit unit() {
+                    return Unit.COUNT;
                 }
             };
         }
 
         @Override
-        public <M extends org.apache.seatunnel.api.common.metrics.Meter> M meter(
-                String name, M meter) {
+        public <M extends Meter> M meter(String name, M meter) {
             return meter;
         }
     }

@@ -1,11 +1,16 @@
 # Schema evolution
 Schema Evolution means that the schema of a data table can be changed and the data synchronization task can automatically adapt to the changes of the new table structure without any other operations.
 
+Schema restoration events replay metadata that was already accepted before recovery. They continue downstream under `STRICT`, `EVOLVE`, and `IGNORE`, including when the source advertises no live schema-change capabilities; the behavior policy applies to new DDL events. Comment-only column-event batches are ignored only when every child is metadata-only; mixed layout changes remain fatal. Sinks without an advertised capability trait retain their deprecated callback/no-op compatibility window for one release, while an explicitly empty capability list still rejects layout changes.
+
 ## Supported engines
 
 - Zeta
 - Flink (with the routing and connector restrictions below)
 
+`schema-changes.behavior` is currently enforced on Flink only. Zeta keeps the schema evolution
+behavior introduced before this option and ignores the policy; Spark does not support schema
+evolution at all. Do not enable `schema-changes.enabled` for Spark jobs.
 ## Supported schema change event types
 
 - `ADD COLUMN`
@@ -51,8 +56,9 @@ Otherwise, If your table name start with `ORA_TEMP_` will also has the same prob
 ## Enable schema evolution
 Schema evolution is disabled by default in CDC source. You need configure `schema-changes.enabled = true` which is only supported in CDC to enable it.
 
-When schema evolution is enabled on Flink, `incremental.parallelism` must be `1` (the default).
-Flink rejects the job during startup if multiple incremental readers are configured.
+When schema evolution is enabled on Flink, `incremental.parallelism` must be `1` (the default)
+and Flink checkpointing must be enabled. Flink rejects the job during startup if multiple
+incremental readers are configured or if checkpointing is disabled.
 
 ### Flink routing and recovery
 
@@ -64,12 +70,20 @@ For this Flink routing mode, use distinct physical destinations for distinct sou
 Routing different source tables to the same physical table does not provide a shared DDL fence
 across Flink subtasks.
 
-Schema controls and data use the same table-keyed channel. Each table's schema progress, latest
+Schema controls and data use the same table-keyed channel. `SchemaOperator` buffers pending rows
+and maintains schema sequences per table, waiting for a post-DDL checkpoint snapshot followed by
+two completed checkpoints for each queued DDL before emitting it downstream. Unfiltered controls
+whose target table matches a configured sink table are routed directly in O(1) to that sink table;
+filtered controls and controls whose table path does not match a sink table (for example after a
+table rename or filter transform) fall back to broadcasting to all configured sink tables so
+downstream sequence progress cannot stall (note that fallback broadcasts add one sequence entry per
+affected source table in each sink table's keyed state). Each table's schema progress, latest
 schema and pending rows are checkpointed as keyed state and move together during supported
-rescaling. Controls are replicated to every configured table because source schema sequence
-numbers span tables; this adds control traffic proportional to the table count. Pending rows are
-limited per table to 100,000 records and approximately 64 MiB. State backend and task memory must
-still be sized for all tables assigned to a subtask, especially after scaling down.
+rescaling. Pending buffer limits default to `100000` records and `67108864` bytes (64 MiB) —
+enforced per operator subtask in `SchemaOperator` and per table in `BroadcastSchemaSinkOperator` —
+and can be tuned via `schema-changes.buffer.max-records` and `schema-changes.buffer.max-bytes`
+(in `env`, or overridden per `source`/`sink`). State backend and task memory must still be sized
+for all tables assigned to a subtask, especially after scaling down.
 
 After recovery, the translation layer sends `RestoreTableSchemaEvent` through the writer's
 `applySchemaChange` before forwarding rows for that table. Connectors must rebuild their runtime
@@ -77,11 +91,26 @@ schema without executing physical DDL for this event. Other schema changes can b
 a failure: DDL delivery is at least once, and connectors must apply changes synchronously,
 propagate failures and converge safely when a change has already been applied.
 
-Source polling pauses after a schema change and after split assignment, including recovery, until
-two subsequent checkpoint completion notifications arrive. Checkpoints must remain enabled and
-progressing. This flow control is not an acknowledgement that an external transaction has committed;
-connector flush, commit and DDL ordering must also be compatible. In particular, a prepared XA
-transaction is not a committed transaction.
+Source polling pauses the entire incremental reader after an active schema change (safe-to-ignore
+events dropped by policy do not pause polling, and recovery only pauses when a split was
+snapshotted while paused or restored from a legacy v0 split) until two subsequent checkpoint
+completion notifications arrive for each stacked DDL observed on the same table in that poll;
+normal split assignment does not pause the reader. Because polling pauses the whole reader for
+`2 * N` checkpoint intervals when `N` DDLs stack on one table in a single poll, keep the Flink
+checkpoint interval reasonably short (for example 10s–60s) in DDL-active workloads. Checkpointing
+must be enabled (otherwise startup fails fast) and keep progressing. This flow control is not an
+acknowledgement that an external transaction has committed; connector flush, commit and DDL ordering
+must also be compatible. In particular, a prepared XA transaction is not a committed transaction.
+
+Flink exposes the following gauges on the schema-evolution operators and source reader for
+monitoring and alerting:
+
+- `schemaEvolutionPendingSchemaChanges`: queued DDLs waiting for checkpoint fencing in `SchemaOperator`
+- `schemaEvolutionPendingRecords`: total buffered records (DDLs and data rows) in `SchemaOperator`
+- `schemaEvolutionPendingBytes`: estimated buffered bytes in `SchemaOperator`
+- `schemaEvolutionLastApplyLatencyMs`: elapsed milliseconds from enqueue to emission for the last applied DDL (`-1` before any DDL is applied)
+- `schemaEvolutionPendingCheckpoints`: remaining checkpoint completions before the paused `FlinkSourceReader` resumes polling
+- `schemaEvolutionSinkPendingRows`: buffered data rows awaiting schema controls across tables in `BroadcastSchemaSinkOperator`
 
 Earlier Flink schema-evolution checkpoints are not migrated to this keyed protocol. See
 [incompatible changes](../concepts/incompatible-changes.md) before upgrading an existing job.
@@ -182,6 +211,71 @@ sink {
 }
 ```
 
+## Schema change behavior
+
+CDC sources can configure `schema-changes.behavior` when `schema-changes.enabled = true`.
+The default value is `evolve`, so existing jobs that only set `schema-changes.enabled = true` keep the closest existing behavior.
+When `schema-changes.enabled = false`, schema change events are not sent downstream and the behavior option does not change the current behavior.
+Values are case-insensitive; the lowercase forms below are canonical in configuration examples.
+
+`schema-changes.include` and `schema-changes.exclude` are evaluated first by the CDC
+deserializer. A fully excluded event is neither applied to the produced row schema nor passed to
+the behavior policy. Therefore, for example, `strict` does not fail for an excluded event.
+
+| Value | Runtime contract |
+| --- | --- |
+| `strict` | Fail the job as soon as a schema change event is observed, before downstream schema coordination or sink-side schema mutation is attempted. |
+| `evolve` | Forward supported schema change events through the normal schema coordination path. Unsupported row-layout changes and sink-side apply failures are fatal. Unsupported comment-only events are logged and dropped on each sink path because they do not affect row encoding. |
+| `ignore` | Drop only `ALTER_TABLE_COMMENT` and `ALTER_COLUMN_COMMENT` before downstream schema coordination and sink-side schema evolution. ADD, DROP, RENAME, and MODIFY COLUMN change the runtime row layout and fail instead of being ignored. |
+
+Behavior matrix:
+
+| Case | `strict` | `evolve` | `ignore` |
+| --- | --- | --- | --- |
+| Source emits supported schema change type | Fail before downstream propagation | Coordinate and apply through the sink | Drop before downstream propagation only if safe to ignore |
+| Source emits unsupported schema change type | Fail before downstream propagation | Log and drop comment-only events at the Flink policy gate before coordination; fail for other events before sink-side apply | Drop `ALTER_TABLE_COMMENT` and `ALTER_COLUMN_COMMENT` before coordination; fail for row-layout changes |
+| Sink supports schema evolution | Not reached | Apply through `SupportSchemaEvolutionSinkWriter` | Not reached |
+| Sink does not support schema evolution | Not reached | Log and drop comment-only events. During the one-release compatibility window, call an explicitly overridden deprecated method, or log and drop for the inherited no-op | Not reached |
+| Sink apply throws at runtime | Not reached | Fail the job with the sink apply error | Not reached |
+
+Upgrade note: in `evolve` mode, sink writers should implement
+`SupportSchemaEvolutionSinkWriter` to receive and apply schema change events. During the deprecation
+window, both Flink sink paths still invoke a deprecated
+`SinkWriter.applySchemaChange` method when the writer explicitly overrides it, and log a migration
+warning. For one release, an inherited default no-op also logs a warning and drops the event to
+avoid breaking an existing job on upgrade. This fallback will be removed in the next release.
+Migrate the sink writer to `SupportSchemaEvolutionSinkWriter`, disable
+`schema-changes.enabled`, or exclude event types the sink must not receive. Use
+`schema-changes.behavior = ignore` only for comment-only changes.
+
+Policy failures are deterministic. Flink wraps them in
+`SuppressRestartsException`, so restoring the same checkpoint does not repeatedly replay the same
+rejected DDL. Change the behavior to `evolve` with a compatible sink, disable
+`schema-changes.enabled`, or adjust the filters before resubmitting the job.
+
+Schema change delivery in `evolve` mode can be repeated after recovery if the external DDL succeeds
+but the following checkpoint does not complete. `SupportSchemaEvolutionSinkWriter` implementations
+must therefore apply events idempotently. The JDBC implementation checks the current sink schema
+before replaying ADD, DROP, and RENAME COLUMN operations; other sink implementations must provide
+the equivalent guarantee for the event types they advertise.
+
+### Zeta engine timeout for schema-change checkpoints
+
+On the Zeta engine, a schema change is applied together with a dedicated schema-change checkpoint.
+The schema-change checkpoint uses its own timeout instead of the general `checkpoint.timeout`:
+
+```yaml
+seatunnel:
+  engine:
+    checkpoint:
+      # Timeout (ms) for a schema-change checkpoint, default 30000
+      schema-change-timeout: 30000
+```
+
+If the tasks of the pipeline do not fully acknowledge the schema-change checkpoint within this
+window, the checkpoint fails like a regular checkpoint timeout. Increase the value when sinks need
+longer to apply slow DDL (for example large `ALTER TABLE` operations on busy tables).
+
 ## Examples
 
 ### Mysql-CDC -> Jdbc-Mysql
@@ -204,6 +298,7 @@ source {
     url = "jdbc:mysql://mysql_cdc_e2e:3306/shop"
     
     schema-changes.enabled = true
+    schema-changes.behavior = evolve
   }
 }
 
@@ -358,6 +453,9 @@ sink {
   }
 }
 ```
+
+> **Note (schema evolution + batching):** Before a DDL is applied, the StarRocks sink loads the rows it has buffered under the previous schema (`batch_max_rows` / `batch_max_bytes`), so a schema change cannot drop a partial batch. If that load fails, the DDL is not applied and the error is raised: the engine replays the rows from the last checkpoint, or the multi-table retry resends the batch under the same label.
+
 ### Mysql-CDC -> Doris
 ```
 env {

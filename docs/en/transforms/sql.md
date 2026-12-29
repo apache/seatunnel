@@ -12,18 +12,35 @@ SQL transform use memory SQL engine, we can via SQL functions and ability of SQL
 
 |       name        |  type  | required | default value |
 |-------------------|--------|----------|---------------|
-| plugin_input | string | no       | -             |
+| plugin_input | `list<string>` | no       | -             |
 | plugin_output | string | no       | -             |
-| query             | string | yes      | -             |
+| query             | string | conditionally yes | -             |
 | engine            | string | no       | ZETA          |
+| table_match_regex | string | no       | `.*`          |
+| table_transform   | array  | no       | `[]`          |
+| rule_match_mode   | string | no       | `FIRST_MATCH` |
 
-### plugin_input [string]
+### table_match_regex [string]
 
-The source table name, the query SQL table name must match this field. If not configured, the input catalog table name is used.
+Regex of the table paths that the transform level rule applies to. The default `.*` matches every table.
+
+### table_transform [array]
+
+Per-table rules, see [Multi-Table Transform](transform-multi-table.md).
+
+### rule_match_mode [string]
+
+How multiple `table_transform` entries with the same `table_path` are evaluated.
+
+### plugin_input [`list<string>`]
+
+The upstream plugin identifier(s). The query SQL must reference the input table by the first identifier in this list, which is used as the SQL relation name (alias). If not configured, the input catalog table name is used. In multi-table scenarios this option accepts a list of upstream identifiers, but only the first entry is used, as that relation name. The SQL transform is applied per input catalog table — every connected input table is processed and its rows are routed by table ID — so this list is not a filter that restricts the transform to the first table.
 
 ### query [string]
 
 The query SQL, it's a simple SQL supported base function and criteria filter operation. But the complex SQL unsupported yet, include: multi source table/rows JOIN and AGGREGATE operation and the like.
+
+Required in normal single-table use. When you configure multi-table `table_transform` rules instead, the transform-level `query` is not required — each `table_transform` entry must contain its own `query`.
 
 the query expression can be `select [table_name.]column_a` to query the column that named `column_a`. and the table name is optional.  
 or `select c_row.c_inner_row.column_b` to query the inline struct column that named `column_b` within `c_row` column and `c_inner_row` column. **In this query expression, can't have table name.**
@@ -31,6 +48,14 @@ or `select c_row.c_inner_row.column_b` to query the inline struct column that na
 ### engine [string]
 
 The SQL engine used by this transform. Supported values are `ZETA` and `INTERNAL`. If this option is not configured, `ZETA` is used.
+
+## NULL in conditions
+
+A comparison with NULL is unknown, as in standard SQL. `WHERE` drops the row, and `CASE WHEN`, `IF` and `MULTI_IF` treat the condition as not met.
+
+- `status <> 'deleted'` does not keep rows where `status` is NULL. To keep them, use `status <> 'deleted' OR status IS NULL`.
+- `IN` and `NOT IN` do not keep rows where the left side is NULL.
+- `NOT IN` keeps no rows when the list contains NULL. `IN` still keeps rows that match another item in the list.
 
 ## Numeric comparisons
 

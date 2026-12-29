@@ -75,8 +75,8 @@ To use this connector you need put hadoop-cos-{hadoop.version}-{version}.jar and
 | sheet_name                 | string  | no       | -                           | Workbook sheet to read, only for excel. |
 | excel_engine               | string  | no       | POI                         | Excel reading engine, supports `POI` (default) and `EasyExcel`. |
 | poi_excel_max_file_size    | long    | no       | 52428800                    | Max Excel file size in bytes for POI engine, default 50 MB. |
-| xml_row_tag                | string  | no       | -                           | Tag name of data rows in XML files, only for xml. |
-| xml_use_attr_format        | boolean | no       | -                           | Whether to use tag attribute format for XML data, only for xml. |
+| xml_row_tag | string | conditional | - | Tag name of data rows in XML files, only for xml. Required when reading `xml` files. |
+| xml_use_attr_format | boolean | conditional | - | Whether to use tag attribute format for XML data, only for xml. Required when reading `xml` files. |
 | csv_use_header_line        | boolean | no       | false                       | Whether to use the header line to parse CSV files matching RFC 4180. |
 | file_filter_pattern        | string  | no       | -                           | Regex pattern for filtering files by name or path. |
 | filename_extension         | string  | no       | -                           | Filter files by the specified file extension, e.g. `csv`, `.txt`, `json`, or `.xml`. |
@@ -92,6 +92,22 @@ To use this connector you need put hadoop-cos-{hadoop.version}-{version}.jar and
 | escape_char                | string  | no       | -                           | Single character for escaping quotes or special characters inside CSV fields. |
 | recursive_file_scan        | boolean | no       | true                        | Whether to scan subdirectories recursively, default true. |
 | sort_files_by_modification_time | boolean | no       | false                       | Whether to sort files by modification time in descending order. When enabled, schema inference uses the latest file when reading evolving schemas. |
+| excel_use_header_line      | boolean | no       | false                       | Use the first Excel row as column headers for name-based mapping. Only used when `file_format_type` is `excel`. |
+| markdown_rag_metadata_enabled | boolean | no     | false                       | Append RAG-oriented metadata columns when reading markdown files. Only valid when `file_format_type` is `markdown`. |
+| pdf_rag_metadata_enabled   | boolean | no       | false                       | Append RAG-oriented metadata columns when reading PDF files. Only valid when `file_format_type` is `pdf`. |
+| sync_mode                  | string  | no       | full                        | File sync mode. `update` compares source objects with `target_path` and reads only new or changed objects. Update mode currently supports binary format only. |
+| target_path                | string  | no       | -                           | Required when `sync_mode=update`. Target base path used for comparison and normally the same as the sink `path`. |
+| target_hadoop_conf         | map     | no       | -                           | Optional Hadoop configuration for the target filesystem when `sync_mode=update`. |
+| update_strategy            | string  | no       | distcp                      | Comparison strategy used by update mode. Supported values are `distcp` and `strict`. |
+| compare_mode               | string  | no       | len_mtime                   | Comparison mode used by update mode. Supported values are `len_mtime` and `checksum`; checksum requires `update_strategy=strict`. |
+| update_compare_parallelism | int     | no       | 8                           | Maximum parallelism for target metadata lookups. Valid range is `1-64`. |
+| update_compare_bulk_threshold | int  | no       | 0                           | Positive values switch comparison to a directory listing when that many candidates share a target parent. `0` disables automatic bulk listing. |
+
+> Note: the CosFile source does not support file splitting (`enable_file_split` / `file_split_size`
+> are not available) and does not support continuous file discovery: `discovery_mode`,
+> `scan_interval`, `start_mode`, `post_sync_action`, `backup_path` and the `retention_*` options
+> documented for other file connectors are not read by this connector. A CosFile source job always
+> enumerates files once and finishes after reading them.
 
 ### path [string]
 
@@ -358,13 +374,13 @@ The maximum Excel file size in bytes that the POI engine can read. The default v
 
 ### xml_row_tag [string]
 
-Only need to be configured when file_format is xml.
+Only need to be configured when file_format is xml. Required when reading `xml` files.
 
 Specifies the tag name of the data rows within the XML file.
 
 ### xml_use_attr_format [boolean]
 
-Only need to be configured when file_format is xml.
+Only need to be configured when file_format is xml. Required when reading `xml` files.
 
 Specifies Whether to process data using the tag attribute format.
 
@@ -451,10 +467,10 @@ The compress codec of archive files and the details that supported as the follow
 
 | archive_compress_codec | file_format        | archive_compress_suffix |
 |------------------------|--------------------|-------------------------|
-| ZIP                    | txt,json,excel,xml | .zip                    |
-| TAR                    | txt,json,excel,xml | .tar                    |
-| TAR_GZ                 | txt,json,excel,xml | .tar.gz                 |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                    | txt,json,csv,excel,xml | .zip                    |
+| TAR                    | txt,json,csv,excel,xml | .tar                    |
+| TAR_GZ                 | txt,json,csv,excel,xml | .tar.gz                 |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 Note: gz compressed excel file needs to compress the original file or specify the file suffix, such as e2e.xls ->e2e_test.xls.gz

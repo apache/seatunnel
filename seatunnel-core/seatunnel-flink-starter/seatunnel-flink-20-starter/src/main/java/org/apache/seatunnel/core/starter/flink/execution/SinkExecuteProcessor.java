@@ -20,9 +20,12 @@ package org.apache.seatunnel.core.starter.flink.execution;
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 
 import org.apache.seatunnel.api.common.JobContext;
+import org.apache.seatunnel.api.sink.DirtyRecordCollector;
+import org.apache.seatunnel.api.sink.NoOpDirtyRecordCollector;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.translation.flink.schema.SchemaEvolutionStreamUtils;
+import org.apache.seatunnel.translation.flink.schema.SchemaOperator;
 import org.apache.seatunnel.translation.flink.sink.FlinkSink;
 
 import org.apache.flink.streaming.api.datastream.DataStream;
@@ -47,17 +50,44 @@ public class SinkExecuteProcessor extends AbstractSinkExecuteProcessor {
     @Override
     protected DataStreamSink<SeaTunnelRow> createVersionSpecificDataStreamSink(
             DataStreamTableInfo stream, SeaTunnelSink sink, int parallelism, Config sinkConfig) {
+        return createVersionSpecificDataStreamSink(
+                stream, sink, parallelism, sinkConfig, NoOpDirtyRecordCollector.INSTANCE);
+    }
+
+    @Override
+    protected DataStreamSink<SeaTunnelRow> createVersionSpecificDataStreamSink(
+            DataStreamTableInfo stream,
+            SeaTunnelSink sink,
+            int parallelism,
+            Config sinkConfig,
+            DirtyRecordCollector dirtyRecordCollector) {
         boolean isStreaming =
                 envConfig.hasPath("job.mode")
                         && STREAMING.toString().equalsIgnoreCase(envConfig.getString("job.mode"));
         DataStream<SeaTunnelRow> ds = stream.getDataStream();
-        if (SchemaEvolutionRouting.isRequired(isStreaming, stream, sink)) {
+        boolean schemaEvolutionRouting =
+                SchemaEvolutionRouting.isRequired(isStreaming, stream, sink);
+        if (schemaEvolutionRouting) {
             ds =
                     SchemaEvolutionStreamUtils.routeSchemaChanges(
-                                    ds, parallelism, stream.getCatalogTables())
+                                    ds,
+                                    parallelism,
+                                    stream.getCatalogTables(),
+                                    SchemaOperator.resolveBufferMaxRecords(sinkConfig, envConfig),
+                                    SchemaOperator.resolveBufferMaxBytes(sinkConfig, envConfig))
                             .forward();
         }
-        return ds.sinkTo(new FlinkSink<>(sink, stream.getCatalogTables(), parallelism))
-                .name(String.format("%s-Sink", sink.getPluginName()));
+        DataStreamSink<SeaTunnelRow> dataStreamSink =
+                ds.sinkTo(
+                                new FlinkSink<>(
+                                        sink,
+                                        stream.getCatalogTables(),
+                                        parallelism,
+                                        dirtyRecordCollector))
+                        .name(String.format("%s-Sink", sink.getPluginName()));
+        if (schemaEvolutionRouting) {
+            dataStreamSink.setParallelism(parallelism);
+        }
+        return dataStreamSink;
     }
 }

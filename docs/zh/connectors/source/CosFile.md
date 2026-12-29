@@ -75,8 +75,8 @@ import ChangeLog from '../changelog/connector-file-cos.md';
 | sheet_name                 | string  | 否  | -                           | 读取的工作簿表名，仅适用于 excel。 |
 | excel_engine               | string  | 否  | POI                         | Excel 读取引擎，支持 `POI`（默认）和 `EasyExcel`。 |
 | poi_excel_max_file_size    | long    | 否  | 52428800                    | POI 引擎允许读取的最大 Excel 文件大小（字节），默认 50 MB。 |
-| xml_row_tag                | string  | 否  | -                           | XML 文件中数据行的标签名称，仅适用于 xml。 |
-| xml_use_attr_format        | boolean | 否  | -                           | 是否使用标签属性格式处理 XML 数据，仅适用于 xml。 |
+| xml_row_tag | string | 条件必填 | - | XML 文件中数据行的标签名称，仅适用于 xml。读取 `xml` 文件时必填。 |
+| xml_use_attr_format | boolean | 条件必填 | - | 是否使用标签属性格式处理 XML 数据，仅适用于 xml。读取 `xml` 文件时必填。 |
 | csv_use_header_line        | boolean | 否  | false                       | 是否使用标题行解析 CSV 文件，需符合 RFC 4180。 |
 | file_filter_pattern        | string  | 否  | -                           | 用于过滤文件的正则表达式，可按文件名或路径过滤。 |
 | filename_extension         | string  | 否  | -                           | 使用指定的文件扩展名筛选文件，例如 `csv`、`.txt`、`json` 或 `.xml`。 |
@@ -92,6 +92,20 @@ import ChangeLog from '../changelog/connector-file-cos.md';
 | escape_char                | string  | 否  | -                           | 用于在 CSV 字段内转义引号或特殊字符的单字符。 |
 | recursive_file_scan        | boolean | 否  | true                        | 是否递归扫描子目录，默认 true。 |
 | sort_files_by_modification_time | boolean | 否  | false                       | 是否按修改时间降序排序文件。启用此选项后，在读取不断演化的 schema 时可确保 schema 推断使用最新的文件。 |
+| excel_use_header_line      | boolean | 否  | false                       | 使用 Excel 第一行作为列头进行按名称映射。仅在 `file_format_type` 为 `excel` 时生效。 |
+| markdown_rag_metadata_enabled | boolean | 否  | false                       | 读取 markdown 文件时追加面向 RAG 的元数据列。仅在 `file_format_type` 为 `markdown` 时生效。 |
+| pdf_rag_metadata_enabled   | boolean | 否  | false                       | 读取 PDF 文件时追加面向 RAG 的元数据列。仅在 `file_format_type` 为 `pdf` 时生效。 |
+| sync_mode                  | string  | 否  | full                        | 文件同步模式。`update` 会将源对象与 `target_path` 对比，只读取新增或变更对象，目前仅支持 binary 格式。 |
+| target_path                | string  | 否  | -                           | `sync_mode=update` 时必填，通常应与 sink 的 `path` 一致。 |
+| target_hadoop_conf         | map     | 否  | -                           | `sync_mode=update` 时可选的目标文件系统 Hadoop 配置。 |
+| update_strategy            | string  | 否  | distcp                      | update 模式的对比策略，支持 `distcp` 和 `strict`。 |
+| compare_mode               | string  | 否  | len_mtime                   | update 模式的对比方式，支持 `len_mtime` 和 `checksum`；checksum 需要 `update_strategy=strict`。 |
+| update_compare_parallelism | int     | 否  | 8                           | 目标对象元数据查询的最大并发数，有效范围为 `1-64`。 |
+| update_compare_bulk_threshold | int  | 否  | 0                           | 同一目标父目录的候选数达到正数阈值时改用一次目录枚举；`0` 表示关闭自动批量枚举。 |
+
+> 注意：CosFile 源不支持文件切分（`enable_file_split` / `file_split_size` 不可用），也不支持持续文件发现：
+> 其他文件连接器文档中的 `discovery_mode`、`scan_interval`、`start_mode`、`post_sync_action`、
+> `backup_path` 及 `retention_*` 选项不会被本连接器读取。CosFile 源作业只枚举一次文件，读取完成后即结束。
 
 ### path [string]
 
@@ -358,13 +372,13 @@ POI 引擎允许读取的最大 Excel 文件大小，单位为字节。默认值
 
 ### xml_row_tag [string]
 
-仅当file_format为xml时才需要配置。
+仅当file_format为xml时才需要配置。读取 `xml` 文件时必填。
 
 指定XML文件中数据行的标记名称。
 
 ### xml_use_attr_format [boolean]
 
-仅当file_format为xml时才需要配置。
+仅当file_format为xml时才需要配置。读取 `xml` 文件时必填。
 指定是否使用标记属性格式处理数据。
 
 :::caution
@@ -447,10 +461,10 @@ abc.*
 
 | archive_compress_codec | file_format        | archive_compress_suffix |
 |------------------------|--------------------|-------------------------|
-| ZIP                    | txt,json,excel,xml | .zip                    |
-| TAR                    | txt,json,excel,xml | .tar                    |
-| TAR_GZ                 | txt,json,excel,xml | .tar.gz                 |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                    | txt,json,csv,excel,xml | .zip                    |
+| TAR                    | txt,json,csv,excel,xml | .tar                    |
+| TAR_GZ                 | txt,json,csv,excel,xml | .tar.gz                 |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 注意：gz压缩的excel文件需要压缩原始文件或指定文件后缀，如e2e.xls->e2e_test.xls.gz
