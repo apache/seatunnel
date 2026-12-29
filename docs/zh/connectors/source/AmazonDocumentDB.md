@@ -87,6 +87,10 @@ sh bin/install-plugin.sh ${version}
 | Document | MAP / ROW |
 | Null / Undefined / Decimal128 NaN | null |
 
+转换为 `DATE`、`TIME` 或 `TIMESTAMP` 时，连接器将 BSON Date 读作自 Unix 纪元起的毫秒数，
+将 BSON Timestamp 的时间部分读作自 Unix 纪元起的 32 位无符号秒数，忽略秒内递增序号，
+并按 JVM 默认时区转换为本地日期和时间。
+
 Decimal128 值会按配置的 scale 四舍五入。如果结果精度超过声明的 DECIMAL precision，转换将报错，
 而不会静默产生 `null`。
 
