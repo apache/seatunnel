@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.utils;
 import org.apache.seatunnel.shade.com.google.common.collect.EvictingQueue;
 
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAssignedProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 
@@ -41,6 +42,7 @@ public class SystemLoadCalculate {
     // Resource weight configuration
     private static final double CPU_WEIGHT = 0.5;
     private static final double MEMORY_WEIGHT = 0.5;
+    private static final double DEFAULT_SLOT_USAGE = 0.1;
 
     final double RESOURCE_AVAILABILITY_WEIGHT = 0.7;
     final double SLOT_WEIGHT = 0.3;
@@ -145,7 +147,11 @@ public class SystemLoadCalculate {
             WorkerProfile workerProfile,
             Map<Address, SlotAssignedProfile> workerAssignedSlots) {
         if (Objects.isNull(systemLoads) || systemLoads.isEmpty()) {
-            return new WorkerScore(workerProfile, false, 0.0, 0.0);
+            // Keep the lowest priority, but account for this slot if the first report arrives
+            // before the next selection.
+            SlotProfile[] slots = workerProfile.getAssignedSlots();
+            double estimate = slots != null && slots.length == 0 ? DEFAULT_SLOT_USAGE : 0.0;
+            return new WorkerScore(workerProfile, false, 0.0, estimate);
         }
         systemLoads.forEach(
                 v -> {
@@ -168,7 +174,7 @@ public class SystemLoadCalculate {
 
     private static double estimateSlotUsage(double idleRate, int assignedSlots) {
         return assignedSlots == 0
-                ? 0.1
+                ? DEFAULT_SLOT_USAGE
                 : Math.round(((1.0 - idleRate) / assignedSlots) * 100.0) / 100.0;
     }
 

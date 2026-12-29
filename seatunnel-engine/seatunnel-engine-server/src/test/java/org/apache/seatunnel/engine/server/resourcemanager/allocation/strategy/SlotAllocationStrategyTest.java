@@ -241,6 +241,18 @@ class SlotAllocationStrategyTest {
     }
 
     @Test
+    void systemLoadDeductsDefaultSlotUsageWhenFirstReportsArriveBetweenSelections() {
+        // The first slot still costs 0.1, so worker one scores 0.760 instead of 0.830.
+        assertSame(workerTwo, selectAfterFirstLoadReports(0));
+    }
+
+    @Test
+    void systemLoadDoesNotApplyTheDefaultToOccupiedWorkersWithoutSamples() {
+        // No usage estimate was available at selection time. Only the slot count changes.
+        assertSame(workerOne, selectAfterFirstLoadReports(5));
+    }
+
+    @Test
     void systemLoadEstimatesSlotUsageEvenWhenOnlyOneWorkerIsEligible() {
         setSlots(workerOne, 5, 5);
         setSlots(workerTwo, 5, 5);
@@ -305,6 +317,17 @@ class SlotAllocationStrategyTest {
         return strategy.getWorkerAssignedSlots().values().stream()
                 .mapToInt(SlotAssignedProfile::getCurrentTaskAssignedSlotsNum)
                 .sum();
+    }
+
+    private WorkerProfile selectAfterFirstLoadReports(int assignedSlots) {
+        setSlots(workerOne, assignedSlots, 10 - assignedSlots);
+        setSlots(workerTwo, assignedSlots, 10 - assignedSlots);
+        SystemLoadStrategy strategy = new SystemLoadStrategy();
+
+        assertSame(workerOne, strategy.selectWorker(workers, JOB_ONE).orElseThrow());
+        strategy.updateWorkerLoad(workerOneAddress, new SystemLoadInfo(0.20, 0.20));
+        strategy.updateWorkerLoad(workerTwoAddress, new SystemLoadInfo(0.25, 0.25));
+        return strategy.selectWorker(workers, JOB_ONE).orElseThrow();
     }
 
     private WorkerProfile worker(Address address) {

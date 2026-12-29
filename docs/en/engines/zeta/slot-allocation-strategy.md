@@ -61,9 +61,11 @@ $$
 
 A job can request several slots between load reports. When a job first selects a worker in an allocation round, `SYSTEM_LOAD` records the estimated resource usage per slot for that worker.
 
-- Workers without load samples have the lowest priority. If selected before the first sample arrives, their per-slot estimate stays at zero for this round.
-- With load samples but no assigned slots, the estimate is 0.1 (10%).
-- Otherwise, the estimate is `(1 - idle rate) / number of assigned slots`, rounded to two decimal places.
+Workers without load samples have the lowest priority. The following rules apply when a job first selects a worker.
+
+- With no assigned slots, the estimate is 0.1 (10%), even if the first load sample arrives between slot requests.
+- With assigned slots but no load samples, the estimate stays at zero for this round.
+- With both assigned slots and load samples, the estimate is `(1 - idle rate) / number of assigned slots`, rounded to two decimal places.
 
 For subsequent selections in the same round, the scheduler adjusts the worker's current idle rate using the number of slots already assigned to this job on this worker.
 
