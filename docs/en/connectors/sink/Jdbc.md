@@ -784,6 +784,95 @@ jdbc {
 
 ```
 
+### Conditional upsert with custom SQL (PostgreSQL)
+
+Use this pattern when a job can replay older rows and an older row must not overwrite a newer one, for example a batch repair job that re-sends rows from a source of truth. PostgreSQL applies the comparison in `ON CONFLICT ... DO UPDATE ... WHERE`, and `query` lets you write that statement yourself. The configuration and results below have been verified against PostgreSQL 14.
+
+1. Create the target table with two existing rows:
+
+```sql
+CREATE TABLE public.orders (
+  id BIGINT PRIMARY KEY,
+  customer_name VARCHAR(100) NOT NULL,
+  amount DECIMAL(10, 2) NOT NULL,
+  update_time TIMESTAMP NOT NULL
+);
+
+INSERT INTO public.orders VALUES
+  (1, 'Alice', 120.50, '2026-01-10 10:00:00'),
+  (2, 'Bob',    80.00, '2026-01-10 10:00:00');
+```
+
+2. Run the following job. SeaTunnel binds the four `?` parameters in upstream field order: `id`, `customer_name`, `amount`, `update_time`.
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 3
+    schema = {
+      fields {
+        id = bigint
+        customer_name = string
+        amount = "decimal(10, 2)"
+        update_time = timestamp
+      }
+    }
+    rows = [
+      { kind = INSERT, fields = [1, "Alice", 150.00, "2026-01-11T09:00:00"] }
+      { kind = INSERT, fields = [2, "Bob", 10.00, "2026-01-09T08:00:00"] }
+      { kind = INSERT, fields = [3, "Carol", 42.00, "2026-01-11T09:00:00"] }
+    ]
+  }
+}
+
+sink {
+  Jdbc {
+    url = "jdbc:postgresql://localhost:5432/sales"
+    driver = "org.postgresql.Driver"
+    username = "postgres"
+    password = "change_me"
+    generate_sink_sql = false
+    query = """
+      INSERT INTO public.orders AS t (id, customer_name, amount, update_time)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT (id) DO UPDATE SET
+        customer_name = EXCLUDED.customer_name,
+        amount = EXCLUDED.amount,
+        update_time = EXCLUDED.update_time
+      WHERE EXCLUDED.update_time > t.update_time
+    """
+  }
+}
+```
+
+3. Check the table:
+
+```sql
+SELECT id, customer_name, amount, update_time
+FROM public.orders
+ORDER BY id;
+```
+
+Expected rows:
+
+| id | customer_name | amount | update_time | Why |
+|----|---------------|-------:|-------------|-----|
+| 1 | Alice | 150.00 | 2026-01-11 09:00:00 | The incoming row is newer, so it updates the stored row. |
+| 2 | Bob | 80.00 | 2026-01-10 10:00:00 | The incoming row (2026-01-09) is older, so the stored row is kept. |
+| 3 | Carol | 42.00 | 2026-01-11 09:00:00 | The key does not exist yet, so the row is inserted. |
+
+Notes:
+
+- In the `WHERE` clause, `EXCLUDED` is the incoming row and `t` is the stored row. The update runs only when the incoming `update_time` is strictly greater, so a row with an equal `update_time` does not overwrite the stored row.
+- The job statistics count all three rows as written, including the skipped older row. SeaTunnel sent it and PostgreSQL ignored it, which is not an error.
+- If a stored `update_time` can be `NULL`, the comparison is not true and that row is never updated. Declare the column `NOT NULL`, or compare with `COALESCE`.
+- A custom `query` runs the same statement for every row and ignores the row kind. Use this pattern for insert-only input. For CDC streams that contain deletes, multiple target tables, or schema changes, use `generate_sink_sql = true` instead.
+
 ### Exactly-once with custom SQL
 
 Turn on exact one-time semantics by setting `is_exactly_once`
