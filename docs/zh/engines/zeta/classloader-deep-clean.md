@@ -12,6 +12,12 @@ sidebar_position: 16
 
 `SEATUNNEL_CLASSLOADER_DEEP_CLEAN` 是一个可选启用的 JVM 系统属性（默认 `false`），用于在 ClassLoader 释放时对其资源（JAR 文件句柄与内部 `URLClassPath` 缓存）进行更彻底的清理。适用于 ClassLoader 泄漏导致 Metaspace `OutOfMemoryError` 的长周期引擎场景。
 
+## 清理时机
+
+发行包的 `seatunnel.yaml` 中，`seatunnel.engine.classloader-cache-mode` 默认为 `true`。使用相同 JAR 的作业共享类加载器，最后一个引用释放后仍保留缓存，直到服务关闭。开启深度清理仍会在启动时尝试调整整个 JVM 的 JAR URL 缓存。如果需要在最后一个引用释放时清理，请在 `seatunnel.engine` 下配置 `classloader-cache-mode: false`，这也会关闭跨作业共享。
+
+服务端也接受环境变量 `SEATUNNEL_CLASSLOADER_DEEP_CLEAN=true`。显式设置的 JVM 系统属性优先，包括 `-DSEATUNNEL_CLASSLOADER_DEEP_CLEAN=false`。使用环境变量时仍需按下文配置 JDK 模块参数。
+
 ## 用法（JDK 9 及以上）
 
 通过设置 JVM 系统属性并添加两个必需的 `--add-opens` 参数来启用：

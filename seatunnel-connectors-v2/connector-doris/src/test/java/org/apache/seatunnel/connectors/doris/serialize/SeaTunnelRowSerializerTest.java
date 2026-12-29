@@ -17,21 +17,59 @@
 
 package org.apache.seatunnel.connectors.doris.serialize;
 
+import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.connectors.doris.config.DorisSinkConfig;
 import org.apache.seatunnel.connectors.doris.sink.writer.LoadConstants;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.Properties;
 import java.util.TimeZone;
 
 public class SeaTunnelRowSerializerTest {
+
+    /**
+     * Keeps the serializer's omitted CSV separator consistent with the server default.
+     *
+     * <p>An explicitly supplied separator must still take precedence over the fallback.
+     */
+    @Test
+    void testCsvFactoryUsesTabUnlessSeparatorIsConfigured() throws Exception {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "message"},
+                        new SeaTunnelDataType<?>[] {BasicType.INT_TYPE, BasicType.STRING_TYPE});
+        DorisSinkConfig config = new DorisSinkConfig();
+        Properties properties = new Properties();
+        properties.setProperty(LoadConstants.FORMAT_KEY, LoadConstants.CSV);
+        config.setStreamLoadProps(properties);
+        config.setEnableDelete(false);
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {7, null});
+
+        Assertions.assertEquals(
+                "7\t\\N",
+                new String(
+                        SeaTunnelRowSerializerFactory.createSerializer(config, rowType)
+                                .serialize(row),
+                        StandardCharsets.UTF_8));
+
+        properties.setProperty(LoadConstants.FIELD_DELIMITER_KEY, "|");
+        Assertions.assertEquals(
+                "7|\\N",
+                new String(
+                        SeaTunnelRowSerializerFactory.createSerializer(config, rowType)
+                                .serialize(row),
+                        StandardCharsets.UTF_8));
+    }
 
     @Test
     void testTimestampTzCsvUsesExplicitDatetimeTimezone() throws Exception {

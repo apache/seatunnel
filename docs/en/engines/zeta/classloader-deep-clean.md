@@ -12,6 +12,12 @@ This feature is currently in an experimental stage. Phase 3 of the ClassLoader g
 
 `SEATUNNEL_CLASSLOADER_DEEP_CLEAN` is an opt-in JVM system property (default `false`) that enables aggressive cleanup of ClassLoader resources — JAR file handles and internal `URLClassPath` caches — when a ClassLoader is released. It is intended for long-running engine scenarios where ClassLoader leaks cause Metaspace `OutOfMemoryError`.
 
+## When cleanup runs
+
+The distributed `seatunnel.yaml` sets `seatunnel.engine.classloader-cache-mode` to `true`. Jobs with the same JARs share a loader, which stays cached after the last release until the service closes. Enabling deep clean can still change JVM-wide JAR URL caching at startup. For cleanup on the last release, set `classloader-cache-mode: false` under `seatunnel.engine`. This also disables sharing across jobs.
+
+The server also accepts the environment variable `SEATUNNEL_CLASSLOADER_DEEP_CLEAN=true`. An explicit JVM property takes precedence, including `-DSEATUNNEL_CLASSLOADER_DEEP_CLEAN=false`. The JDK module options below still apply when using the environment variable.
+
 ## Usage (JDK 9 and above)
 
 Enable by setting the JVM system property together with both required `--add-opens` flags:
