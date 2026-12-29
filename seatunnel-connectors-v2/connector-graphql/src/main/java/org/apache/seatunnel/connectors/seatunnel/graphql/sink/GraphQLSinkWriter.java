@@ -31,6 +31,7 @@ import org.apache.seatunnel.connectors.seatunnel.http.exception.HttpConnectorExc
 import org.apache.seatunnel.connectors.seatunnel.http.sink.HttpSinkWriter;
 
 import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
@@ -48,7 +49,7 @@ import java.util.Set;
 @Slf4j
 public class GraphQLSinkWriter extends HttpSinkWriter {
     private final HttpClientProvider httpClient;
-    private static final Gson gson = new Gson();
+    private static final Gson gson = new GsonBuilder().serializeNulls().create();
     private Boolean valueCover = false;
 
     public GraphQLSinkWriter(
@@ -86,7 +87,9 @@ public class GraphQLSinkWriter extends HttpSinkWriter {
 
         Map<String, Object> requestBody = new HashMap<>();
         requestBody.put("query", query);
-        requestBody.put("variables", variablesTemplate);
+        if (variablesTemplate != null) {
+            requestBody.put("variables", variablesTemplate);
+        }
 
         String body = gson.toJson(requestBody);
 
