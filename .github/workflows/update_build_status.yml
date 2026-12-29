@@ -246,18 +246,13 @@ jobs:
               const active = pulls.filter(pr => Date.parse(pr.updated_at) >= since && pr.head.repo);
               for (let index = 0; index < active.length; index += BATCH_SIZE) {
                 const batch = active.slice(index, index + BATCH_SIZE);
-                const migrations = await Promise.all(batch.map(async pr => {
+                await Promise.all(batch.map(async pr => {
                   try {
-                    return await build.sync(github, context.repo, pr.head, normalizeWorkflowRun);
+                    await build.sync(github, context.repo, pr.head, normalizeWorkflowRun);
                   } catch (error) {
                     core.warning(`Failed to sync Build for PR #${pr.number}: ${error.message}`);
-                    return 0;
                   }
                 }));
-                // During rollout, pace the status POST and each legacy PATCH at
-                // about one write per second across the batch.
-                const writes = migrations.reduce((sum, count) => count ? sum + 1 + count : sum, 0);
-                if (writes) await new Promise(resolve => setTimeout(resolve, writes * 1000));
               }
               if (pulls.some(pr => Date.parse(pr.updated_at) < since)) break;
             }

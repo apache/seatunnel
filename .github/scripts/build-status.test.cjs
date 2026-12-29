@@ -39,7 +39,7 @@ const mirror = {
   output: { title: 'Test results', text: JSON.stringify({ owner: 'contributor', repo: 'fork', run_id: 42 }) },
 };
 
-function fixture(checks = []) {
+function fixture(checks = [], write = build.createWriteQueue(async () => {})) {
   const statuses = [];
   const updates = [];
   const runs = [run];
@@ -74,7 +74,7 @@ function fixture(checks = []) {
       },
     },
   };
-  const sync = (normalize = (_, current) => current) => build.sync(github, repo, head, normalize);
+  const sync = (normalize = (_, current) => current) => build.sync(github, repo, head, normalize, write);
   return { github, runs, statuses, updates, sync };
 }
 
@@ -87,6 +87,49 @@ test('the signal and successive syncs publish one Build status on the upstream h
     ...repo, sha: head.sha, context: 'Build', state: 'success',
     description: 'Fork Build (attempt 1): success', target_url: run.html_url,
   }]);
+});
+
+test('concurrent syncs pace status-only posts and every legacy patch across batches', async () => {
+  let elapsed = 0;
+  const write = build.createWriteQueue(async ms => { elapsed += ms; });
+  const ordinary = fixture([], write);
+  const migration = fixture([{ ...mirror }, { ...mirror, id: 2 }], write);
+  const writes = [];
+  for (const { github } of [ordinary, migration]) {
+    const { repos, checks } = github.rest;
+    const post = repos.createCommitStatus;
+    const patch = checks.update;
+    repos.createCommitStatus = async status => {
+      writes.push(['POST', elapsed]);
+      await post(status);
+    };
+    checks.update = async update => {
+      writes.push(['PATCH', elapsed]);
+      await patch(update);
+    };
+  }
+
+  await Promise.all([ordinary.sync(), migration.sync()]);
+  await Promise.all([ordinary.sync(), migration.sync()]);
+  ordinary.runs[0] = { ...run, run_attempt: 2 };
+  await ordinary.sync();
+  assert.deepEqual(writes, [
+    ['POST', 0], ['POST', 1000], ['PATCH', 2000], ['PATCH', 3000], ['POST', 4000],
+  ]);
+});
+
+test('a failed write is reported to its caller and the next write still waits', async () => {
+  const events = [];
+  const write = build.createWriteQueue(async ms => { events.push(ms); });
+  const failed = write(async () => {
+    await Promise.resolve();
+    events.push('failed');
+    throw new Error('publish failed');
+  });
+  const next = write(() => events.push('next'));
+  await assert.rejects(failed, /publish failed/);
+  await next;
+  assert.deepEqual(events, ['failed', 1000, 'next']);
 });
 
 test('recover a missed signal only from a matching push or dispatch, including a later rerun', async () => {

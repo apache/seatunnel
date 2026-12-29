@@ -19,6 +19,21 @@ const { setTimeout: sleep } = require('node:timers/promises');
 
 const contextName = 'Build';
 
+// Share one queue across all PRs and pages in an updater run. Reads can run in
+// parallel, but leave a second between a write finishing and the next starting.
+function createWriteQueue(wait = sleep) {
+  let tail;
+  return write => {
+    const ready = tail ? tail.then(() => wait(1000)) : Promise.resolve();
+    const result = ready.then(write);
+    // Report failures to the submitting PR while allowing the next PR to proceed.
+    tail = result.catch(() => {});
+    return result;
+  };
+}
+
+const enqueueWrite = createWriteQueue();
+
 // Both push and manual builds can exist for the same SHA. Follow the latest run
 // on the PR branch, including a contributor's recovery after a missed push.
 async function findRun(github, head) {
@@ -71,12 +86,12 @@ function buildStatus(head, run, result) {
 
 // A commit status is independent of the Actions suite GitHub happens to select
 // for a manually created check. Avoid appending an identical status every tick.
-async function publish(github, repo, sha, previous, next) {
+async function publish(github, repo, sha, previous, next, write = enqueueWrite) {
   if (previous?.state === next.state && previous.description === next.description
       && previous.target_url === next.target_url) {
     return;
   }
-  await github.rest.repos.createCommitStatus({ ...repo, sha, context: contextName, ...next });
+  await write(() => github.rest.repos.createCommitStatus({ ...repo, sha, context: contextName, ...next }));
   console.log(`Published ${contextName} for ${sha}: ${next.state} (${next.description})`);
 }
 
@@ -126,7 +141,7 @@ function isLegacyMirror(check, head) {
   }
 }
 
-async function sync(github, repo, head, normalizeWorkflowRun) {
+async function sync(github, repo, head, normalizeWorkflowRun, write = enqueueWrite) {
   const previous = await currentStatus(github, repo, head.sha);
   const checks = await github.paginate(github.rest.checks.listForRef, {
     ...repo, ref: head.sha, check_name: contextName, filter: 'all', per_page: 100,
@@ -148,7 +163,7 @@ async function sync(github, repo, head, normalizeWorkflowRun) {
       console.warn(`Using ${run.status} for ${run.html_url}: ${error.message}`);
     }
   }
-  await publish(github, repo, head.sha, previous, buildStatus(head, run, result));
+  await publish(github, repo, head.sha, previous, buildStatus(head, run, result), write);
 
   // GitHub requires both a check and a status if they share a required name.
   // Publish first, then retire only our old mirrors. A retry finishes any partial migration.
@@ -158,9 +173,9 @@ async function sync(github, repo, head, normalizeWorkflowRun) {
       update.status = 'completed';
       update.conclusion = 'neutral';
     }
-    await github.rest.checks.update(update);
+    await write(() => github.rest.checks.update(update));
   }
   return mirrors.length;
 }
 
-module.exports = { notify, sync };
+module.exports = { notify, sync, createWriteQueue };
