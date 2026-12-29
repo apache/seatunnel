@@ -60,6 +60,12 @@ public class AccordingToSplitSizeSplitStrategy implements FileSplitStrategy, Clo
     private final long splitSize;
     /** The row delimiter in code units, so that it never matches across two characters. */
     private final long[] delimiter;
+    /**
+     * For each position, the length of the longest delimiter prefix that also ends there, as in
+     * {@code StreamLineSplitter}. After a mismatch the search goes on with it, so {@code ||#} is
+     * found in {@code |||#}.
+     */
+    private final int[] delimiterPrefix;
     /** The bytes of one code unit, for example 2 in {@code UTF-16LE} and 1 in {@code UTF-8}. */
     private final int unitLength;
     /** Whether the charset writes a byte order mark, as {@code UTF-16} does. */
@@ -112,6 +118,22 @@ public class AccordingToSplitSizeSplitStrategy implements FileSplitStrategy, Clo
         for (int i = 0; i < delimiter.length; i++) {
             delimiter[i] = toLong(delimiterBytes, i * unitLength, unitLength);
         }
+        this.delimiterPrefix = new int[delimiter.length];
+        for (int i = 1; i < delimiter.length; i++) {
+            delimiterPrefix[i] = matchNext(delimiterPrefix[i - 1], delimiter[i]);
+        }
+    }
+
+    /**
+     * @param matched the number of delimiter units matched so far, less than the whole delimiter
+     * @param unit the next unit
+     * @return the number of delimiter units matched after {@code unit}
+     */
+    private int matchNext(int matched, long unit) {
+        while (matched > 0 && unit != delimiter[matched]) {
+            matched = delimiterPrefix[matched - 1];
+        }
+        return unit == delimiter[matched] ? matched + 1 : 0;
     }
 
     private static long toLong(byte[] bytes, int offset, int length) {
@@ -272,19 +294,13 @@ public class AccordingToSplitSizeSplitStrategy implements FileSplitStrategy, Clo
                     lineEnds++;
                 }
                 afterCarriageReturn = unit == carriageReturn;
-                if (unit == delimiter[matched]) {
-                    matched++;
-                    if (matched == delimiter.length) {
-                        matched = 0;
-                        lines++;
-                        if (lines >= skipLines) {
-                            return lineEndDelimiter && lineEnds > lines
-                                    ? HEADER_END_NOT_FOUND
-                                    : pos;
-                        }
+                matched = matchNext(matched, unit);
+                if (matched == delimiter.length) {
+                    matched = 0;
+                    lines++;
+                    if (lines >= skipLines) {
+                        return lineEndDelimiter && lineEnds > lines ? HEADER_END_NOT_FOUND : pos;
                     }
-                } else {
-                    matched = unit == delimiter[0] ? 1 : 0;
                 }
             }
         }
@@ -310,17 +326,12 @@ public class AccordingToSplitSizeSplitStrategy implements FileSplitStrategy, Clo
                 }
                 long unit = current;
                 current = 0;
-                if (unit == delimiter[matched]) {
-                    matched++;
-                    if (matched == delimiter.length) {
-                        long endPos = pos;
-                        if (endPos >= startPos) {
-                            return endPos;
-                        }
-                        matched = 0;
+                matched = matchNext(matched, unit);
+                if (matched == delimiter.length) {
+                    if (pos >= startPos) {
+                        return pos;
                     }
-                } else {
-                    matched = unit == delimiter[0] ? 1 : 0;
+                    matched = 0;
                 }
             }
         }

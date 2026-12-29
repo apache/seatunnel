@@ -393,6 +393,50 @@ public class SplitFileStrategyTest {
         assertTextReadAsWholeFile(tempDir, "id,name\n1,tom\n2,jerry\n", "UTF-8");
     }
 
+    /** The end of the header is a delimiter that starts inside a longer run of its first char. */
+    @Test
+    public void testSplitTextWhenDelimiterFollowsItsOwnPrefix(@TempDir Path tempDir)
+            throws Exception {
+        for (String encoding : new String[] {"UTF-8", "UTF-16LE", "UTF-16BE"}) {
+            Path path = tempDir.resolve("data.txt");
+            String file = Files.write(path, "id,name|||||#1,a||#".getBytes(encoding)).toString();
+            Assertions.assertEquals(
+                    Collections.singletonList("1:a"), readTextSplits(file, "||#", encoding, 1));
+
+            Files.write(path, "id,name|||#1,a|||#2,b||#3,c||||#".getBytes(encoding));
+            Assertions.assertEquals(
+                    Arrays.asList("1:a|", "2:b", "3:c||"),
+                    readTextSplits(file, "||#", encoding, 3));
+        }
+    }
+
+    /** Reads all splits and checks that they give the same rows as with splitting off. */
+    private static List<String> readTextSplits(
+            String file, String rowDelimiter, String encoding, int expectedSplits)
+            throws Exception {
+        List<FileSourceSplit> splits = split(file, rowDelimiter, encoding, 1L);
+        Assertions.assertEquals(expectedSplits, splits.size());
+        Map<String, Object> options = new HashMap<>();
+        options.put(FileBaseSourceOptions.ENABLE_FILE_SPLIT.key(), true);
+        options.put(FileBaseSourceOptions.ENCODING.key(), encoding);
+        options.put(FileBaseSourceOptions.FIELD_DELIMITER.key(), ",");
+        options.put(FileBaseSourceOptions.ROW_DELIMITER.key(), rowDelimiter);
+        options.put(FileBaseSourceOptions.SKIP_HEADER_ROW_NUMBER.key(), 1L);
+        List<String> rows = new ArrayList<>();
+        for (FileSourceSplit split : splits) {
+            rows.addAll(read(new TextReadStrategy(), file, split, options));
+        }
+        options.put(FileBaseSourceOptions.ENABLE_FILE_SPLIT.key(), false);
+        Assertions.assertEquals(
+                read(
+                        new TextReadStrategy(),
+                        file,
+                        new FileSourceSplit("test.table", file),
+                        options),
+                rows);
+        return rows;
+    }
+
     private static void assertTextReadAsWholeFile(
             Path tempDir, String content, String encoding, String... expected) throws Exception {
         String file =
