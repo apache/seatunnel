@@ -440,6 +440,25 @@ class ConnectorMetadataSyncTest(unittest.TestCase):
         self.assertIn("--export-metadata", detail)
         self.assertNotIn("S3Redshift", detail)
 
+    def test_registered_name_takes_priority_over_a_related_alias(self):
+        registry = "seatunnel.sink.ClickhouseFile = connector-clickhouse"
+        with patch.object(connectors, "_fetch_option_rules", return_value=None):
+            with patch.object(connectors, "_load_runtime_metadata", return_value={}):
+                with patch.object(connectors.Path, "read_text", return_value=registry):
+                    detail = connectors.get_connector_detail("ClickhouseFile", "sink")
+        self.assertIn("--export-metadata", detail)
+        self.assertNotIn("Did you mean", detail)
+
+    def test_offline_typo_suggests_a_close_static_name_without_registry(self):
+        with patch.object(connectors, "_fetch_option_rules", return_value=None):
+            with patch.object(connectors, "_load_runtime_metadata", return_value={}):
+                with patch.object(
+                    connectors.Path, "read_text", side_effect=FileNotFoundError
+                ):
+                    detail = connectors.get_connector_detail("Dorix")
+        self.assertIn("Did you mean: Doris", detail)
+        self.assertNotIn("--export-metadata", detail)
+
     def test_partial_static_name_suggests_matching_connectors_once(self):
         with patch.object(connectors, "_fetch_option_rules", return_value=None):
             with patch.object(connectors, "_load_runtime_metadata", return_value={}):

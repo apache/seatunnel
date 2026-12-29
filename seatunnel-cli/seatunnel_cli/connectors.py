@@ -40,6 +40,7 @@ import os
 import re
 import subprocess
 import time
+from difflib import get_close_matches
 from pathlib import Path
 
 from . import rest
@@ -1116,6 +1117,36 @@ def get_connector_catalog() -> str:
     return "\n".join(lines)
 
 
+def _registered_connector_names(connector_type: str | None) -> set[str]:
+    """Read the installed or source-tree registry without requiring a running engine."""
+    from . import get_seatunnel_home
+
+    home = get_seatunnel_home()
+    root = Path(home) if home else Path(__file__).resolve().parents[2]
+    for path in (
+        root / "connectors" / "plugin-mapping.properties",
+        root / "plugin-mapping.properties",
+    ):
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError):
+            continue
+        names = set()
+        for line in lines:
+            key, separator, _ = line.partition("=")
+            parts = key.strip().split(".", 2)
+            if (
+                separator
+                and len(parts) == 3
+                and parts[0] == "seatunnel"
+                and parts[1] in ("source", "sink")
+            ):
+                if not connector_type or parts[1] == connector_type:
+                    names.add(parts[2])
+        return names
+    return set()
+
+
 def get_connector_detail(name: str, connector_type: str | None = None) -> str | None:
     """L2: Get full details for one connector (on-demand, via tool call).
 
@@ -1171,21 +1202,28 @@ def get_connector_detail(name: str, connector_type: str | None = None) -> str | 
 
     # ── 4. Suggest ──
     query = name.lower()
-    candidates = set()
+    suggestions = []
     if not runtime_meta and query:
-        # An exact static name takes priority over broader keyword hits such as "s3".
-        for aliases in KEYWORD_ALIASES.values():
-            for alias in aliases:
-                if alias.lower() == query:
-                    return (
-                        f"Connector '{name}' is a known connector but its metadata is not available. "
-                        "Run `seatunnel --export-metadata` to generate connector metadata."
-                    )
-                if query in alias.lower():
-                    candidates.add(alias)
+        aliases = {alias for group in KEYWORD_ALIASES.values() for alias in group}
+        known = {
+            name.lower(): name
+            for name in sorted(aliases | _registered_connector_names(connector_type))
+        }
+        if query in known:
+            return (
+                f"Connector '{name}' is a known connector but its metadata is not available. "
+                "Run `seatunnel --export-metadata` to generate connector metadata."
+            )
+        # Keep common keyword matches visible even for a large family such as File.
+        matches = [value for key, value in known.items() if query in key]
+        suggestions = sorted(matches, key=lambda value: (value not in aliases, value))
+        if not suggestions and len(query) >= 3:
+            suggestions = [
+                known[key] for key in get_close_matches(query, known, n=3, cutoff=0.75)
+            ]
 
-    candidates.update(s for s in route_by_keyword(name) if s.lower() != query)
-    suggestions = sorted(candidates)[:6]
+    suggestions.extend(s for s in route_by_keyword(name) if s.lower() != query)
+    suggestions = list(dict.fromkeys(suggestions))[:6]
     if suggestions:
         return f"Connector '{name}' not found. Did you mean: {', '.join(suggestions)}?\nUse get_connector_info with the exact name."
     return f"Connector '{name}' not found. Use list_connectors to see all available connectors."
