@@ -33,7 +33,7 @@ public class UserVariableIT extends TestSuiteBase {
     @TestTemplate
     public void userVariableTest(TestContainer container) throws IOException, InterruptedException {
         List<String> variables = new ArrayList<>();
-        String list = "[\"abc\",\"def\"]";
+        String list = "[\\\"abc\\\",\\\"def\\\"]";
         variables.add("resName=a$(date +\"%Y%m%d\")");
         variables.add("rowNum=10");
         variables.add("strTemplate=" + list);
@@ -49,7 +49,7 @@ public class UserVariableIT extends TestSuiteBase {
     public void userVariableWithDefaultValueTest(TestContainer container)
             throws IOException, InterruptedException {
         List<String> variables = new ArrayList<>();
-        String list = "[\"abc\",\"def\"]";
+        String list = "'[\"abc\",\"def\"]'";
         variables.add("strTemplate=" + list);
         variables.add("ageType=int");
         variables.add("nameVal=abc");
