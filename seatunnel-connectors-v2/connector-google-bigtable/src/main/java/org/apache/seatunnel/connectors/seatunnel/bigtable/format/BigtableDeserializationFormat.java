@@ -29,8 +29,6 @@ import org.apache.seatunnel.connectors.seatunnel.bigtable.exception.BigtableConn
 import com.google.protobuf.ByteString;
 
 import java.math.BigDecimal;
-import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -46,10 +44,12 @@ import java.time.format.DateTimeFormatter;
  */
 public class BigtableDeserializationFormat {
 
-    private final DateUtils.Formatter dateFormat = DateUtils.Formatter.YYYY_MM_DD;
-    private final DateTimeUtils.Formatter datetimeFormat =
-            DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS;
-    private final TimeUtils.Formatter timeFormat = TimeUtils.Formatter.HH_MM_SS;
+    private final DateTimeFormatter dateFormatter =
+            DateTimeFormatter.ofPattern(DateUtils.Formatter.YYYY_MM_DD.getValue());
+    private final DateTimeFormatter datetimeFormatter =
+            DateTimeFormatter.ofPattern(DateTimeUtils.Formatter.YYYY_MM_DD_HH_MM_SS.getValue());
+    private final DateTimeFormatter timeFormatter =
+            DateTimeFormatter.ofPattern(TimeUtils.Formatter.HH_MM_SS.getValue());
 
     /**
      * Deserializes an array of raw cell bytes into a {@link SeaTunnelRow}.
@@ -71,45 +71,39 @@ public class BigtableDeserializationFormat {
         if (cell == null || cell.isEmpty()) {
             return null;
         }
-        byte[] bytes = cell.toByteArray();
         switch (fieldType.getSqlType()) {
             case TINYINT:
-                return bytes[0];
+                return cell.byteAt(0);
             case SMALLINT:
-                return (short) ((bytes[0] & 0xFF) << 8 | (bytes[1] & 0xFF));
+                return (short) ((cell.byteAt(0) & 0xFF) << 8 | (cell.byteAt(1) & 0xFF));
             case INT:
-                return ByteBuffer.wrap(bytes).getInt();
+                return cell.asReadOnlyByteBuffer().getInt();
             case BIGINT:
-                return ByteBuffer.wrap(bytes).getLong();
+                return cell.asReadOnlyByteBuffer().getLong();
             case FLOAT:
-                return ByteBuffer.wrap(bytes).getFloat();
+                return cell.asReadOnlyByteBuffer().getFloat();
             case DOUBLE:
-                return ByteBuffer.wrap(bytes).getDouble();
+                return cell.asReadOnlyByteBuffer().getDouble();
             case BOOLEAN:
-                return bytes[0] != 0;
+                return cell.byteAt(0) != 0;
             case BYTES:
-                return bytes;
+                // The returned array is owned by the row, so it must not be shared with the cell.
+                return cell.toByteArray();
             case DECIMAL:
-                String decStr = new String(bytes, StandardCharsets.UTF_8);
+                String decStr = cell.toStringUtf8();
                 try {
                     return new BigDecimal(decStr);
                 } catch (NumberFormatException e) {
-                    return new BigDecimal(ByteBuffer.wrap(bytes).getFloat());
+                    return new BigDecimal(cell.asReadOnlyByteBuffer().getFloat());
                 }
             case DATE:
-                return LocalDate.parse(
-                        new String(bytes, StandardCharsets.UTF_8),
-                        DateTimeFormatter.ofPattern(dateFormat.getValue()));
+                return LocalDate.parse(cell.toStringUtf8(), dateFormatter);
             case TIME:
-                return LocalTime.parse(
-                        new String(bytes, StandardCharsets.UTF_8),
-                        DateTimeFormatter.ofPattern(timeFormat.getValue()));
+                return LocalTime.parse(cell.toStringUtf8(), timeFormatter);
             case TIMESTAMP:
-                return LocalDateTime.parse(
-                        new String(bytes, StandardCharsets.UTF_8),
-                        DateTimeFormatter.ofPattern(datetimeFormat.getValue()));
+                return LocalDateTime.parse(cell.toStringUtf8(), datetimeFormatter);
             case STRING:
-                return new String(bytes, StandardCharsets.UTF_8);
+                return cell.toStringUtf8();
             default:
                 throw new BigtableConnectorException(
                         BigtableConnectorErrorCode.READ_FAILED,

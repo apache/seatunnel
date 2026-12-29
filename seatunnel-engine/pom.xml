@@ -36,6 +36,11 @@
     </modules>
 
     <properties>
+        <!-- Only protected modules bind these executions to validate. -->
+        <engine.layer.check.phase>none</engine.layer.check.phase>
+        <engine.connector.check.phase>${engine.layer.check.phase}</engine.connector.check.phase>
+        <engine.contract.check.phase>none</engine.contract.check.phase>
+
         <!--  SeaTunnel Engine use     -->
         <disruptor.version>3.4.4</disruptor.version>
         <oshi.version>6.6.5</oshi.version>
@@ -65,4 +70,94 @@
             <scope>provided</scope>
         </dependency>
     </dependencies>
+
+    <build>
+        <pluginManagement>
+            <plugins>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-enforcer-plugin</artifactId>
+                    <version>3.4.1</version>
+                    <executions>
+                        <execution>
+                            <id>enforce-engine-layer-direction</id>
+                            <goals>
+                                <goal>enforce</goal>
+                            </goals>
+                            <phase>${engine.layer.check.phase}</phase>
+                            <configuration>
+                                <rules>
+                                    <bannedDependencies>
+                                        <searchTransitive>true</searchTransitive>
+                                        <excludes>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-server</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-starter</exclude>
+                                        </excludes>
+                                        <includes>
+                                            <include>*:*:*:*:test</include>
+                                        </includes>
+                                        <message>Common, core and client code must not depend on server or launcher assemblies.</message>
+                                    </bannedDependencies>
+                                </rules>
+                            </configuration>
+                        </execution>
+                        <execution>
+                            <id>enforce-engine-connector-dependencies</id>
+                            <goals>
+                                <goal>enforce</goal>
+                            </goals>
+                            <phase>${engine.connector.check.phase}</phase>
+                            <configuration>
+                                <rules>
+                                    <bannedDependencies>
+                                        <searchTransitive>true</searchTransitive>
+                                        <excludes>
+                                            <exclude>org.apache.seatunnel:connector-*</exclude>
+                                        </excludes>
+                                        <includes>
+                                            <include>*:*:*:*:test</include>
+                                        </includes>
+                                        <message>Engine runtime modules must use the connector API. Connector artifacts belong on the test classpath only.</message>
+                                    </bannedDependencies>
+                                </rules>
+                            </configuration>
+                        </execution>
+                        <execution>
+                            <id>enforce-engine-contract-dependencies</id>
+                            <goals>
+                                <goal>enforce</goal>
+                            </goals>
+                            <phase>${engine.contract.check.phase}</phase>
+                            <configuration>
+                                <rules>
+                                    <bannedDependencies>
+                                        <searchTransitive>true</searchTransitive>
+                                        <excludes>
+                                            <exclude>org.apache.seatunnel:connector-*</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-common</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-core</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-client</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-server</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-engine-ui</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-starter</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-core-starter</exclude>
+                                            <exclude>org.apache.seatunnel:seatunnel-shade-hazelcast</exclude>
+                                            <exclude>org.apache.seatunnel:checkpoint-storage-hdfs</exclude>
+                                            <exclude>org.apache.seatunnel:checkpoint-storage-local-file</exclude>
+                                            <exclude>org.apache.seatunnel:imap-storage-file</exclude>
+                                            <exclude>com.hazelcast:*</exclude>
+                                        </excludes>
+                                        <includes>
+                                            <include>*:*:*:*:test</include>
+                                        </includes>
+                                        <message>Storage and serializer contracts must not depend on connector artifacts, concrete backends or the engine runtime.</message>
+                                    </bannedDependencies>
+                                </rules>
+                            </configuration>
+                        </execution>
+                    </executions>
+                </plugin>
+            </plugins>
+        </pluginManagement>
+    </build>
 </project>
