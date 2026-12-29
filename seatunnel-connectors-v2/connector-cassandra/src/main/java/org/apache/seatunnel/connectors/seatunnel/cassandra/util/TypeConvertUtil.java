@@ -38,6 +38,7 @@ import com.datastax.oss.driver.internal.core.type.DefaultMapType;
 import com.datastax.oss.driver.internal.core.type.DefaultSetType;
 import com.datastax.oss.protocol.internal.ProtocolConstants;
 
+import java.lang.reflect.Array;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.net.InetAddress;
@@ -50,6 +51,8 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -131,8 +134,6 @@ public class TypeConvertUtil {
     }
 
     public static SeaTunnelRow buildSeaTunnelRow(Row row) {
-        DataType subType;
-        Class<?> typeClass;
         Object[] fields = new Object[row.size()];
         ColumnDefinitions metaData = row.getColumnDefinitions();
         for (int i = 0; i < row.size(); i++) {
@@ -140,7 +141,8 @@ public class TypeConvertUtil {
             if (row.isNull(i)) {
                 continue;
             }
-            switch (metaData.get(i).getType().getProtocolCode()) {
+            DataType type = metaData.get(i).getType();
+            switch (type.getProtocolCode()) {
                 case ProtocolConstants.DataType.ASCII:
                 case ProtocolConstants.DataType.VARCHAR:
                     fields[i] = row.getString(i);
@@ -195,103 +197,82 @@ public class TypeConvertUtil {
                                     Objects.requireNonNull(row.getByteBuffer(i)).array());
                     break;
                 case ProtocolConstants.DataType.MAP:
-                    subType = metaData.get(i).getType();
-                    fields[i] =
-                            row.getMap(
-                                    i,
-                                    convert(((DefaultMapType) subType).getKeyType()).getTypeClass(),
-                                    convert(((DefaultMapType) subType).getValueType())
-                                            .getTypeClass());
+                    fields[i] = readMap(row, i, (DefaultMapType) type);
                     break;
                 case ProtocolConstants.DataType.LIST:
-                    typeClass =
-                            convert(((DefaultListType) metaData.get(i).getType()).getElementType())
-                                    .getTypeClass();
-                    if (String.class.equals(typeClass)) {
-                        fields[i] =
-                                Objects.requireNonNull(row.getList(i, String.class))
-                                        .toArray(new String[0]);
-                    } else if (Byte.class.equals(typeClass)) {
-                        fields[i] =
-                                Objects.requireNonNull(row.getList(i, Byte.class))
-                                        .toArray(new Byte[0]);
-                    } else if (Short.class.equals(typeClass)) {
-                        fields[i] =
-                                Objects.requireNonNull(row.getList(i, Short.class))
-                                        .toArray(new Short[0]);
-                    } else if (Integer.class.equals(typeClass)) {
-                        fields[i] =
-                                Objects.requireNonNull(row.getList(i, Integer.class))
-                                        .toArray(new Integer[0]);
-                    } else if (Long.class.equals(typeClass)) {
-                        fields[i] =
-                                Objects.requireNonNull(row.getList(i, Long.class))
-                                        .toArray(new Long[0]);
-                    } else if (Float.class.equals(typeClass)) {
-                        fields[i] =
-                                Objects.requireNonNull(row.getList(i, Float.class))
-                                        .toArray(new Float[0]);
-                    } else if (Double.class.equals(typeClass)) {
-                        fields[i] =
-                                Objects.requireNonNull(row.getList(i, Double.class))
-                                        .toArray(new Double[0]);
-                    } else if (Boolean.class.equals(typeClass)) {
-                        fields[i] =
-                                Objects.requireNonNull(row.getList(i, Boolean.class))
-                                        .toArray(new Boolean[0]);
-                    } else {
-                        throw new CassandraConnectorException(
-                                CommonErrorCodeDeprecated.UNSUPPORTED_DATA_TYPE,
-                                "List unsupported this data type: " + typeClass.toString());
-                    }
-                    break;
                 case ProtocolConstants.DataType.SET:
-                    typeClass =
-                            convert(((DefaultSetType) metaData.get(i).getType()).getElementType())
-                                    .getTypeClass();
-                    if (String.class.equals(typeClass)) {
-                        fields[i] =
-                                Objects.requireNonNull(row.getSet(i, String.class))
-                                        .toArray(new String[0]);
-                    } else if (Byte.class.equals(typeClass)) {
-                        fields[i] =
-                                Objects.requireNonNull(row.getSet(i, Byte.class))
-                                        .toArray(new Byte[0]);
-                    } else if (Short.class.equals(typeClass)) {
-                        fields[i] =
-                                Objects.requireNonNull(row.getSet(i, Short.class))
-                                        .toArray(new Short[0]);
-                    } else if (Integer.class.equals(typeClass)) {
-                        fields[i] =
-                                Objects.requireNonNull(row.getSet(i, Integer.class))
-                                        .toArray(new Integer[0]);
-                    } else if (Long.class.equals(typeClass)) {
-                        fields[i] =
-                                Objects.requireNonNull(row.getSet(i, Long.class))
-                                        .toArray(new Long[0]);
-                    } else if (Float.class.equals(typeClass)) {
-                        fields[i] =
-                                Objects.requireNonNull(row.getSet(i, Float.class))
-                                        .toArray(new Float[0]);
-                    } else if (Double.class.equals(typeClass)) {
-                        fields[i] =
-                                Objects.requireNonNull(row.getSet(i, Double.class))
-                                        .toArray(new Double[0]);
-                    } else if (Boolean.class.equals(typeClass)) {
-                        fields[i] =
-                                Objects.requireNonNull(row.getSet(i, Boolean.class))
-                                        .toArray(new Boolean[0]);
-                    } else {
-                        throw new CassandraConnectorException(
-                                CommonErrorCodeDeprecated.UNSUPPORTED_DATA_TYPE,
-                                "List unsupported this data type: " + typeClass.toString());
-                    }
+                    fields[i] = readArray(row, i, type);
                     break;
                 default:
                     fields[i] = row.getObject(i);
             }
         }
         return new SeaTunnelRow(fields);
+    }
+
+    // The driver decodes UUID and DECIMAL with their native codecs before conversion to
+    // the String and Double types declared by the source schema.
+    private static Class<?> collectionCodecType(DataType type) {
+        switch (type.getProtocolCode()) {
+            case ProtocolConstants.DataType.UUID:
+            case ProtocolConstants.DataType.TIMEUUID:
+                return UUID.class;
+            case ProtocolConstants.DataType.DECIMAL:
+                return BigDecimal.class;
+            default:
+                return convert(type).getTypeClass();
+        }
+    }
+
+    private static Object convertCollectionValue(Object value) {
+        if (value instanceof UUID) {
+            return value.toString();
+        }
+        if (value instanceof BigDecimal) {
+            return ((BigDecimal) value).doubleValue();
+        }
+        return value;
+    }
+
+    private static Object[] readArray(Row row, int index, DataType type) {
+        Class<?> componentType = convert(type).getTypeClass().getComponentType();
+        Collection<?> values;
+        if (type instanceof DefaultListType) {
+            values =
+                    row.getList(
+                            index, collectionCodecType(((DefaultListType) type).getElementType()));
+        } else {
+            values =
+                    row.getSet(
+                            index, collectionCodecType(((DefaultSetType) type).getElementType()));
+        }
+        Object[] result = (Object[]) Array.newInstance(componentType, values.size());
+        int position = 0;
+        for (Object value : values) {
+            result[position++] = convertCollectionValue(value);
+        }
+        return result;
+    }
+
+    private static Map<?, ?> readMap(Row row, int index, DefaultMapType type) {
+        Class<?> keyType = collectionCodecType(type.getKeyType());
+        Class<?> valueType = collectionCodecType(type.getValueType());
+        Map<?, ?> values = row.getMap(index, keyType, valueType);
+        if (keyType == convert(type.getKeyType()).getTypeClass()
+                && valueType == convert(type.getValueType()).getTypeClass()) {
+            return values;
+        }
+        Map<Object, Object> result = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : values.entrySet()) {
+            Object key = convertCollectionValue(entry.getKey());
+            if (result.put(key, convertCollectionValue(entry.getValue())) != null) {
+                throw new CassandraConnectorException(
+                        CommonErrorCodeDeprecated.UNSUPPORTED_DATA_TYPE,
+                        "Duplicate map key after conversion in column "
+                                + row.getColumnDefinitions().get(index).getName());
+            }
+        }
+        return result;
     }
 
     public static BoundStatement reconvertAndInject(

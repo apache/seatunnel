@@ -63,6 +63,7 @@ import com.datastax.oss.driver.api.core.config.DriverExecutionProfile;
 import com.datastax.oss.driver.api.core.cql.BatchStatement;
 import com.datastax.oss.driver.api.core.cql.BatchType;
 import com.datastax.oss.driver.api.core.cql.BoundStatement;
+import com.datastax.oss.driver.api.core.cql.ColumnDefinition;
 import com.datastax.oss.driver.api.core.cql.ResultSet;
 import com.datastax.oss.driver.api.core.cql.Row;
 import com.datastax.oss.driver.api.core.cql.SimpleStatement;
@@ -566,6 +567,8 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
                                             .build())
                             .bind();
             for (SeaTunnelRow row : TEST_DATASET.getValue()) {
+                BigDecimal decimal = (BigDecimal) row.getField(5);
+                UUID uuid = (UUID) row.getField(10);
                 boundStatement =
                         boundStatement
                                 .setLong(0, (Long) row.getField(0))
@@ -573,12 +576,12 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
                                 .setLong(2, (Long) row.getField(2))
                                 .setByteBuffer(3, (ByteBuffer) row.getField(3))
                                 .setBoolean(4, (Boolean) row.getField(4))
-                                .setBigDecimal(5, (BigDecimal) row.getField(5))
+                                .setBigDecimal(5, decimal)
                                 .setDouble(6, (Double) row.getField(6))
                                 .setFloat(7, (Float) row.getField(7))
                                 .setInt(8, (Integer) row.getField(8))
                                 .setInstant(9, (Instant) row.getField(9))
-                                .setUuid(10, (UUID) row.getField(10))
+                                .setUuid(10, uuid)
                                 .setString(11, (String) row.getField(11))
                                 .setBigInteger(12, (BigInteger) row.getField(12))
                                 .setUuid(13, (UUID) row.getField(13))
@@ -594,7 +597,15 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
                                         22,
                                         (Map<String, Integer>) row.getField(22),
                                         String.class,
-                                        Integer.class);
+                                        Integer.class)
+                                .setList(23, Collections.singletonList(uuid), UUID.class)
+                                .setSet(24, Collections.singleton(uuid), UUID.class)
+                                .setMap(
+                                        25,
+                                        Collections.singletonMap("uid", uuid),
+                                        String.class,
+                                        UUID.class)
+                                .setList(26, Collections.singletonList(decimal), BigDecimal.class);
                 batchStatement = batchStatement.add(boundStatement);
             }
             session.execute(batchStatement);
@@ -623,7 +634,8 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
                                         .build())
                         .one();
         Assertions.assertNotNull(row, "The sink table has no row with id " + NULL_CELLS_ROW_ID);
-        for (String column : TEST_DATASET.getKey().getFieldNames()) {
+        for (ColumnDefinition definition : row.getColumnDefinitions()) {
+            String column = definition.getName().asInternal();
             if (!"id".equals(column)) {
                 Assertions.assertTrue(row.isNull(column), column);
             }
@@ -652,6 +664,22 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
                     sinkIterator.hasNext(),
                     "The sink table has no row for source row id " + sourceNext.getLong("id"));
             Row sinkNext = sinkIterator.next();
+            if (sourceNext.getLong("id") != NULL_CELLS_ROW_ID) {
+                // The sink columns store the mapped values of the source collections.
+                String uuid = sourceNext.getUuid("c_uuid").toString();
+                Assertions.assertEquals(
+                        Collections.singletonList(uuid),
+                        sinkNext.getList("c_list_uuid", String.class));
+                Assertions.assertEquals(
+                        Collections.singleton(uuid), sinkNext.getSet("c_set_uuid", String.class));
+                Assertions.assertEquals(
+                        Collections.singletonMap("uid", uuid),
+                        sinkNext.getMap("c_map_uuid", String.class, String.class));
+                Assertions.assertEquals(
+                        Collections.singletonList(
+                                sourceNext.getBigDecimal("c_decimal").doubleValue()),
+                        sinkNext.getList("c_list_decimal", Double.class));
+            }
             for (String column : columnList) {
                 Object source = sourceNext.getObject(column);
                 Object sink = sinkNext.getObject(column);

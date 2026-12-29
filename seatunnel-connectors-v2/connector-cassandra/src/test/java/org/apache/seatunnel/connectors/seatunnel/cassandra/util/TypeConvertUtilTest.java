@@ -18,6 +18,7 @@
 package org.apache.seatunnel.connectors.seatunnel.cassandra.util;
 
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.connectors.seatunnel.cassandra.exception.CassandraConnectorException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -30,6 +31,7 @@ import com.datastax.oss.driver.api.core.cql.Row;
 import com.datastax.oss.driver.api.core.detach.AttachmentPoint;
 import com.datastax.oss.driver.api.core.type.DataType;
 import com.datastax.oss.driver.api.core.type.DataTypes;
+import com.datastax.oss.driver.api.core.type.codec.TypeCodec;
 import com.datastax.oss.driver.api.core.type.codec.TypeCodecs;
 import com.datastax.oss.driver.internal.core.cql.DefaultColumnDefinition;
 import com.datastax.oss.driver.internal.core.cql.DefaultColumnDefinitions;
@@ -38,11 +40,15 @@ import com.datastax.oss.protocol.internal.ProtocolConstants;
 import com.datastax.oss.protocol.internal.response.result.ColumnSpec;
 import com.datastax.oss.protocol.internal.response.result.RawType;
 
+import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
@@ -51,6 +57,102 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class TypeConvertUtilTest {
+
+    private static final UUID ID = UUID.fromString("123e4567-e89b-12d3-a456-426614174000");
+    private static final RawType UUID_TYPE =
+            RawType.PRIMITIVES.get(ProtocolConstants.DataType.UUID);
+    private static final RawType DECIMAL =
+            RawType.PRIMITIVES.get(ProtocolConstants.DataType.DECIMAL);
+    private static final RawType TEXT = RawType.PRIMITIVES.get(ProtocolConstants.DataType.VARCHAR);
+
+    @Test
+    void readsUuidListAsStrings() {
+        Assertions.assertArrayEquals(
+                new String[] {ID.toString()},
+                (String[])
+                        readCollection(
+                                new RawType.RawList(UUID_TYPE),
+                                TypeCodecs.listOf(TypeCodecs.UUID),
+                                List.of(ID)));
+    }
+
+    @Test
+    void readsUuidSetAsStrings() {
+        Assertions.assertArrayEquals(
+                new String[] {ID.toString()},
+                (String[])
+                        readCollection(
+                                new RawType.RawSet(UUID_TYPE),
+                                TypeCodecs.setOf(TypeCodecs.UUID),
+                                Set.of(ID)));
+    }
+
+    @Test
+    void readsDecimalListAsDoublesInOrder() {
+        Assertions.assertArrayEquals(
+                new Double[] {10.5, -1.25},
+                (Double[])
+                        readCollection(
+                                new RawType.RawList(DECIMAL),
+                                TypeCodecs.listOf(TypeCodecs.DECIMAL),
+                                List.of(new BigDecimal("10.50"), new BigDecimal("-1.25"))));
+    }
+
+    @Test
+    void convertsMapKeysAndValues() {
+        Assertions.assertEquals(
+                Map.of("uid", ID.toString()),
+                readCollection(
+                        new RawType.RawMap(TEXT, UUID_TYPE),
+                        TypeCodecs.mapOf(TypeCodecs.TEXT, TypeCodecs.UUID),
+                        Map.of("uid", ID)));
+        Assertions.assertEquals(
+                Map.of(ID.toString(), 10.5),
+                readCollection(
+                        new RawType.RawMap(UUID_TYPE, DECIMAL),
+                        TypeCodecs.mapOf(TypeCodecs.UUID, TypeCodecs.DECIMAL),
+                        Map.of(ID, new BigDecimal("10.50"))));
+    }
+
+    @Test
+    void rejectsDecimalMapKeysThatRoundToTheSameDouble() {
+        Map<BigDecimal, String> values =
+                Map.of(
+                        new BigDecimal("9007199254740992"),
+                        "a",
+                        new BigDecimal("9007199254740993"),
+                        "b");
+        Assertions.assertThrows(
+                CassandraConnectorException.class,
+                () ->
+                        readCollection(
+                                new RawType.RawMap(DECIMAL, TEXT),
+                                TypeCodecs.mapOf(TypeCodecs.DECIMAL, TypeCodecs.TEXT),
+                                values));
+    }
+
+    @Test
+    void keepsArrayTypeForEmptyAndTextLists() {
+        Assertions.assertArrayEquals(
+                new Double[0],
+                (Double[])
+                        readCollection(
+                                new RawType.RawList(DECIMAL),
+                                TypeCodecs.listOf(TypeCodecs.DECIMAL),
+                                List.of()));
+        Assertions.assertArrayEquals(
+                new String[] {"abc"},
+                (String[])
+                        readCollection(
+                                new RawType.RawList(TEXT),
+                                TypeCodecs.listOf(TypeCodecs.TEXT),
+                                List.of("abc")));
+    }
+
+    private static <T> Object readCollection(RawType type, TypeCodec<T> codec, T value) {
+        Row row = driverRow(type, codec.encode(value, ProtocolVersion.DEFAULT));
+        return TypeConvertUtil.buildSeaTunnelRow(row).getField(0);
+    }
 
     @Test
     void testBuildSeaTunnelRowKeepsNullTimestamp() {
@@ -181,7 +283,7 @@ class TypeConvertUtilTest {
         verifyNoMoreInteractions(statement);
     }
 
-    /** Builds a real driver row, whose getters decode a null value the way a CQL NULL is read. */
+    /** Builds a real driver row so the driver selects the codec from the CQL type. */
     private static Row driverRow(RawType type, ByteBuffer value) {
         ColumnDefinition definition =
                 new DefaultColumnDefinition(
