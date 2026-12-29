@@ -23,6 +23,7 @@ import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.common.utils.SeaTunnelException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -118,6 +119,42 @@ public class OracleSchemaTest {
     }
 
     @Test
+    public void getTableSchemaShouldPreferExactCaseForQuotedTables() throws SQLException {
+        TableId requested = new TableId("ORCLPDB", "SCH", "ORDERS");
+        TableId quoted = new TableId("ORCL", "SCH", "orders");
+        for (TableId exact : new TableId[] {requested, new TableId("ORCL", "SCH", "ORDERS")}) {
+            OracleSchema schema =
+                    new OracleSchema(
+                            oracleConnectorConfig(),
+                            Collections.singletonMap(requested, catalogTable(requested)));
+            OracleConnection connection =
+                    oracleConnection(debeziumTable(exact), debeziumTable(quoted));
+            Assertions.assertEquals(
+                    exact, schema.getTableSchema(connection, requested).getTable().id());
+        }
+    }
+
+    @Test
+    public void getTableSchemaShouldRejectAmbiguousOrUnrelatedTables() throws SQLException {
+        TableId requested = new TableId("ORCLPDB", "SCH", "ORDERS");
+        Table lower = debeziumTable(new TableId("ORCL", "SCH", "orders"));
+        Table mixed = debeziumTable(new TableId("ORCL", "SCH", "Orders"));
+        Table unrelated = debeziumTable(new TableId("ORCL", "SCH", "OTHER"));
+        for (Table[] tables : new Table[][] {{lower, mixed}, {unrelated}}) {
+            OracleSchema schema =
+                    new OracleSchema(
+                            oracleConnectorConfig(),
+                            Collections.singletonMap(requested, catalogTable(requested)));
+            OracleConnection connection = oracleConnection(tables);
+            SeaTunnelException error =
+                    Assertions.assertThrows(
+                            SeaTunnelException.class,
+                            () -> schema.getTableSchema(connection, requested));
+            Assertions.assertTrue(error.getMessage().contains(requested.toString()));
+        }
+    }
+
+    @Test
     public void getTableSchemaShouldSetPdbSessionBeforeReadingSchema() throws SQLException {
         TableId requestedTableId = new TableId("ORCLPDB", "HCDRS_LIB_A", "T_A2");
         CatalogTable catalogTable = catalogTable(requestedTableId);
@@ -193,12 +230,14 @@ public class OracleSchemaTest {
         return connectorConfig;
     }
 
-    private static OracleConnection oracleConnection(Table table) throws SQLException {
+    private static OracleConnection oracleConnection(Table... readTables) throws SQLException {
         OracleConnection oracleConnection = mock(OracleConnection.class);
         doAnswer(
                         invocation -> {
                             Tables tables = invocation.getArgument(0);
-                            tables.overwriteTable(table);
+                            for (Table table : readTables) {
+                                tables.overwriteTable(table);
+                            }
                             return null;
                         })
                 .when(oracleConnection)

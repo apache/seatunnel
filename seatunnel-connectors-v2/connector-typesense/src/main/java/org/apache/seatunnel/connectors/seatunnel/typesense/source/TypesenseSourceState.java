@@ -30,6 +30,18 @@ public class TypesenseSourceState implements Serializable {
     private Map<Integer, List<TypesenseSourceSplit>> pendingSplit;
     private int assignCount;
 
+    // Absent (false) in checkpoints that could lose the split during assignment.
+    private boolean atomicAssignment = true;
+
+    private Object readResolve() {
+        if (!atomicAssignment && !shouldEnumerate && pendingSplit.isEmpty()) {
+            // Legacy state cannot distinguish a completed assignment from an in-flight one.
+            // Preserve the previous fallback of enumerating the collection on restore.
+            return new TypesenseSourceState(true, pendingSplit, 0);
+        }
+        return this;
+    }
+
     public TypesenseSourceState(
             boolean shouldEnumerate, Map<Integer, List<TypesenseSourceSplit>> pendingSplit) {
         this(shouldEnumerate, pendingSplit, 0);

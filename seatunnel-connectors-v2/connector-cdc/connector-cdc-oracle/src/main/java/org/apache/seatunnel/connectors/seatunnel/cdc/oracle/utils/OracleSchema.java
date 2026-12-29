@@ -31,6 +31,7 @@ import io.debezium.relational.history.TableChanges;
 import io.debezium.relational.history.TableChanges.TableChange;
 
 import java.sql.SQLException;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -48,10 +49,7 @@ public class OracleSchema {
         this.tableMap = tableMap;
     }
 
-    /**
-     * Gets table schema for the given table path. It will request to MySQL server by running `SHOW
-     * CREATE TABLE` if cache missed.
-     */
+    /** Reads the Oracle dictionary on a schema cache miss. */
     public TableChange getTableSchema(JdbcConnection jdbc, TableId tableId) {
         // read schema from cache first
         TableChange schema = schemasByTableId.get(tableId);
@@ -76,8 +74,16 @@ public class OracleSchema {
                     getSchemaReadTableFilter(tableId),
                     null,
                     false);
-            for (TableId id : tables.tableIds()) {
+            Collection<TableId> readIds = tables.tableIds();
+            TableId selected = selectRequestedTable(readIds, tableId);
+            for (TableId id : readIds) {
                 TableId tableMapId = resolveTableId(id, tableId, tableMap);
+                if (id.equals(selected)) {
+                    tableMapId = tableId;
+                } else if (tableId.equals(tableMapId)) {
+                    // Do not overwrite a better match or use an ambiguous dictionary entry.
+                    continue;
+                }
                 if (tableMap.containsKey(tableMapId)) {
                     Table table =
                             CatalogTableUtils.mergeCatalogTableConfig(
@@ -104,19 +110,41 @@ public class OracleSchema {
     }
 
     /**
-     * Maps a table id read from the Oracle data dictionary back to the configured table id. The
-     * dictionary may report a different catalog (CDB vs PDB name, or none) and a different
-     * identifier case than the user configured, so the lookup tolerates both before giving up.
+     * Prefer the full id, then an exact schema and table under a different catalog. Only accept a
+     * case-insensitive match if it is unique and belongs to no other configured table. Oracle
+     * quoted identifiers can differ only by case.
      */
+    private TableId selectRequestedTable(Collection<TableId> readIds, TableId requested) {
+        if (readIds.contains(requested)) {
+            return requested;
+        }
+        TableId exact = null;
+        TableId fallback = null;
+        int exactCount = 0;
+        int matchCount = 0;
+        for (TableId id : readIds) {
+            if (!hasSameSchemaAndTable(requested, id)) {
+                continue;
+            }
+            matchCount++;
+            TableId configured = resolveTableId(id, requested, tableMap);
+            if (requested.equals(configured)) {
+                exact = id;
+                exactCount++;
+            } else if (!tableMap.containsKey(configured)) {
+                fallback = id;
+            }
+        }
+        if (exactCount > 0) {
+            return exactCount == 1 ? exact : null;
+        }
+        return matchCount == 1 ? fallback : null;
+    }
+
     static TableId resolveTableId(
             TableId readTableId, TableId requestedTableId, Map<TableId, ?> tableMap) {
         if (tableMap.containsKey(readTableId)) {
             return readTableId;
-        }
-
-        if (tableMap.containsKey(requestedTableId)
-                && hasSameSchemaAndTable(requestedTableId, readTableId)) {
-            return requestedTableId;
         }
 
         TableId readTableIdWithRequestedCatalog =

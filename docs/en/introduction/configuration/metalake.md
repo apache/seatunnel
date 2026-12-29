@@ -18,6 +18,22 @@ For Apache Gravitino, set `METALAKE_URL` to:
 http://host:port/api/metalakes/your_metalake_name/catalogs/
 ```
 
+### Job env block alternative
+
+Instead of shell environment variables, you can configure the same settings in the `env` block of the job config with the lowercase keys `metalake_enabled`, `metalake_type` and `metalake_url`:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+  metalake_enabled = true
+  metalake_type = "gravitino"
+  metalake_url = "http://localhost:8090/api/metalakes/test_metalake/catalogs/"
+}
+```
+
+The job env block takes priority: each setting is read from the job `env` block first, and only when it is absent does the engine fall back to the corresponding uppercase environment variable (`METALAKE_ENABLED`, `METALAKE_TYPE`, `METALAKE_URL`). See [Job Env Config](./JobEnvConfig.md) for the full option reference.
+
 ---
 
 ## Usage Example
