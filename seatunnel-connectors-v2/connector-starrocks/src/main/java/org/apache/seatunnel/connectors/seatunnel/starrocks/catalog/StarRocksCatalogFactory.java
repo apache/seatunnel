@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.connectors.seatunnel.starrocks.catalog;
 
+import org.apache.seatunnel.api.configuration.Option;
+import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.options.SinkConnectorCommonOptions;
@@ -32,6 +34,17 @@ import com.google.auto.service.AutoService;
 public class StarRocksCatalogFactory implements CatalogFactory {
     public static final String IDENTIFIER = StarRocksSinkOptions.CONNECTOR_IDENTITY;
 
+    /**
+     * Only catalog discovery needs this switch. A StarRocks source uses the column types declared
+     * in the job schema and never reads this catalog option.
+     */
+    static final Option<Boolean> HANDLE_JSON_AS_STRING =
+            Options.key("handle_json_as_string")
+                    .booleanType()
+                    .defaultValue(true)
+                    .withDescription(
+                            "Expose StarRocks JSON columns as STRING by default. Set false for native JSON catalog discovery.");
+
     @Override
     public Catalog createCatalog(String catalogName, ReadonlyConfig options) {
         return new StarRocksCatalog(
@@ -40,7 +53,8 @@ public class StarRocksCatalogFactory implements CatalogFactory {
                 options.get(StarRocksSourceOptions.PASSWORD),
                 options.get(StarRocksSinkOptions.BASE_URL),
                 options.get(StarRocksSinkOptions.SAVE_MODE_CREATE_TEMPLATE),
-                options.get(SinkConnectorCommonOptions.TABLE_OPTIONS));
+                options.get(SinkConnectorCommonOptions.TABLE_OPTIONS),
+                options.get(HANDLE_JSON_AS_STRING));
     }
 
     @Override
@@ -54,6 +68,7 @@ public class StarRocksCatalogFactory implements CatalogFactory {
                 .required(StarRocksSinkOptions.BASE_URL)
                 .required(StarRocksSourceOptions.USERNAME)
                 .required(StarRocksSourceOptions.PASSWORD)
+                .optional(HANDLE_JSON_AS_STRING)
                 .build();
     }
 }

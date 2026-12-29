@@ -83,7 +83,7 @@ public class JsonDeserializationSchema implements DeserializationSchema<SeaTunne
                 new JsonToRowConverters(failOnMissingField, ignoreParseErrors)
                         .createRowConverter(checkNotNull(rowType));
 
-        if (hasDecimalType(rowType)) {
+        if (needsExactNumbers(rowType)) {
             objectMapper.enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
         }
         objectMapper.configure(JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS.mappedFeature(), true);
@@ -104,31 +104,32 @@ public class JsonDeserializationSchema implements DeserializationSchema<SeaTunne
                 new JsonToRowConverters(failOnMissingField, ignoreParseErrors)
                         .createRowConverter(checkNotNull(rowType));
 
-        if (hasDecimalType(rowType)) {
+        if (needsExactNumbers(rowType)) {
             objectMapper.enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
         }
         objectMapper.configure(JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS.mappedFeature(), true);
     }
 
     /**
-     * Checks whether a DECIMAL type is reachable from {@code dataType}, so that floating-point JSON
-     * numbers can be parsed as {@link java.math.BigDecimal} and keep their precision.
+     * Checks whether a DECIMAL or JSON type is reachable from {@code dataType}, so that
+     * floating-point JSON numbers can be parsed as {@link java.math.BigDecimal} and keep their
+     * precision.
      *
      * @param dataType declared type of a column or of a nested element/field
-     * @return true if {@code dataType} is DECIMAL or contains a DECIMAL somewhere below it
+     * @return true if {@code dataType} or a nested field needs precise numeric values
      */
-    private static boolean hasDecimalType(SeaTunnelDataType<?> dataType) {
-        if (dataType.getSqlType() == SqlType.DECIMAL) {
+    private static boolean needsExactNumbers(SeaTunnelDataType<?> dataType) {
+        if (dataType.getSqlType() == SqlType.DECIMAL || dataType.getSqlType() == SqlType.JSON) {
             return true;
         }
         // ArrayType is not a CompositeType, so its elements have to be visited explicitly.
         if (dataType instanceof ArrayType) {
-            return hasDecimalType(((ArrayType<?, ?>) dataType).getElementType());
+            return needsExactNumbers(((ArrayType<?, ?>) dataType).getElementType());
         }
         if (dataType instanceof CompositeType) {
             CompositeType<?> compositeType = (CompositeType<?>) dataType;
             for (SeaTunnelDataType<?> child : compositeType.getChildren()) {
-                if (hasDecimalType(child)) {
+                if (needsExactNumbers(child)) {
                     return true;
                 }
             }

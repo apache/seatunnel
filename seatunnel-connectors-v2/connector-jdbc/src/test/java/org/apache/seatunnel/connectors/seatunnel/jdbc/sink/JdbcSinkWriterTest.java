@@ -847,7 +847,7 @@ class JdbcSinkWriterTest {
         } catch (Exception e) {
             throw new IllegalStateException("Failed to mock JDBC connection", e);
         }
-        when(dialect.getInsertIntoStatement(anyString(), anyString(), any()))
+        when(dialect.getInsertIntoStatement(anyString(), anyString(), Mockito.<TableSchema>any()))
                 .thenReturn("insert into test_table(id) values(?)");
 
         JdbcSinkWriter writer =
@@ -879,7 +879,7 @@ class JdbcSinkWriterTest {
                         .build();
 
         when(dialect.getJdbcConnectionProvider(connectionConfig)).thenReturn(connectionProvider);
-        when(dialect.getInsertIntoStatement(anyString(), anyString(), any()))
+        when(dialect.getInsertIntoStatement(anyString(), anyString(), Mockito.<TableSchema>any()))
                 .thenReturn("insert into test_table(id) values(?)");
 
         return new JdbcSinkWriter(
@@ -944,7 +944,7 @@ class JdbcSinkWriterTest {
         JdbcRowConverter rowConverter = mock(JdbcRowConverter.class);
         when(dialect.getJdbcConnectionProvider(any())).thenReturn(connectionProvider);
         when(dialect.getRowConverter()).thenReturn(rowConverter);
-        when(dialect.getInsertIntoStatement(anyString(), anyString(), any()))
+        when(dialect.getInsertIntoStatement(anyString(), anyString(), Mockito.<TableSchema>any()))
                 .thenReturn("INSERT INTO test_table (id, name) VALUES (:id, :name)");
         when(connectionProvider.getConnection()).thenReturn(table.connection);
         when(connectionProvider.getOrEstablishConnection()).thenReturn(table.connection);

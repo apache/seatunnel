@@ -54,7 +54,7 @@ Used to read data from Apache Doris.
 | FLOAT                                | FLOAT                                                                                                                                               |
 | DOUBLE                               | DOUBLE                                                                                                                                              |
 | CHAR<br/>VARCHAR<br/>STRING<br/>TEXT | STRING                                                                                                                                              |
-| JSON                                 | STRING                                                                                                                                              |
+| JSON<br/>JSONB                       | `STRING` by default, `JSON` with `handle_json_as_string = false` |
 | VARIANT                              | STRING                                                                                                                                              |
 | IPV4<br/>IPV6                        | STRING                                                                                                                                              |
 | DATE                                 | DATE                                                                                                                                                |
@@ -80,6 +80,7 @@ Base configuration:
 | doris.request.tablet.size        | int    | no       | Integer.MAX_VALUE | The number of Doris tablets grouped into each SeaTunnel split. The minimum value is `1`.       |
 | doris.deserialize.arrow.async    | boolean | no      | false      | Whether to deserialize Arrow data asynchronously.                                                    |
 | doris.deserialize.queue.size     | int    | no       | 64         | Queue size used by asynchronous Arrow deserialization.                                               |
+| handle_json_as_string            | boolean | no      | true       | Keep Doris `JSON`/`JSONB` columns as `STRING` by default. Set to `false` to use the `JSON` logical type. |
 | database                         | string | yes      | -          | The name of Doris database. Required at the top level when `table_list` is not configured.           |
 | table                            | string | yes      | -          | The name of Doris table. Required at the top level when `table_list` is not configured.              |
 | table_list                       | Array  | no       | -          | List of Doris tables to read.                                                                        |

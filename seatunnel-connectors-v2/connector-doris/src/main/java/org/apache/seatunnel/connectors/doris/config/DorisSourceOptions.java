@@ -101,4 +101,11 @@ public class DorisSourceOptions extends DorisBaseOptions {
                     .longType()
                     .defaultValue(DORIS_EXEC_MEM_LIMIT_DEFAULT)
                     .withDescription("");
+
+    public static final Option<Boolean> HANDLE_JSON_AS_STRING =
+            Options.key("handle_json_as_string")
+                    .booleanType()
+                    .defaultValue(true)
+                    .withDescription(
+                            "Expose Doris JSON and JSONB columns as STRING by default. Set false to opt into the JSON logical type.");
 }

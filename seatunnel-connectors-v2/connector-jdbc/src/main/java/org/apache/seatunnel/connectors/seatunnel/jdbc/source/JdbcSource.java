@@ -27,6 +27,7 @@ import org.apache.seatunnel.api.source.SupportParallelism;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.connectors.seatunnel.common.util.LegacyJsonTypeUtil;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcSourceConfig;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.state.JdbcSourceState;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.utils.JdbcCatalogUtils;
@@ -62,11 +63,22 @@ public class JdbcSource
                     e);
         }
         this.jdbcSourceConfig = jdbcSourceConfig;
-        this.jdbcSourceTables =
+        Map<TablePath, JdbcSourceTable> tables =
                 JdbcCatalogUtils.getTables(
                         jdbcSourceConfig.getJdbcConnectionConfig(),
                         jdbcSourceConfig.getTableConfigList(),
                         jdbcSourceConfig.getMultiTableFailurePolicy());
+        if (!jdbcSourceConfig.isNativeJsonEnabled()) {
+            // The catalog returns a fresh mutable map. Keep tables with no JSON columns intact.
+            tables.replaceAll(
+                    (path, table) -> {
+                        CatalogTable original = table.getCatalogTable();
+                        CatalogTable projected =
+                                LegacyJsonTypeUtil.mapJsonColumnsToString(original);
+                        return projected == original ? table : table.withCatalogTable(projected);
+                    });
+        }
+        this.jdbcSourceTables = tables;
     }
 
     @Override

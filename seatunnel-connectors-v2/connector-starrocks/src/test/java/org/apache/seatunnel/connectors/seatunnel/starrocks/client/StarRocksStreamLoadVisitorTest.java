@@ -18,10 +18,16 @@
 package org.apache.seatunnel.connectors.seatunnel.starrocks.client;
 
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.config.SinkConfig;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.exception.StarRocksConnectorException;
+import org.apache.seatunnel.connectors.seatunnel.starrocks.serialize.StarRocksJsonSerializer;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -32,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
@@ -109,6 +116,39 @@ public class StarRocksStreamLoadVisitorTest {
         StarRocksStreamLoadVisitor visitor =
                 new StarRocksStreamLoadVisitor(sinkConfig, mock(TableSchema.class));
         assertDoesNotThrow(() -> visitor.checkBatchMaxBytes(2147483636L, 10));
+    }
+
+    /**
+     * Assert the exact request bytes at the HTTP boundary. Parsing the response back through a
+     * double-based JSON reader would hide rounding in either scalar or nested values.
+     */
+    @Test
+    void preservesFractionalDigitsInStreamLoadRequest() throws Exception {
+        SeaTunnelRowType type =
+                new SeaTunnelRowType(
+                        new String[] {"amount", "payload"},
+                        new SeaTunnelDataType<?>[] {BasicType.JSON_TYPE, BasicType.JSON_TYPE});
+        String fraction = "0.1234567890123456789012345";
+        String document = "{\"values\":[" + fraction + "]}";
+        byte[] row =
+                new StarRocksJsonSerializer(type, false)
+                        .serialize(new SeaTunnelRow(new Object[] {fraction, document}))
+                        .getBytes(StandardCharsets.UTF_8);
+        HttpHelper http = mock(HttpHelper.class);
+        when(http.tryHttpConnection("http://localhost:8030")).thenReturn(true);
+        when(http.doHttpPut(anyString(), any(byte[].class), any()))
+                .thenReturn(createLoadResult("Success"));
+        StarRocksStreamLoadVisitor visitor =
+                new StarRocksStreamLoadVisitor(createSinkConfig(), createTableSchema(), http);
+        assertTrue(
+                visitor.doStreamLoad(
+                        new StarRocksFlushTuple(
+                                "exact", (long) row.length, Collections.singletonList(row))));
+        ArgumentCaptor<byte[]> body = ArgumentCaptor.forClass(byte[].class);
+        verify(http).doHttpPut(anyString(), body.capture(), any());
+        assertEquals(
+                "[{\"amount\":" + fraction + ",\"payload\":" + document + "}]",
+                new String(body.getValue(), StandardCharsets.UTF_8));
     }
 
     @Test

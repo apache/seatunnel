@@ -46,13 +46,18 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | DECIMAL(p, s)（p > 38 时）                                                  | DECIMAL(38, s - (p - 38))（最小为 0） |
 | REAL<br/>FLOAT4                                                             | FLOAT              |
 | DOUBLE<br/>DOUBLE PRECISION<br/>FLOAT8<br/>FLOAT                            | DOUBLE             |
-| CHAR<br/>CHARACTER<br/>VARCHAR<br/>STRING<br/>TEXT<br/>VARIANT<br/>OBJECT   | STRING             |
+| CHAR<br/>CHARACTER<br/>VARCHAR<br/>STRING<br/>TEXT<br/>OBJECT               | STRING             |
+| VARIANT                                                                     | JSON               |
 | DATE                                                                        | DATE               |
 | TIME                                                                        | TIME               |
 | DATETIME<br/>TIMESTAMP<br/>TIMESTAMP_NTZ                                    | TIMESTAMP          |
 | TIMESTAMP_LTZ<br/>TIMESTAMP_TZ                                              | TIMESTAMP_TZ       |
 | BINARY<br/>VARBINARY                                                        | BYTES              |
 | GEOGRAPHY<br/>GEOMETRY                                                      | STRING             |
+
+SeaTunnel 自动生成 INSERT 和 UPDATE 时会用 `PARSE_JSON` 包装 JSON 参数。包含 JSON 的 INSERT 使用 `INSERT INTO ... SELECT`，因为 Snowflake 的 VALUES 子句不支持该表达式。
+
+使用自定义 `query` 时，SeaTunnel 按原语句绑定 JSON 文本。写入 `VARCHAR` 可直接使用 `?`。写入 `VARIANT` 时，请对每个需要保留 JSON 结构的占位符使用 `PARSE_JSON(?)`。例如，`INSERT INTO t (raw, doc) SELECT ?, PARSE_JSON(?)` 将第一列保存为文本，第二列保存为原生 JSON。SeaTunnel 不推断自定义 SQL 的目标列类型，也不检查这些转换。
 
 当 Sink 自动建表时，`p > 38` 的 SeaTunnel `DECIMAL(p, s)` 列会被收缩为精度 38，小数位按超出量同步缩减。SeaTunnel `BYTES` 列会建为 Snowflake `GEOMETRY`。
 

@@ -19,6 +19,10 @@ import ChangeLog from '../changelog/connector-starrocks.md';
 - [x] [并行度](../../introduction/concepts/connector-v2-features.md)
 - [x] [支持用户定义拆分](../../introduction/concepts/connector-v2-features.md)
 
+## 数据类型映射
+
+StarRocks Source 使用用户声明的 `schema`。将列声明为 `string` 可保留文本，声明为 `json` 可传递以字符串保存的 JSON 文档。单独使用 StarRocks Catalog 发现表结构时，默认保留原来的 `STRING` 映射。在 Catalog 中设置 `handle_json_as_string = false` 即可将原生 JSON 列识别为 `JSON`。此选项不会覆盖 Source 的显式 Schema。
+
 ## 配置选项
 
 | 名称                      | 类型     | 是否必须 | 默认值               | 说明                                                            |
