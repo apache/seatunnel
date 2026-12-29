@@ -45,6 +45,7 @@ import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.CancelTaskOperation;
 import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupIsExecutingOperation;
 import org.apache.seatunnel.engine.server.task.operation.DeployTaskOperation;
+import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupStateOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.cluster.Address;
@@ -248,6 +249,52 @@ public class PhysicalVertex {
             }
         }
         return false;
+    }
+
+    /**
+     * Whether this task group already finished, even if the master has not received that state yet.
+     * If the master still sees it as RUNNING, the worker is asked how it ended.
+     */
+    boolean isFinishedOnWorker() {
+        Object state = runningJobStateIMap.get(taskGroupLocation);
+        log.info("[14364] state in IMap is {} for {}", state, taskFullName);
+        return ExecutionState.FINISHED.equals(state)
+                || (ExecutionState.RUNNING.equals(state)
+                        && ExecutionState.FINISHED.equals(getTaskGroupStateFromWorker()));
+    }
+
+    /** Asks the worker for the state of this task group. Returns null if it is unknown. */
+    private ExecutionState getTaskGroupStateFromWorker() {
+        log.info("[14364] master asks the worker for the state of {}", taskFullName);
+        SlotProfile slotProfile =
+                getOwnedSlotProfilesByTaskGroup(
+                        taskGroupLocation,
+                        nodeEngine
+                                .getHazelcastInstance()
+                                .getMap(Constant.IMAP_OWNED_SLOT_PROFILES));
+        if (slotProfile == null
+                || nodeEngine.getClusterService().getMember(slotProfile.getWorker()) == null) {
+            log.info("[14364] no worker found for {}", taskFullName);
+            return null;
+        }
+        log.info(
+                "[14364] send GetTaskGroupStateOperation to worker {} for {}",
+                slotProfile.getWorker(),
+                taskFullName);
+        try {
+            ExecutionState state =
+                    (ExecutionState)
+                            NodeEngineUtil.sendOperationToMemberNode(
+                                            nodeEngine,
+                                            new GetTaskGroupStateOperation(taskGroupLocation),
+                                            slotProfile.getWorker())
+                                    .get();
+            log.info("[14364] {} state on worker is {}", taskFullName, state);
+            return state;
+        } catch (Exception e) {
+            log.warn("[14364] Get state of {} from worker failed", taskFullName, e);
+            return null;
+        }
     }
 
     private SlotProfile getOwnedSlotProfilesByTaskGroup(

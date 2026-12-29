@@ -313,12 +313,18 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
                     checkpointCommitInfoMap.remove(key);
                     commitInfoCache.remove(key);
                 });
+        log.info("[14364] publisher starts commit, checkpoint {}, {}", checkpointId, taskLocation);
         List<AggregatedCommitInfoT> commit = aggregatedCommitter.commit(aggregatedCommitInfo);
-        tryClose(checkpointId);
         if (!CollectionUtils.isEmpty(commit)) {
+            log.info("[14364] publisher commit failed, do not close, {}", taskLocation);
             log.error("aggregated committer error: {}", commit.size());
             throw new CheckpointException(CheckpointCloseReason.AGGREGATE_COMMIT_ERROR);
         }
+        log.info(
+                "[14364] publisher commit done, close if this is the final checkpoint, {}",
+                taskLocation);
+        // Close only after a successful commit, so FINISHED means everything is committed.
+        tryClose(checkpointId);
     }
 
     @Override

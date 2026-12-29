@@ -76,6 +76,9 @@ public class TaskGroupContext {
      */
     private ConcurrentHashMap<Long, Collection<URL>> jars;
 
+    /** How this deployment ended: FINISHED, CANCELED or FAILED. Null while it is running. */
+    private volatile ExecutionState endState;
+
     public TaskGroupContext(
             long executionId,
             TaskGroup taskGroup,

@@ -1168,6 +1168,9 @@ public class CoordinatorService {
                         engineConfig,
                         seaTunnelServer);
 
+        logger.info(
+                String.format(
+                        "[14364] new master takes over job %s, job state is %s", jobId, jobState));
         try {
             jobMaster.init(jobInfo.getInitializationTimestamp(), true);
         } catch (Exception e) {
