@@ -100,7 +100,7 @@ Save as edgesocket-prod.conf and submit:
 
 :::caution
 
-Confirm the Engine listener port is reachable from the edge host before starting the agent. For RAW/PACKET modes and Sink replacement, see [Output Configuration](output-configuration.md). Wire protocol: [EdgeSocket Source](../connectors/source/EdgeSocket.md).
+Confirm the Engine listener port is reachable from the edge host before starting the agent. For RAW/PACKET modes, see [Output Configuration](output-configuration.md). Wire protocol: [EdgeSocket Source](../connectors/source/EdgeSocket.md).
 
 :::
 

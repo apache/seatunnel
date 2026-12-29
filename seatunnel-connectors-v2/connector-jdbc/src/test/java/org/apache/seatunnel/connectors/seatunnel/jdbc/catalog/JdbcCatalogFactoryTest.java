@@ -26,6 +26,7 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.duckdb.DuckDBCatal
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.mysql.MySqlCatalogFactory;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.oceanbase.OceanBaseCatalogFactory;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.oracle.OracleCatalogFactory;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.oscar.OscarCatalogFactory;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.psql.PostgresCatalogFactory;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.saphana.SapHanaCatalogFactory;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.sqlserver.SqlServerCatalogFactory;
@@ -73,6 +74,22 @@ class JdbcCatalogFactoryTest {
         cfg.put("username", "postgres");
         cfg.put("password", "pass");
         Assertions.assertDoesNotThrow(() -> validate(pgRule, cfg));
+    }
+
+    @Test
+    void testOscarCatalogUrlAndCredentials() {
+        OptionRule rule = new OscarCatalogFactory().optionRule();
+        Map<String, Object> cfg = new HashMap<>();
+        cfg.put("url", "jdbc:oscar://localhost:2003/osrdb");
+        cfg.put("username", "user");
+        Assertions.assertThrows(OptionValidationException.class, () -> validate(rule, cfg));
+
+        cfg.put("password", "pass");
+        validate(rule, cfg);
+        cfg.put("url", "jdbc:oscar://localhost:2003");
+        validate(rule, cfg);
+        cfg.put("url", "");
+        Assertions.assertThrows(OptionValidationException.class, () -> validate(rule, cfg));
     }
 
     @Test

@@ -51,6 +51,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -67,7 +68,7 @@ import java.util.stream.Stream;
 @Slf4j
 public class SftpFileIT extends TestSuiteBase implements TestResource {
 
-    private static final String SFTP_IMAGE = "atmoz/sftp:alpine-3.7";
+    private static final String SFTP_IMAGE = "seatunnelhub/sftp:alpine";
 
     private static final String SFTP_CONTAINER_HOST = "sftp";
 
@@ -146,6 +147,59 @@ public class SftpFileIT extends TestSuiteBase implements TestResource {
             for (SFTPFileSystem fs : fileSystems) {
                 fs.close();
             }
+        }
+    }
+
+    /**
+     * A directory with the execute bit but not the read bit cannot be listed, but a file in it can
+     * still be opened by its exact path. {@code open()} stats only the requested path, so it must
+     * not depend on the permission to list the parent directory, while discovering files by listing
+     * the directory still needs that permission.
+     */
+    @Test
+    public void testOpenKnownPathInNonListableDirectory() throws Exception {
+        String clientDirectory = "/tmp/seatunnel/non-listable-" + System.nanoTime();
+        String serverDirectory = SFTP_CONTAINER_HOME + clientDirectory;
+        String content = "known-path";
+        Container.ExecResult prepared =
+                sftpContainer.execInContainer(
+                        "sh",
+                        "-c",
+                        String.format(
+                                "mkdir -p %1$s && printf '%%s' '%2$s' > %1$s/known.txt"
+                                        + " && chown -R %3$s %1$s"
+                                        // execute only: traversable, but the listing is denied
+                                        + " && chmod 311 %1$s",
+                                serverDirectory, content, USERNAME));
+        Assertions.assertEquals(0, prepared.getExitCode(), prepared.getStderr());
+
+        Configuration config = new Configuration(false);
+        String host = sftpContainer.getHost();
+        config.set(SFTPFileSystem.FS_SFTP_USER_PREFIX + host, USERNAME);
+        config.set(SFTPFileSystem.FS_SFTP_PASSWORD_PREFIX + host + "." + USERNAME, PASSWORD);
+        try (SFTPFileSystem fs = new SFTPFileSystem()) {
+            fs.initialize(
+                    new URI(
+                            "sftp",
+                            null,
+                            host,
+                            sftpContainer.getMappedPort(SFTP_PORT),
+                            null,
+                            null,
+                            null),
+                    config);
+            // Discovering the files by listing the directory still needs the read permission.
+            Assertions.assertThrows(
+                    IOException.class, () -> fs.listStatus(new Path(clientDirectory)));
+            // Opening the file by its exact path only needs the execute permission.
+            try (FSDataInputStream input = fs.open(new Path(clientDirectory + "/known.txt"))) {
+                byte[] buffer = new byte[content.length()];
+                input.readFully(buffer);
+                Assertions.assertEquals(content, new String(buffer, StandardCharsets.UTF_8));
+            }
+        } finally {
+            // restore the mode so that the directory can be removed with the container
+            sftpContainer.execInContainer("sh", "-c", "chmod 755 " + serverDirectory);
         }
     }
 
