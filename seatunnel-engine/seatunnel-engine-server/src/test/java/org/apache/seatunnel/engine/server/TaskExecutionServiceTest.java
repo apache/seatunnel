@@ -35,6 +35,7 @@ import org.apache.seatunnel.engine.server.execution.FixedCallTestTimeTask;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.StopTimeTestTask;
 import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskCallTimer;
 import org.apache.seatunnel.engine.server.execution.TaskDeployState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
@@ -44,6 +45,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.execution.TaskTracker;
 import org.apache.seatunnel.engine.server.execution.TestTask;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.process.JobProcessCgroup;
@@ -61,6 +63,7 @@ import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
@@ -97,6 +100,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.SynchronousQueue;
@@ -787,6 +791,214 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             deployer.awaitTermination(10, TimeUnit.SECONDS);
             ReflectionUtils.setField(service, "executorService", originalExecutor);
         }
+    }
+
+    /** Reproduce two real cancels on the same child worker without racing the 50 ms promotion. */
+    @ParameterizedTest
+    @EnumSource(
+            value = ThreadShareMode.class,
+            names = {"ALL", "PART"})
+    void childInterruptsEachCooperativeCallOnTheSameWorker(ThreadShareMode mode) throws Exception {
+        JobProcessRunner runner = Mockito.mock(JobProcessRunner.class);
+        TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
+        Mockito.when(runner.createExecutionContext(Mockito.any(), Mockito.any()))
+                .thenReturn(context);
+        Mockito.when(runner.reportTaskStatusAsync(Mockito.any()))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        SeaTunnelConfig config = new SeaTunnelConfig();
+        config.getEngineConfig().setTaskExecutionThreadShareMode(mode);
+        TaskExecutionService child =
+                new TaskExecutionService(
+                        runner,
+                        config,
+                        (InternalSerializationService) nodeEngine.getSerializationService());
+        LinkedBlockingDeque<TaskTracker> queue = getField(child, "threadShareTaskQueue");
+        BlockingQueue<Future<?>> futures = new LinkedBlockingQueue<>();
+        ExecutorService pool = getField(child, "executorService");
+        TaskExecutionService.CooperativeTaskWorker worker =
+                child
+                .new CooperativeTaskWorker(
+                        queue, child.new RunBusWorkSupplier(pool, queue), futures);
+        TaskCallTimer timer = Mockito.mock(TaskCallTimer.class);
+        ReflectionUtils.setField(worker, "timer", timer);
+        TaskGroupLocation location = newTaskGroupLocation();
+        try {
+            verifyChildCancelBeforeInit(child, location);
+            assertTrue(queue.isEmpty());
+
+            Task queued = Mockito.mock(Task.class);
+            Mockito.when(queued.getTaskID()).thenReturn(1L);
+            Mockito.when(queued.isThreadsShare()).thenReturn(true);
+            Future<TaskExecutionState> skipped =
+                    deployLocalTask(
+                            child, new TaskGroupDefaultImpl(location, "queued", List.of(queued)));
+            child.cancelTaskGroup(location);
+            Future<?> loop = pool.submit(worker);
+            futures.add(loop);
+            assertEquals(CANCELED, skipped.get(5, TimeUnit.SECONDS).getExecutionState());
+            Mockito.verify(queued, Mockito.never()).call();
+
+            Thread shared = null;
+            Long previous = null;
+            for (int i = 0; i < 2; i++) {
+                Task task = Mockito.mock(Task.class);
+                Mockito.when(task.getTaskID()).thenReturn(1L);
+                Mockito.when(task.isThreadsShare()).thenReturn(true);
+                CompletableFuture<Thread> entered = new CompletableFuture<>();
+                CountDownLatch interrupted = new CountDownLatch(1);
+                Mockito.when(task.call())
+                        .thenAnswer(
+                                call -> {
+                                    Assertions.assertFalse(Thread.currentThread().isInterrupted());
+                                    entered.complete(Thread.currentThread());
+                                    try {
+                                        new CountDownLatch(1).await(20, TimeUnit.SECONDS);
+                                        return ProgressState.DONE;
+                                    } catch (InterruptedException expected) {
+                                        interrupted.countDown();
+                                        Thread.currentThread().interrupt();
+                                        return ProgressState.MADE_PROGRESS;
+                                    }
+                                });
+                Future<TaskExecutionState> result =
+                        deployLocalTask(
+                                child,
+                                new TaskGroupDefaultImpl(location, "attempt-" + i, List.of(task)));
+                Thread current = entered.get(5, TimeUnit.SECONDS);
+                long execution = child.getActiveExecutionContext(location).getExecutionId();
+                if (previous != null) {
+                    Assertions.assertSame(shared, current);
+                    child.cancelTaskGroup(location, previous);
+                    Assertions.assertFalse(interrupted.await(100, TimeUnit.MILLISECONDS));
+                    Assertions.assertFalse(current.isInterrupted());
+                }
+                child.cancelTaskGroup(location, execution);
+                assertTrue(interrupted.await(5, TimeUnit.SECONDS));
+                TaskExecutionState state = result.get(5, TimeUnit.SECONDS);
+                assertEquals(CANCELED, state.getExecutionState());
+                assertEquals(execution, state.getExecutionId());
+                Mockito.verify(task).call();
+                shared = current;
+                previous = execution;
+            }
+            Task sibling = Mockito.mock(Task.class);
+            Mockito.when(sibling.getTaskID()).thenReturn(2L);
+            Mockito.when(sibling.isThreadsShare()).thenReturn(true);
+            Mockito.when(sibling.call())
+                    .thenReturn(ProgressState.MADE_PROGRESS, ProgressState.DONE);
+            assertEquals(
+                    FINISHED,
+                    deployLocalTask(
+                                    child,
+                                    new TaskGroupDefaultImpl(
+                                            newTaskGroupLocation(), "sibling", List.of(sibling)))
+                            .get(5, TimeUnit.SECONDS)
+                            .getExecutionState());
+            Mockito.verify(sibling, Mockito.times(2)).call();
+            Assertions.assertFalse(loop.isDone());
+
+            verifyChildFailureAfterYield(child);
+            verifyPromotedChildCancel(child, worker, timer, loop);
+            assertTrue(queue.isEmpty());
+        } finally {
+            child.shutdown();
+        }
+    }
+
+    private void verifyChildCancelBeforeInit(TaskExecutionService child, TaskGroupLocation location)
+            throws Exception {
+        Task beforeInit = Mockito.mock(Task.class);
+        Mockito.when(beforeInit.getTaskID()).thenReturn(1L);
+        Mockito.when(beforeInit.isThreadsShare()).thenReturn(true);
+        Future<TaskExecutionState> early =
+                child.deployLocalTask(
+                        FLAKE_ID_GENERATOR.newId(),
+                        new TaskGroupDefaultImpl(location, "before-init", List.of(beforeInit)),
+                        new ConcurrentHashMap<>(),
+                        new ConcurrentHashMap<>(),
+                        () -> child.cancelTaskGroup(location),
+                        failure -> {});
+        assertEquals(CANCELED, early.get(5, TimeUnit.SECONDS).getExecutionState());
+        Mockito.verify(beforeInit, Mockito.never()).init();
+    }
+
+    private void verifyChildFailureAfterYield(TaskExecutionService child) throws Exception {
+        Task yielding = Mockito.mock(Task.class);
+        Mockito.when(yielding.getTaskID()).thenReturn(1L);
+        Mockito.when(yielding.isThreadsShare()).thenReturn(true);
+        CountDownLatch queued = new CountDownLatch(1);
+        Mockito.when(yielding.call())
+                .thenAnswer(
+                        call -> {
+                            assertTrue(queued.await(5, TimeUnit.SECONDS));
+                            return ProgressState.MADE_PROGRESS;
+                        });
+        Task failing = Mockito.mock(Task.class);
+        Mockito.when(failing.getTaskID()).thenReturn(2L);
+        Mockito.when(failing.isThreadsShare()).thenReturn(true);
+        Mockito.when(failing.call()).thenThrow(new IllegalStateException("sibling failed"));
+        Future<TaskExecutionState> failed =
+                deployLocalTask(
+                        child,
+                        new TaskGroupDefaultImpl(
+                                newTaskGroupLocation(), "failure", List.of(yielding, failing)));
+        queued.countDown();
+        assertEquals(FAILED, failed.get(5, TimeUnit.SECONDS).getExecutionState());
+        Mockito.verify(yielding).call();
+        Mockito.verify(failing).call();
+    }
+
+    private void verifyPromotedChildCancel(
+            TaskExecutionService child,
+            TaskExecutionService.CooperativeTaskWorker worker,
+            TaskCallTimer timer,
+            Future<?> loop)
+            throws Exception {
+        TaskGroupLocation location = newTaskGroupLocation();
+        // Simulate promotion deterministically. Cleanup must run without a stale interrupt
+        // even when this worker exits instead of returning to the shared queue.
+        Mockito.doAnswer(
+                        call -> {
+                            worker.exclusiveTaskTracker.set(call.getArgument(0));
+                            return null;
+                        })
+                .when(timer)
+                .timerStart(Mockito.any());
+        SeaTunnelTask promoted = Mockito.mock(SeaTunnelTask.class);
+        Mockito.when(promoted.getTaskID()).thenReturn(3L);
+        Mockito.when(promoted.isThreadsShare()).thenReturn(true);
+        CountDownLatch exclusive = new CountDownLatch(1);
+        AtomicBoolean dirty = new AtomicBoolean(true);
+        Mockito.doAnswer(
+                        call -> {
+                            dirty.set(Thread.currentThread().isInterrupted());
+                            return null;
+                        })
+                .when(promoted)
+                .cancelPendingRestore();
+        Mockito.when(promoted.call())
+                .thenReturn(ProgressState.MADE_PROGRESS)
+                .thenAnswer(
+                        call -> {
+                            exclusive.countDown();
+                            try {
+                                new CountDownLatch(1).await(20, TimeUnit.SECONDS);
+                                return ProgressState.DONE;
+                            } catch (InterruptedException expected) {
+                                Thread.currentThread().interrupt();
+                                throw expected;
+                            }
+                        });
+        Future<TaskExecutionState> last =
+                deployLocalTask(
+                        child, new TaskGroupDefaultImpl(location, "promoted", List.of(promoted)));
+        assertTrue(exclusive.await(5, TimeUnit.SECONDS));
+        child.cancelTaskGroup(location);
+        assertEquals(CANCELED, last.get(5, TimeUnit.SECONDS).getExecutionState());
+        loop.get(5, TimeUnit.SECONDS);
+        Assertions.assertFalse(dirty.get());
+        Mockito.verify(promoted, Mockito.times(2)).call();
+        Mockito.verify(promoted).cancelPendingRestore();
     }
 
     @Test

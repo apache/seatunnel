@@ -49,6 +49,7 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.YamlSeaTunnelConfigBuilder;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
+import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.e2e.jobisolation.CheckpointIsolationProbeLog;
 import org.apache.seatunnel.engine.e2e.jobisolation.CheckpointIsolationProbeLog.Event;
@@ -316,6 +317,15 @@ public class JobCheckpointIsolationIT {
     /** The assignment RPC must finish before its enclosing split request can return. */
     @Test
     public void concurrentSplitRequestsLeaveRoomForAssignments() throws Exception {
+        verifyConcurrentReaderCancellation(ThreadShareMode.OFF);
+    }
+
+    @Test
+    public void cancelConcurrentReadersOnCooperativeChildWorkers() throws Exception {
+        verifyConcurrentReaderCancellation(ThreadShareMode.ALL);
+    }
+
+    private void verifyConcurrentReaderCancellation(ThreadShareMode mode) throws Exception {
         prepareProbeDirectory();
         Files.createFile(SPLIT_REQUESTS);
         String source =
@@ -332,6 +342,7 @@ public class JobCheckpointIsolationIT {
         SeaTunnelConfig config = getSeaTunnelConfig(cluster);
         SeaTunnelConfig workerConfig = getSeaTunnelConfig(cluster);
         workerConfig.getEngineConfig().setJobProcessLimit(1);
+        workerConfig.getEngineConfig().setTaskExecutionThreadShareMode(mode);
         // Exercise periodic IPC and the final handoff during concurrent reader cancellation.
         workerConfig.getEngineConfig().setJobMetricsBackupInterval(1);
         workerConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(CONCURRENT_READERS + 2);

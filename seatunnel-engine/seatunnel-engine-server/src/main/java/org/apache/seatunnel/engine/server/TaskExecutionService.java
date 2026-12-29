@@ -495,6 +495,23 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      */
     private void submitThreadShareTask(
             TaskGroupExecutionTracker taskGroupExecutionTracker, List<Task> tasks) {
+        if (runner != null) {
+            // Cancellation may arrive as soon as the context is published. Every child task
+            // must either reach a worker or count down its group here, even during startup.
+            for (Task task : tasks) {
+                if (!taskGroupExecutionTracker.isStopping()) {
+                    try {
+                        task.init();
+                        threadShareTaskQueue.add(new TaskTracker(task, taskGroupExecutionTracker));
+                        continue;
+                    } catch (Exception e) {
+                        taskGroupExecutionTracker.exception(e);
+                    }
+                }
+                taskGroupExecutionTracker.taskDone(task);
+            }
+            return;
+        }
         Stream<TaskTracker> taskTrackerStream =
                 tasks.stream()
                         .map(
@@ -1749,6 +1766,20 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                 : taskQueue.takeFirst();
                 TaskGroupExecutionTracker taskGroupExecutionTracker =
                         taskTracker.taskGroupExecutionTracker;
+                if (runner != null) {
+                    boolean done = runChildCall(taskTracker);
+                    if (done) {
+                        taskGroupExecutionTracker.taskDone(taskTracker.task);
+                        if (exclusiveTaskTracker.get() != null) {
+                            break;
+                        }
+                    } else if (exclusiveTaskTracker.get() == null) {
+                        taskQueue.offer(taskTracker);
+                    }
+                    // Cleanup itself may also have set the interrupt flag.
+                    Thread.interrupted();
+                    continue;
+                }
                 if (taskGroupExecutionTracker.executionCompletedExceptionally()) {
                     taskGroupExecutionTracker.taskDone(taskTracker.task);
                     if (null != exclusiveTaskTracker.get()) {
@@ -1827,6 +1858,56 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 }
             }
         }
+
+        /**
+         * The worker Future spans many deployments. Bind cancellation only to this invocation,
+         * including when the timer promotes the worker to exclusive execution.
+         */
+        private boolean runChildCall(TaskTracker tracker) {
+            TaskGroupExecutionTracker group = tracker.taskGroupExecutionTracker;
+            if (group.isStopping()) {
+                return true;
+            }
+            Long id = tracker.task.getTaskID();
+            synchronized (group.childCalls) {
+                if (group.isStopping()) {
+                    return true;
+                }
+                group.childCalls.put(id, myThread);
+            }
+
+            boolean done = false;
+            Throwable failure = null;
+            try {
+                if (exclusiveTaskTracker.get() == null) {
+                    synchronized (timer) {
+                        timer.timerStart(tracker);
+                    }
+                }
+                myThread.setContextClassLoader(group.context.getClassLoaders().get(id));
+                done = tracker.task.call().isDone();
+            } catch (Throwable error) {
+                failure = error;
+            } finally {
+                synchronized (timer) {
+                    timer.timerStop();
+                }
+                synchronized (group.childCalls) {
+                    group.childCalls.remove(id);
+                }
+                // Do not carry this call's interrupt into taskDone(), IPC or another task.
+                Thread.interrupted();
+            }
+
+            if (failure != null) {
+                if (!(failure instanceof InterruptedException && group.isCancel.get())) {
+                    group.exception(failure);
+                    logger.warning("Exception in " + tracker.task, failure);
+                }
+                return true;
+            }
+            return done || group.isStopping();
+        }
     }
 
     /**
@@ -1852,6 +1933,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
          * @return true if a new worker was created and submitted, false otherwise
          */
         public boolean runNewBusWork(boolean checkTaskQueue) {
+            if (runner != null && !isRunning) {
+                return false;
+            }
             if (!checkTaskQueue || !taskQueue.isEmpty()) {
                 BlockingQueue<Future<?>> futureBlockingQueue = new LinkedBlockingQueue<>();
                 CooperativeTaskWorker cooperativeTaskWorker =
@@ -1880,6 +1964,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         private final AtomicBoolean isCancel = new AtomicBoolean(false);
 
         private final Map<Long, Future<?>> currRunningTaskFuture = new ConcurrentHashMap<>();
+
+        // Child JVM only. The same monitor protects registration, interruption and removal.
+        private final Map<Long, Thread> childCalls = runner == null ? null : new HashMap<>();
 
         /** The concrete deployment whose tasks and resources are tracked by this instance. */
         private final TaskGroupContext context;
@@ -1971,7 +2058,15 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             }
             try {
                 blockingFutures.forEach(f -> f.cancel(true));
-                currRunningTaskFuture.values().forEach(f -> f.cancel(true));
+                if (runner == null) {
+                    currRunningTaskFuture.values().forEach(f -> f.cancel(true));
+                } else {
+                    // Releasing the lock before interrupting would let the worker start another
+                    // group.
+                    synchronized (childCalls) {
+                        childCalls.values().forEach(Thread::interrupt);
+                    }
+                }
             } catch (CancellationException ignore) {
                 // ignore
             }
@@ -2017,7 +2112,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     }
                 }
                 long executionId = context.getExecutionId();
-                if (ex == null) {
+                // A child can observe cancellation before its exception has been recorded.
+                if (ex == null && (runner == null || !isCancel.get())) {
                     logger.info(
                             String.format(
                                     "taskGroup %s complete with FINISHED", taskGroupLocation));
@@ -2108,6 +2204,10 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             } catch (Throwable t) {
                 logger.severe("cancel timer-flush tasks failed", t);
             }
+        }
+
+        private boolean isStopping() {
+            return isCancel.get() || executionCompletedExceptionally();
         }
 
         boolean executionCompletedExceptionally() {
