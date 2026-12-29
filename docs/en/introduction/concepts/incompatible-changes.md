@@ -5,6 +5,17 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Tablestore source completion and recovery
+
+`BATCH` now uses `BaseData` and waits for Tablestore to confirm the full read before finishing.
+Recovery rescans unfinished tables. `STREAMING` replays changes from a checkpointed timestamp.
+Allow for duplicates in both modes. The table's Stream retention period must cover the age of the
+replay timestamp at recovery plus five minutes, or recovery can fail.
+
+Finish batch jobs before upgrading. If an older checkpoint omitted active splits, start a fresh
+full read and reconcile the results with the sink. A full read alone cannot recover historical
+changes to rows that have since been updated or deleted. See [Tablestore recovery](../../connectors/source/Tablestore.md#recovery).
+
 ### Dirty-data collector configuration and extension SPI
 
 These changes apply to the development dirty-data API introduced by #10502.
