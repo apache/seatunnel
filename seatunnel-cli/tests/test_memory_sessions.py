@@ -17,7 +17,9 @@
 
 """Tests for session activity ordering."""
 
-from seatunnel_cli.memory import SessionManager
+import pytest
+
+from seatunnel_cli.memory import SessionLoadError, SessionManager
 
 
 def test_resume_uses_last_active_session_before_creation_order(tmp_path, monkeypatch):
@@ -72,3 +74,21 @@ def test_malformed_session_metadata_does_not_block_healthy_resume(tmp_path):
     manager.save_session([])
     assert manager.get_latest_session_id() == "healthy"
     assert len(manager.list_sessions()) == 1
+
+
+def test_loading_a_corrupt_session_raises_a_typed_error(tmp_path):
+    # A kill mid-save can leave a session file truncated. list_sessions()
+    # tolerates this by skipping the file, but /resume names one session
+    # explicitly and must load exactly that one -- it cannot silently fall
+    # back to a different file. load_session() used to let a bare
+    # JSONDecodeError escape here, which crashed the whole CLI process.
+    manager = SessionManager(tmp_path)
+    (manager.sessions_dir / "dmg.json").write_text('{"session_id": "dmg", "conversation_hist')
+
+    with pytest.raises(SessionLoadError):
+        manager.load_session("dmg")
+
+    # A session that genuinely does not exist is a different failure and
+    # must still be reported as such, not folded into SessionLoadError.
+    with pytest.raises(FileNotFoundError):
+        manager.load_session("never-existed")
