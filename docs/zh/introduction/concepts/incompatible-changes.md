@@ -136,6 +136,13 @@ checkpointing，会在启动构图阶段直接报错）。Sink 仍支持表间�
   - **影响**：本版本创建的数据集中该列为 `int64`，而早期版本创建的是 `int32`。已经存在的数据集保留原有的列类型，因为 Sink 会按已有的 schema 写入，所以其中的 `int32` 列仍会回绕较大的值。
   - **迁移指南**：无需修改配置。如果下游按 `int32` 读取这些列，请改为读取 `int64`。若要在早期版本创建的数据集中存储较大的值，请重新创建数据集，并从数据源重新写入数据。
 
+### JDBC Sink：`field_ide` 在任何语言环境下按相同规则转换大小写
+
+- **行为变更：`field_ide` 不再跟随工作节点的默认语言环境**
+  - **描述**：JDBC Sink 此前使用 JVM 默认语言环境解析 `field_ide` 并转换标识符大小写。在土耳其语或阿塞拜疆语默认语言环境下，`i` 和 `I` 会转换为带点的 `İ` 和不带点的 `ı`：`UPPERCASE` 会把 `user_id` 转为 `USER_İD`，`LOWERCASE` 会把 `USER_ID` 转为 `user_ıd`，而未设置 `field_ide` 或设置为 `ORIGINAL` 的 Sink 会在创建 writer 时失败，报错 `No enum constant ...FieldIdeEnum.ORİGİNAL`。现在这两处转换都使用 `Locale.ROOT`。
+  - **影响**：仅影响默认语言环境为土耳其语或阿塞拜疆语的工作节点。在这些节点上，`UPPERCASE` 和 `LOWERCASE` 现在分别生成 `USER_ID` 和 `user_id`，而此前生成 `USER_İD` 和 `user_ıd`；未设置 `field_ide` 或设置为 `ORIGINAL` 的 Sink 现在可以正常启动。其他默认语言环境的工作节点不受影响。
+  - **迁移指南**：无需修改配置。在这类节点上，如果 Sink 因 `field_ide` 创建或写入了名称中含有 `İ` 或 `ı` 的表或列，请在升级前将其重命名为 ASCII 拼写，否则 Sink 会访问不同的名称。
+
 ### Databend：BINARY 和 VARBINARY 列按字节读取和写入
 
 - **行为变更：Databend 的 `BINARY` 或 `VARBINARY` 列在作业中的类型为 `BYTES`，Sink 按字节写入 `BYTES` 值**
@@ -662,8 +669,11 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
   `vector.dimension` 和 `binary.vector.dimension` 必须 > 0；`row.num`、`split.read-interval`、`map.size`、
   `array.size`、`bytes.length` 和 `string.length` 必须 >= 0；`tinyint.min/max`、`smallint.min/max`、
   `int.min/max`、`bigint.min/max`、`float.min/max`、`double.min/max` 和 `vector.float.min/max`
-  必须满足 min <= max。注意 `row.num = 0`（空 Source）仍然有效。此前设置了无效值且成功运行的现有作业，
+  必须满足 `min <= max`。注意 `row.num = 0`（空 Source）仍然有效。此前设置了无效值且成功运行的现有作业，
   将在启动时快速抛出校验错误并失败。
+- FakeSource 现在会在生成数据前拒绝 `tinyint.template`（`[-128, 127]`）和 `smallint.template`（`[-32768, 32767]`）中的 `null` 或越界值。
+  在 `template` 模式下，空列表 `[]` 也会触发校验异常。显式指定或默认使用 `range` 模式时，空列表仍按配置的范围生成数据。
+  升级时，请移除模板并使用 `range` 模式，或提供非空整数列表，确保每个值都在对应的闭区间内。
 
 ### SQL 数值条件的精度
 

@@ -166,6 +166,13 @@ for connector requirements and the restrictions on shared physical destinations.
   - **Impact**: A dataset created by this version has an `int64` column where an earlier version created `int32`. A dataset that already exists keeps its column types, because the sink writes to the schema it finds, so its `int32` column still wraps large values.
   - **Migration Guide**: No configuration change is needed. If a consumer expects `int32` for these columns, update it to read `int64`. To store large values in a dataset created by an earlier version, recreate the dataset and write the rows again from the source.
 
+### JDBC sink: `field_ide` converts case the same way under every locale
+
+- **Behavior change: `field_ide` no longer follows the worker's default locale**
+  - **Description**: The JDBC sink read `field_ide` and converted identifier case with the JVM default locale. Under a Turkish or Azerbaijani default locale, `i` and `I` convert to the dotted `İ` and the dotless `ı`: `UPPERCASE` turned `user_id` into `USER_İD`, `LOWERCASE` turned `USER_ID` into `user_ıd`, and a sink without `field_ide`, or with `ORIGINAL`, failed when its writer was created, with `No enum constant ...FieldIdeEnum.ORİGİNAL`. Both conversions now use `Locale.ROOT`.
+  - **Impact**: Only workers whose default locale is Turkish or Azerbaijani. There, `UPPERCASE` and `LOWERCASE` now produce `USER_ID` and `user_id` where they produced `USER_İD` and `user_ıd`, and a sink without `field_ide`, or with `ORIGINAL`, now starts. Workers with any other default locale are unchanged.
+  - **Migration Guide**: No configuration change is needed. On such a worker, if the sink created or wrote to tables or columns whose names contain `İ` or `ı` because of `field_ide`, rename them to the ASCII spelling before upgrading, or the sink will address different names.
+
 ### Databend: BINARY and VARBINARY columns are read and written as bytes
 
 - **Behavior change: a Databend `BINARY` or `VARBINARY` column is `BYTES` in the job, and the sink writes a `BYTES` value as its bytes**
@@ -784,10 +791,15 @@ If you project a timestamp as a string in the source query and keep it a `STRING
   `vector.dimension` and `binary.vector.dimension` must be > 0; `row.num`,
   `split.read-interval`, `map.size`, `array.size`, `bytes.length` and `string.length` must be
   >= 0; `tinyint.min/max`, `smallint.min/max`, `int.min/max`, `bigint.min/max`,
-  `float.min/max`, `double.min/max` and `vector.float.min/max` must satisfy min <= max.
+  `float.min/max`, `double.min/max` and `vector.float.min/max` must satisfy `min <= max`.
   Note that `row.num = 0` (empty source) is still valid. Existing jobs that set invalid
   values and previously ran successfully will now fail fast at startup with a validation
   error.
+- Before generating rows, FakeSource now rejects `null` or out-of-range values in
+  `tinyint.template` (`[-128, 127]`) and `smallint.template` (`[-32768, 32767]`).
+  An empty list (`[]`) now fails validation in `template` mode but still uses the configured
+  range in explicit or default `range` mode. To migrate, remove the template and use `range`
+  mode, or supply a non-empty list of integers within the inclusive bounds.
 
 ### SQL Numeric Predicate Precision
 
