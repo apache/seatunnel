@@ -70,31 +70,31 @@ libfb303-xxx.jar
 
 | 名称                           | 类型   | 是否必须 | 默认值                          | 描述                                                                                                   |
 |------------------------------|------|------|------------------------------|------------------------------------------------------------------------------------------------------|
-| warehouse                    | 字符串  | 是    | -                            | warehouse 路径；REST catalog 使用托管 warehouse 名称，而不是存储路径。 |
-| catalog_name                 | 字符串  | 否    | paimon                       | Paimon catalog名称                                                                                     |
-| catalog_type                 | 字符串  | 否    | filesystem                   | catalog 类型：`filesystem`、`hive` 或 `rest`。 |
-| catalog_uri                  | 字符串  | `hive` 或 `rest` 时必填 | -                            | Hive metastore URI 或 REST catalog 服务端点。 |
+| warehouse                    | String | 是    | -                            | warehouse 路径；REST catalog 使用托管 warehouse 名称，而不是存储路径。 |
+| catalog_name                 | String | 否    | paimon                       | Paimon catalog名称                                                                                     |
+| catalog_type                 | String | 否    | filesystem                   | catalog 类型：`filesystem`、`hive` 或 `rest`。 |
+| catalog_uri                  | String | `hive` 或 `rest` 时必填 | -                            | Hive metastore URI 或 REST catalog 服务端点。 |
 | token.provider | String | `rest` 时必填 | - | 认证提供者：仅小写 `bear` 或 `dlf`。 |
 | token | String | `bear` 时必填 | - | Bearer token。 |
 | dlf.access-key-id | String | `dlf` 时必填 | - | DLF access key ID。 |
 | dlf.access-key-secret | String | `dlf` 时必填 | - | DLF access key secret。 |
 | dlf.security-token | String | 否 | - | 可选的临时 DLF security token。 |
 | dlf.region | String | 否 | - | DLF region；未配置时从 `catalog_uri` 推断。 |
-| database                     | 字符串  | 是    | -                            | 数据库名称，不能为空白字符串。                                                                                        |
-| table                        | 字符串  | 是    | -                            | 表名，不能为空白字符串。                                                                                          |
-| user                         | 字符串  | 否    | -                            | paimon开启权限后，用户名                                                                                      |
-| password                     | 字符串  | 否    | -                            | paimon开启权限后，用户名对应密码                                                                                  |
-| hdfs_site_path               | 字符串  | 否    | -                            | 已废弃。hdfs-site.xml 文件路径。新作业建议使用 `paimon.hadoop.conf` 或 `paimon.hadoop.conf-path`                         |
-| schema_save_mode             | 枚举   | 否    | CREATE_SCHEMA_WHEN_NOT_EXIST | Schema保存模式                                                                                           |
-| data_save_mode               | 枚举   | 否    | APPEND_DATA                  | 数据保存模式                                                                                               |
-| paimon.table.primary-keys    | 字符串  | 否    | -                            | 主键字段列表，联合主键使用逗号分隔(注意：分区字段需要包含在主键字段中)                                                                 |
-| paimon.table.partition-keys  | 字符串  | 否    | -                            | 分区字段列表，多字段使用逗号分隔                                                                                     |
-| paimon.table.write-props     | Map  | 否    | -                            | Paimon表初始化指定的属性, [参考](https://paimon.apache.org/docs/master/maintenance/configurations/#coreoptions) |
+| database                     | String | 是    | -                            | 数据库名称，不能为空白字符串。                                                                                        |
+| table                        | String | 是    | -                            | 表名，不能为空白字符串。                                                                                          |
+| user                         | String | 否    | -                            | paimon开启权限后，用户名                                                                                      |
+| password                     | String | 否    | -                            | paimon开启权限后，用户名对应密码                                                                                  |
+| hdfs_site_path               | String | 否    | -                            | 已废弃。hdfs-site.xml 文件路径。新作业建议使用 `paimon.hadoop.conf` 或 `paimon.hadoop.conf-path`                         |
+| schema_save_mode             | Enum | 否    | CREATE_SCHEMA_WHEN_NOT_EXIST | Schema保存模式                                                                                           |
+| data_save_mode               | Enum | 否    | APPEND_DATA                  | 数据保存模式。配置为 `DROP_DATA` 时，Paimon 会通过原生 truncate（`OVERWRITE` 快照提交）清空当前可见数据而非删表重建，因此表元数据、schema 历史、tag、branch 以及受快照保留策略控制的历史快照均会保留。 |
+| paimon.table.primary-keys    | String | 否    | -                            | 主键字段列表，联合主键使用逗号分隔(注意：分区字段需要包含在主键字段中)                                                                 |
+| paimon.table.partition-keys  | String | 否    | -                            | 分区字段列表，多字段使用逗号分隔                                                                                     |
+| paimon.table.write-props     | Map  | 否    | -                            | Paimon 表初始化及运行时动态写入属性（不可变属性仅在自动建表时生效，其余动态属性会在写入已存在表时生效），[参考](https://paimon.apache.org/docs/master/maintenance/configurations/#coreoptions) |
 | table_options                | Map  | 否    | -                            | Sink 侧表属性，仅用于 SaveMode 自动建表（不进入运行时 write-props）。详见下文。                                          |
 | paimon.hadoop.conf           | Map  | 否    | -                            | Hadoop配置文件属性信息                                                                                       |
-| paimon.hadoop.conf-path      | 字符串  | 否    | -                            | Hadoop配置文件目录，用于加载'core-site.xml', 'hdfs-site.xml', 'hive-site.xml'文件配置                               |
+| paimon.hadoop.conf-path      | String  | 否    | -                            | Hadoop配置文件目录，用于加载'core-site.xml', 'hdfs-site.xml', 'hive-site.xml'文件配置                               |
 | paimon.table.non-primary-key | Boolean | 否    | false                        | 控制创建主键表或者非主键表. 当为true时,创建非主键表, 为false时,创建主键表                                                         |
-| branch                       | 字符串  | 否    | -                            | 要写入数据的 Paimon 表分支名称。不配置时写入 main 分支。非 main 分支要求 main 表和目标分支已存在，且不支持 `schema_save_mode=RECREATE_SCHEMA` 或 `data_save_mode=DROP_DATA`。 |
+| branch                       | String  | 否    | -                            | 要写入数据的 Paimon 表分支名称。不配置时写入 main 分支。非 main 分支要求 main 表和目标分支已存在，且不支持 `schema_save_mode=RECREATE_SCHEMA` 或 `data_save_mode=DROP_DATA`。 |
 | multi_table_sink_replica     | int    | 否    | 1                            | 多表写入模式下每张表的 writer 副本数。请保持为 1：Paimon writer 尚未声明副本模式，取值大于 1 会被拒绝。详见 [Sink 常用选项](../common-options/sink-common-options.md)。                                      |
 
 ### table_options [Map]
@@ -102,6 +102,10 @@ libfb303-xxx.jar
 Sink 侧表属性，仅在 SaveMode 自动建表时生效（例如 `schema_save_mode` 为 `CREATE_SCHEMA_WHEN_NOT_EXIST` 或 `RECREATE_SCHEMA`）。**不会**对已存在表执行 ALTER，也**不会**改变由 `paimon.table.write-props` 派生的运行时 writer 设置（例如 `changelog-producer` / `changelog-tmp-path`）。
 
 `table_options` 会合并进自动建表使用的 schema options。**键冲突时以 `paimon.table.write-props` 为准**，保证仅配置 write-props 的存量作业行为不变。`paimon.table.write-props` 仍作为运行时 writer 配置。键名使用 [Paimon CoreOptions](https://paimon.apache.org/docs/master/maintenance/configurations/#coreoptions)；SeaTunnel 不维护白名单，非法键在 Paimon 建表时失败。空白键与 null 值会在作业提交阶段被拒绝。
+
+> **升级提示**
+>
+> 支持在已存在表上动态生效 `paimon.table.write-props` 后，配置在 `paimon.table.write-props` 中的可变 Paimon 写入选项（例如 `write-buffer-size`、`file.format`、compaction 或快照保留参数）在目标表已存在时也会于运行时生效，同时不会修改已持久化的 catalog/metastore 表属性。不可变建表参数（如 `bucket`、`bucket-key`、`merge-engine`）以及 `changelog-producer` / `changelog-tmp-path` 在已存在表上仍会被跳过。升级前请排查写入已有 Paimon 表的存量作业配置，清理此前未生效但不需要在运行时覆盖的 `paimon.table.write-props` 项。
 
 示例：
 
@@ -167,6 +171,10 @@ Cdc采集支持有限数量的模式更改。目前支持的模式更改包括�
 * 删除列。
 
 * 重命名列（可与上文“修改列类型”中列出的类型加宽、列位置、注释、可空性变更同时进行——当新旧列名不同时，变更处理器会在同一步骤中应用这些更新并重命名该列）。
+
+### 字段名对齐
+
+当写入已存在的 Paimon 目标表、且上游列顺序与目标表列顺序不一致时（例如经过 Transform 重排字段，或目标表在外部预先建好），Paimon Sink 会按**精确字段名**（区分大小写）而非列位置将上游字段对齐到目标表列，嵌套 `ROW` 字段同样支持按字段名对齐。上下游每一层（包含嵌套 `ROW` 值为 `null` 时）的字段数量、字段名以及字段类型仍需精确匹配，缺失、多余或类型不兼容的字段会被拒绝。
 
 ## 示例
 
@@ -579,7 +587,7 @@ sink {
 
 |               名称               |  类型  | 是否必须 |   默认值    |        描述        |
 |--------------------------------|------|------|----------|------------------|
-| dynamic-bucket.target-row-num  | long | 是    | 2000000L | 控制一个bucket的写入的行数 |
+| dynamic-bucket.target-row-num  | long | 否    | 2000000L | 控制一个bucket的写入的行数 |
 | dynamic-bucket.initial-buckets | int  | 否    |          | 控制初始化桶的数量        |
 
 ```hocon

@@ -428,7 +428,7 @@ sink {
 
 **监控和调优**:
 
-如果单副本写入成为瓶颈（例如写入延迟持续升高、队列堆积明显），可逐步增加 `multi_table_sink_replica` 并结合目标端能力评估收益。只有 writer 声明了副本模式的 Sink 才接受大于 1 的取值，目前即每张表都有主键、且未开启 `is_exactly_once` 的 Jdbc；其他 Sink 请保持为 1。
+如果单副本写入成为瓶颈（例如写入延迟持续升高、队列堆积明显），可逐步增加 `multi_table_sink_replica` 并结合目标端能力评估收益。只有 writer 声明了副本模式的 Sink 才接受大于 1 的取值，目前即每张表都有主键（来自表结构或 `primary_keys`）、且未开启 `is_exactly_once` 的 Jdbc；其他 Sink 请保持为 1。
 
 ### 10.3 模式管理
 

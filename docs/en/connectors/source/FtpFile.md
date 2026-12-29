@@ -73,10 +73,11 @@ If you use SeaTunnel Engine, It automatically integrated the hadoop jar when you
 | skip_header_row_number      | long    | no       | 0                           |
 | schema                      | config  | no       | -                           |
 | sheet_name                  | string  | no       | -                           |
+| excel_use_header_line      | boolean | no       | false                       |
 | excel_engine                | string  | no       | POI                         |
 | poi_excel_max_file_size     | long    | no       | 52428800                    |
-| xml_row_tag                 | string  | no       | -                           |
-| xml_use_attr_format         | boolean | no       | -                           |
+| xml_row_tag | string | conditional | - |
+| xml_use_attr_format | boolean | conditional | - |
 | csv_use_header_line         | boolean | no       | false                           |
 | file_filter_pattern         | string  | no       | -                           |
 | filename_extension          | string  | no       | -                           |
@@ -467,13 +468,13 @@ The maximum Excel file size in bytes that the POI engine can read. The default v
 
 ### xml_row_tag [string]
 
-Only need to be configured when file_format is xml.
+Only need to be configured when file_format is xml. Required when reading `xml` files.
 
 Specifies the tag name of the data rows within the XML file.
 
 ### xml_use_attr_format [boolean]
 
-Only need to be configured when file_format is xml.
+Only need to be configured when file_format is xml. Required when reading `xml` files.
 
 Specifies Whether to process data using the tag attribute format.
 
@@ -503,10 +504,10 @@ The compress codec of archive files and the details that supported as the follow
 
 | archive_compress_codec | file_format        | archive_compress_suffix |
 |------------------------|--------------------|-------------------------|
-| ZIP                    | txt,json,excel,xml | .zip                    |
-| TAR                    | txt,json,excel,xml | .tar                    |
-| TAR_GZ                 | txt,json,excel,xml | .tar.gz                 |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                    | txt,json,csv,excel,xml | .zip                    |
+| TAR                    | txt,json,csv,excel,xml | .tar                    |
+| TAR_GZ                 | txt,json,csv,excel,xml | .tar.gz                 |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 Note: gz compressed excel file needs to compress the original file or specify the file suffix, such as e2e.xls ->e2e_test.xls.gz
@@ -742,6 +743,10 @@ FtpFile {
         }
       }
       path = "/apps/hive/demo/student"
+      host = "192.168.31.48"
+      port = 21
+      user = tyrantlucifer
+      password = tianchao
       file_format_type = "json"
     },
     {
@@ -752,8 +757,13 @@ FtpFile {
         }
       }
       path = "/apps/hive/demo/teacher"
+      host = "192.168.31.48"
+      port = 21
+      user = tyrantlucifer
+      password = tianchao
       file_format_type = "json"
     }
+  ]
 }
 
 ```

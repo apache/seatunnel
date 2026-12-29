@@ -306,7 +306,7 @@ sink {
 
     # Multi-table configuration
     multi_table_sink_replica = 4 # replicas per table (applies to all tables)
-    # Jdbc routes replicas by the primary key, so every table needs one
+    # Jdbc routes replicas by the primary key, so every table needs one (schema or primary_keys)
     # (from its schema or from primary_keys)
   }
 }
@@ -617,7 +617,7 @@ multi_table_sink_replica = 2  # Double capacity
 ```
 
 A value above 1 is accepted only for a sink whose writer declares a replica mode, today Jdbc with
-a primary key for every table and without `is_exactly_once`. Other sinks keep the value at 1.
+a primary key for every table (from its schema or `primary_keys`) and without `is_exactly_once`. Other sinks keep the value at 1.
 
 ### 10.3 Schema Management
 
