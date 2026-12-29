@@ -215,7 +215,10 @@ public class ExpressionUtilsTest {
         for (boolean caseSensitive : new boolean[] {false, true}) {
             for (String predicate :
                     new String[] {
-                        "info.name IS NULL", "INFO.name IS NULL", "t.info.name IS NULL"
+                        "info.name IS NULL",
+                        "INFO.name IS NULL",
+                        "t.info.name IS NULL",
+                        "test.events.info.name IS NULL"
                     }) {
                 Delete delete = (Delete) CCJSqlParserUtil.parse("DELETE FROM t WHERE " + predicate);
                 Assertions.assertThrows(
@@ -231,6 +234,43 @@ public class ExpressionUtilsTest {
                     ExpressionUtils.convert(qualifiedDelete.getWhere(), schema, caseSensitive)
                             .toString());
         }
+    }
+
+    @Test
+    void testNamespaceTableQualifierIsStrippedBeforeResolving() throws Exception {
+        // The full DELETE target prefix (namespace.table) must be dropped
+        // before the field path is resolved, in both case modes.
+        Schema schema =
+                new Schema(
+                        Types.NestedField.optional(1, "TRADEDATE", Types.IntegerType.get()),
+                        Types.NestedField.optional(
+                                2,
+                                "info",
+                                Types.StructType.of(
+                                        Types.NestedField.optional(
+                                                3, "Name", Types.StringType.get()))));
+        Delete delete =
+                (Delete)
+                        CCJSqlParserUtil.parse(
+                                "DELETE FROM test.events WHERE test.events.tradedate >= 20170101"
+                                        + " AND test.events.tradedate <= 20170131");
+        assertEquals(
+                Expressions.and(
+                                Expressions.greaterThanOrEqual("TRADEDATE", 20170101L),
+                                Expressions.lessThanOrEqual("TRADEDATE", 20170131L))
+                        .toString(),
+                ExpressionUtils.convert(delete.getWhere(), schema, false).toString());
+        Delete exactDelete =
+                (Delete)
+                        CCJSqlParserUtil.parse(
+                                "DELETE FROM test.events WHERE test.events.TRADEDATE = 20170101"
+                                        + " AND test.events.info.Name = '1'");
+        assertEquals(
+                Expressions.and(
+                                Expressions.equal("TRADEDATE", 20170101L),
+                                Expressions.equal("info.Name", "1"))
+                        .toString(),
+                ExpressionUtils.convert(exactDelete.getWhere(), schema, true).toString());
     }
 
     @Test

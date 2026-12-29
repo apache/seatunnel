@@ -292,7 +292,9 @@ public class ExpressionUtils {
      * can never target a different column than intended. Qualified nested references (for example
      * {@code info.name}) resolve segment by segment and keep their full canonical path; a leading
      * qualifier that matches no schema field even ignoring case is treated as a table qualifier and
-     * dropped. Unresolved references return {@code null} here; {@link #resolveColumnName} then
+     * dropped, segment by segment, so a namespace.table prefix (test.events.tradedate) is
+     * stripped in full before the field path is resolved. Unresolved references return
+     * {@code null} here; {@link #resolveColumnName} then
      * rejects unresolved nested references outright and emits other unresolved names by their leaf
      * name, leaving those for Iceberg's binder to reject.
      */
@@ -306,18 +308,37 @@ public class ExpressionUtils {
             return field;
         }
         String[] segments = columnName.split("\\.");
-        if (segments.length > 1 && !isTopLevelField(schema, segments[0])) {
-            // Leading table qualifier (for example t.id): resolve the remainder.
-            String remainder = columnName.substring(segments[0].length() + 1);
+        while (true) {
+            if (!caseSensitive) {
+                field = resolveCaseInsensitive(schema, columnName, segments);
+                if (field != null) {
+                    return field;
+                }
+            }
+            if (segments.length <= 1 || isTopLevelField(schema, segments[0])) {
+                // Nothing left to strip, or the leading segment names a schema
+                // field (for example the info struct in info.name): never strip
+                // it, so an unresolved nested reference cannot degrade to a
+                // same-named top-level field.
+                return null;
+            }
+            // Leading qualifier that matches no schema field even ignoring
+            // case: a table qualifier, or one segment of a namespace.table
+            // prefix (for example test.events.tradedate). Strip it and retry
+            // the remainder, so the full DELETE target prefix is dropped
+            // before the field path is resolved.
+            String remainder = columnName.substring(columnName.indexOf('.') + 1);
             field = schema.findField(remainder);
             if (field != null) {
                 return field;
             }
+            columnName = remainder;
             segments = remainder.split("\\.");
         }
-        if (caseSensitive) {
-            return null;
-        }
+    }
+
+    private static Types.NestedField resolveCaseInsensitive(
+            org.apache.iceberg.Schema schema, String columnName, String[] segments) {
         List<Types.NestedField> level = schema.columns();
         Types.NestedField resolved = null;
         for (String segment : segments) {
