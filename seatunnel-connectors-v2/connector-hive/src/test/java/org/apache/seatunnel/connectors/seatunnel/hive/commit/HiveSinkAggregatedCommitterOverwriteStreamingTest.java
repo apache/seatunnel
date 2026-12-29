@@ -33,6 +33,7 @@ import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
@@ -395,7 +396,35 @@ class HiveSinkAggregatedCommitterOverwriteStreamingTest {
                 // Hadoop's local mkdirs requires winutils.exe to set permissions on Windows.
                 Files.createDirectories(Paths.get(filePath));
             }
+
+            @Override
+            public boolean deleteEmptyDirectory(String filePath) {
+                // Hadoop's local listStatus calls NativeIO.Windows.access0 during close.
+                Path path = Paths.get(filePath);
+                try {
+                    return Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
+                            && Files.deleteIfExists(path);
+                } catch (IOException e) {
+                    // Parent cleanup is best-effort, including when other transactions remain.
+                    return false;
+                }
+            }
         };
+    }
+
+    @Test
+    void shouldOnlyDeleteEmptyDirectoriesOnLocalFileSystem(@TempDir Path tempDir) throws Exception {
+        try (HadoopFileSystemProxy fs = localFileSystem()) {
+            Path parent = Files.createDirectory(tempDir.resolve("staging"));
+            Path child = Files.writeString(parent.resolve("pending"), "data");
+            Assertions.assertFalse(fs.deleteEmptyDirectory(parent.toString()));
+            Assertions.assertFalse(fs.deleteEmptyDirectory(child.toString()));
+            Assertions.assertEquals("data", Files.readString(child));
+            Files.delete(child);
+            Assertions.assertTrue(fs.deleteEmptyDirectory(parent.toString()));
+            Assertions.assertFalse(Files.exists(parent));
+            Assertions.assertFalse(fs.deleteEmptyDirectory(parent.toString()));
+        }
     }
 
     @Test
