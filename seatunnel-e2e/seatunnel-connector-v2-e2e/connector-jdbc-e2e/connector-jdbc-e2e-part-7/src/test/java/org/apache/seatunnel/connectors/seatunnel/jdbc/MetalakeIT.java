@@ -89,6 +89,19 @@ public class MetalakeIT extends SeaTunnelContainer {
 
     private static final String DRIVER_CLASS = "com.mysql.cj.jdbc.Driver";
 
+    /**
+     * Downloads Gravitino from GitHub and uses the Apache archive when that fails. Both hold the
+     * same file, so an interrupted download continues from the other source. A stalled transfer is
+     * stopped after 60 seconds and retried.
+     */
+    private static final String GRAVITINO_DOWNLOAD_COMMAND =
+            "for url in"
+                    + " https://github.com/apache/gravitino/releases/download/v0.9.1/gravitino-0.9.1-bin.tar.gz"
+                    + " https://archive.apache.org/dist/gravitino/0.9.1/gravitino-0.9.1-bin.tar.gz;"
+                    + " do curl -C - --retry 5 --retry-all-errors --connect-timeout 30"
+                    + " --speed-limit 10240 --speed-time 60"
+                    + " -L -f -k -o gravitino-0.9.1-bin.tar.gz $url && break; done";
+
     private static final List<String> CONFIG_FILE =
             Lists.newArrayList("/mysql_to_mysql_with_metalake.conf");
     private static final String CREATE_SQL =
@@ -150,7 +163,9 @@ public class MetalakeIT extends SeaTunnelContainer {
                 server.execInContainer(
                         "bash",
                         "-c",
-                        "mkdir -p /tmp/gravitino && cd /tmp/gravitino && curl -C - --retry 5 -L -f -k -o gravitino-0.9.1-bin.tar.gz https://archive.apache.org/dist/gravitino/0.9.1/gravitino-0.9.1-bin.tar.gz && tar -zxvf gravitino-0.9.1-bin.tar.gz && cd /tmp/gravitino/gravitino-0.9.1-bin && ./bin/gravitino.sh start");
+                        "mkdir -p /tmp/gravitino && cd /tmp/gravitino && "
+                                + GRAVITINO_DOWNLOAD_COMMAND
+                                + " && tar -zxvf gravitino-0.9.1-bin.tar.gz && cd /tmp/gravitino/gravitino-0.9.1-bin && ./bin/gravitino.sh start");
         // Without this check a failed download or extraction only surfaces as the readiness
         // timeout below, which hides the actual error.
         Assertions.assertEquals(
