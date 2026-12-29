@@ -85,6 +85,7 @@ import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.context.SeaTunnelSplitEnumeratorContext;
+import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupIsExecutingOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupAddressOperation;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 import org.apache.seatunnel.engine.server.task.operation.checkpoint.BarrierFlowOperation;
@@ -114,6 +115,7 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.core.HazelcastOverloadException;
 import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.MetricsCollectionContext;
 import com.hazelcast.internal.serialization.Data;
@@ -1568,6 +1570,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
     @Timeout(30)
     void finishedIdleGroupRemainsReachableForLateCheckpointsUntilClean() throws Exception {
         long jobId = 72001L;
+        AtomicInteger attempts = new AtomicInteger();
+        CountDownLatch acknowledge = new CountDownLatch(1);
         long taskId = 11L;
         TaskGroupLocation group = new TaskGroupLocation(jobId, 1, 1L);
         TaskLocation taskLoc = new TaskLocation(group, taskId, 0);
@@ -1578,7 +1582,11 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         CompletableFuture<TaskExecutionState> terminal = new CompletableFuture<>();
         Mockito.doAnswer(
                         call -> {
+                            if (attempts.incrementAndGet() == 1) {
+                                throw new HazelcastOverloadException("no call ID");
+                            }
                             terminal.complete(call.getArgument(1));
+                            assertTrue(acknowledge.await(15, TimeUnit.SECONDS));
                             return null;
                         })
                 .when(owner)
@@ -1614,8 +1622,35 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             TaskExecutionState finished = terminal.get(15, TimeUnit.SECONDS);
             assertEquals(ExecutionState.FINISHED, finished.getExecutionState());
             assertEquals(Long.valueOf(201L), finished.getExecutionId());
-            // Active probe matches thread mode (false after FINISHED), while capacity is retained.
+            // The Worker has released this task, but the recovering Master still needs its ID.
             assertFalse(manager.active(group));
+            SeaTunnelServer worker = Mockito.mock(SeaTunnelServer.class);
+            Mockito.when(worker.getTaskExecutionService()).thenReturn(owner);
+            Mockito.when(owner.getProcesses()).thenReturn(manager);
+            CheckTaskGroupIsExecutingOperation probe =
+                    new CheckTaskGroupIsExecutingOperation(group);
+            probe.setService(worker);
+            try {
+                probe.runInternal();
+                assertEquals(Long.valueOf(201L), probe.getResponse());
+                // Replaying DEPLOYING while the acknowledgement is pending must not restart it.
+                assertTrue(
+                        manager.deploy(
+                                        singleTaskInfo(
+                                                jobId,
+                                                201L,
+                                                group,
+                                                new IdleFinishingTask(jobId, taskLoc.getTaskID())))
+                                .isSuccess());
+                assertFalse(manager.active(group));
+            } finally {
+                acknowledge.countDown();
+            }
+            await().atMost(5, TimeUnit.SECONDS)
+                    .until(() -> manager.pendingTerminalExecution(group) == null);
+            probe.runInternal();
+            assertEquals(Boolean.FALSE, probe.getResponse());
+            assertEquals(2, attempts.get());
 
             TaskGroupLocation otherJob = new TaskGroupLocation(jobId + 1, 1, 1L);
             TaskDeployState overCapacity =
@@ -3031,6 +3066,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                                     groups.subList(0, 8).stream().noneMatch(manager::active)
                                             && notifications.size() == 7);
             assertTrue(manager.active(groups.get(8)));
+            assertEquals(Long.valueOf(1L), manager.pendingTerminalExecution(groups.get(0)));
             assertTrue(ProcessHandle.of(pids.get(0)).map(ProcessHandle::isAlive).orElse(false));
             assertEquals(Set.of(3L, 4L, 5L, 6L, 7L, 8L, 103L), new HashSet<>(notifications));
 
@@ -3044,6 +3080,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                                             new PidReportingTask(1L, probeKey(job, "retry"))))
                             .isSuccess());
             assertEquals(pids.get(0), pids.get(10));
+            assertNull(manager.pendingTerminalExecution(groups.get(0)));
             manager.cancel(groups.get(0));
             await().atMost(10, TimeUnit.SECONDS).until(() -> !manager.active(groups.get(0)));
             manager.cancel(groups.get(8));
@@ -3052,10 +3089,13 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             await().atMost(10, TimeUnit.SECONDS).until(() -> notifications.size() == 9);
             assertEquals(
                     Set.of(3L, 4L, 5L, 6L, 7L, 8L, 9L, 101L, 103L), new HashSet<>(notifications));
+            assertEquals(Long.valueOf(2L), manager.pendingTerminalExecution(groups.get(1)));
             rejectOnce.set(true);
             remote.complete(null);
             await().atMost(10, TimeUnit.SECONDS).until(() -> notifications.size() == 11);
             assertFalse(rejectOnce.get());
+            await().atMost(5, TimeUnit.SECONDS)
+                    .until(() -> manager.pendingTerminalExecution(groups.get(1)) == null);
             assertEquals(
                     Set.of(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 101L, 103L),
                     new HashSet<>(notifications));
@@ -3113,6 +3153,21 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         assertEquals(expectedAttempts, attempts.get());
         Mockito.verify(request, Mockito.never()).invoke();
         assertFalse(backup.uncertain());
+    }
+
+    @Test
+    void rejectedCallIdDoesNotFenceLaterBackups() {
+        JobProcessMetrics.Live live = new JobProcessMetrics.Live();
+        JobProcessMetrics.Backup first = live.reservePeriodic();
+        InvocationBuilder request = Mockito.mock(InvocationBuilder.class);
+        Mockito.doThrow(new HazelcastOverloadException("no call ID")).when(request).invoke();
+        first.send(Runnable::run, () -> request, false);
+        assertFalse(first.uncertain());
+        JobProcessMetrics.Backup next = live.reservePeriodic();
+        assertNotNull(next);
+        InvocationBuilder admitted = metricsRequest(CompletableFuture.completedFuture(null));
+        next.send(Runnable::run, () -> admitted, false);
+        Mockito.verify(admitted).invoke();
     }
 
     @Test

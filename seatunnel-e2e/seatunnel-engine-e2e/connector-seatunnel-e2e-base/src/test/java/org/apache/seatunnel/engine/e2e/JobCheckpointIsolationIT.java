@@ -529,6 +529,18 @@ public class JobCheckpointIsolationIT {
                 }
             } else {
                 Assertions.assertTrue(groups.stream().noneMatch(tasks::isGroupActive));
+                // The Master may publish CANCELED just before its RPC response reaches the Worker.
+                Awaitility.await()
+                        .atMost(JOB_STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                        .until(
+                                () ->
+                                        groups.stream()
+                                                .allMatch(
+                                                        group ->
+                                                                tasks.getProcesses()
+                                                                                .pendingTerminalExecution(
+                                                                                        group)
+                                                                        == null));
             }
         } finally {
             cancelQuietly(job);

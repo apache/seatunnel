@@ -291,6 +291,13 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                 Mockito.verify(owner, Mockito.never())
                         .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
             } else {
+                // Exit releases the fence. The Worker still owns the receipt until the separate
+                // status callback gets a reply, without holding up the exit thread.
+                assertEquals(Long.valueOf(17L), manager.pendingTerminalExecution(group));
+                Mockito.verify(owner, Mockito.never())
+                        .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
+                runNextCallback(callbacks);
+                Assertions.assertNull(manager.pendingTerminalExecution(group));
                 Mockito.verify(owner)
                         .notifyTaskStatusToMaster(
                                 Mockito.eq(group),

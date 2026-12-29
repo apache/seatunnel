@@ -23,6 +23,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 
+import com.hazelcast.core.HazelcastOverloadException;
 import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.MetricsCollectionContext;
 import com.hazelcast.spi.impl.operationservice.InvocationBuilder;
@@ -154,7 +155,18 @@ final class JobProcessMetrics {
                 return;
             }
             try {
-                request.invoke().whenComplete((ignored, error) -> finish(error));
+                CompletionStage<?> transport;
+                try {
+                    transport = request.invoke();
+                } catch (HazelcastOverloadException refused) {
+                    // No call ID was assigned. Unlike a timeout, this cannot leave a late write.
+                    synchronized (this) {
+                        authorized = false;
+                    }
+                    finish(refused);
+                    return;
+                }
+                transport.whenComplete((ignored, error) -> finish(error));
             } catch (RuntimeException failed) {
                 // Even a synchronous rejection here can no longer prove the write was skipped.
                 result.completeExceptionally(failed);

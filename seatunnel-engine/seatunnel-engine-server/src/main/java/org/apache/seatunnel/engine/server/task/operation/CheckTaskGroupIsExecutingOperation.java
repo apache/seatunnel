@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.task.operation;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
@@ -32,7 +33,9 @@ public class CheckTaskGroupIsExecutingOperation extends TracingOperation
         implements IdentifiedDataSerializable {
 
     private TaskGroupLocation taskGroupLocation;
-    private Boolean response;
+    // Preserve the Boolean response for live, missing and thread-mode groups. Only a released
+    // process group awaiting its Master acknowledgement returns its execution ID.
+    private Object response;
 
     public CheckTaskGroupIsExecutingOperation() {}
 
@@ -44,7 +47,11 @@ public class CheckTaskGroupIsExecutingOperation extends TracingOperation
     public void runInternal() {
         SeaTunnelServer server = getService();
         try {
-            response = server.getTaskExecutionService().isGroupActive(taskGroupLocation);
+            TaskExecutionService tasks = server.getTaskExecutionService();
+            response =
+                    tasks.getProcesses() == null
+                            ? tasks.isGroupActive(taskGroupLocation)
+                            : tasks.getProcesses().probeExecution(taskGroupLocation);
         } catch (TaskGroupContextNotFoundException e) {
             response = false;
         }

@@ -227,18 +227,11 @@ public class PhysicalVertex {
                             "The task %s is in state %s when init state future",
                             taskFullName, currExecutionState));
         }
-        // if the task state is RUNNING
-        // We need to check the real running status of Task from taskExecutionServer.
-        // Because the state may be RUNNING when the cluster is restarted, but the Task no longer
-        // exists.
-        if (ExecutionState.RUNNING.equals(currExecutionState)) {
-            if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
-                updateTaskState(ExecutionState.FAILING);
-            }
-        } else if (ExecutionState.DEPLOYING.equals(currExecutionState)) {
-            if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
-                updateTaskState(ExecutionState.FAILING);
-            }
+        // Recovery may observe a released process while the Worker still owns its terminal RPC.
+        if ((currExecutionState == ExecutionState.RUNNING
+                        || currExecutionState == ExecutionState.DEPLOYING)
+                && !checkTaskGroupIsExecuting(taskGroupLocation, currentExecutionId)) {
+            updateTaskState(ExecutionState.FAILING);
         }
         return new PassiveCompletableFuture<>(this.taskFuture);
     }
@@ -248,7 +241,8 @@ public class PhysicalVertex {
         stateProcess();
     }
 
-    private boolean checkTaskGroupIsExecuting(TaskGroupLocation taskGroupLocation) {
+    private boolean checkTaskGroupIsExecuting(
+            TaskGroupLocation taskGroupLocation, Long recoveringExecutionId) {
         IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
         SlotProfile slotProfile =
@@ -275,7 +269,13 @@ public class PhysicalVertex {
                                     worker)
                             .invoke();
             try {
-                return (Boolean) invoke.get();
+                Object response = invoke.get();
+                if (response instanceof Long) {
+                    // Only takeover can wait for a released process attempt. Cancellation keeps
+                    // its inactive-group behavior and a later attempt must never inherit this ID.
+                    return response.equals(recoveringExecutionId);
+                }
+                return (Boolean) response;
             } catch (InterruptedException | ExecutionException e) {
                 log.error(
                         String.format(
@@ -520,7 +520,7 @@ public class PhysicalVertex {
     private void noticeTaskExecutionServiceCancel() {
         // Check whether the node exists, and whether the Task on the node exists. If there is no
         // direct update state
-        if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
+        if (!checkTaskGroupIsExecuting(taskGroupLocation, null)) {
             updateTaskState(ExecutionState.CANCELED);
             return;
         }

@@ -58,6 +58,7 @@ import org.apache.seatunnel.engine.server.task.operation.source.LastCheckpointNo
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.core.HazelcastOverloadException;
 import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.MetricsCollectionContext;
 import com.hazelcast.internal.serialization.InternalSerializationService;
@@ -156,6 +157,8 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
 
     /** Guarded by {@code this}: one generation per local job, including startup. */
     private final Map<Long, Generation> jobProcesses = new HashMap<>();
+    // A local receipt outlives the child. Recovery must still find it until the Master responds.
+    private final Map<TaskGroupLocation, Deployment> pendingTerminals = new HashMap<>();
     // A failed rmdir must keep the reservation, but an empty leaf cannot run a task.
     private final Map<Long, Path> pendingCleanup = new HashMap<>();
     private final JobProcessMetrics metrics = new JobProcessMetrics();
@@ -485,6 +488,17 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                 return TaskDeployState.failed(
                         new IllegalStateException("Cannot deploy " + location));
             }
+            // A new Master can replay DEPLOYING after the child finished and was released.
+            Deployment ending = pendingTerminals.get(location);
+            if (ending != null
+                    && ending.executionId == deployment.executionId
+                    && !active(location)
+                    && ending.result.isDone()) {
+                return Objects.equals(ending.claim.getSequence(), sequence)
+                        ? ending.result.getNow(null)
+                        : TaskDeployState.failed(
+                                new IllegalStateException("Another grant owns " + location));
+            }
             pending = jobProcesses.get(jobId);
             launcher = pending == null;
             if (launcher) {
@@ -514,6 +528,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
             }
             previous = pending.groups.putIfAbsent(location, deployment);
             if (previous == null) {
+                pendingTerminals.remove(location);
                 if (child != null) {
                     child.retained.remove(location);
                 }
@@ -606,14 +621,8 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                 Deployment dep = entry.getValue();
                 if (dep.cancelRequested) {
                     TaskGroupLocation loc = entry.getKey();
-                    executor.execute(
-                            () ->
-                                    owner.notifyTaskStatusToMaster(
-                                            loc,
-                                            new TaskExecutionState(
-                                                    loc,
-                                                    ExecutionState.CANCELED,
-                                                    dep.executionId)));
+                    submitTerminal(
+                            new TaskExecutionState(loc, ExecutionState.CANCELED, dep.executionId));
                 }
             }
             if (error instanceof Error) {
@@ -639,12 +648,8 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                 Deployment dep = entry.getValue();
                 dep.result.complete(accepted);
                 TaskGroupLocation loc = entry.getKey();
-                executor.execute(
-                        () ->
-                                owner.notifyTaskStatusToMaster(
-                                        loc,
-                                        new TaskExecutionState(
-                                                loc, ExecutionState.CANCELED, dep.executionId)));
+                submitTerminal(
+                        new TaskExecutionState(loc, ExecutionState.CANCELED, dep.executionId));
             }
             pending.ready.complete(null);
             return accepted;
@@ -920,6 +925,21 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         return active(location);
     }
 
+    /** Read both states under one lock so release and redeployment cannot split the probe. */
+    public synchronized Object probeExecution(TaskGroupLocation location) {
+        if (active(location)) {
+            return true;
+        }
+        Long pending = pendingTerminalExecution(location);
+        return pending == null ? Boolean.FALSE : pending;
+    }
+
+    /** A pending notification is neither an active task nor a retained checkpoint callback. */
+    public synchronized Long pendingTerminalExecution(TaskGroupLocation location) {
+        Deployment pending = pendingTerminals.get(location);
+        return pending == null ? null : pending.executionId;
+    }
+
     synchronized boolean active(TaskGroupLocation location) {
         Generation generation = jobProcesses.get(location.getJobId());
         return generation != null
@@ -1073,6 +1093,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         List<Child> remaining;
         synchronized (this) {
             stopped = true;
+            pendingTerminals.clear();
             // Keep ownership visible to concurrent probes until each exit is confirmed.
             remaining = liveChildren();
         }
@@ -1163,13 +1184,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         } else if (!rejected && deployment.terminal != null) {
             deployment.terminal.fenced.complete(null);
         } else if (terminal != null) {
-            TaskExecutionState report = terminal;
-            if (rejected) {
-                // A synchronous deploy caller can still hold the master's vertex lock.
-                executor.execute(() -> owner.notifyTaskStatusToMaster(group, report));
-            } else {
-                owner.notifyTaskStatusToMaster(group, report);
-            }
+            submitTerminal(terminal);
         }
     }
 
@@ -1200,7 +1215,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         if (child.finalReceipt != null) {
             child.finalReceipt.fenced.complete(null);
         } else if (finalState != null) {
-            owner.notifyTaskStatusToMaster(finalState.getTaskGroupLocation(), finalState);
+            submitTerminal(finalState);
         }
         // An early OS exit can win before the deploy continuation removes the group. The
         // receipt, conditional on deploy success, already owns its only terminal notification.
@@ -1255,7 +1270,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
             deployment.result.thenAccept(
                     result -> {
                         if (result.isSuccess()) {
-                            executor.execute(() -> owner.notifyTaskStatusToMaster(group, state));
+                            submitTerminal(state);
                         }
                     });
         }
@@ -1295,6 +1310,46 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                         new ReportMetricsOperation(snapshot),
                         node.getMasterAddress())
                 .setAsync();
+    }
+
+    /** Keep status delivery off IPC, lease and exit threads, including after a refused call ID. */
+    private void submitTerminal(TaskExecutionState state) {
+        synchronized (this) {
+            if (stopped) {
+                return;
+            }
+        }
+        try {
+            executor.execute(
+                    () -> {
+                        TaskGroupLocation group = state.getTaskGroupLocation();
+                        try {
+                            owner.notifyTaskStatusToMaster(group, state);
+                        } catch (HazelcastOverloadException refused) {
+                            // The invocation could not register. No Future exists for the usual
+                            // retry loop.
+                            retryTerminal(state, refused);
+                            return;
+                        }
+                        synchronized (this) {
+                            if (Objects.equals(
+                                    pendingTerminalExecution(group), state.getExecutionId())) {
+                                pendingTerminals.remove(group);
+                            }
+                        }
+                    });
+        } catch (RejectedExecutionException rejected) {
+            retryTerminal(state, rejected);
+        }
+    }
+
+    private void retryTerminal(TaskExecutionState state, RuntimeException cause) {
+        log.warn(
+                "Retrying terminal submission for {} execution {}",
+                state.getTaskGroupLocation(),
+                state.getExecutionId(),
+                cause);
+        CompletableFuture.delayedExecutor(1, TimeUnit.SECONDS).execute(() -> submitTerminal(state));
     }
 
     /** One group registry across startup and publication. Only the manager lock mutates it. */
@@ -1684,6 +1739,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                                 JobProcessManager.this::ownsMetricGroup);
                 receipt = new JobProcessMetrics.Terminal(deployed.periodic, frozen, report == null);
                 deployed.terminal = receipt;
+                pendingTerminals.put(group, deployed);
                 deployed.cleanupStartedAt = 0;
             }
             deployed.result.thenAccept(
@@ -1698,6 +1754,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
             TaskGroupLocation group = state.getTaskGroupLocation();
             if (!result.isSuccess()) {
                 synchronized (JobProcessManager.this) {
+                    pendingTerminals.remove(group, deployed);
                     metrics.rollback(liveMetrics, group, receipt.sample);
                 }
                 return;
@@ -1726,31 +1783,6 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                 }
             }
             return prepareMetrics(node, sample.snapshot());
-        }
-
-        /** Never run the retrying status RPC on a lease, IPC, timer or exit thread. */
-        private void submitTerminal(TaskExecutionState state) {
-            synchronized (JobProcessManager.this) {
-                if (stopped) {
-                    log.warn(
-                            "Worker stopped before notification for {} execution {}",
-                            state.getTaskGroupLocation(),
-                            state.getExecutionId());
-                    return;
-                }
-            }
-            try {
-                executor.execute(
-                        () -> owner.notifyTaskStatusToMaster(state.getTaskGroupLocation(), state));
-            } catch (RejectedExecutionException rejected) {
-                log.warn(
-                        "Retrying terminal submission for {} execution {}",
-                        state.getTaskGroupLocation(),
-                        state.getExecutionId(),
-                        rejected);
-                CompletableFuture.delayedExecutor(1, TimeUnit.SECONDS)
-                        .execute(() -> submitTerminal(state));
-            }
         }
 
         /** Coalesce remote ticks while keeping the local, execution-checked metrics view fresh. */
