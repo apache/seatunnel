@@ -2001,6 +2001,71 @@ public class MultiTableSinkWriterTest {
         sink.writers.forEach(w -> Assertions.assertEquals(1, w.closeCount.get()));
     }
 
+    /** The set-up and close() can throw the same instance, for example from one failed future. */
+    @Test
+    public void testEverythingIsClosedWhenSetUpAndCloseThrowTheSameError() {
+        IllegalStateException error = new IllegalStateException("shared client failed");
+        AtomicInteger closedManagers = new AtomicInteger();
+        MultiTableResourceManager<Object> manager =
+                new MultiTableResourceManager<Object>() {
+                    @Override
+                    public void close() {
+                        closedManagers.incrementAndGet();
+                        throw error;
+                    }
+                };
+        ModeSink sink =
+                new ModeSink(
+                        index ->
+                                new ModeSinkWriter(
+                                        MultiTableSinkReplicaMode.RANDOM, Optional.empty()) {
+                                    @Override
+                                    public MultiTableResourceManager initMultiTableResourceManager(
+                                            int tableSize, int queueSize) {
+                                        return manager;
+                                    }
+
+                                    @Override
+                                    public void setMultiTableResourceManager(
+                                            MultiTableResourceManager resourceManager,
+                                            int queueIndex) {
+                                        if (queueIndex == 1) {
+                                            throw error;
+                                        }
+                                    }
+
+                                    @Override
+                                    public void close() {
+                                        super.close();
+                                        throw error;
+                                    }
+                                });
+        Map<SinkIdentifier, List<?>> states = new HashMap<>();
+        for (int index = 0; index < 3; index++) {
+            states.put(SinkIdentifier.of("db.t", index), Collections.singletonList("s" + index));
+        }
+        List<MultiTableState> checkpoint =
+                Collections.singletonList(new MultiTableState(states, Collections.emptyList()));
+
+        Assertions.assertSame(
+                error,
+                Assertions.assertThrows(
+                        RuntimeException.class,
+                        () -> replicaSink(3, sink).createWriter(new TestSinkWriterContext())));
+        Assertions.assertSame(
+                error,
+                Assertions.assertThrows(
+                        RuntimeException.class,
+                        () ->
+                                replicaSink(3, sink)
+                                        .restoreWriter(new TestSinkWriterContext(), checkpoint)));
+
+        Assertions.assertEquals(3, sink.restoredWriters.get());
+        Assertions.assertEquals(6, sink.writers.size());
+        sink.writers.forEach(w -> Assertions.assertEquals(1, w.closeCount.get()));
+        Assertions.assertEquals(2, closedManagers.get());
+    }
+
     @Test
     public void testReplicaErrorListsAtMostTenTables() {
         Map<SinkIdentifier, SinkWriter<SeaTunnelRow, ?, ?>> writers = new HashMap<>();

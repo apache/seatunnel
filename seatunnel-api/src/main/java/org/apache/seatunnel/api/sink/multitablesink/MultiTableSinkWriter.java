@@ -352,7 +352,7 @@ public class MultiTableSinkWriter
                 try {
                     resourceManager.close();
                 } catch (Throwable closeError) {
-                    e.addSuppressed(closeError);
+                    addCloseError(e, closeError);
                 }
             }
             throw e;
@@ -499,8 +499,18 @@ public class MultiTableSinkWriter
             try {
                 writer.close();
             } catch (Throwable closeError) {
-                failure.addSuppressed(closeError);
+                addCloseError(failure, closeError);
             }
+        }
+    }
+
+    /**
+     * Adds {@code closeError} to {@code failure}, unless both are the same instance. A throwable
+     * cannot suppress itself: {@code addSuppressed} would throw and stop the cleanup.
+     */
+    private static void addCloseError(Throwable failure, Throwable closeError) {
+        if (closeError != failure) {
+            failure.addSuppressed(closeError);
         }
     }
 
