@@ -4,6 +4,23 @@
 
 ## dev
 
+### 脏数据收集器配置与扩展 SPI
+
+以下变化针对 #10502 引入的开发版脏数据 API。
+
+- `log` 收集器会拒绝未知配置项、null 值、不支持的 `log_level` 或 `log_payload`，以及未配置正数 `threshold` 的 `fail_on_threshold = true`。请删除未知配置项和 null 覆盖值，`log_level` 使用 `ERROR`、`WARN`、`INFO` 或 `DEBUG`，`log_payload` 使用 `false`、`fields` 或 `full`。如需在收集到第一条记录时失败，设置 `threshold = 1`；仅配置收集器不会校验记录。
+- `include_stack_trace` 默认值改为 `false`。需要异常诊断时请显式开启；当 `mask_fields` 非空时，自由文本诊断信息会被脱敏，异常仅输出类名，即使开启堆栈也不会输出异常消息。
+- 致命阈值异常改为直接抛出 `DirtyRecordThresholdExceededException`，不再使用嵌套的 `RuntimeException`。Flink 将其包装为 `SuppressRestartsException`，避免重启循环；Spark 重试仍由 `spark.task.maxFailures` 控制。请同步调整自定义异常处理。
+- 移除 `DirtyRecordCollector.init(Config, CatalogTable)` 和 `checkThreshold()`。请实现 `init(Config)`，在收集方法内执行自定义阈值检查，并使用收集方法接收的 `CatalogTable` 获取记录元数据。
+- 移除接收环境配置、Sink 配置和表元数据的六参数 `DefaultSinkWriterContext` 构造方法。请在规划阶段解析收集器，再传入四参数构造方法 `(subtask, parallelism, eventListener, collector)`。策略对象必须可序列化，Worker 资源应延迟创建；规划端和 Worker 的每个实例分别拥有自己的资源，并通过 `close()` 释放。
+
+### IoTDB 与 IoTDBv2：`zone_id` 应用于时间戳转换
+
+- **行为变更**：显式配置的 Sink `zone_id` 现在既设置 IoTDB 客户端会话时区，也决定如何将 SeaTunnel `TIMESTAMP`（`LocalDateTime`）转换为纪元毫秒值。此前，即使客户端配置了其他时区，转换也始终使用 UTC。影响范围包括两个连接器的时间戳键，以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。两个 Source 现在都支持可选的 `zone_id`，按该时区将纪元毫秒值转换为 `TIMESTAMP`，并设置客户端会话时区。
+- **影响**：已有 Sink 如果配置了非 UTC 的 `zone_id`，同一个 `LocalDateTime` 可能写为不同的纪元毫秒值。例如，配置 `zone_id = "Asia/Shanghai"` 时，`1970-01-01T08:00:00` 现在写为 `0`，此前为 `28800000`。未配置 `zone_id` 时，转换仍使用 UTC，客户端保留原有默认时区。Source 的 `BIGINT` 值、`BIGINT` 和数字 `STRING` 类型的时间戳键，以及 IoTDB 中已有的数据均保持不变。
+- **夏令时安全处理**：Source 转换为 `TIMESTAMP` 时，如果得到的本地时间存在多个有效偏移量，会报错。Sink 转换时，如果本地时间存在多个有效偏移量（重叠）或没有有效偏移量（空缺），也会报错，不会静默选择偏移量或调整时间。此规则影响两个连接器以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。例如，`America/New_York` 会将 `2024-11-03T05:30:00Z` 和 `2024-11-03T06:30:00Z` 都映射为本地时间 `2024-11-03T01:30:00`，经过 `LocalDateTime` 后无法区分原始时间点。已有作业遇到这些值时，现在会明确失败，避免写入错误的时间点。
+- **迁移指南**：对于无歧义本地时间，请在 Source 和 Sink 两端配置相同的 `zone_id`。需要在夏令时切换期间保留每一个时间点时，请在整个作业中将树模型时间键或表模型 TIME 键保持为 `BIGINT` 纪元毫秒值，或在两端都配置 `zone_id = "UTC"`。如需保留表模型 TIMESTAMP FIELD 列的时间点和目标类型，请在两端使用 UTC；数字时间戳键的支持不适用于这类 FIELD 列。如需保留原有 Sink 时间戳转换结果，请将 Sink 的 `zone_id` 设置为 `"UTC"`；这也会改变原先非 UTC 的客户端会话时区，需要检查会话和查询行为。改用预期的本地时区时，请移除此前为补偿 UTC 转换而添加的时间偏移，例如为 `Asia/Shanghai` 减去八小时。本次变更不会重写已有数据；如需修正此前发生偏移的数据，请另行处理。
+
 ### Paimon source：稳定的分片标识
 
 Paimon source 改用已有生成 ID，而非底层 Paimon split 的字符串表示来分配 reader。
@@ -11,7 +28,6 @@ Paimon source 改用已有生成 ID，而非底层 Paimon split 的字符串表�
 配置项和序列化分片字段不变，但 split ID 与哈希计算出的 reader 归属会改变。
 同一作业内不要混用新旧 connector。升级前先完成有界作业；有状态作业应单独验证
 checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求独立枚举的分片计划顺序一致。
-
 
 ### HTTP Source 空响应与多行响应的分页
 
@@ -67,11 +83,15 @@ checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求�
 `--allowNonRestoredState` 不是安全迁移方案：保留源端位点但丢弃 schema 进度或等待行，
 可能导致数据丢失或使用错误表结构解释数据。
 
-请保留旧任务构件和可恢复的 savepoint 用于回滚。建议规划受控切换：向独立目标执行新的全量快照，
-校验表结构和数据后再切换消费者。复用已有目标时必须显式对账并协调目标结构；
-不要简单丢弃状态后从最新源端位点继续。
+请保留旧任务构件以及升级前创建的、可恢复的 savepoint 用于回滚。升级到本版本时，仍支持从旧版
+keyed 协议生成的 checkpoint（包括 v0 Split 封装与旧版 7 个 `SchemaOperator` 状态）恢复；但本版本
+写入的新快照会清空那 7 个旧版状态并仅将按表协议状态写入 `schemaEvolutionProtocolState`，因此本版本
+生成的 checkpoint 和 savepoint 只能由本版本或更新版本恢复，回滚到旧版二进制必须使用升级前创建的
+savepoint。建议规划受控切换：向独立目标执行新的全量快照，校验表结构和数据后再切换消费者。复用已有目标时
+必须显式对账并协调目标结构；不要简单丢弃状态后从最新源端位点继续。
 
-增量读取并行度必须为一。Sink 仍支持表间并行，但每张源表只分配给一个 Flink Sink 子任务。
+增量读取并行度必须为一，且必须开启 Flink checkpointing（启用 schema evolution 的 Flink 流式作业若关闭
+checkpointing，会在启动构图阶段直接报错）。Sink 仍支持表间并行，但每张源表只分配给一个 Flink Sink 子任务。
 连接器要求及共享物理目标表的限制见 [Flink 路由与故障恢复](../configuration/schema-evolution.md#flink-路由与故障恢复)。
 
 ### Http Sink：`array_mode = true` 时每行作为 JSON 对象发送
@@ -312,6 +332,12 @@ MySQL JDBC Sink 现在直接绑定 SeaTunnel `TIMESTAMP`（`LocalDateTime`），
   - **描述**：使用 `file_format_type = "xml"` 时，此前 DATE、TIME 和 TIMESTAMP 直接用 Java `toString()` 写出，忽略 `date_format`、`datetime_format` 和 `time_format`。时间戳会写成 `2026-01-02T10:13:45.123`，秒为 0 时写成 `2026-01-02T10:13`，同一个文件里可能混有多种格式，无法用同一个 `datetime_format` 读回。现在会按配置的格式输出，与 CSV、Text、Excel 写入器一致。
   - **影响**：使用默认配置时，时间戳写成 `yyyy-MM-dd HH:mm:ss`（`T` 改为空格，丢弃小数秒），时间写成 `HH:mm:ss`。依赖原 ISO 格式的下游需要调整。
   - **迁移指南**：如需保留 ISO 格式，请在 Sink 上配置 `datetime_format`，例如 `YYYY_MM_DD_HH_MM_SS_ISO8601`（`yyyy-MM-dd'T'HH:mm:ss`），或使用 `YYYY_MM_DD_HH_MM_SS_SSS_ISO8601`（`yyyy-MM-dd'T'HH:mm:ss.SSS`）保留毫秒，并在读取时为 Source 配置对应的 `datetime_format`。
+
+### CSV 文件 Sink 为 ARRAY、MAP 和 ROW 列加引号
+
+- **影响范围**：`file_format_type = "csv"` 的文件 Sink。
+- **变更说明**：ARRAY、MAP 或 ROW 的值包含字段分隔符、引号或换行符时，现在会加引号，值中的引号会写成两个。此前这些值按原样写出，读取文件时其后的列会错位。其他值以及 `csv_string_quote_mode = "NONE"` 不变。
+- **迁移建议**：无需修改配置。直接按分隔符拆分行而不解析引号的工具，需要改用 CSV 解析器读取这些列。升级前写出的文件读取行为不变；如需修正受影响的行，请重新写出。
 
 ### 条件选项规则按 AND 优先于 OR 的顺序求值
 
@@ -642,8 +668,11 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
   `vector.dimension` 和 `binary.vector.dimension` 必须 > 0；`row.num`、`split.read-interval`、`map.size`、
   `array.size`、`bytes.length` 和 `string.length` 必须 >= 0；`tinyint.min/max`、`smallint.min/max`、
   `int.min/max`、`bigint.min/max`、`float.min/max`、`double.min/max` 和 `vector.float.min/max`
-  必须满足 min <= max。注意 `row.num = 0`（空 Source）仍然有效。此前设置了无效值且成功运行的现有作业，
+  必须满足 `min <= max`。注意 `row.num = 0`（空 Source）仍然有效。此前设置了无效值且成功运行的现有作业，
   将在启动时快速抛出校验错误并失败。
+- FakeSource 现在会在生成数据前拒绝 `tinyint.template`（`[-128, 127]`）和 `smallint.template`（`[-32768, 32767]`）中的 `null` 或越界值。
+  在 `template` 模式下，空列表 `[]` 也会触发校验异常。显式指定或默认使用 `range` 模式时，空列表仍按配置的范围生成数据。
+  升级时，请移除模板并使用 `range` 模式，或提供非空整数列表，确保每个值都在对应的闭区间内。
 
 ### SQL 数值条件的精度
 
@@ -665,6 +694,13 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
     因此在 CAST 之前或之后取负可能产生不同结果；
     `FLOAT`/`DOUBLE` 输入使用 `HALF_UP`，且无法恢复浮点求值时已丢失的精度。
     示例与限制见[数值比较](../../transforms/sql.md#数值比较)。无需更改配置、输出结构或状态格式。
+
+### SQL Transform：涉及 NULL 的条件遵循标准 SQL
+
+- **影响范围**：`seatunnel-transforms-v2`，`Sql` 转换（`ZETA` 和 `INTERNAL`）。
+- **变更说明**：只有一侧为 NULL 时，`<>` 和 `!=` 不再保留该行。列表中包含 NULL 时，`NOT IN` 不再保留该行，`IN` 也不再将 NULL 与列表中的 NULL 视为匹配。这些比较在标准 SQL 中的结果是未知。
+- **影响**：`WHERE` 保留的行可能减少，`CASE WHEN`、`IF` 和 `MULTI_IF` 可能选择另一个分支。例如，`WHERE status <> 'deleted'` 不再返回 `status` 为 NULL 的行。
+- **迁移指南**：如需保留这些行，请添加 `OR status IS NULL`。请从 `NOT IN` 列表中移除 NULL。参见[条件中的 NULL](../../transforms/sql.md#条件中的-null)。无需修改配置。
 
 ### DataValidator 数组长度
 

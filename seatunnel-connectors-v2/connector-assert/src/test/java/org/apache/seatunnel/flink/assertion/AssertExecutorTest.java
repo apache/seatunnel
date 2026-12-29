@@ -64,6 +64,12 @@ public class AssertExecutorTest {
             new SeaTunnelRowType(
                     new String[] {"name", "age"},
                     new SeaTunnelDataType[] {BasicType.STRING_TYPE, BasicType.INT_TYPE});
+    private final SeaTunnelRowType oneInt =
+            new SeaTunnelRowType(new String[] {"a"}, new SeaTunnelDataType[] {BasicType.INT_TYPE});
+    private final SeaTunnelRowType twoInts =
+            new SeaTunnelRowType(
+                    new String[] {"a", "b"},
+                    new SeaTunnelDataType[] {BasicType.INT_TYPE, BasicType.INT_TYPE});
     AssertExecutor assertExecutor = new AssertExecutor();
 
     @Test
@@ -159,6 +165,60 @@ public class AssertExecutorTest {
         assertNull(rules.get(1).getFieldType());
         AssertFieldRule failRule = assertExecutor.fail(row, rowType, rules).orElse(null);
         assertNull(failRule);
+    }
+
+    @Test
+    public void testFieldRulesWithoutFieldValueFromConfig() {
+        String rulesConfig = "rules = [{field_name = age, field_type = int}]";
+        List<? extends Config> ruleConfigList =
+                ConfigFactory.parseString(rulesConfig).getConfigList("rules");
+
+        List<AssertFieldRule> rules = new AssertRuleParser().parseRules(ruleConfigList);
+        assertEquals(Collections.emptyList(), rules.get(0).getFieldRules());
+        assertNull(assertExecutor.fail(row, rowType, rules).orElse(null));
+    }
+
+    @Test
+    public void testNullFieldValueRulesAreTreatedAsEmpty() {
+        AssertFieldRule rule = new AssertFieldRule();
+        rule.setFieldName("age");
+        rule.setFieldType(BasicType.INT_TYPE);
+
+        assertNull(assertExecutor.fail(row, rowType, Collections.singletonList(rule)).orElse(null));
+    }
+
+    @Test
+    public void testFieldRulesWithExplicitEmptyFieldValueFromConfig() {
+        String rulesConfig = "rules = [{field_name = age, field_type = int, field_value = []}]";
+        List<? extends Config> ruleConfigList =
+                ConfigFactory.parseString(rulesConfig).getConfigList("rules");
+
+        List<AssertFieldRule> rules = new AssertRuleParser().parseRules(ruleConfigList);
+        assertNull(assertExecutor.fail(row, rowType, rules).orElse(null));
+    }
+
+    @Test
+    public void testFieldRulesWithoutFieldValueStillChecksConfiguredType() {
+        String rulesConfig = "rules = [{field_name = age, field_type = string}]";
+        List<? extends Config> ruleConfigList =
+                ConfigFactory.parseString(rulesConfig).getConfigList("rules");
+
+        List<AssertFieldRule> rules = new AssertRuleParser().parseRules(ruleConfigList);
+        AssertFieldRule failRule = assertExecutor.fail(row, rowType, rules).orElse(null);
+        assertNotNull(failRule);
+    }
+
+    @Test
+    public void testConfiguredValueRuleStillAppliesWhenFieldValueIsPresent() {
+        String rulesConfig =
+                "rules = [{field_name = age, field_type = int, "
+                        + "field_value = [{rule_type = MIN, rule_value = 18}]}]";
+        List<? extends Config> ruleConfigList =
+                ConfigFactory.parseString(rulesConfig).getConfigList("rules");
+
+        List<AssertFieldRule> rules = new AssertRuleParser().parseRules(ruleConfigList);
+        AssertFieldRule failRule = assertExecutor.fail(row, rowType, rules).orElse(null);
+        assertNotNull(failRule);
     }
 
     private AssertFieldRule newFieldRule(
@@ -273,6 +333,40 @@ public class AssertExecutorTest {
                 new SeaTunnelRowType(
                         new String[] {"c_0"}, new SeaTunnelDataType[] {BasicType.INT_TYPE});
         assertFieldRuleNotNull(assertFieldType, new SeaTunnelRow(new Object[] {0}));
+    }
+
+    @Test
+    public void testNestedRowMissingField() {
+        assertNotNull(validateNestedRow(twoInts, oneInt, 1));
+    }
+
+    @Test
+    public void testNestedRowExtraField() {
+        assertNotNull(validateNestedRow(oneInt, twoInts, 1, 2));
+    }
+
+    @Test
+    public void testNestedRowMatchingFields() {
+        assertNull(validateNestedRow(twoInts, twoInts, 1, 2));
+    }
+
+    @Test
+    public void testNestedRowWrongFieldType() {
+        SeaTunnelRowType intAndString =
+                new SeaTunnelRowType(
+                        new String[] {"a", "b"},
+                        new SeaTunnelDataType[] {BasicType.INT_TYPE, BasicType.STRING_TYPE});
+        assertNotNull(validateNestedRow(twoInts, intAndString, 1, "2"));
+    }
+
+    private AssertFieldRule validateNestedRow(
+            SeaTunnelRowType expected, SeaTunnelRowType actual, Object... fields) {
+        AssertFieldRule rule = newFieldRule("x", AssertFieldRule.AssertRuleType.NOT_NULL);
+        rule.setFieldType(expected);
+        SeaTunnelRowType inputType =
+                new SeaTunnelRowType(new String[] {"x"}, new SeaTunnelDataType[] {actual});
+        SeaTunnelRow input = new SeaTunnelRow(new Object[] {new SeaTunnelRow(fields)});
+        return assertExecutor.fail(input, inputType, Collections.singletonList(rule)).orElse(null);
     }
 
     @Test
