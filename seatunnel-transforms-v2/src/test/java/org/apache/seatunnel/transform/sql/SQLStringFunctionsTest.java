@@ -431,6 +431,36 @@ public class SQLStringFunctionsTest {
         Assertions.assertEquals("HEllO wOrld", outRow.getField(0));
     }
 
+    @Test
+    public void testTranslateWithShorterReplacement() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"text"}, new SeaTunnelDataType[] {BasicType.STRING_TYPE});
+        String query = "select TRANSLATE(text, 'P-/', 'Q') as t from dual";
+
+        Assertions.assertEquals("BQ942", runSql(query, rowType, "BP-9/42").getField(0));
+        Assertions.assertEquals("QA", runSql(query, rowType, "-P//A").getField(0));
+        Assertions.assertEquals("", runSql(query, rowType, "-//").getField(0));
+        Assertions.assertEquals("ABC", runSql(query, rowType, "ABC").getField(0));
+        Assertions.assertNull(runSql(query, rowType, (Object) null).getField(0));
+    }
+
+    @Test
+    public void testTranslateWithEmptyOrNullReplacement() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"text"}, new SeaTunnelDataType[] {BasicType.STRING_TYPE});
+        SeaTunnelRow row =
+                runSql(
+                        "select TRANSLATE(text, 'P-/', '') as t1,"
+                                + " TRANSLATE(text, 'P-/', NULL) as t2 from dual",
+                        rowType,
+                        "BP-9/42");
+
+        Assertions.assertEquals("BP-9/42", row.getField(0));
+        Assertions.assertEquals("BP-9/42", row.getField(1));
+    }
+
     // ==================== Boundary Tests ====================
 
     @Test

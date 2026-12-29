@@ -409,6 +409,8 @@ CALL TO_CHAR(SYS_TIME, 'yyyy-MM-dd HH:mm:ss')
 
 Oracle-compatible TRANSLATE function that replaces a sequence of characters in a string with another set of characters.
 
+If `replacementString` is nonempty and shorter than `searchString`, each match without a corresponding replacement is removed. For example, `TRANSLATE('BP-9/42', 'P-/', 'Q')` returns `BQ942`.
+
 Example:
 
 CALL TRANSLATE('Hello world', 'eo', 'EO')

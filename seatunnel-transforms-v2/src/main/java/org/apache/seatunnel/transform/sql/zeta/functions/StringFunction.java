@@ -806,8 +806,7 @@ public class StringFunction {
         String replaceChars = (String) args.get(2);
         // if it stays null, then no replacements have been made
         StringBuilder builder = null;
-        // if shorter than findChars, then characters are removed
-        // (if null, we don't access replaceChars at all)
+        // Empty and null replacement strings leave the input unchanged.
         int replaceSize = replaceChars == null ? 0 : replaceChars.length();
         for (int i = 0, size = original.length(); i < size; i++) {
             char ch = original.charAt(i);
@@ -821,6 +820,8 @@ public class StringFunction {
                 }
                 if (index < replaceSize) {
                     ch = replaceChars.charAt(index);
+                } else if (replaceSize > 0) {
+                    continue;
                 }
             }
             if (builder != null) {
