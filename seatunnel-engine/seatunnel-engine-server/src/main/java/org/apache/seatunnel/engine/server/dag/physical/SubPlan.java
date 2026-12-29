@@ -24,7 +24,6 @@ import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -143,8 +142,8 @@ public class SubPlan {
 
     public volatile boolean isRunning = false;
 
-    /** True if all tasks had already finished on the workers when this master took over. */
-    private volatile boolean finishedOnWorkers = false;
+    /** True if the final checkpoint was already completed when this master took over. */
+    private volatile boolean finalCheckpointCompleted = false;
 
     private Map<TaskGroupLocation, SlotProfile> slotProfiles;
 
@@ -223,19 +222,6 @@ public class SubPlan {
                 "[14364] SubPlan.initStateFuture, state of {} is {}",
                 pipelineFullName,
                 getPipelineState());
-        finishedOnWorkers = isFinishedOnWorkers();
-        if (finishedOnWorkers) {
-            log.info(
-                    "[14364] {} already finished on the workers, do not run it again",
-                    pipelineFullName);
-            coordinatorVertexList.forEach(task -> task.updateTaskState(ExecutionState.FINISHED));
-            physicalVertexList.forEach(task -> task.updateTaskState(ExecutionState.FINISHED));
-            log.info("[14364] all tasks of {} are marked FINISHED", pipelineFullName);
-        } else if (PipelineStatus.RUNNING.equals(getPipelineState())) {
-            log.info(
-                    "[14364] {} is not finished on the workers, continue as before",
-                    pipelineFullName);
-        }
         physicalVertexList.forEach(
                 physicalVertex -> {
                     addPhysicalVertexCallBack(physicalVertex.initStateFuture(), physicalVertex);
@@ -245,21 +231,30 @@ public class SubPlan {
                 coordinator -> {
                     addPhysicalVertexCallBack(coordinator.initStateFuture(), coordinator);
                 });
+        finalCheckpointCompleted = isFinalCheckpointCompleted();
 
         this.pipelineFuture = new CompletableFuture<>();
         return new PassiveCompletableFuture<>(pipelineFuture);
     }
 
     /**
-     * Whether a running pipeline has finished all its tasks but the previous master died before it
-     * could finish the pipeline. A savepoint also ends the tasks, but the job is not finished then.
+     * Whether the previous master already completed the final checkpoint. Tasks of a batch job only
+     * finish after it, so one finished task is enough. The others are still closing or committing.
      */
-    private boolean isFinishedOnWorkers() {
-        return PipelineStatus.RUNNING.equals(getPipelineState())
-                && !JobStatus.DOING_SAVEPOINT.equals(
-                        runningJobStateIMap.get(pipelineLocation.getJobId()))
-                && coordinatorVertexList.stream().allMatch(PhysicalVertex::isFinishedOnWorker)
-                && physicalVertexList.stream().allMatch(PhysicalVertex::isFinishedOnWorker);
+    private boolean isFinalCheckpointCompleted() {
+        if (!PipelineStatus.RUNNING.equals(getPipelineState())
+                || !jobMaster.isFinishedTaskFinal()) {
+            return false;
+        }
+        List<PhysicalVertex> tasks = new ArrayList<>(coordinatorVertexList);
+        tasks.addAll(physicalVertexList);
+        return tasks.stream().anyMatch(t -> ExecutionState.FINISHED.equals(t.getExecutionState()))
+                && tasks.stream()
+                        .allMatch(
+                                t ->
+                                        ExecutionState.FINISHED.equals(t.getExecutionState())
+                                                || ExecutionState.RUNNING.equals(
+                                                        t.getExecutionState()));
     }
 
     private void addPhysicalVertexCallBack(
@@ -734,13 +729,13 @@ public class SubPlan {
                         });
 
         log.info(
-                "[14364] SubPlan.restorePipelineState, state of {} is {}, finishedOnWorkers = {}",
+                "[14364] SubPlan.restorePipelineState, state of {} is {}, finalCheckpointCompleted = {}",
                 pipelineFullName,
                 getPipelineState(),
-                finishedOnWorkers);
+                finalCheckpointCompleted);
         if (getPipelineState().ordinal() < PipelineStatus.RUNNING.ordinal()) {
             updatePipelineState(PipelineStatus.CANCELING);
-        } else if (finishedOnWorkers) {
+        } else if (finalCheckpointCompleted) {
             jobMaster.getCheckpointManager().completeFinishedPipeline(pipelineId);
         } else if (PipelineStatus.RUNNING.equals(getPipelineState())) {
             jobMaster

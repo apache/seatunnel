@@ -196,7 +196,10 @@ public class PhysicalVertex {
         // Because the state may be RUNNING when the cluster is restarted, but the Task no longer
         // exists.
         if (ExecutionState.RUNNING.equals(currExecutionState)) {
-            if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
+            ExecutionState workerState = getTaskGroupStateFromWorker();
+            if (ExecutionState.FINISHED.equals(workerState) && jobMaster.isFinishedTaskFinal()) {
+                updateTaskState(ExecutionState.FINISHED);
+            } else if (!ExecutionState.RUNNING.equals(workerState)) {
                 updateTaskState(ExecutionState.FAILING);
             }
         } else if (ExecutionState.DEPLOYING.equals(currExecutionState)) {
@@ -249,18 +252,6 @@ public class PhysicalVertex {
             }
         }
         return false;
-    }
-
-    /**
-     * Whether this task group already finished, even if the master has not received that state yet.
-     * If the master still sees it as RUNNING, the worker is asked how it ended.
-     */
-    boolean isFinishedOnWorker() {
-        Object state = runningJobStateIMap.get(taskGroupLocation);
-        log.info("[14364] state in IMap is {} for {}", state, taskFullName);
-        return ExecutionState.FINISHED.equals(state)
-                || (ExecutionState.RUNNING.equals(state)
-                        && ExecutionState.FINISHED.equals(getTaskGroupStateFromWorker()));
     }
 
     /** Asks the worker for the state of this task group. Returns null if it is unknown. */
