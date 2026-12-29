@@ -67,6 +67,19 @@ checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求�
 关闭 HBase 客户端定时刷新（默认行为）时，checkpoint 刷新会等待 region server 接受数据。依赖 checkpoint 刷新的作业应保持定时刷新关闭。`wal_write = false` 仍不能防止 region server 崩溃导致的数据丢失。
 无需迁移配置或 checkpoint 格式。
 
+### MongoDB 和 MongoDB CDC Source 拒绝将无效的 BSON `Double` 值转换为整数
+
+以下两种转换此前会产生错误的整数值，现在都会导致批量和 CDC 作业在源端读取时失败。
+
+| BSON `Double` 值 | 目标类型 | 原转换结果 |
+| --- | --- | --- |
+| `NaN` | `INT` 或 `BIGINT` | `0` |
+| `2^63`（`9223372036854775808`） | `BIGINT` | `9223372036854775807` |
+
+两个 Source 都会将有限小数向零截断。`BIGINT` 的有效范围为 `[-2^63, 2^63)`。
+
+升级前，请检查映射为 `INT` 或 `BIGINT` 的字段。如果作业需要整数，请先在 MongoDB 中修正非有限值和超出目标类型范围的值。要保留原值，请在 Source 的 schema 中将字段映射为 `DOUBLE`，例如 `schema.fields.quantity = "double"`。如果 CDC 作业读取多个集合，请修改 `tables_configs` 中对应集合的 schema。
+
 ### MongoDB Sink：未配置的缓冲与重试选项使用文档中的默认值
 
 - **行为变更：未设置 `buffer-flush.*` 或 `retry.*` 选项的非事务 MongoDB Sink 会按批写入，并重试失败的写入**
