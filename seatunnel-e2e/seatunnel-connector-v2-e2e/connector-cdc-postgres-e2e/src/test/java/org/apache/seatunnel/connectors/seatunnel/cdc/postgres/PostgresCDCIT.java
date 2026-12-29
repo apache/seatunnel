@@ -1465,7 +1465,7 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
                     });
 
             // snapshot stage
-            await().atMost(POSTGRES_CDC_WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            await().atMost(60000, TimeUnit.MILLISECONDS)
                     .untilAsserted(
                             () -> {
                                 Assertions.assertIterableEquals(
@@ -1480,7 +1480,7 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
             upsertDeleteSourceTable(POSTGRESQL_SCHEMA, SOURCE_TABLE_NO_PRIMARY_KEY);
 
             // stream stage
-            await().atMost(POSTGRES_CDC_WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            await().atMost(60000, TimeUnit.MILLISECONDS)
                     .untilAsserted(
                             () -> {
                                 Assertions.assertIterableEquals(
@@ -1515,7 +1515,7 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
                     });
 
             // snapshot stage
-            await().atMost(POSTGRES_CDC_WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            await().atMost(60000, TimeUnit.MILLISECONDS)
                     .untilAsserted(
                             () -> {
                                 Assertions.assertIterableEquals(
@@ -1530,7 +1530,7 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
             upsertDeleteSourceTable(POSTGRESQL_SCHEMA, SOURCE_TABLE_NO_PRIMARY_KEY);
 
             // stream stage
-            await().atMost(POSTGRES_CDC_WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            await().atMost(60000, TimeUnit.MILLISECONDS)
                     .untilAsserted(
                             () -> {
                                 Assertions.assertIterableEquals(
