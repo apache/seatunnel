@@ -61,6 +61,11 @@ public final class FinalCheckpointCloseHoldGate {
 
     private FinalCheckpointCloseHoldGate() {}
 
+    /** An independent gate for holding back the source before a legacy Master takeover. */
+    static String firstRowKey(String holdKey) {
+        return "first-row:" + holdKey;
+    }
+
     /**
      * Arms the gate: every writer close that uses this key blocks until {@link #release(String)}.
      *

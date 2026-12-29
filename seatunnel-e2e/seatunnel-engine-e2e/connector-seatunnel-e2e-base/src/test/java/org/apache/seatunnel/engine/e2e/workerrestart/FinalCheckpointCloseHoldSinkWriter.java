@@ -74,6 +74,8 @@ public class FinalCheckpointCloseHoldSinkWriter extends AbstractSinkWriter<SeaTu
     @Override
     public void write(SeaTunnelRow element) throws IOException {
         if (fileWriter == null) {
+            FinalCheckpointCloseHoldGate.awaitRelease(
+                    FinalCheckpointCloseHoldGate.firstRowKey(holdKey));
             Files.createDirectories(outputFile.getParent());
             fileWriter = Files.newBufferedWriter(outputFile, StandardCharsets.UTF_8);
         }

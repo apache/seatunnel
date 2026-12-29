@@ -742,6 +742,17 @@ checkpoint policy. Keep checkpoint storage accessible to every worker. Non-trans
 such as Console can replay output after the last completed checkpoint. The last group exiting
 releases its JVM. Loss of the parent closes the inherited pipe and stops the child.
 
+**Final checkpoint recovery.** Thread and process execution follow the same retry policy.
+Configured retries apply until the Master begins sending final checkpoint completion
+notifications. A sink may commit as soon as it receives a notification. If the outcome is
+uncertain, or if a Worker disappears after all notifications succeed but before reporting
+a terminal task state, Zeta fails the job without retrying it. Check the sink for committed
+data before restarting the job manually.
+
+If only the Master changes, the new Master matches execution IDs, reuses the confirmed final
+checkpoint and waits for the original tasks to finish. Jobs taken over from older versions
+without a handover record retain their existing recovery behavior.
+
 The worker marks a task group active before resolving local connector JARs, and launches new
 child JVMs outside its global registry lock so a slow launch cannot stall unrelated jobs'
 leases. Cancellation during launch or lookup prevents dispatch. After dispatch, cancellation waits

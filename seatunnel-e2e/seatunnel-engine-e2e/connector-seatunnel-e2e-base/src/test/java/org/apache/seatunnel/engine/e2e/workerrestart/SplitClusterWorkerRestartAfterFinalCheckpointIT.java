@@ -28,6 +28,7 @@ import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
@@ -53,70 +54,29 @@ import org.apache.logging.log4j.core.layout.PatternLayout;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
-import org.testcontainers.shaded.org.apache.commons.lang3.tuple.ImmutablePair;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
-import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
-import java.io.File;
-import java.io.IOException;
-import java.util.HashMap;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkArgument;
-
 /**
- * Regression coverage for apache/seatunnel#11563 (fixed by apache/seatunnel#11565): a Worker that
- * disappears after a bounded BATCH pipeline already completed its final checkpoint, but before
- * every task of that pipeline reported FINISHED, must not fail the job with a {@code
- * NullPointerException} in {@code CheckpointCoordinator#isNoErrorCompleted()} while the pipeline is
- * restored.
- *
- * <p><b>The window.</b> When the last source subtask reports ready-to-close, the coordinator
- * triggers the {@code COMPLETED_POINT_TYPE} checkpoint. {@code
- * CheckpointCoordinator#completePendingCheckpoint} stores it as {@code latestCompletedCheckpoint}
- * and only then notifies the tasks through {@code CheckpointFinishedOperation}; the tasks close and
- * report FINISHED afterwards, and the pipeline turns FINISHED once the last of them did. A worker
- * that is lost inside that gap has RUNNING tasks on the master's books, so {@code
- * CoordinatorService#failedTaskOnMemberRemoved} marks them FAILED, the pipeline turns FAILED and
- * {@code SubPlan#restorePipeline} asks {@code CheckpointManager#isCompletedPipeline}, which reads
- * the coordinator status entry {@code checkpoint_state_<jobId>_<pipelineId>} from the running job
- * state map. On current {@code dev} nothing seeds that entry for a freshly submitted job and {@code
- * CheckpointCoordinator#updateStatus} skips persisting when the entry is missing
- * (apache/seatunnel#10687), so the read yields {@code null}; before apache/seatunnel#11565 the
- * method dereferenced it and the job failed once the retries were exhausted, now the missing state
- * counts as "not completed" and the normal restore path continues.
- *
- * <p><b>Why the existing worker-down tests never reach it.</b> {@code
- * ClusterFaultToleranceIT#testBatchJobRestoreIn2NodeWorkerDown}, {@code
- * SplitClusterFaultToleranceIT#testBatchJobRestoreInWorkerDown} and {@code
- * ClusterFaultToleranceTwoPipelineIT#testTwoPipelineBatchJobRestoreIn2NodeWorkerDown} all shut the
- * worker down while the sink output is still growing, i.e. while the latest completed checkpoint is
- * at most a periodic {@code CHECKPOINT_TYPE}. {@code isNoErrorCompleted()} short-circuits on {@code
- * isFinalCheckpoint()} before it touches the status entry, so those tests cannot observe the null
- * dereference; {@code ClusterFailureNoRestoreIT} disables restore altogether. The gap between the
- * final checkpoint and the last FINISHED report is normally milliseconds long, which is why the
- * issue reporter only hit it with one out of several short jobs.
- *
- * <p><b>How this test pins the window.</b> The job writes into {@link
- * FinalCheckpointCloseHoldSink}, whose writer parks inside {@code close()} on {@link
- * FinalCheckpointCloseHoldGate}. Because a sink task closes its writer only after the final
- * checkpoint was completed and notified, the held task keeps the pipeline RUNNING exactly inside
- * the window. The test polls the master's own {@link CheckpointCoordinator#isCompleted()} plus the
- * gate until both confirm the window is open, shuts down the worker that hosts the held task, waits
- * until the master booked a pipeline restore, and only then releases the writer and starts a
- * replacement worker (the "service manager restarts the worker" step of the issue). The job must
- * still finish with every row exactly once, the pipeline must have gone through a restore, and no
- * {@code NullPointerException} from {@code isNoErrorCompleted()} may be logged by the engine.
+ * Lose the Worker after final notification while its Writer is still in close(). A job taken over
+ * from an older Master has no handover record and must retain the null-safe restore path (#11563,
+ * #11565). New jobs have proof of notification but lack a real terminal task report. Replaying them
+ * could commit twice, and inferring FINISHED could hide a close failure.
  */
 @Slf4j
 public class SplitClusterWorkerRestartAfterFinalCheckpointIT {
@@ -159,8 +119,8 @@ public class SplitClusterWorkerRestartAfterFinalCheckpointIT {
      */
     private static final long WINDOW_TIMEOUT_MINUTES = 3L;
 
-    /** Upper bound to wait for the master to book a pipeline restore after the worker is killed. */
-    private static final long RESTORE_BOOKED_TIMEOUT_SECONDS = 60L;
+    /** Upper bound for the Master to fail or restore the pipeline after Worker loss. */
+    private static final long WORKER_LOSS_TIMEOUT_SECONDS = 60L;
 
     /** Upper bound to wait for the restored pipeline to reach a terminal job status. */
     private static final long JOB_COMPLETE_TIMEOUT_MINUTES = 5L;
@@ -174,13 +134,44 @@ public class SplitClusterWorkerRestartAfterFinalCheckpointIT {
      */
     private static final String RESTORE_CHECK_SIGNATURE = "isNoErrorCompleted";
 
+    @TempDir Path directory;
+
+    private enum Scenario {
+        LEGACY_TAKEOVER,
+        THREAD,
+        PROCESS
+    }
+
     @Test
     public void testBatchJobRestoresAfterWorkerRestartWithMissingCoordinatorState()
             throws Exception {
-        String testCaseName = "testBatchJobRestoresAfterWorkerRestartWithMissingCoordinatorState";
+        verifyWorkerLoss(Scenario.LEGACY_TAKEOVER);
+    }
+
+    @Test
+    void confirmedCheckpointMustNotReplayOnWorkerLossInThreadMode() throws Exception {
+        verifyWorkerLoss(Scenario.THREAD);
+    }
+
+    @Test
+    void confirmedCheckpointMustNotReplayOnWorkerLossInProcessMode() throws Exception {
+        verifyWorkerLoss(Scenario.PROCESS);
+    }
+
+    private void verifyWorkerLoss(Scenario scenario) throws Exception {
+        boolean legacy = scenario == Scenario.LEGACY_TAKEOVER;
+        boolean process = scenario == Scenario.PROCESS;
+        String testCaseName = scenario.name();
+        Path hold = directory.resolve("hold");
+        Path closing = directory.resolve("closing");
+        Path output = Files.createDirectory(directory.resolve("output"));
+        Path config = directory.resolve("job.conf");
         String testClusterName = "SplitClusterWorkerRestartAfterFinalCheckpointIT_" + testCaseName;
-        String holdKey = testCaseName + "_" + System.nanoTime();
-        long expectedRows = TEST_ROW_NUMBER_PER_PARALLELISM * TEST_PARALLELISM;
+        String holdKey = process ? hold.toUri().toString() : testCaseName + "_" + System.nanoTime();
+        String firstRow = FinalCheckpointCloseHoldGate.firstRowKey(holdKey);
+        // The blocked first write must fill the intermediate queue before the source can finish.
+        long rows = legacy ? 10_000L : TEST_ROW_NUMBER_PER_PARALLELISM;
+        long expectedRows = rows * TEST_PARALLELISM;
 
         HazelcastInstanceImpl masterNode1 = null;
         HazelcastInstanceImpl masterNode2 = null;
@@ -190,29 +181,34 @@ public class SplitClusterWorkerRestartAfterFinalCheckpointIT {
         SeaTunnelClient engineClient = null;
         CapturedEngineLogs engineLogs = CapturedEngineLogs.attach(testCaseName);
 
-        FinalCheckpointCloseHoldGate.arm(holdKey);
+        if (legacy) {
+            FinalCheckpointCloseHoldGate.arm(firstRow);
+        }
         try {
+            if (process) {
+                Files.createFile(hold);
+            } else {
+                FinalCheckpointCloseHoldGate.arm(holdKey);
+            }
             masterNode1 =
                     SeaTunnelServerStarter.createMasterHazelcastInstance(
                             getSeaTunnelConfig(testClusterName));
             masterNode2 =
                     SeaTunnelServerStarter.createMasterHazelcastInstance(
                             getSeaTunnelConfig(testClusterName));
-            workerNode1 =
-                    SeaTunnelServerStarter.createWorkerHazelcastInstance(
-                            getSeaTunnelConfig(testClusterName));
-            workerNode2 =
-                    SeaTunnelServerStarter.createWorkerHazelcastInstance(
-                            getSeaTunnelConfig(testClusterName));
+            workerNode1 = startWorker(testClusterName, process);
+            workerNode2 = startWorker(testClusterName, process);
             awaitClusterSize(masterNode1, 4);
 
             Common.setDeployMode(DeployMode.CLIENT);
-            ImmutablePair<String, String> testResources =
-                    createTestResources(
-                            testCaseName,
-                            holdKey,
-                            TEST_ROW_NUMBER_PER_PARALLELISM,
-                            TEST_PARALLELISM);
+            TestUtils.createTestConfigFileFromTemplate(
+                    TEST_TEMPLATE_FILE_NAME,
+                    Map.of(
+                            DYNAMIC_HOLD_KEY, holdKey,
+                            DYNAMIC_OUTPUT_PATH, output.toUri().getPath(),
+                            DYNAMIC_TEST_ROW_NUM_PER_PARALLELISM, Long.toString(rows),
+                            DYNAMIC_TEST_PARALLELISM, Integer.toString(TEST_PARALLELISM)),
+                    config.toString());
             JobConfig jobConfig = new JobConfig();
             jobConfig.setName(testCaseName);
 
@@ -221,9 +217,7 @@ public class SplitClusterWorkerRestartAfterFinalCheckpointIT {
             engineClient = new SeaTunnelClient(clientConfig);
             ClientJobExecutionEnvironment jobExecutionEnv =
                     engineClient.createExecutionContext(
-                            testResources.getRight(),
-                            jobConfig,
-                            getSeaTunnelConfig(testClusterName));
+                            config.toString(), jobConfig, getSeaTunnelConfig(testClusterName));
             ClientJobProxy clientJobProxy = jobExecutionEnv.execute();
             long jobId = clientJobProxy.getJobId();
 
@@ -235,109 +229,56 @@ public class SplitClusterWorkerRestartAfterFinalCheckpointIT {
                                             JobStatus.RUNNING, clientJobProxy.getJobStatus()));
 
             HazelcastInstanceImpl activeMaster = awaitActiveMaster(masterNode1, masterNode2);
+            if (legacy) {
+                HazelcastInstanceImpl standby =
+                        activeMaster == masterNode1 ? masterNode2 : masterNode1;
+                takeOverLegacyJob(activeMaster, standby, jobId, firstRow);
+                activeMaster = standby;
+            }
             JobMaster jobMaster = awaitRunningJobMaster(activeMaster, jobId);
             List<SubPlan> pipelines = jobMaster.getPhysicalPlan().getPipelineList();
             Assertions.assertEquals(1, pipelines.size(), "The test job must have one pipeline");
             SubPlan pipeline = pipelines.get(0);
-            CheckpointCoordinator coordinator =
-                    jobMaster
-                            .getCheckpointManager()
-                            .getCheckpointCoordinator(pipeline.getPipelineId());
-
-            // Window open: the master already stored the final checkpoint, the writer is parked in
-            // close(), and the held task is the only task of the pipeline that is still RUNNING.
-            Awaitility.await()
-                    .atMost(WINDOW_TIMEOUT_MINUTES, TimeUnit.MINUTES)
-                    .pollInterval(500, TimeUnit.MILLISECONDS)
-                    .untilAsserted(
-                            () -> {
-                                Assertions.assertTrue(
-                                        coordinator.isCompleted(),
-                                        "The final checkpoint has not been completed on the master yet");
-                                Assertions.assertEquals(
-                                        1,
-                                        FinalCheckpointCloseHoldGate.holdingWriters(holdKey),
-                                        "The sink writer is not parked inside close() yet");
-                                Assertions.assertEquals(
-                                        1,
-                                        runningVertices(pipeline).size(),
-                                        "Exactly one task must still be RUNNING after the final checkpoint");
-                            });
-            PhysicalVertex heldVertex = runningVertices(pipeline).get(0);
-            Assertions.assertTrue(
-                    pipeline.getPhysicalVertexList().contains(heldVertex),
-                    "The task still RUNNING after the final checkpoint must be the held sink task");
+            PhysicalVertex heldVertex =
+                    awaitFinalCheckpoint(
+                            activeMaster, jobMaster, pipeline, scenario, holdKey, closing);
             Assertions.assertEquals(
-                    PipelineStatus.RUNNING,
-                    pipeline.getPipelineState(),
-                    "The held task must keep the pipeline in RUNNING");
-            Object coordinatorStateEntry =
-                    activeMaster
-                            .<Object, Object>getMap(Constant.IMAP_RUNNING_JOB_STATE)
-                            .get(coordinator.getCheckpointStateImapKey());
-            // WARN on purpose: the module's test logging keeps the root logger at WARN.
-            log.warn(
-                    "Window open for job {}: final checkpoint completed, coordinator state entry {} is {}, held task {} on {}",
-                    jobId,
-                    coordinator.getCheckpointStateImapKey(),
-                    coordinatorStateEntry,
-                    heldVertex.getTaskFullName(),
-                    heldVertex.getCurrentExecutionAddress());
-
+                    expectedRows, FileUtils.getFileLineNumberFromDir(output.toString()));
             Address heldAddress = heldVertex.getCurrentExecutionAddress();
             HazelcastInstanceImpl workerToKill = findWorker(heldAddress, workerNode1, workerNode2);
 
             CompletableFuture<JobResult> completeFuture =
                     CompletableFuture.supplyAsync(clientJobProxy::waitForJobCompleteV2);
 
-            log.warn(
-                    "=====================shutdown worker {} while the sink task is held in close()=====================",
-                    heldAddress);
+            log.warn("Shutting down Worker {} with a sink writer parked in close()", heldAddress);
             workerToKill.shutdown();
 
-            // The master must book the restore while the task is still un-finished on its side:
-            // SubPlan#prepareRestorePipeline increments the restore counter right after the
-            // pipeline turned FAILED and before it evaluates isNoErrorCompleted().
-            Awaitility.await()
-                    .atMost(RESTORE_BOOKED_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                    .untilAsserted(
-                            () -> {
-                                Assertions.assertNotEquals(
-                                        ExecutionState.RUNNING,
-                                        heldVertex.getExecutionState(),
-                                        "The master has not noticed the lost worker yet");
-                                Assertions.assertTrue(
-                                        pipeline.getPipelineRestoreNum() >= 1,
-                                        "The pipeline has not entered the restore path yet");
-                            });
+            awaitWorkerLoss(heldVertex, pipeline, legacy, completeFuture);
 
-            // Only now let the parked writer go. Its worker is already gone, so it cannot report
-            // anything to the master; the writer of the restored pipeline must not hold at all.
-            FinalCheckpointCloseHoldGate.release(holdKey);
+            if (process) {
+                long pid = Long.parseLong(Files.readString(closing));
+                Assertions.assertNotEquals(ProcessHandle.current().pid(), pid);
+                Awaitility.await()
+                        .atMost(30, TimeUnit.SECONDS)
+                        .until(() -> ProcessHandle.of(pid).map(p -> !p.isAlive()).orElse(true));
+            } else {
+                FinalCheckpointCloseHoldGate.release(holdKey);
+            }
 
-            replacementWorker =
-                    SeaTunnelServerStarter.createWorkerHazelcastInstance(
-                            getSeaTunnelConfig(testClusterName));
-            awaitClusterSize(activeMaster, 4);
+            replacementWorker = startWorker(testClusterName, process);
+            awaitClusterSize(activeMaster, legacy ? 3 : 4);
 
-            Awaitility.await()
-                    .atMost(JOB_COMPLETE_TIMEOUT_MINUTES, TimeUnit.MINUTES)
-                    .pollInterval(2, TimeUnit.SECONDS)
-                    .untilAsserted(() -> Assertions.assertTrue(completeFuture.isDone()));
-            JobResult jobResult = completeFuture.get();
-            Assertions.assertEquals(
-                    JobStatus.FINISHED,
-                    jobResult.getStatus(),
-                    "The job must finish after the worker restart, error: " + jobResult.getError());
-            Assertions.assertNull(
-                    jobResult.getError(), "A finished job must not carry an error message");
-            Assertions.assertTrue(
-                    pipeline.getPipelineRestoreNum() >= 1,
-                    "The pipeline must have been restored after the worker loss");
+            JobResult jobResult =
+                    completeFuture.get(JOB_COMPLETE_TIMEOUT_MINUTES, TimeUnit.MINUTES);
+            assertRecoveryResult(legacy, pipeline, jobResult);
             Assertions.assertEquals(
                     expectedRows,
-                    FileUtils.getFileLineNumberFromDir(testResources.getLeft()),
-                    "Every source row must be written exactly once");
+                    FileUtils.getFileLineNumberFromDir(output.toString()),
+                    "Worker loss must not change the output row count");
+            Map<Object, Object> slots = activeMaster.getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+            Awaitility.await()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .until(() -> !slots.containsKey(pipeline.getPipelineLocation()));
 
             List<String> restoreNpeEvents =
                     engineLogs.eventsContaining(NPE_SIGNATURE, RESTORE_CHECK_SIGNATURE);
@@ -352,9 +293,11 @@ public class SplitClusterWorkerRestartAfterFinalCheckpointIT {
                         anyNpeEvents);
             }
         } finally {
+            FinalCheckpointCloseHoldGate.clear(firstRow);
             FinalCheckpointCloseHoldGate.clear(holdKey);
             engineLogs.detach();
 
+            Files.deleteIfExists(hold);
             if (engineClient != null) {
                 engineClient.close();
             }
@@ -366,6 +309,164 @@ public class SplitClusterWorkerRestartAfterFinalCheckpointIT {
         }
     }
 
+    private static PhysicalVertex awaitFinalCheckpoint(
+            HazelcastInstanceImpl activeMaster,
+            JobMaster jobMaster,
+            SubPlan pipeline,
+            Scenario scenario,
+            String holdKey,
+            Path closing) {
+        CheckpointCoordinator coordinator =
+                jobMaster.getCheckpointManager().getCheckpointCoordinator(pipeline.getPipelineId());
+
+        // The final checkpoint has completed, the writer is parked in
+        // close(), and the held task is the only task of the pipeline that is still RUNNING.
+        Awaitility.await()
+                .atMost(WINDOW_TIMEOUT_MINUTES, TimeUnit.MINUTES)
+                .pollInterval(500, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertTrue(
+                                    coordinator.isCompleted(),
+                                    "The final checkpoint has not been completed on the master yet");
+                            if (scenario == Scenario.PROCESS) {
+                                Assertions.assertTrue(
+                                        Files.exists(closing), "Child writer not in close()");
+                            } else {
+                                Assertions.assertEquals(
+                                        1, FinalCheckpointCloseHoldGate.holdingWriters(holdKey));
+                            }
+                            Assertions.assertEquals(
+                                    1,
+                                    runningVertices(pipeline).size(),
+                                    "Exactly one task must still be RUNNING after the final checkpoint");
+                        });
+        PhysicalVertex heldVertex = runningVertices(pipeline).get(0);
+        Assertions.assertTrue(
+                pipeline.getPhysicalVertexList().contains(heldVertex),
+                "The task still RUNNING after the final checkpoint must be the held sink task");
+        Assertions.assertEquals(
+                PipelineStatus.RUNNING,
+                pipeline.getPipelineState(),
+                "The held task must keep the pipeline in RUNNING");
+        Object coordinatorStateEntry =
+                activeMaster
+                        .<Object, Object>getMap(Constant.IMAP_RUNNING_JOB_STATE)
+                        .get(coordinator.getCheckpointStateImapKey());
+        Object handover =
+                activeMaster
+                        .getMap(Constant.IMAP_RUNNING_JOB_STATE)
+                        .get(coordinator.getHandoverKey());
+        if (scenario == Scenario.LEGACY_TAKEOVER) {
+            Assertions.assertNull(handover);
+        } else {
+            assertPhase(handover, "CONFIRMED");
+        }
+        Assertions.assertNull(coordinatorStateEntry);
+        Assertions.assertFalse(coordinator.isNoErrorCompleted());
+        Assertions.assertEquals(scenario != Scenario.LEGACY_TAKEOVER, coordinator.preventsRetry());
+        Assertions.assertEquals(0, pipeline.getPipelineRestoreNum());
+        // WARN on purpose: the module's test logging keeps the root logger at WARN.
+        log.warn(
+                "Window open for job {}: final checkpoint completed, coordinator state entry {} is {}, held task {} on {}",
+                jobMaster.getJobId(),
+                coordinator.getCheckpointStateImapKey(),
+                coordinatorStateEntry,
+                heldVertex.getTaskFullName(),
+                heldVertex.getCurrentExecutionAddress());
+
+        return heldVertex;
+    }
+
+    private static void awaitWorkerLoss(
+            PhysicalVertex heldVertex,
+            SubPlan pipeline,
+            boolean legacy,
+            CompletableFuture<JobResult> completeFuture) {
+        // Keep the writer parked until the Master decides whether a retry is safe.
+        Awaitility.await()
+                .atMost(WORKER_LOSS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertNotEquals(
+                                    ExecutionState.RUNNING,
+                                    heldVertex.getExecutionState(),
+                                    "The master has not noticed the lost worker yet");
+                            if (legacy) {
+                                Assertions.assertTrue(pipeline.getPipelineRestoreNum() >= 1);
+                            } else {
+                                Assertions.assertTrue(completeFuture.isDone());
+                            }
+                        });
+    }
+
+    private static void assertRecoveryResult(
+            boolean legacy, SubPlan pipeline, JobResult jobResult) {
+        if (legacy) {
+            Assertions.assertEquals(
+                    JobStatus.FINISHED, jobResult.getStatus(), jobResult.getError());
+            Assertions.assertNull(jobResult.getError());
+            Assertions.assertTrue(pipeline.getPipelineRestoreNum() >= 1);
+        } else {
+            Assertions.assertEquals(JobStatus.FAILED, jobResult.getStatus(), jobResult.getError());
+            Assertions.assertEquals(0, pipeline.getPipelineRestoreNum());
+            Assertions.assertTrue(jobResult.getError().contains("offline"), jobResult.getError());
+        }
+    }
+
+    private static HazelcastInstanceImpl startWorker(String name, boolean process) {
+        SeaTunnelConfig config = getSeaTunnelConfig(name);
+        if (process) {
+            config.getEngineConfig().setJobProcessLimit(1);
+        }
+        return SeaTunnelServerStarter.createWorkerHazelcastInstance(config);
+    }
+
+    /**
+     * Reproduce the pre-upgrade map while the source is still emitting, before any final barrier.
+     */
+    private static void takeOverLegacyJob(
+            HazelcastInstanceImpl active,
+            HazelcastInstanceImpl standby,
+            long jobId,
+            String firstRow) {
+        Awaitility.await()
+                .atMost(JOB_RUNNING_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .until(() -> FinalCheckpointCloseHoldGate.holdingWriters(firstRow) == 1);
+        JobMaster master = awaitRunningJobMaster(active, jobId);
+        SubPlan pipeline = master.getPhysicalPlan().getPipelineList().get(0);
+        CheckpointCoordinator coordinator =
+                master.getCheckpointManager().getCheckpointCoordinator(pipeline.getPipelineId());
+        Assertions.assertFalse(coordinator.isCompleted());
+        Map<Object, Object> state = active.getMap(Constant.IMAP_RUNNING_JOB_STATE);
+        String key = coordinator.getHandoverKey();
+        // The writer can run before the last start reply reaches the Master. Wait for its
+        // conditional write before removing the key, or that reply could fail the old attempt.
+        List<String> executions = pipeline.finalCheckpointExecutions();
+        Assertions.assertFalse(executions.isEmpty());
+        Object previous =
+                Awaitility.await()
+                        .atMost(JOB_RUNNING_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                        .until(
+                                () -> state.get(key),
+                                value ->
+                                        value instanceof List
+                                                && ((List<?>) value).containsAll(executions));
+        assertPhase(previous, "OPEN");
+        Assertions.assertTrue(
+                state.remove(key, previous), "Final checkpoint raced with legacy fixture");
+        active.shutdown();
+        awaitActiveMaster(standby);
+        awaitRunningJobMaster(standby, jobId);
+        FinalCheckpointCloseHoldGate.release(firstRow);
+    }
+
+    private static void assertPhase(Object record, String phase) {
+        Assertions.assertNotNull(record);
+        // The running-job map encodes the phase after the owner and write IDs.
+        Assertions.assertEquals(phase, ((List<?>) record).get(2));
+    }
+
     private static SeaTunnelConfig getSeaTunnelConfig(String testClusterName) {
         SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
         seaTunnelConfig
@@ -373,40 +474,6 @@ public class SplitClusterWorkerRestartAfterFinalCheckpointIT {
                 .setClusterName(TestUtils.getClusterName(testClusterName));
         seaTunnelConfig.getEngineConfig().getHttpConfig().setEnabled(false);
         return seaTunnelConfig;
-    }
-
-    /**
-     * Creates the job config from the template and clears the sink output directory.
-     *
-     * @return pair of sink output directory and job config file path
-     */
-    private static ImmutablePair<String, String> createTestResources(
-            @NonNull String testCaseName, @NonNull String holdKey, long rowNumber, int parallelism)
-            throws IOException {
-        checkArgument(rowNumber > 0, "rowNumber must greater than 0");
-        checkArgument(parallelism > 0, "parallelism must greater than 0");
-
-        String targetDir = "/tmp/hive/warehouse/" + testCaseName;
-        targetDir = targetDir.replace("/", File.separator);
-        FileUtils.createNewDir(targetDir);
-
-        Map<String, String> valueMap = new HashMap<>();
-        valueMap.put(DYNAMIC_HOLD_KEY, holdKey);
-        valueMap.put(DYNAMIC_OUTPUT_PATH, targetDir);
-        valueMap.put(DYNAMIC_TEST_ROW_NUM_PER_PARALLELISM, String.valueOf(rowNumber));
-        valueMap.put(DYNAMIC_TEST_PARALLELISM, String.valueOf(parallelism));
-
-        String targetConfigFilePath =
-                File.separator
-                        + "tmp"
-                        + File.separator
-                        + "test_conf"
-                        + File.separator
-                        + testCaseName
-                        + ".conf";
-        TestUtils.createTestConfigFileFromTemplate(
-                TEST_TEMPLATE_FILE_NAME, valueMap, targetConfigFilePath);
-        return new ImmutablePair<>(targetDir, targetConfigFilePath);
     }
 
     private static void awaitClusterSize(HazelcastInstanceImpl node, int expectedMembers) {
@@ -426,26 +493,25 @@ public class SplitClusterWorkerRestartAfterFinalCheckpointIT {
      * Returns the master node whose coordinator service is active, i.e. the one running the job.
      */
     private static HazelcastInstanceImpl awaitActiveMaster(HazelcastInstanceImpl... masters) {
-        Awaitility.await()
+        return Awaitility.await()
                 .atMost(CLUSTER_FORMATION_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                .untilAsserted(
+                .until(
                         () ->
-                                Assertions.assertTrue(
-                                        Stream.of(masters)
-                                                .anyMatch(
-                                                        master ->
-                                                                getSeaTunnelServer(master)
-                                                                        .getCoordinatorService()
-                                                                        .isCoordinatorActive()),
-                                        "No master node has an active coordinator service"));
-        return Stream.of(masters)
-                .filter(
-                        master ->
-                                getSeaTunnelServer(master)
-                                        .getCoordinatorService()
-                                        .isCoordinatorActive())
-                .findFirst()
-                .orElseThrow(() -> new AssertionError("No active master found"));
+                                Stream.of(masters)
+                                        .filter(
+                                                SplitClusterWorkerRestartAfterFinalCheckpointIT
+                                                        ::isActiveMaster)
+                                        .findFirst()
+                                        .orElse(null),
+                        Objects::nonNull);
+    }
+
+    private static boolean isActiveMaster(HazelcastInstanceImpl master) {
+        try {
+            return getSeaTunnelServer(master).getCoordinatorService().isCoordinatorActive();
+        } catch (SeaTunnelEngineException notReady) {
+            return false;
+        }
     }
 
     /** Waits until the running job master of the job is visible on the active master. */
