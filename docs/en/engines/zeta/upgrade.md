@@ -48,6 +48,12 @@ Whether a savepoint can be restored depends on the connectors a job uses. Read t
 
 2. **Stop all cluster nodes** of the old version. See *Stop cluster* in [User Command](user-command.md).
 
+   :::caution Task cancellation during a rolling upgrade
+   A delayed cancellation can stop a restored task group that reuses the same `TaskGroupLocation` if either the master or the worker runs an older version. An older worker returns Boolean `true` for a running task group, so even an upgraded master sends a cancellation by location alone. An older master also cancels by location alone.
+
+   Upgrade all masters and workers to a version that supports cancellation by `executionId` before restoring jobs. When both peers support it, the master reuses the original execution ID on every retry and the worker ignores requests for earlier executions.
+   :::
+
 3. **Start the new version** from its own directory, on Java 11 or newer, with the connectors and configuration prepared in the previous section. See *Start cluster* in [User Command](user-command.md). Wait until the node has registered before submitting anything.
 
 4. **Restore each job** with the same configuration file and job ID:
