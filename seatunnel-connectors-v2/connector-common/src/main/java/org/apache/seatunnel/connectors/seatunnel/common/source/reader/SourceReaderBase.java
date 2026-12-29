@@ -86,7 +86,6 @@ public abstract class SourceReaderBase<E, T, SplitT extends SourceSplit, SplitSt
         this.splitStates = new ConcurrentHashMap<>();
         this.options = options;
         this.context = context;
-        this.splitFetcherManager.setAvailabilityNotifier(this::signalAvailable);
     }
 
     @Override
@@ -97,11 +96,11 @@ public abstract class SourceReaderBase<E, T, SplitT extends SourceSplit, SplitSt
     @Override
     public void activateManagedRuntime() {
         managedRuntimeActive = true;
+        splitFetcherManager.setAvailabilityNotifier(this::signalAvailable);
     }
 
     @Override
     public void pollNext(Collector<T> output) throws Exception {
-        drainAsyncCompletions();
         RecordsWithSplitIds<E> recordsWithSplitId = this.currentFetch;
         if (recordsWithSplitId == null) {
             recordsWithSplitId = getNextFetch(output);
@@ -254,6 +253,9 @@ public abstract class SourceReaderBase<E, T, SplitT extends SourceSplit, SplitSt
 
     /** Coalesces concurrent availability notifications without losing a pre-subscription signal. */
     protected final void signalAvailable() {
+        if (!managedRuntimeActive) {
+            return;
+        }
         synchronized (availabilityLock) {
             availability.complete(null);
         }

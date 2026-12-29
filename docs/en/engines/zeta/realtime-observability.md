@@ -301,7 +301,7 @@ Current implementation's Source timing metrics (subdivided by `sourceActionId` u
 - `SourceReadNs#{sourceId}`: Cumulative read time (ns)
 - `SourceIdleNs#{sourceId}`: Cumulative idle time (ns)
 
-When engine observability is enabled, Zeta also registers the following Phase 0 runtime diagnostics:
+With engine observability enabled, a legacy reader paired with a managed coordinator also registers the following diagnostics. Fully legacy jobs retain only their existing read and idle timers. Managed readers publish their own poll metrics.
 
 - Poll: `SourcePollTotal`, `SourcePollNs`, `SourcePollMaxNs`, and `SourcePollBudgetExceededTotal`. A poll exceeds the diagnostic soft budget when the complete `pollNext()` call takes more than 5 ms.
 - Reader control callback: `SourceReaderCallbackTotal`, `SourceReaderCallbackNs`, `SourceReaderCallbackMaxNs`, and `SourceReaderCallbackBudgetExceededTotal`. This boundary currently covers split assignment, no-more-splits, checkpoint-complete, and checkpoint-abort callbacks. A callback exceeds the operation-thread diagnostic soft budget when it takes more than 5 ms.

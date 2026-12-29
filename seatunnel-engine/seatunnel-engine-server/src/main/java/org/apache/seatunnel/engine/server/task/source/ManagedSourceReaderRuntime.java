@@ -78,6 +78,7 @@ import java.util.function.Supplier;
 public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
         implements AutoCloseable {
     private static final int MAX_CHECKPOINT_HISTORY = 128;
+    private static final long WARNING_INTERVAL_NANOS = Duration.ofMinutes(1).toNanos();
     private static final String SCHEMA_CHANGE_BEFORE = "SCHEMA-CHANGE-BEFORE";
     private static final String SCHEMA_CHANGE_AFTER = "SCHEMA-CHANGE-AFTER";
 
@@ -131,6 +132,9 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
     private int normalOutboundCommands;
     private long normalOutboundBytes;
     private int normalOrderedEvents;
+    private long lastPollWarningNanos;
+    private long signalGeneration;
+    private long turnGeneration;
     private volatile Thread ownerThread;
     private ScheduledFuture<?> pollWatchdogFuture;
     private long nextPollGeneration;
@@ -172,7 +176,8 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
                         task.getMetricsContext(),
                         sourceAction.getId(),
                         task.getExecutionContext().getExecutionId());
-        this.budgetedCollector = new BudgetedCollector<>(collector, metrics);
+        this.budgetedCollector =
+                new BudgetedCollector<>(collector, task.isObservabilityEnabled() ? metrics : null);
         this.outboundMemoryBudget =
                 task.getExecutionContext().getTaskExecutionService().getManagedSourceMemoryBudget();
         this.schemaChangeTimeoutMillis =
@@ -307,6 +312,7 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
                                 this::applyNextInboundCommand,
                                 "source-command-" + command.getCommandId(),
                                 reserved));
+                signalOwner();
                 if (!reserved) {
                     normalOrderedEvents++;
                 }
@@ -449,6 +455,7 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
 
         ControlEvent event;
         synchronized (admissionLock) {
+            turnGeneration = signalGeneration;
             event = pollNextReadyEvent();
             if (event != null && !event.reserved) {
                 normalOrderedEvents--;
@@ -527,7 +534,7 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
     /** Fails the runtime from an asynchronous engine callback and wakes the event-loop owner. */
     public void reportAsynchronousFailure(Throwable failure) {
         asynchronousFailure.compareAndSet(null, failure);
-        inboundMailbox.signal();
+        signalOwner();
         try {
             reader.wakeUp();
         } catch (Throwable wakeupFailure) {
@@ -542,6 +549,7 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
         }
         closed = true;
         terminalSignal.set(true);
+        signalOwner();
         if (pollWatchdogFuture != null) {
             pollWatchdogFuture.cancel(false);
             pollWatchdogFuture = null;
@@ -600,14 +608,18 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
                     activePollStartedNanos = 0L;
                 }
             }
-            long elapsedNanos = System.nanoTime() - startedNanos;
+            long now = System.nanoTime();
+            long elapsedNanos = now - startedNanos;
             long elapsedMillis = Duration.ofNanos(elapsedNanos).toMillis();
             metrics.recordPoll(
                     elapsedNanos,
                     pollContext.emittedRecords(),
                     pollContext.emittedBytes(),
                     elapsedNanos > Duration.ofMillis(config.getPollSoftDurationMillis()).toNanos());
-            if (elapsedMillis >= config.getPollSoftDurationMillis()) {
+            if (elapsedMillis >= config.getPollSoftDurationMillis()
+                    && (lastPollWarningNanos == 0L
+                            || now - lastPollWarningNanos >= WARNING_INTERVAL_NANOS)) {
+                lastPollWarningNanos = now;
                 log.warn(
                         "Managed Source poll exceeded soft budget: source={}, task={}, elapsed={}ms, hardExceeded={}",
                         sourceAction.getName(),
@@ -670,6 +682,25 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
         }
     }
 
+    // Remember signals that arrive between an empty turn and the actual wait. An already
+    // completed availability future on the owner is only a hint, not a reason to busy-spin.
+    private void signalOwner() {
+        synchronized (admissionLock) {
+            signalGeneration++;
+            admissionLock.notifyAll();
+        }
+    }
+
+    public void awaitProgress() throws InterruptedException {
+        synchronized (admissionLock) {
+            if (turnGeneration == signalGeneration
+                    && !closed
+                    && asynchronousFailure.get() == null) {
+                admissionLock.wait(config.getIdleWaitMillis());
+            }
+        }
+    }
+
     private void subscribeToAvailability() {
         // Declared as CompletionStage rather than CompletableFuture: the runtime only observes the
         // future the connector returns, and engine code must not import
@@ -694,6 +725,9 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
                         asynchronousFailure.compareAndSet(null, failure);
                     }
                     availabilitySignalled.set(true);
+                    if (Thread.currentThread() != ownerThread) {
+                        signalOwner();
+                    }
                 });
     }
 
@@ -815,16 +849,13 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
         try {
             List<SplitT> splitStates = reader.snapshotState(barrier.getId());
             List<byte[]> connectorStates = new ArrayList<>(splitStates.size());
-            List<String> splitIds = new ArrayList<>(splitStates.size());
-            for (SplitT split : splitStates) {
-                connectorStates.add(splitSerializer.serialize(split));
-                splitIds.add(split.splitId());
-            }
             Set<String> checkpointOwnedSplitIds =
                     new LinkedHashSet<>(uncheckpointedAssignmentSplitIds);
-            checkpointOwnedSplitIds.addAll(splitIds);
-            checkpointAssignmentProofs.put(
-                    barrier.getId(), new LinkedHashSet<>(checkpointOwnedSplitIds));
+            for (SplitT split : splitStates) {
+                connectorStates.add(splitSerializer.serialize(split));
+                checkpointOwnedSplitIds.add(split.splitId());
+            }
+            checkpointAssignmentProofs.put(barrier.getId(), checkpointOwnedSplitIds);
             ManagedReaderCheckpointState checkpointState =
                     new ManagedReaderCheckpointState(
                             selection.getMode(),
@@ -844,7 +875,7 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
                     barrier,
                     ActionStateKey.of(sourceAction),
                     Collections.singletonList(serialized));
-            sendCheckpointReports(barrier, new ArrayList<>(checkpointOwnedSplitIds));
+            sendCheckpointReports(barrier, checkpointState.getCheckpointOwnedSplitIds());
         } catch (Exception exception) {
             lifecycle.finishCheckpointBarrier();
             throw exception;
@@ -906,29 +937,26 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
             return Collections.singletonList(Collections.emptyList());
         }
         List<List<String>> chunks = new ArrayList<>();
-        List<String> current = new ArrayList<>();
+        int first = 0;
         int currentBytes = SourceCommandCodec.readerCheckpointReportBaseSize();
-        for (String splitId : splitIds) {
-            int entryBytes = SourceCommandCodec.readerCheckpointReportEntrySize(splitId);
+        for (int i = 0; i < splitIds.size(); i++) {
+            int entryBytes = SourceCommandCodec.readerCheckpointReportEntrySize(splitIds.get(i));
             if (entryBytes
                     > config.getMaxCommandPayloadBytes()
                             - SourceCommandCodec.readerCheckpointReportBaseSize()) {
                 throw new IllegalArgumentException(
                         "Managed Source split identifier exceeds command payload limit");
             }
-            if (!current.isEmpty()
-                    && (current.size() >= SourceCommandCodec.maxCollectionSize()
+            if (i > first
+                    && (i - first >= SourceCommandCodec.maxCollectionSize()
                             || entryBytes > config.getMaxCommandPayloadBytes() - currentBytes)) {
-                chunks.add(current);
-                current = new ArrayList<>();
+                chunks.add(splitIds.subList(first, i));
+                first = i;
                 currentBytes = SourceCommandCodec.readerCheckpointReportBaseSize();
             }
-            current.add(splitId);
             currentBytes = Math.addExact(currentBytes, entryBytes);
         }
-        if (!current.isEmpty()) {
-            chunks.add(current);
-        }
+        chunks.add(splitIds.subList(first, splitIds.size()));
         return chunks;
     }
 
@@ -1500,6 +1528,7 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
                             reserved,
                             runnableWhileBarrierPending,
                             discardAction));
+            signalOwner();
             if (!reserved) {
                 normalOrderedEvents++;
             }
@@ -1662,6 +1691,7 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
         private final SeaTunnelSourceCollector<T> delegate;
         private final ManagedSourceRuntimeMetrics metrics;
         private ManagedPollContext pollContext;
+        private long collectNanos;
 
         private BudgetedCollector(
                 SeaTunnelSourceCollector<T> delegate, ManagedSourceRuntimeMetrics metrics) {
@@ -1674,6 +1704,7 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
                 throw new IllegalStateException("Managed Source collector poll already active");
             }
             pollContext = currentPollContext;
+            collectNanos = 0L;
         }
 
         private void endPoll(ManagedPollContext currentPollContext) {
@@ -1681,17 +1712,24 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
                 throw new IllegalStateException("Managed Source collector poll ownership mismatch");
             }
             pollContext = null;
+            if (metrics != null && collectNanos != 0L) {
+                metrics.recordCollectBlocked(collectNanos);
+            }
         }
 
         @Override
         public void collect(T record) {
             ManagedPollContext currentPollContext = requireActivePoll();
+            if (metrics == null) {
+                currentPollContext.recordEmitted(delegate.collectAndGetSize(record));
+                return;
+            }
             long startedNanos = System.nanoTime();
             int estimatedBytes;
             try {
                 estimatedBytes = delegate.collectAndGetSize(record);
             } finally {
-                metrics.recordCollectBlocked(Math.max(0L, System.nanoTime() - startedNanos));
+                collectNanos += Math.max(0L, System.nanoTime() - startedNanos);
             }
             currentPollContext.recordEmitted(estimatedBytes);
         }

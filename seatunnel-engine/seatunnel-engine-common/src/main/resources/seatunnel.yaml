@@ -54,7 +54,7 @@ seatunnel:
             reader-reserved-control-bytes: 262144
             worker-mailbox-max-bytes: 268435456
             max-command-payload-bytes: 524288
-            poll-max-records: 64
+            poll-max-records: 4096
             poll-max-bytes: 1048576
             poll-soft-duration-ms: 5
             poll-hard-duration-ms: 1000

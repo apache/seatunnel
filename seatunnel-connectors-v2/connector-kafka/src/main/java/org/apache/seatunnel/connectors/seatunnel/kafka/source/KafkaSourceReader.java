@@ -60,10 +60,15 @@ public class KafkaSourceReader
     private final SortedMap<Long, Map<TopicPartition, OffsetAndMetadata>> checkpointOffsetMap;
 
     private final ConcurrentMap<TopicPartition, OffsetAndMetadata> offsetsOfFinishedSplits;
-    private final BlockingQueue<CommitCompletion> commitCompletions =
-            new ArrayBlockingQueue<>(MAX_PENDING_COMMIT_COMPLETIONS);
-    private final AtomicReference<RuntimeException> commitCompletionFailure =
-            new AtomicReference<>();
+    private BlockingQueue<CommitCompletion> commitCompletions;
+    private AtomicReference<RuntimeException> commitCompletionFailure;
+
+    @Override
+    public void activateManagedRuntime() {
+        commitCompletions = new ArrayBlockingQueue<>(MAX_PENDING_COMMIT_COMPLETIONS);
+        commitCompletionFailure = new AtomicReference<>();
+        super.activateManagedRuntime();
+    }
 
     KafkaSourceReader(
             BlockingQueue<RecordsWithSplitIds<ConsumerRecord<byte[], byte[]>>> elementsQueue,
@@ -157,10 +162,12 @@ public class KafkaSourceReader
                 .commitOffsets(
                         committedPartitions,
                         (ignored, e) -> {
-                            CommitCompletion completion =
-                                    new CommitCompletion(
-                                            checkpointId, new HashMap<>(committedPartitions), e);
                             if (isManagedRuntimeActive()) {
+                                CommitCompletion completion =
+                                        new CommitCompletion(
+                                                checkpointId,
+                                                new HashMap<>(committedPartitions),
+                                                e);
                                 if (!commitCompletions.offer(completion)) {
                                     commitCompletionFailure.compareAndSet(
                                             null,
@@ -172,34 +179,36 @@ public class KafkaSourceReader
                                 signalAvailable();
                             } else {
                                 // Preserve the legacy lane's historical callback timing.
-                                applyCommitCompletion(completion);
+                                applyCommitCompletion(checkpointId, committedPartitions, e);
                             }
                         });
     }
 
     @Override
     protected void drainAsyncCompletions() {
-        RuntimeException asynchronousFailure = commitCompletionFailure.getAndSet(null);
+        RuntimeException asynchronousFailure = commitCompletionFailure.get();
         if (asynchronousFailure != null) {
             throw asynchronousFailure;
         }
         CommitCompletion completion;
         while ((completion = commitCompletions.poll()) != null) {
-            applyCommitCompletion(completion);
+            applyCommitCompletion(
+                    completion.checkpointId, completion.committedPartitions, completion.failure);
         }
     }
 
     /** Applies one commit result on either the legacy callback or managed Reader owner thread. */
-    private void applyCommitCompletion(CommitCompletion completion) {
-        if (completion.failure != null) {
+    private void applyCommitCompletion(
+            long checkpointId,
+            Map<TopicPartition, OffsetAndMetadata> committedPartitions,
+            Throwable failure) {
+        if (failure != null) {
             logger.warn(
-                    "Failed to commit consumer offsets for checkpoint {}",
-                    completion.checkpointId,
-                    completion.failure);
+                    "Failed to commit consumer offsets for checkpoint {}", checkpointId, failure);
             return;
         }
-        offsetsOfFinishedSplits.keySet().removeIf(completion.committedPartitions::containsKey);
-        removeAllOffsetsToCommitUpToCheckpoint(completion.checkpointId);
+        offsetsOfFinishedSplits.keySet().removeIf(committedPartitions::containsKey);
+        removeAllOffsetsToCommitUpToCheckpoint(checkpointId);
     }
 
     private void removeAllOffsetsToCommitUpToCheckpoint(long checkpointId) {

@@ -130,7 +130,8 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
     private transient Counter sourceReadNs;
     private transient Counter sourceIdleNs;
 
-    /** Timing metrics shared by the legacy reader path and the future managed runtime. */
+    private transient boolean observabilityEnabled;
+    /** Extra diagnostics for a legacy reader paired with a managed coordinator. */
     private transient SourceRuntimeMetrics sourceRuntimeMetrics;
 
     private final AtomicReference<SchemaChangePhase> schemaChangePhase = new AtomicReference<>();
@@ -215,7 +216,11 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                         eventListener);
         this.sourceReadNs = metricsContext.counter(SOURCE_READ_NANOS + "#" + sourceAction.getId());
         this.sourceIdleNs = metricsContext.counter(SOURCE_IDLE_NANOS + "#" + sourceAction.getId());
-        if (runningTask.isObservabilityEnabled()) {
+        observabilityEnabled = runningTask.isObservabilityEnabled();
+        if (observabilityEnabled
+                && !isManagedReaderRuntime()
+                && runtimeSelection != null
+                && runtimeSelection.getMode().hasManagedCoordinator()) {
             this.sourceRuntimeMetrics =
                     new SourceRuntimeMetrics(
                             metricsContext,
@@ -387,10 +392,13 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      * @throws Exception if polling or schema-change triggering fails
      */
     public void collect() throws Exception {
-        boolean metricsEnabled = sourceRuntimeMetrics != null;
-        if (isManagedReaderRuntime()) {
+        boolean metricsEnabled = observabilityEnabled;
+        if (managedReaderRuntime != null) {
             long startNs = metricsEnabled ? System.nanoTime() : 0L;
             boolean progressed = managedReaderRuntime.runOneTurn();
+            if (!progressed) {
+                managedReaderRuntime.awaitProgress();
+            }
             // Keep the established read/idle counters meaningful on the managed lane: a turn that
             // made progress (records polled or an ordered control event applied) counts as read
             // time, a turn without progress plus the following idle wait counts as idle time, the
@@ -400,14 +408,8 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                 if (progressed) {
                     sourceReadNs.inc(turnCostNs);
                 } else {
-                    sourceIdleNs.inc(
-                            turnCostNs
-                                    + TimeUnit.MILLISECONDS.toNanos(
-                                            managedSourceRuntimeConfig.getIdleWaitMillis()));
+                    sourceIdleNs.inc(turnCostNs);
                 }
-            }
-            if (!progressed) {
-                Thread.sleep(managedSourceRuntimeConfig.getIdleWaitMillis());
             }
             return;
         }
@@ -423,14 +425,10 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
 
             collector.resetEmptyThisPollNext();
             long startNs = metricsEnabled ? System.nanoTime() : 0L;
-            long pollCostNs = 0L;
-            try {
-                reader.pollNext(collector);
-            } finally {
-                if (metricsEnabled) {
-                    pollCostNs = System.nanoTime() - startNs;
-                    sourceRuntimeMetrics.recordPoll(pollCostNs);
-                }
+            reader.pollNext(collector);
+            long pollCostNs = metricsEnabled ? System.nanoTime() - startNs : 0L;
+            if (sourceRuntimeMetrics != null) {
+                sourceRuntimeMetrics.recordPoll(pollCostNs);
             }
             if (collector.isEmptyThisPollNext()) {
                 if (metricsEnabled) {

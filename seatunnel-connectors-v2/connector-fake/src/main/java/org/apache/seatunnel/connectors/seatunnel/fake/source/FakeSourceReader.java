@@ -30,6 +30,7 @@ import org.apache.seatunnel.connectors.seatunnel.fake.config.MultipleTableFakeSo
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Map;
@@ -61,6 +62,7 @@ public class FakeSourceReader implements ManagedSourceReader<SeaTunnelRow, FakeS
     // True while the head split has been partially emitted; continuation batches of the same
     // split bypass the split read interval and the idle sleep.
     private boolean splitInProgress = false;
+    private boolean managed;
 
     public FakeSourceReader(
             Context context,
@@ -84,6 +86,11 @@ public class FakeSourceReader implements ManagedSourceReader<SeaTunnelRow, FakeS
                         .map(FakeConfig::getSplitReadInterval)
                         .min(Integer::compareTo)
                         .get();
+    }
+
+    @Override
+    public void activateManagedRuntime() {
+        managed = true;
     }
 
     @Override
@@ -204,20 +211,12 @@ public class FakeSourceReader implements ManagedSourceReader<SeaTunnelRow, FakeS
         FakeDataGenerator generator = fakeDataGeneratorMap.get(split.getTableId());
         int maxRows = Math.min(split.getRowNum(), pollContext.remainingRecords());
         int start = Math.max(0, split.getTotalRowNum() - split.getRowNum());
-        long generated = 0L;
-        while (generated < maxRows && !pollContext.shouldYield()) {
-            long currentGenerated =
-                    generator.generateFakedRows(
-                            split.getTotalRowNum(),
-                            start + Math.toIntExact(generated),
-                            1,
-                            output::collect);
-            if (currentGenerated != 1L) {
-                throw new IllegalStateException(
-                        "Managed Fake source generator made no progress for split "
-                                + split.splitId());
-            }
-            generated += currentGenerated;
+        long generated =
+                generator.generateFakedRows(
+                        split.getTotalRowNum(), start, maxRows, pollContext, output::collect);
+        if (generated == 0 && maxRows > 0 && !pollContext.shouldYield()) {
+            throw new IllegalStateException(
+                    "Managed Fake source generator made no progress for split " + split.splitId());
         }
         split.setRowNum(split.getRowNum() - Math.toIntExact(generated));
         if (split.getRowNum() == 0) {
@@ -241,6 +240,10 @@ public class FakeSourceReader implements ManagedSourceReader<SeaTunnelRow, FakeS
 
     @Override
     public List<FakeSourceSplit> snapshotState(long checkpointId) throws Exception {
+        if (!managed) {
+            // Legacy polls replace the head split rather than mutating its progress in place.
+            return new ArrayList<>(splits);
+        }
         return splits.stream()
                 .map(
                         split ->
@@ -255,6 +258,10 @@ public class FakeSourceReader implements ManagedSourceReader<SeaTunnelRow, FakeS
     @Override
     public void addSplits(List<FakeSourceSplit> splits) {
         log.debug("reader {} add splits {}", context.getIndexOfSubtask(), splits);
+        if (!managed) {
+            this.splits.addAll(splits);
+            return;
+        }
         for (FakeSourceSplit split : splits) {
             if (split.getRowNum() < 0) {
                 // A negative row number is the legacy-lane custom-row progress marker written by

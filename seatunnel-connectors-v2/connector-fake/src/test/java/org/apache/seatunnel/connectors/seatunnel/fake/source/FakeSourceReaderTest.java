@@ -28,6 +28,9 @@ import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceReader;
+import org.apache.seatunnel.api.source.managed.PollContext;
+import org.apache.seatunnel.api.source.managed.PollStatus;
+import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.seatunnel.fake.config.MultipleTableFakeSourceConfig;
 
@@ -48,6 +51,62 @@ import java.util.List;
 class FakeSourceReaderTest {
 
     @Test
+    void managedBatchStopsAtByteBudgetAndResumesWithoutReplayingRows() throws Exception {
+        MultipleTableFakeSourceConfig config = loadConfig("/fake-data.schema.conf");
+        String table =
+                config.getFakeConfigs()
+                        .get(0)
+                        .getCatalogTable()
+                        .getTableId()
+                        .toTablePath()
+                        .toString();
+        FakeSourceReader reader = new FakeSourceReader(new TestingReaderContext(), config, "job");
+        reader.activateManagedRuntime();
+        reader.addSplits(Collections.singletonList(new FakeSourceSplit(table, 0, 6)));
+        reader.handleNoMoreSplits();
+        TestingCollector collector = new TestingCollector();
+        PollContext budget =
+                new PollContext() {
+                    @Override
+                    public int remainingRecords() {
+                        return 4096;
+                    }
+
+                    @Override
+                    public long remainingBytes() {
+                        return 2 - collector.rows.size();
+                    }
+
+                    @Override
+                    public long deadlineNanos() {
+                        return Long.MAX_VALUE;
+                    }
+
+                    @Override
+                    public boolean shouldYield() {
+                        return remainingBytes() <= 0;
+                    }
+
+                    @Override
+                    public void recordEmitted(long bytes) {
+                        Assertions.fail("Only the engine collector charges records");
+                    }
+                };
+        Assertions.assertEquals(
+                PollStatus.MORE_AVAILABLE, reader.pollNextManaged(collector, budget));
+        Assertions.assertEquals(2, collector.rows.size());
+        Assertions.assertEquals(4, reader.snapshotState(1L).get(0).getRowNum());
+        collector.rows.clear();
+        Assertions.assertEquals(
+                PollStatus.MORE_AVAILABLE, reader.pollNextManaged(collector, budget));
+        Assertions.assertEquals(3L, collector.rows.get(0).getField(0));
+        collector.rows.clear();
+        Assertions.assertEquals(PollStatus.END_OF_INPUT, reader.pollNextManaged(collector, budget));
+        Assertions.assertEquals(2L, collector.rows.get(1).getField(0));
+        Assertions.assertEquals(RowKind.DELETE, collector.rows.get(1).getRowKind());
+    }
+
+    @Test
     void legacyCustomRowProgressSurvivesRestore() throws Exception {
         MultipleTableFakeSourceConfig sourceConfig = loadConfig("/fake-data.schema.conf");
         String tableId =
@@ -63,7 +122,9 @@ class FakeSourceReaderTest {
 
         // -3 is the legacy encoding of "the next custom row index is 2": rows 0 and 1 were
         // emitted before the checkpoint was taken.
-        reader.addSplits(Collections.singletonList(new FakeSourceSplit(tableId, 0, -3)));
+        FakeSourceSplit restored = new FakeSourceSplit(tableId, 0, -3);
+        reader.addSplits(Collections.singletonList(restored));
+        Assertions.assertSame(restored, reader.snapshotState(1L).get(0));
         reader.handleNoMoreSplits();
         Assertions.assertEquals(-3, reader.snapshotState(1L).get(0).getRowNum());
 

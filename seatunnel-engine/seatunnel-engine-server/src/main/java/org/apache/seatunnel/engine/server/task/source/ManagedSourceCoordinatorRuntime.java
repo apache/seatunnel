@@ -421,6 +421,7 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
                                 () -> applyNextReaderCommand(command.getSenderAttemptId()),
                                 "reader-command-" + command.getCommandId(),
                                 reserved));
+                admissionLock.notifyAll();
                 if (!reserved) {
                     normalControlEvents++;
                 }
@@ -459,6 +460,14 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
             return runOneTurnInternal();
         } finally {
             updateMetrics();
+        }
+    }
+
+    public void awaitProgress(long timeoutMillis) throws InterruptedException {
+        synchronized (admissionLock) {
+            if (controlEvents.isEmpty() && !closed && asynchronousFailure.get() == null) {
+                admissionLock.wait(timeoutMillis);
+            }
         }
     }
 
@@ -1557,6 +1566,7 @@ public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
                 return false;
             }
             controlEvents.add(new ControlEvent(action, description, reserved, discardAction));
+            admissionLock.notifyAll();
             if (!reserved) {
                 normalControlEvents++;
             }

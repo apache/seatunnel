@@ -300,7 +300,7 @@ UpstreamFlow
 - `SourceReadNs#{sourceId}`：累计 read 时间（ns）
 - `SourceIdleNs#{sourceId}`：累计 idle 时间（ns）
 
-开启引擎可观测性后，Zeta 还会注册以下 Phase 0 运行时诊断指标：
+开启引擎可观测性后，使用受管协调器的传统 Reader 还会注册以下诊断指标。完全使用传统模式的任务保留原有的读取和空闲计时，不增加这些指标。受管 Reader 单独上报轮询指标。
 
 - Poll：`SourcePollTotal`、`SourcePollNs`、`SourcePollMaxNs` 和 `SourcePollBudgetExceededTotal`。完整 `pollNext()` 调用超过 5 ms 时，记为一次诊断软预算越界。
 - Reader 控制回调：`SourceReaderCallbackTotal`、`SourceReaderCallbackNs`、`SourceReaderCallbackMaxNs` 和 `SourceReaderCallbackBudgetExceededTotal`。当前口径覆盖 split assignment、no-more-splits、checkpoint-complete 和 checkpoint-abort 回调；回调超过 5 ms 时，记为一次 operation thread 诊断软预算越界。

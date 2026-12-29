@@ -306,7 +306,13 @@ public final class SourceCommandCodec {
     }
 
     static int readerCheckpointReportEntrySize(String splitId) {
-        return encodedStringSize(splitId);
+        // Avoid encoding common ASCII split IDs twice when sizing report chunks.
+        for (int i = 0; i < splitId.length(); i++) {
+            if (splitId.charAt(i) > 0x7f) {
+                return encodedStringSize(splitId);
+            }
+        }
+        return Math.addExact(Integer.BYTES, splitId.length());
     }
 
     static int restoredSplitsBaseSize() {

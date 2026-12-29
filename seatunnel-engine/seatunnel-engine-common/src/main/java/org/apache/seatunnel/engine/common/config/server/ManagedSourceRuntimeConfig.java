@@ -45,7 +45,7 @@ public class ManagedSourceRuntimeConfig implements Serializable {
     private long workerMailboxMaxBytes = 256L * MEBIBYTE;
     private int maxCommandPayloadBytes = 512 * KIBIBYTE;
 
-    private int pollMaxRecords = 64;
+    private int pollMaxRecords = 4096;
     private long pollMaxBytes = 1024L * KIBIBYTE;
     private long pollSoftDurationMillis = 5L;
     private long pollHardDurationMillis = 1000L;

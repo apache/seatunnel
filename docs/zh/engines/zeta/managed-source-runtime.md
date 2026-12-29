@@ -107,12 +107,12 @@ seatunnel:
 | `reader-reserved-control-bytes` | `262144` | 为 checkpoint 和 terminal control 保留的字节 |
 | `worker-mailbox-max-bytes` | `268435456` | Worker 级受管 Source 共享内存上限 |
 | `max-command-payload-bytes` | `524288` | split/report 分片前的最大 payload，上限为 16 MiB，且不能超过 Reader 邮箱的非预留容量 |
-| `poll-max-records` | `64` | 单次 poll turn 最大记录数 |
+| `poll-max-records` | `4096` | 单次轮询记录数上限，达到字节或时间上限时提前结束 |
 | `poll-max-bytes` | `1048576` | 单次 poll turn 最大估算输出字节数 |
 | `poll-soft-duration-ms` | `5` | 协作式 poll deadline 和告警阈值 |
 | `poll-hard-duration-ms` | `1000` | 触发 `wakeUp()` 的阈值 |
 | `poll-cancellation-timeout-ms` | `30000` | 继续超时后失败并中断 task 的时间 |
-| `idle-wait-ms` | `10` | Event loop 空闲等待时间 |
+| `idle-wait-ms` | `10` | 空闲等待时间上限，命令及异步数据通知可提前唤醒任务 |
 | `admission-budget-ms` | `5` | Operation thread 准入预算 |
 | `retry-initial-backoff-ms` | `10` | 传输初始重试间隔 |
 | `retry-max-backoff-ms` | `1000` | 最大重试间隔 |
@@ -169,6 +169,7 @@ Schema-change checkpoint 使用显式状态机。Schema change 过程中收到 g
 Source 会在计划阶段被拒绝。运行旧版 Source 时请关闭该模式。
 
 下列指标名称均为前缀，实际后缀为 `#<sourceRuntimeId>#attempt-<executionId>`。
+仅在开启引擎可观测性时逐条计量转发耗时（`SourceManagedCollectBlockedNs`），每轮汇总一次。每个 Reader 每分钟最多输出一条软预算超时警告，计数器仍记录每次超时。
 作业重启后，请按 Source 分组并选择当前执行尝试。Command ID、split ID、table name 和完整异常文本不会成为
 指标维度。
 
@@ -188,6 +189,20 @@ Source 会在计划阶段被拒绝。运行旧版 Source 时请关闭该模式�
 
 如果 mailbox age 持续增长、稳态消耗 reserved capacity、assignment 在成功 checkpoint 后仍持续增长、
 admission 超预算、async timeout 出现，或 wakeup timeout 非零，应停止扩大灰度。
+
+## 可重复的短时对比测试
+
+安装对应版本的依赖后，在仓库根目录分别以独立 JVM 运行两种模式：
+
+```bash
+./mvnw -nsu -Dmaven.gitcommitid.skip=true -pl seatunnel-engine/seatunnel-engine-server -Dtest=SourceRuntimePerformanceTest -Dsource.benchmark=legacy test
+./mvnw -nsu -Dmaven.gitcommitid.skip=true -pl seatunnel-engine/seatunnel-engine-server -Dtest=SourceRuntimePerformanceTest -Dsource.benchmark=managed test
+```
+
+手动测试使用 FakeSource 写入 Console，关闭逐行打印，单 Reader、1,000 个 split、每 5 秒一次 checkpoint。
+预热后汇总 5 个 `ST11557` 窗口，以总输出行数 `out` 除以总耗时 `ns` 换算的秒数，并对比每行消耗的
+进程 CPU 时间 `cpuNs`。不要把按表计数叠加到任务总数。测试会检查受管轮询计数是否只在开启时增长。
+建议交替运行顺序。这是单节点短时对比，不能替代下面的生产验收。
 
 ## 生产准入
 

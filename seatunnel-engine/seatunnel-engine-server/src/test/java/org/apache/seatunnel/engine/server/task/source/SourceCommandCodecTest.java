@@ -28,6 +28,18 @@ import java.util.Collections;
 class SourceCommandCodecTest {
 
     @Test
+    void reportChunkSizingMatchesWireBytes() {
+        for (String id : Arrays.asList("topic-123", "topic-\u03bb", "id-\ud83d\ude80")) {
+            Assertions.assertEquals(
+                    SourceCommandCodec.encodeReaderCheckpointReport(
+                                    9L, 3L, Collections.singletonList(id))
+                            .length,
+                    SourceCommandCodec.readerCheckpointReportBaseSize()
+                            + SourceCommandCodec.readerCheckpointReportEntrySize(id));
+        }
+    }
+
+    @Test
     void shouldRoundTripVersionedCommandPayloads() throws Exception {
         SourceCommandCodec.SplitAssignment assignment =
                 SourceCommandCodec.decodeSplitAssignment(

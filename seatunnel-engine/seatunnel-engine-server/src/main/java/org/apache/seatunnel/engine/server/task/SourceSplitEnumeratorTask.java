@@ -465,7 +465,8 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
                     currState = PREPARE_CLOSE;
                 } else if (isManagedCoordinatorRuntime()) {
                     if (!managedCoordinatorRuntime.runOneTurn()) {
-                        Thread.sleep(managedSourceRuntimeConfig.getIdleWaitMillis());
+                        managedCoordinatorRuntime.awaitProgress(
+                                managedSourceRuntimeConfig.getIdleWaitMillis());
                     }
                 } else {
                     Thread.sleep(100);

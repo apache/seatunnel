@@ -24,6 +24,7 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 
+import org.apache.seatunnel.api.source.managed.PollContext;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.type.ArrayType;
@@ -184,6 +185,7 @@ public class FakeDataGenerator {
             int configuredRowCount,
             int startInclusive,
             int maxRows,
+            PollContext pollContext,
             Consumer<SeaTunnelRow> consumer) {
         int totalRows = effectiveRowCount(configuredRowCount);
         int endExclusive = Math.min(totalRows, startInclusive + Math.max(0, maxRows));
@@ -191,14 +193,14 @@ public class FakeDataGenerator {
         if (fakeConfig.getFakeRows() != null) {
             SeaTunnelDataType<?>[] fieldTypes = catalogTable.getSeaTunnelRowType().getFieldTypes();
             String[] fieldNames = catalogTable.getSeaTunnelRowType().getFieldNames();
-            for (int i = startInclusive; i < endExclusive; i++) {
+            for (int i = startInclusive; i < endExclusive && !pollContext.shouldYield(); i++) {
                 FakeConfig.RowData rowData = fakeConfig.getFakeRows().get(i);
                 customField(rowData, fieldTypes, fieldNames);
                 consumer.accept(convertRow(rowData));
                 rowCount++;
             }
         } else {
-            for (int i = startInclusive; i < endExclusive; i++) {
+            for (int i = startInclusive; i < endExclusive && !pollContext.shouldYield(); i++) {
                 consumer.accept(randomRow());
                 rowCount++;
             }

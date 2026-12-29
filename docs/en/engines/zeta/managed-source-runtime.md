@@ -118,12 +118,12 @@ Byte values are raw bytes and duration values are milliseconds.
 | `reader-reserved-control-bytes` | `262144` | Bytes reserved for checkpoint and terminal control |
 | `worker-mailbox-max-bytes` | `268435456` | Worker-wide managed Source memory budget |
 | `max-command-payload-bytes` | `524288` | Maximum payload before split/report chunking, at most 16 MiB and within the unreserved reader mailbox |
-| `poll-max-records` | `64` | Maximum records per poll turn |
+| `poll-max-records` | `4096` | Maximum records per turn; byte and time budgets can end the turn earlier |
 | `poll-max-bytes` | `1048576` | Maximum estimated output bytes per poll turn |
 | `poll-soft-duration-ms` | `5` | Cooperative poll deadline and warning threshold |
 | `poll-hard-duration-ms` | `1000` | Threshold before `wakeUp()` is requested |
 | `poll-cancellation-timeout-ms` | `30000` | Additional time before the task is failed and interrupted |
-| `idle-wait-ms` | `10` | Event-loop idle wait |
+| `idle-wait-ms` | `10` | Maximum idle wait; commands and asynchronous data notifications wake the owner early |
 | `admission-budget-ms` | `5` | Operation-thread admission budget |
 | `retry-initial-backoff-ms` | `10` | Initial transport retry delay |
 | `retry-max-backoff-ms` | `1000` | Maximum retry delay |
@@ -183,6 +183,7 @@ enumerator support and keep blocking I/O off the event loop. Enabled mode reject
 sources during planning. Disable it to run legacy sources.
 
 The metric names below are prefixes. Each ends in `#<sourceRuntimeId>#attempt-<executionId>`.
+Per-record forwarding time (`SourceManagedCollectBlockedNs`) is measured only with engine observability enabled and published once per poll. Soft-budget warnings are limited to one per reader per minute; the violation counter still records every overrun.
 Group by source and select the current attempt when charting a restarted job. Command IDs, split IDs, table names, and
 exception messages are never metric dimensions.
 
@@ -203,6 +204,21 @@ Monitor at least:
 Stop the rollout when mailbox age grows continuously, reserved capacity is consumed in steady
 state, assignment entries grow across successful checkpoints, admission exceeds its budget, async
 timeouts occur, or wakeup timeouts are non-zero.
+
+## Reproducible smoke benchmark
+
+After installing the matching dependencies, run each mode in a fresh JVM from the repository root:
+
+```bash
+./mvnw -nsu -Dmaven.gitcommitid.skip=true -pl seatunnel-engine/seatunnel-engine-server -Dtest=SourceRuntimePerformanceTest -Dsource.benchmark=legacy test
+./mvnw -nsu -Dmaven.gitcommitid.skip=true -pl seatunnel-engine/seatunnel-engine-server -Dtest=SourceRuntimePerformanceTest -Dsource.benchmark=managed test
+```
+
+This opt-in test runs FakeSource to Console without row logging, with one reader, 1,000 splits and
+5-second checkpoints. After warm-up, use the five `ST11557` windows: divide total `out` by total
+`ns` in seconds, and compare process `cpuNs` per output row. Do not add per-table metrics to
+task totals. The test checks that managed poll counters advance only in managed mode. Alternate
+the run order. This is a short single-node comparison, not the production gate below.
 
 ## Production Gate
 
