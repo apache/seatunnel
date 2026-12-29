@@ -1377,7 +1377,7 @@ public class CheckpointCoordinator {
             latestCompletedCheckpoint = completed;
             pendingCheckpoints.remove(pending.getCheckpointId(), pending);
         }
-        pending.abortCheckpointTimeoutFutureWhenIsCompleted();
+        finishPendingNotification(pending, completed);
         if (checkpointMonitorService != null) {
             checkpointMonitorService.onCheckpointCompleted(
                     completed, CheckpointMonitorService.calculateStateSize(completed));
@@ -1695,40 +1695,8 @@ public class CheckpointCoordinator {
     }
 
     /**
-     * Completes a pending checkpoint after all required task acknowledgements have been received.
-     *
-     * <p>This method performs the finalization logic of a {@code PendingCheckpoint}, converting it
-     * into a {@code CompletedCheckpoint}. The operation includes:
-     *
-     * <ul>
-     *   <li>Logging checkpoint completion metadata (duration, trigger time, completion time)
-     *   <li>Persisting serialized checkpoint state into the configured storage (when applicable)
-     *   <li>Applying retention policy and deleting old checkpoints if necessary
-     *   <li>Updating the latest completed checkpoint reference
-     *   <li>Notifying monitoring services about checkpoint completion
-     *   <li>Cleaning up internal pending checkpoint structures
-     *   <li>Transitioning coordinator state if the job has finished
-     * </ul>
-     *
-     * <p>Serialize storage and retention updates only. A completion RPC must never hold the
-     * coordinator monitor needed by cancellation when a worker leaves.
-     *
-     * <p>If the checkpoint type is not marked as a completed-only checkpoint (e.g., not a final
-     * checkpoint marker), its serialized state will be stored in the configured {@code
-     * CheckpointStorage}. The retention mechanism removes older checkpoints based on {@code
-     * maxRetainedCheckpoints}.
-     *
-     * <p>If the job execution is determined to be fully completed after this checkpoint, the
-     * coordinator transitions to:
-     *
-     * <ul>
-     *   <li>{@code SUSPEND} state if the checkpoint is a savepoint
-     *   <li>{@code FINISHED} state otherwise
-     * </ul>
-     *
-     * @param completedCheckpoint the fully acknowledged checkpoint to finalize and persist; must
-     *     not be {@code null}
-     * @throws RuntimeException if checkpoint state serialization or storage fails
+     * Persist the acknowledged checkpoint before notifying workers. Only the current attempt can
+     * publish completion. Worker RPCs run outside the lock so cancellation can end the wait.
      */
     public void completePendingCheckpoint(CompletedCheckpoint completed) {
         completePendingCheckpoint(
@@ -1766,7 +1734,7 @@ public class CheckpointCoordinator {
             pendingCounter.decrementAndGet();
             lock.notifyAll();
         }
-        pending.abortCheckpointTimeoutFutureWhenIsCompleted();
+        finishPendingNotification(pending, completed);
         if (completed.getCheckpointType().isFinalCheckpoint() && !completed.isRestored()) {
             CheckpointCoordinatorStatus status =
                     completed.getCheckpointType().isSavepoint()
@@ -1774,6 +1742,18 @@ public class CheckpointCoordinator {
                             : CheckpointCoordinatorStatus.FINISHED;
             finishAttempt(attempt, status);
         }
+    }
+
+    private void finishPendingNotification(
+            PendingCheckpoint pending, CompletedCheckpoint completed) {
+        pending.abortCheckpointTimeoutFutureWhenIsCompleted();
+        // Recovery tests count this signal to distinguish completed checkpoints from in-flight
+        // ones.
+        LOG.info(
+                "pending checkpoint notify finished, job id: {}, pipeline id: {}, checkpoint id: {}!",
+                completed.getJobId(),
+                completed.getPipelineId(),
+                completed.getCheckpointId());
     }
 
     private void finishAttempt(
