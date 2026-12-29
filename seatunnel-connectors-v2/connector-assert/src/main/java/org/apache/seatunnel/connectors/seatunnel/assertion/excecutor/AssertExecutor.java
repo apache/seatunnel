@@ -37,6 +37,7 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -110,8 +111,10 @@ public class AssertExecutor {
             SeaTunnelDataType<?> type,
             List<AssertFieldRule.AssertRule> fieldValueRules,
             String fieldName) {
+        List<AssertFieldRule.AssertRule> safeFieldValueRules =
+                fieldValueRules == null ? Collections.emptyList() : fieldValueRules;
         Optional<AssertFieldRule.AssertRule> failValueRule =
-                fieldValueRules.stream()
+                safeFieldValueRules.stream()
                         .filter(valueRule -> !pass(value, type, valueRule, fieldName))
                         .findFirst();
         if (failValueRule.isPresent()) {
@@ -325,11 +328,17 @@ public class AssertExecutor {
             return checkDecimalType(value, fieldType);
         }
 
+        // Vector type classes are ByteBuffer and Map, while runtime values are concrete classes
+        // such as HeapByteBuffer and HashMap, so they are checked with instanceof.
         if (fieldType.getSqlType() == SqlType.FLOAT_VECTOR
                 || fieldType.getSqlType() == SqlType.FLOAT16_VECTOR
                 || fieldType.getSqlType() == SqlType.BFLOAT16_VECTOR
                 || fieldType.getSqlType() == SqlType.BINARY_VECTOR) {
             return value instanceof ByteBuffer;
+        }
+
+        if (fieldType.getSqlType() == SqlType.SPARSE_FLOAT_VECTOR) {
+            return value instanceof Map;
         }
 
         return value.getClass().equals(fieldType.getTypeClass());
@@ -375,6 +384,9 @@ public class AssertExecutor {
         }
 
         SeaTunnelRow row = (SeaTunnelRow) value;
+        if (row.getArity() != rowType.getTotalFields()) {
+            return false;
+        }
         Object[] fields = row.getFields();
         for (int idx = 0; idx < fields.length; idx++) {
             Object fieldVal = fields[idx];

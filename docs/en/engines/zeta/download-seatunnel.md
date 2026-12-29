@@ -27,7 +27,7 @@ tar -xzvf "apache-seatunnel-${version}-bin.tar.gz"
 
 ## Step 3: Download The Connector Plugin
 
-Starting from the 2.2.0-beta version, the binary package no longer provides the connector dependency by default. Therefore, when using it for the first time, you need to execute the following command to install the connector: (Of course, you can also manually download the connector from the [Apache Maven Repository](https://repo.maven.apache.org/maven2/org/apache/seatunnel/), and then move it to the `connectors/seatunnel` directory).
+Starting from the 2.2.0-beta version, the binary package no longer provides the connector dependency by default. Therefore, when using it for the first time, you need to execute the following command to install the connector: (Of course, you can also manually download the connector from the [Apache Maven Repository](https://repo.maven.apache.org/maven2/org/apache/seatunnel/), and then move it to the `connectors/` directory. For versions before 2.3.5, place them in the `connectors/seatunnel` directory).
 
 ```bash
 sh bin/install-plugin.sh
@@ -80,8 +80,10 @@ Starting from version 3.0.0, the shade modules have been moved to a separate pro
 
 | artifactId                   | version      | Maven                                                                                                        |
 |------------------------------|--------------|--------------------------------------------------------------------------------------------------------------|
-| seatunnel-shade-hadoop3-uber | 3.1.4-3.0.0   | [Maven](https://repo.maven.apache.org/maven2/org/apache/seatunnel/seatunnel-shade-hadoop3-uber/3.1.4-3.0.0/seatunnel-shade-hadoop3-uber-3.1.4-3.0.0.jar) |
-| seatunnel-shade-hadoop-aws   | 3.1.4-3.0.0 | [Maven](https://repo.maven.apache.org/maven2/org/apache/seatunnel/seatunnel-shade-hadoop-aws/3.1.4-3.0.0/seatunnel-shade-hadoop-aws-3.1.4-3.0.0.jar)   |
+| seatunnel-shade-hadoop3-uber | 3.1.4-3.0.1   | [Maven](https://repo.maven.apache.org/maven2/org/apache/seatunnel/seatunnel-shade-hadoop3-uber/3.1.4-3.0.1/seatunnel-shade-hadoop3-uber-3.1.4-3.0.1.jar) |
+| seatunnel-shade-hadoop-aws   | 3.1.4-3.0.1 | [Maven](https://repo.maven.apache.org/maven2/org/apache/seatunnel/seatunnel-shade-hadoop-aws/3.1.4-3.0.1/seatunnel-shade-hadoop-aws-3.1.4-3.0.1.jar)   |
+
+For a standard installation, use the Hadoop Uber JAR already bundled in the SeaTunnel distribution's `lib/` directory.
 
 ### Important notes
 

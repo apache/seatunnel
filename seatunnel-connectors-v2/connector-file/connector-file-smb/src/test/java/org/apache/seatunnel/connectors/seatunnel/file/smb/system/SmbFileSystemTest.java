@@ -24,9 +24,14 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 
+import com.hierynomus.smbj.SMBClient;
+import com.hierynomus.smbj.auth.AuthenticationContext;
+import com.hierynomus.smbj.connection.Connection;
+import com.hierynomus.smbj.session.Session;
 import com.hierynomus.smbj.share.File;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.net.URI;
 import java.util.Arrays;
 
@@ -144,6 +149,85 @@ class SmbFileSystemTest {
     void smbConnectionCloseHandlesNulls() throws Exception {
         SmbConnection conn = new SmbConnection(null, null, null);
         Assertions.assertDoesNotThrow(conn::close);
+    }
+
+    // -- openConnection failure cleanup tests --
+
+    @Test
+    void openConnectionClosesConnectionWhenAuthenticateFails() throws Exception {
+        SmbFileSystem fs = initFs();
+        SMBClient mockClient = mock(SMBClient.class);
+        Connection mockConnection = mock(Connection.class);
+        setClient(fs, mockClient);
+        try {
+            when(mockClient.connect("myhost", 445)).thenReturn(mockConnection);
+            when(mockConnection.authenticate(any(AuthenticationContext.class)))
+                    .thenThrow(new RuntimeException("auth failed"));
+
+            IOException thrown = Assertions.assertThrows(IOException.class, fs::openConnection);
+
+            Assertions.assertEquals("Failed to connect to SMB share: data", thrown.getMessage());
+            Assertions.assertTrue(thrown.getCause().getMessage().contains("auth failed"));
+            verify(mockConnection, times(1)).close();
+        } finally {
+            fs.close();
+        }
+    }
+
+    @Test
+    void openConnectionClosesSessionAndConnectionWhenConnectShareFails() throws Exception {
+        SmbFileSystem fs = initFs();
+        SMBClient mockClient = mock(SMBClient.class);
+        Connection mockConnection = mock(Connection.class);
+        Session mockSession = mock(Session.class);
+        setClient(fs, mockClient);
+        try {
+            when(mockClient.connect("myhost", 445)).thenReturn(mockConnection);
+            when(mockConnection.authenticate(any(AuthenticationContext.class)))
+                    .thenReturn(mockSession);
+            when(mockSession.connectShare("data")).thenThrow(new RuntimeException("share failed"));
+
+            IOException thrown = Assertions.assertThrows(IOException.class, fs::openConnection);
+
+            Assertions.assertTrue(thrown.getCause().getMessage().contains("share failed"));
+            InOrder order = inOrder(mockSession, mockConnection);
+            order.verify(mockSession).close();
+            order.verify(mockConnection).close();
+            verify(mockSession, times(1)).close();
+            verify(mockConnection, times(1)).close();
+        } finally {
+            fs.close();
+        }
+    }
+
+    @Test
+    void openConnectionAttachesCloseFailureAsSuppressed() throws Exception {
+        SmbFileSystem fs = initFs();
+        SMBClient mockClient = mock(SMBClient.class);
+        Connection mockConnection = mock(Connection.class);
+        Session mockSession = mock(Session.class);
+        setClient(fs, mockClient);
+        try {
+            when(mockClient.connect("myhost", 445)).thenReturn(mockConnection);
+            when(mockConnection.authenticate(any(AuthenticationContext.class)))
+                    .thenReturn(mockSession);
+            RuntimeException shareFailure = new RuntimeException("share failed");
+            when(mockSession.connectShare("data")).thenThrow(shareFailure);
+            IOException sessionCloseFailure = new IOException("session close failed");
+            IOException connectionCloseFailure = new IOException("connection close failed");
+            doThrow(sessionCloseFailure).when(mockSession).close();
+            doThrow(connectionCloseFailure).when(mockConnection).close();
+
+            IOException thrown = Assertions.assertThrows(IOException.class, fs::openConnection);
+
+            Assertions.assertSame(shareFailure, thrown.getCause());
+            Assertions.assertArrayEquals(
+                    new Throwable[] {sessionCloseFailure, connectionCloseFailure},
+                    thrown.getCause().getSuppressed());
+            verify(mockConnection, times(1)).close();
+        } finally {
+            fs.close();
+        }
     }
 
     // -- SmbInputStream seek + read tests --
@@ -268,6 +352,12 @@ class SmbFileSystemTest {
 
         verify(mockFile, times(1)).close();
         verify(mockConn, times(1)).close();
+    }
+
+    private static void setClient(SmbFileSystem fs, SMBClient client) throws Exception {
+        Field field = SmbFileSystem.class.getDeclaredField("client");
+        field.setAccessible(true);
+        field.set(fs, client);
     }
 
     private SmbFileSystem initFs() throws Exception {

@@ -8,7 +8,7 @@ import ChangeLog from '../changelog/connector-elasticsearch.md';
 
 Used to read data from Elasticsearch.
 
-support version >= 2.x and <= 8.x.
+support version >= 2.x and <= 9.x.
 
 ## Key features
 
@@ -273,6 +273,12 @@ Split a single index into multiple slices for parallel reads. Only effective for
 ### common options
 
 Source plugin common parameters, please refer to [Source Common Options](../common-options/source-common-options.md) for details
+
+## Split assignment failures
+
+If split assignment fails, the source keeps the failed splits pending and reports the original error to the engine instead of signaling completion. The engine can retry the job or mark it as failed according to its retry policy.
+
+During checkpoint recovery, if a reader has not yet registered, the source holds its splits until it registers. The source assigns pending splits before notifying the corresponding reader that no more splits are available.
 
 ## Examples
 
