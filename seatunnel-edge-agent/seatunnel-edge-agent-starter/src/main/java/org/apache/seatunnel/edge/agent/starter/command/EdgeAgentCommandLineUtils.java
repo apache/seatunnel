@@ -30,6 +30,10 @@ public class EdgeAgentCommandLineUtils {
         return parse(args, obj, programName, EdgeAgentStarterConstants.USAGE_EXIT_CODE);
     }
 
+    /**
+     * Parses arguments and exits before command execution when help is requested. Successful help
+     * uses {@code helpExitCode}. Parse errors retain the usage exit code.
+     */
     public static <T extends EdgeAgentCommandArgs> T parse(
             String[] args, T obj, String programName, int helpExitCode) {
         JCommander jCommander =

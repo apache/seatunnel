@@ -31,6 +31,7 @@ import pytest
 from rich.console import Console
 
 from seatunnel_cli import cli as cli_module
+from test_diagnose_job import _realtime_payloads
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -304,6 +305,18 @@ def test_an_unknown_job_id_is_reported_from_the_response_the_engine_really_sends
     assert "Nothing to report" not in out
 
 
+def test_an_unknown_job_marked_by_found_false_is_reported(engine):
+    # Newer engines add an explicit marker to the same 200 response.
+    engine.script = lambda h: (200, json.dumps({"jobId": "999999999999999999", "found": False}))
+
+    code, out = _run("999999999999999999")
+
+    assert code == 1
+    assert "No job 999999999999999999" in out
+    assert "marked it as unknown" in out
+    assert "Nothing to report" not in out
+
+
 def test_a_non_object_json_body_does_not_crash(engine):
     # A bare `null` or a list (a proxy, or a future response shape) reaches
     # the same path and must not raise AttributeError.
@@ -314,6 +327,82 @@ def test_a_non_object_json_body_does_not_crash(engine):
 
         assert code == 1
         assert "No job 852" in out
+
+
+@pytest.mark.parametrize(
+    "responses, expected_calls, expected_message",
+    [
+        ([{"jobId": "852", "found": False}], 1, "no longer present"),
+        ([{"jobId": "852"}], 2, "returned no job status"),
+        # `None` is the decoded body of a JSON `null`: a non-dict 200 is
+        # treated as status-less, so the explicit marker on the next poll
+        # still has to win over the "no status twice" branch.
+        ([None, {"jobId": "852", "found": False}], 2, "no longer present"),
+        (
+            [
+                {"jobId": "852"},
+                {"jobId": "852", "jobStatus": "RUNNING"},
+                {"jobId": "852"},
+                {"jobId": "852", "found": False},
+            ],
+            4,
+            "no longer present",
+        ),
+    ],
+    ids=[
+        "new-server-marker",
+        "old-server-status-less",
+        "non-dict-body-then-marker",
+        "status-less-good-status-less-then-marker",
+    ],
+)
+def test_polling_stops_when_the_job_is_not_known(
+    monkeypatch, responses, expected_calls, expected_message
+):
+    cli = object.__new__(cli_module.SeaTunnelCLI)
+    console = Console(theme=cli_module.THEME, width=200, record=True)
+    cli.console = console
+    calls = {"count": 0}
+    remaining = iter(responses)
+
+    def fake_request_json(url, timeout=10):
+        calls["count"] += 1
+        # Keep answering status-less once the scripted bodies run out: a poll
+        # that fails to stop on the scripted responses then hits the max-poll
+        # bound, so the call-count assertion reports the regression instead of
+        # the fake raising StopIteration into the poller's error handling.
+        return next(remaining, {"jobId": "852"})
+
+    monkeypatch.setattr(cli_module.rest, "request_json", fake_request_json)
+    monkeypatch.setattr(cli_module.time, "sleep", lambda seconds: None)
+
+    cli._poll_job_status("http://127.0.0.1:8080", "852")
+
+    out = " ".join(console.export_text().split())
+    assert calls["count"] == expected_calls
+    assert expected_message in out
+
+
+def test_polling_recovers_from_one_status_less_response(monkeypatch):
+    cli = object.__new__(cli_module.SeaTunnelCLI)
+    console = Console(theme=cli_module.THEME, width=200, record=True)
+    cli.console = console
+    responses = iter([{"jobId": "852"}, {"jobId": "852", "jobStatus": "FINISHED"}])
+    calls = {"count": 0}
+
+    def fake_request_json(url, timeout=10):
+        calls["count"] += 1
+        return next(responses)
+
+    monkeypatch.setattr(cli_module.rest, "request_json", fake_request_json)
+    monkeypatch.setattr(cli_module.time, "sleep", lambda seconds: None)
+
+    cli._poll_job_status("http://127.0.0.1:8080", "852")
+
+    out = " ".join(console.export_text().split())
+    assert calls["count"] == 2
+    assert "Status: FINISHED" in out
+    assert "not known" not in out
 
 
 def test_a_real_404_is_still_handled(engine):
@@ -645,3 +734,114 @@ def test_brackets_in_an_engine_message_cannot_corrupt_the_output(engine):
     flat = " ".join(out.split())
     assert code == 0
     assert "Table[/bold] row[nope] idx[0]" in flat
+
+
+def _realtime_routes(edges, vertices, checkpoints=None, edge_status=200):
+    def script(handler):
+        if "/metrics/realtime/" in handler.path:
+            if "/edges?" in handler.path:
+                return edge_status, json.dumps(edges)
+            return 200, json.dumps(vertices)
+        if "/jobs/checkpoints/" in handler.path:
+            return 200, json.dumps(checkpoints or {"pipelines": []})
+        return 200, json.dumps(
+            {
+                "jobId": "852",
+                "jobStatus": "RUNNING",
+                "diagnostics": {
+                    "generatedAt": _NOW,
+                    "stateTimestamps": {"RUNNING": _NOW - 5000},
+                },
+            }
+        )
+
+    return script
+
+
+def test_realtime_pressure_reaches_model_free_read_only_cli(engine, monkeypatch):
+    edges, vertices = _realtime_payloads()
+    engine.script = _realtime_routes(edges, vertices)
+
+    def unexpected_provider(*args, **kwargs):
+        raise AssertionError("diagnosis must not construct a provider")
+
+    monkeypatch.setattr(cli_module.SeaTunnelCLI, "__init__", unexpected_provider)
+
+    code, out = _run()
+
+    assert code == 0
+    assert "[warning] Queue -3 into vertex 1" in out
+    assert "sink writes were busy" in out
+    assert "queueId=-3 targetVertexId=1 buckets=3" in out
+    assert "window=0..15000ms" in out
+    assert "bucketMs=5000" in out
+    assert engine.paths == [
+        "/job-info/852",
+        "/jobs/checkpoints/852",
+        "/metrics/realtime/jobs/852/edges?windowMs=180000",
+        "/metrics/realtime/jobs/852/vertices?windowMs=180000",
+    ]
+
+
+@pytest.mark.parametrize("body", [{}, {"enabled": False}, None, []])
+def test_optional_realtime_data_gap_is_not_a_healthy_diagnosis(engine, body):
+    _, vertices = _realtime_payloads()
+    engine.script = _realtime_routes(body, vertices)
+    code, out = _run()
+    assert code == 0
+    assert "Realtime pressure checks unavailable" in out
+    assert "Nothing to report" not in out
+    assert "persistently backpressured" not in out
+
+
+@pytest.mark.parametrize("bp", [0.0, 0.8])
+def test_stale_realtime_samples_are_reported_as_a_gap_in_the_cli(engine, bp):
+    edges, vertices = _realtime_payloads(bp=bp)
+    edges["toMs"] = vertices["toMs"] = 22000
+    for point in vertices["vertices"][0]["points"]:
+        point["sinkCommitNs"] = 4_000_000_000
+    engine.script = _realtime_routes(edges, vertices)
+
+    code, out = _run()
+
+    assert code == 0
+    assert "Realtime pressure checks unavailable" in out
+    assert "Nothing to report" not in out
+    assert "persistently backpressured" not in out
+    assert "substantial time preparing/committing" not in out
+    assert len(engine.paths) == 4
+
+
+def test_missing_realtime_endpoint_preserves_checkpoint_slowdown(engine):
+    _, vertices = _realtime_payloads()
+    engine.script = _realtime_routes(
+        {},
+        vertices,
+        edge_status=404,
+        checkpoints={
+            "pipelines": [{"pipelineId": 1, "history": _slow_checkpoint_history()}]
+        },
+    )
+    code, out = _run()
+    assert code == 0
+    assert "getting slower" in out
+    assert "Realtime pressure checks unavailable" in out
+    assert len(engine.paths) == 3
+
+
+def test_malformed_vertex_json_preserves_other_diagnosis(engine):
+    edges, vertices = _realtime_payloads()
+    routed = _realtime_routes(edges, vertices)
+    engine.script = lambda h: (200, "not JSON") if "/vertices?" in h.path else routed(h)
+    code, out = _run()
+    assert code == 0
+    assert "Realtime pressure checks unavailable" in out
+    assert "persistently backpressured" not in out
+
+
+def test_a_pre_running_job_does_not_fetch_running_only_metrics(engine):
+    engine.script = _routed({"jobId": "852", "jobStatus": "PENDING"}, {"pipelines": []})
+    code, out = _run()
+    assert code == 0
+    assert engine.paths == ["/job-info/852", "/jobs/checkpoints/852"]
+    assert "Realtime pressure checks unavailable" not in out

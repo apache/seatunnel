@@ -48,9 +48,12 @@ import ChangeLog from '../changelog/connector-iotdb.md';
 | FLOAT      | FLOAT          |
 | DOUBLE     | DOUBLE         |
 | TEXT       | STRING         |
-| STRING     | STRING         |
 | 时间列        | BIGINT         |
 | 时间列        | TIMESTAMP      |
+
+该 Source 基于 IoTDB `0.13.x` session 客户端实现，只能识别上表列出的数据类型。不支持 IoTDB 1.3
+新增的 `STRING`、`BLOB`、`DATE`、`TIMESTAMP` 数据类型的列；如需通过该 Source 读取字符串数据，请使用
+`TEXT` 类型存储。
 
 ## Source 选项
 
@@ -67,22 +70,31 @@ import ChangeLog from '../changelog/connector-iotdb.md';
 | fetch_size                 | int     | 否    | -   | 单次获取数据量：查询时每次从 IoTDB 获取的数据量                                                      |
 | lower_bound                | long    | 否    | -   | 时间范围下界（通过时间列进行数据分片时使用）                                                           |
 | upper_bound                | long    | 否    | -   | 时间范围上界（通过时间列进行数据分片时使用）                                                           |
-| num_partitions             | int     | 否    | -   | 分区数量（通过时间列进行数据分片时使用）：<br/> - 1 个分区：使用完整时间范围 <br/> - 若 (上界 - 下界) < 分区数，则使用差值作为实际分区数 |
+| num_partitions             | int     | 否    | -   | 请求的时间分区数，配合 `lower_bound` 和 `upper_bound` 使用。 |
 | thrift_default_buffer_size | int     | 否    | -   | Thrift 协议缓冲区大小                                                                   |
 | thrift_max_frame_size      | int     | 否    | -   | Thrift 最大帧尺寸                                                                     |
+| zone_id                    | string  | 否    | -   | 用于时间戳转换和 IoTDB 客户端的 `java.time.ZoneId`，例如 `Asia/Shanghai`。                     |
 | enable_cache_leader        | boolean | 否    | -   | 是否启用 Leader 节点缓存                                                                 |
 | version                    | string  | 否    | -   | 客户端 SQL 语义版本（`V_0_12` / `V_0_13`）                                                |
 | common-options             |         | 否    | -   | Source 插件通用参数，详见 [Source 通用选项](../common-options/source-common-options.md)            |
 
 `schema.fields` 中的第一个字段必须对应 IoTDB 时间列。需要毫秒时间戳时可以配置为 `bigint`，需要 SeaTunnel timestamp 值时可以配置为 `timestamp`。
 
+时间列映射为 `TIMESTAMP`（`LocalDateTime`）时，`zone_id` 决定如何将纪元毫秒值转换为本地日期时间。例如，配置 `zone_id = "Asia/Shanghai"` 时，纪元毫秒值 `0` 读为 `1970-01-01T08:00:00`。此选项也会设置 IoTDB 客户端会话的时区。未配置时，时间戳转换仍使用 UTC，客户端保留原有默认时区。时间列映射为 `BIGINT` 时，直接返回原始纪元毫秒值，不做时区转换。
+
+夏令时回拨时，同一个本地时间会出现两次，`LocalDateTime` 无法区分这两个时间点。Source 会拒绝产生此类歧义值的时间戳，避免丢弃原始偏移量。例如，在 `America/New_York` 时区，`2024-11-03T05:30:00Z` 和 `2024-11-03T06:30:00Z` 都对应本地时间 `2024-11-03T01:30:00`。
+
+对于使用 `TIMESTAMP` 的 IoTDB Source 到 Sink 作业，请在两端配置相同的 `zone_id`，使无歧义本地时间的转换规则保持一致。需要在夏令时切换期间保留每一个时间点时，请将时间列映射为 `BIGINT`，并在 Sink 中继续使用纪元毫秒时间戳键；也可以在两端都配置 `zone_id = "UTC"`。仅配置相同的地区时区，无法保证重叠时间的转换可逆。
+
 ### 多表读取
 
-所有表共用 Source 级别的连接及客户端参数，包括 `node_urls`、用户名、密码、`fetch_size` 和 `version`。这些参数只能放在 Source 级别。每个 `tables_configs` 项独立配置 SQL、schema，以及可选的 `lower_bound`、`upper_bound`、`num_partitions`。不能同时配置根级别的 SQL、schema 或时间分片参数。
+所有表共用 Source 级别的连接及客户端参数，包括 `node_urls`、用户名、密码、`fetch_size`、`zone_id` 和 `version`。这些参数只能放在 Source 级别。每个 `tables_configs` 项独立配置 SQL、schema，以及可选的 `lower_bound`、`upper_bound`、`num_partitions`。不能同时配置根级别的 SQL、schema 或时间分片参数。
 
 `schema.table` 用于下游表路由，不会改变 SQL 中的 IoTDB 路径。各表可以有不同字段及类型，字段顺序必须匹配查询结果，首字段为时间列。
 
-如果启用时间分片，必须同时配置三个分片参数，`num_partitions` 必须为正数且 `lower_bound < upper_bound`。每个表按包含两端的时间范围生成不重叠的分片，最多每个时间戳一个分片。不支持 `upper_bound = Long.MAX_VALUE` 或包含的时间戳数量超过 `Long.MAX_VALUE` 的范围。未配置分片参数时，该表的 SQL 原样作为一个分片执行。原有根级别的分片行为不变。
+在 `tables_configs` 中为某张表启用时间分片时，必须同时配置三个分片参数。生成分片前，连接器会检查 `num_partitions > 0` 和 `lower_bound < upper_bound < Long.MAX_VALUE`。时间范围内的时间戳总数（含上下界）不能超过 `Long.MAX_VALUE`。各分片互不重叠，每个时间戳最多对应一个分片。未配置分片参数时，该表的 SQL 原样作为一个分片执行。
+
+如果上下界相等、上界为 `Long.MAX_VALUE`，或需要划分更大的时间范围，请在根级别配置 `sql`、`schema` 和[时间分片参数](#时间范围分片)。
 
 表级时间分片支持带可选 WHERE 和 ALIGN BY 子句的简单 SELECT 投影。此模式拒绝 SELECT 列表中的函数、子查询、带引号的表达式/标识符、SQL 注释、分号、GROUP BY、ORDER BY、LIMIT/OFFSET、SLIMIT/SOFFSET、FILL、INTO，因为添加时间条件无法安全保留这些查询的语义。此类查询请不配置分片参数，以原始 SQL 执行。
 
@@ -121,31 +133,19 @@ source {
 
 可以使用时间列进行分区查询。
 
+如果分片分配失败，Source 会将异常上报给引擎。引擎根据重试策略决定重试作业还是将作业标记为失败。
+
 ### num_partitions [int]
 
-分区数量
+请求的时间分区数。根级分片规则见[时间范围分片](#时间范围分片)。
 
 ### upper_bound [long]
 
-时间范围上界
+查询包含的最后一个时间戳。
 
 ### lower_bound [long]
 
-时间范围下界
-
-```
-     将时间范围分割成 numPartitions 个分区
-     
-     若 numPartitions = 1，使用完整的时间范围
-     若 (upper_bound - lower_bound) < numPartitions，使用 (upper_bound - lower_bound) 个分区
-     
-     例：lower_bound = 1, upper_bound = 10, numPartitions = 2
-         sql = "select * from test where age > 0 and age < 10"
-     
-     分区结果：
-     split 1: select * from test  where (time >= 1 and time < 6)  and (  age > 0 and age < 10 )
-     split 2: select * from test  where (time >= 6 and time < 11) and (  age > 0 and age < 10 )
-```
+查询包含的第一个时间戳。
 
 
 ## 示例
@@ -276,10 +276,13 @@ IoTDB> SELECT temperature, moisture, c_int, c_bigint, c_float, c_double, c_strin
 
 `lower_bound`、`upper_bound`、`num_partitions` 三个参数联合使用，可以让 SeaTunnel 把一次有界查询拆分成多条按时间分片的子查询，再按 `parallelism` 分配到各子任务，每个子任务负责一个互不重叠的时间段。
 
-拆分规则：
+使用根级分区参数时，如果 `num_partitions <= 0` 或 `lower_bound > upper_bound`，连接器会抛出 `IotdbConnectorException`。
 
-- 如果 `num_partitions = 1`，则整个范围 `[lower_bound, upper_bound]` 作为一个分片。
-- 否则把范围等分成 `num_partitions` 个分片。如果 `upper_bound - lower_bound < num_partitions`，则回退为 `upper_bound - lower_bound` 个分片。
+时间范围包含上下界。上下界相等时只生成一个分区。其余情况下，分区数为 `min(num_partitions, upper_bound - lower_bound)`。各分区首尾相接，宽度最多相差一个时间戳。
+
+根级时间分片支持从 `Long.MIN_VALUE` 到 `Long.MAX_VALUE` 的完整范围。当 `upper_bound` 为 `Long.MAX_VALUE` 时，最后一个分区使用 `time <= 9223372036854775807` 来避免溢出。
+
+例如，`lower_bound = 1`、`upper_bound = 8`、`num_partitions = 3` 生成 `[1, 4)`、`[4, 7)` 和 `[7, 9)`。
 
 例如 `lower_bound = 1`、`upper_bound = 10`、`num_partitions = 2`，SQL 为 `select * from test where age > 0 and age < 10`，会生成：
 

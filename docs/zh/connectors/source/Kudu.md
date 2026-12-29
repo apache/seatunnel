@@ -18,13 +18,16 @@ import ChangeLog from '../changelog/connector-kudu.md';
 
 - [x] [批](../../introduction/concepts/connector-v2-features.md)
 - [ ] [精确一次](../../introduction/concepts/connector-v2-features.md)
-- [x] [列投影](../../introduction/concepts/connector-v2-features.md)
+- [ ] [列投影](../../introduction/concepts/connector-v2-features.md)
 - [x] [并行性](../../introduction/concepts/connector-v2-features.md)
 - [ ] [支持用户自定义split](../../introduction/concepts/connector-v2-features.md)
 
 ## 描述
 
 用于从 Kudu 读取数据。
+
+如果向读取器分配分片失败，数据源会保留待分配的分片并将异常上报给引擎，此时不会发送读取结束信号。
+作业恢复时，即使所有表都已完成分片，数据源也会先重新分配这些分片，再发送读取结束信号。
 
 测试的 kudu 版本是 1.11.1。
 
