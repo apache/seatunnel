@@ -58,6 +58,7 @@ import org.apache.seatunnel.engine.server.operation.SubmitJobOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.task.operation.ReportMetricsOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import org.apache.seatunnel.engine.server.utils.PeekBlockingQueue;
@@ -92,6 +93,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
@@ -690,6 +692,55 @@ public class CoordinatorServiceTest {
     }
 
     @Test
+    void failedSlotReconciliationClosesManagerBeforeRetry() throws Exception {
+        SeaTunnelServer server = Mockito.mock(SeaTunnelServer.class);
+        NodeEngineImpl node = Mockito.mock(NodeEngineImpl.class);
+        Address master = new Address("127.0.0.1", 5801);
+        Mockito.when(node.getThisAddress()).thenReturn(master);
+        Mockito.when(node.getMasterAddress()).thenReturn(master);
+
+        EngineConfig config = new EngineConfig();
+        ResourceManagerFactory factory = Mockito.mock(ResourceManagerFactory.class);
+        ResourceManager first = Mockito.mock(ResourceManager.class);
+        ResourceManager retry = Mockito.mock(ResourceManager.class);
+        Mockito.when(factory.createResourceManager(node, config)).thenReturn(first, retry);
+
+        WorkerProfile worker = new WorkerProfile(new Address("127.0.0.1", 5802));
+        SlotProfile grant = new SlotProfile(worker.getAddress(), 1, null, "unpublished");
+        grant.assign(42L);
+        worker.setAssignedSlots(new SlotProfile[] {grant});
+        worker.setProcessCapacity(0, Set.of(42L), Collections.emptySet());
+        ConcurrentHashMap<Address, WorkerProfile> workers = new ConcurrentHashMap<>();
+        workers.put(worker.getAddress(), worker);
+        Mockito.when(first.getRegisterWorker()).thenReturn(workers);
+        Mockito.when(retry.getRegisterWorker()).thenReturn(workers);
+        IllegalStateException failure = new IllegalStateException("worker rejected release");
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        release.completeExceptionally(failure);
+        Mockito.when(first.releaseResources(42L, List.of(grant))).thenReturn(release);
+        Mockito.when(retry.releaseResources(42L, List.of(grant)))
+                .thenReturn(CompletableFuture.completedFuture(null));
+
+        CoordinatorService coordinator = newMockCoordinatorService(server, config, node, factory);
+        try {
+            Mockito.when(server.isMasterNode()).thenReturn(true);
+            invokeCheckNewActiveMaster(coordinator);
+            CompletionException error =
+                    Assertions.assertThrows(
+                            CompletionException.class, coordinator::getResourceManager);
+            Assertions.assertSame(failure, error.getCause());
+            Assertions.assertNull(coordinator.getInitializedResourceManager());
+            Mockito.verify(first).close();
+
+            Assertions.assertSame(retry, coordinator.getResourceManager());
+            Assertions.assertSame(retry, coordinator.getInitializedResourceManager());
+            Mockito.verify(retry).releaseResources(42L, List.of(grant));
+        } finally {
+            coordinator.shutdown();
+        }
+    }
+
+    @Test
     void failedWaiterLetsRestoringOwnersRetryWithoutLosingQueueOrder() throws Exception {
         AtomicBoolean masterFlag = new AtomicBoolean(false);
         SeaTunnelServer server = Mockito.mock(SeaTunnelServer.class);
@@ -699,6 +750,7 @@ public class CoordinatorServiceTest {
         config.setScheduleStrategy(ScheduleStrategy.WAIT);
 
         ResourceManager resources = Mockito.mock(ResourceManager.class);
+        Mockito.when(resources.getRegisterWorker()).thenReturn(new ConcurrentHashMap<>());
         ResourceManagerFactory resourceManagerFactory = Mockito.mock(ResourceManagerFactory.class);
         Mockito.when(
                         resourceManagerFactory.createResourceManager(
@@ -927,7 +979,18 @@ public class CoordinatorServiceTest {
 
     private CoordinatorService newMockCoordinatorService(
             SeaTunnelServer server, EngineConfig engineConfig) {
-        NodeEngineImpl nodeEngine = Mockito.mock(NodeEngineImpl.class);
+        return newMockCoordinatorService(
+                server,
+                engineConfig,
+                Mockito.mock(NodeEngineImpl.class),
+                new ResourceManagerFactory());
+    }
+
+    private CoordinatorService newMockCoordinatorService(
+            SeaTunnelServer server,
+            EngineConfig engineConfig,
+            NodeEngineImpl nodeEngine,
+            ResourceManagerFactory factory) {
         ILogger logger = Mockito.mock(ILogger.class);
         HazelcastInstanceImpl hazelcastInstance = Mockito.mock(HazelcastInstanceImpl.class);
         IMap<Object, Object> map = Mockito.mock(IMap.class);
@@ -939,7 +1002,7 @@ public class CoordinatorServiceTest {
         Mockito.when(server.getEngineContext()).thenReturn(engineContext);
 
         CoordinatorService coordinatorService =
-                new CoordinatorService(nodeEngine, server, server.getEngineContext(), engineConfig);
+                new CoordinatorService(nodeEngine, server, engineContext, engineConfig, factory);
         stopCoordinatorSchedulers(coordinatorService);
         return coordinatorService;
     }

@@ -355,6 +355,11 @@ public class DynamicSlotMasterFailoverIT {
                             + slotsAfterFailover);
             assertNoFixedSlots(workerServer);
             assertOwnedSlots(workerNode, workerServer, jobId, slotsBeforeFailover);
+            if (process) {
+                Assertions.assertTrue(
+                        workerServer.getSlotService().getWorkerProfile().accepts(jobId + 2),
+                        "Takeover must return the unpublished job's process capacity");
+            }
 
             // A second checkpoint after the observation makes sure the adopted tasks keep running
             // through the slots, rather than the identity matching only in the restore window.

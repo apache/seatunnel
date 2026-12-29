@@ -81,6 +81,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceExcept
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
 import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetMetricsOperation;
@@ -1469,19 +1470,84 @@ public class CoordinatorService {
         }
     }
 
-    /** Lazy load for resource manager */
+    /** Publishes the manager to scheduling and heartbeat callers only after takeover completes. */
     public ResourceManager getResourceManager() {
         if (resourceManager == null) {
             synchronized (this) {
                 if (resourceManager == null) {
-                    ResourceManager manager =
-                            resourceManagerFactory.createResourceManager(nodeEngine, engineConfig);
-                    manager.init();
-                    resourceManager = manager;
+                    resourceManager = initializeResourceManager();
                 }
             }
         }
         return resourceManager;
+    }
+
+    private ResourceManager initializeResourceManager() {
+        ResourceManager manager =
+                resourceManagerFactory.createResourceManager(nodeEngine, engineConfig);
+        // Each manager handles its own init failure. We own cleanup once init succeeds.
+        manager.init();
+        try {
+            reconcileProcessSlots(manager);
+            return manager;
+        } catch (RuntimeException failure) {
+            try {
+                manager.close();
+            } catch (RuntimeException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        }
+    }
+
+    /**
+     * Releases reservations left by a master that failed between a worker grant and publication of
+     * the pipeline assignments. No child exists yet to expire such a reservation.
+     *
+     * <p>Only the initial worker snapshot is safe to reconcile. During normal scheduling an
+     * unpublished slot may belong to an in-flight request from this master.
+     */
+    private void reconcileProcessSlots(ResourceManager manager) {
+        Map<Long, Set<SlotProfile>> unclaimed = new HashMap<>();
+        for (WorkerProfile worker : manager.getRegisterWorker().values()) {
+            if (!worker.isProcessWorker()) {
+                continue;
+            }
+            for (SlotProfile slot : worker.getAssignedSlots()) {
+                unclaimed
+                        .computeIfAbsent(slot.getOwnerJobID(), ignored -> new HashSet<>())
+                        .add(slot);
+            }
+        }
+        if (unclaimed.isEmpty()) {
+            return;
+        }
+
+        for (Map<TaskGroupLocation, SlotProfile> pipeline : ownedSlotProfilesIMap.values()) {
+            pipeline.forEach(
+                    (group, slot) -> {
+                        Set<SlotProfile> grants = unclaimed.get(group.getJobId());
+                        if (grants != null) {
+                            // SlotProfile equality includes the worker, slot ID and grant sequence.
+                            grants.remove(slot);
+                        }
+                    });
+        }
+        if (!nodeEngine.getThisAddress().equals(nodeEngine.getMasterAddress())) {
+            return;
+        }
+        List<CompletableFuture<Void>> releases = new ArrayList<>();
+        unclaimed.forEach(
+                (jobId, slots) -> {
+                    if (!slots.isEmpty()) {
+                        logger.info(
+                                String.format(
+                                        "Releasing %d unpublished slot grants for job %s",
+                                        slots.size(), jobId));
+                        releases.add(manager.releaseResources(jobId, new ArrayList<>(slots)));
+                    }
+                });
+        CompletableFuture.allOf(releases.toArray(new CompletableFuture[0])).join();
     }
 
     /**
