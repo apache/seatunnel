@@ -201,7 +201,7 @@ sink {
 
 错误信息会给出该选项、取值，以及每张被拒绝的表及其连接器和 writer 类。此类 sink 请设置
 `multi_table_sink_replica = 1`。只有一个副本（默认值）时，所有记录都进入队列 0，不需要副本模式。
-`multi_table_sink_replica` 的恢复检查对任何取值都会执行：修改该值或 Sink 并行度之后恢复会失败（见 Sink 通用选项中的该选项）。
+`multi_table_sink_replica` 的恢复检查对任何取值都会执行：修改该值后，如果会丢失 writer 状态，恢复会失败（见 Sink 通用选项中的该选项）。
 
 该检查在创建或恢复 writer 时执行。全新启动时它在 Sink 的 save mode 之后运行，因此如果使用
 `data_save_mode = DROP_DATA` 或 `schema_save_mode = RECREATE_SCHEMA` 这类破坏性的 save mode，作业失败时目标表已经被清空或重建。

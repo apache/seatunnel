@@ -44,10 +44,10 @@ sidebar_position: 4
 - `UNSUPPORTED`（默认）：创建或恢复 writer 时作业失败，错误信息会给出表、连接器和 writer 类。此类
   Sink 请将该选项设置为 1。
 
-每个 writer 有自己的 checkpoint 状态，不会迁移到其他 writer。如果恢复 checkpoint 会让部分状态没有对应的
-writer，恢复会失败。修改该值（无论增大还是减小，增大时编号大于 0 的子任务也会对应到其他 writer）或改变 Sink
-并行度之后都会出现这种情况。该检查对任何取值都会执行，包括默认值 1；保持 checkpoint 时的取值和并行度即可通过。
-请在不恢复此类 checkpoint 的作业中修改该值。
+每个 writer 有自己的 checkpoint 状态，不会迁移到其他 writer。修改该值之后（无论增大还是减小，增大时编号大于 0
+的子任务也会对应到其他 writer），如果恢复 checkpoint 会让部分状态没有对应的 writer，恢复会失败。请在不恢复此类
+checkpoint 的作业中修改该值。该检查不会拒绝 Sink 并行度的变化。并行度减小时，被移除子任务的状态不会恢复，
+并会输出警告日志，给出对应的 writer。
 
 ### table_options [map]
 

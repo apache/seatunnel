@@ -45,12 +45,12 @@ declare through `SupportMultiTableSinkWriter.replicaMode()` how that can be done
 - `UNSUPPORTED`, the default: the job fails when the writer is created or restored, and the
   error names the table, the connector and the writer class. Set the option to 1 for such a sink.
 
-Each writer keeps its own checkpoint state, which is not moved to another writer. Restoring a
-checkpoint fails when part of that state would be left without a writer. This happens after the
-value is changed in either direction, since a higher value also moves every subtask above 0 to
-other writers, and after the sink parallelism changes. The check runs for every value, also the
-default of 1, and passes when the value and the parallelism of the checkpoint are kept. Change
-the value in a job that does not restore such a checkpoint.
+Each writer keeps its own checkpoint state, which is not moved to another writer. After the value
+is changed in either direction, restoring a checkpoint fails when part of that state would be left
+without a writer; a higher value also moves every subtask above 0 to other writers. Change the
+value in a job that does not restore such a checkpoint. The check does not reject a changed sink
+parallelism. When the parallelism is reduced, the state of the removed subtasks is not restored,
+and a warning names their writers.
 
 ### table_options [map]
 

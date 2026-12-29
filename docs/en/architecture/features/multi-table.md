@@ -326,8 +326,8 @@ Otherwise the job fails before any row is written, but not before the save mode 
 The error names the option, its value, and each rejected table with its connector and
 writer class. Set `multi_table_sink_replica = 1` for such a sink. With one replica (the
 default) every row goes to queue 0 and no replica mode is needed. The restore check of
-`multi_table_sink_replica` still runs for every value: a restore fails after the value or the
-sink parallelism changed (see the option in the sink common options).
+`multi_table_sink_replica` still runs for every value: a restore fails when the value changed and
+writer state would be lost (see the option in the sink common options).
 
 The check runs when the writer is created or restored. On a fresh start that is after the save
 mode of the sink, so a destructive save mode such as `data_save_mode = DROP_DATA` or

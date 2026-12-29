@@ -48,6 +48,8 @@ import org.apache.seatunnel.common.constants.JobMode;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -1508,28 +1510,68 @@ public class MultiTableSinkWriterTest {
     }
 
     /**
-     * After the sink parallelism shrinks, subtask 0 also receives the state of the old subtask 1,
-     * stored under writer 2 with two replicas. No writer of subtask 0 restores it, so the restore
-     * fails.
+     * After the sink parallelism shrinks, subtask 0 also receives the state of the old subtask 1.
+     * The replica count did not change, so the restore goes on, and every writer gets only the
+     * state stored under its own index.
      */
-    @Test
-    public void testRestoreFailsForStateOfAnotherSubtask() {
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    public void testRestoreWithLowerParallelismKeepsTheOwnState(int replicaNum) throws IOException {
         ModeSink sink =
                 new ModeSink(
                         index ->
                                 new ModeSinkWriter(
                                         MultiTableSinkReplicaMode.KEYED, Optional.of(0)));
-        Map<SinkIdentifier, List<?>> states = new HashMap<>();
-        states.put(SinkIdentifier.of("db.t", 0), Collections.singletonList("state-0"));
-        states.put(SinkIdentifier.of("db.t", 2), Collections.singletonList("state-2"));
-        List<MultiTableState> checkpoint =
-                Collections.singletonList(new MultiTableState(states, Collections.emptyList()));
+        List<MultiTableState> checkpoint = new ArrayList<>();
+        for (int subtask = 0; subtask < 2; subtask++) {
+            Map<SinkIdentifier, List<?>> states = new HashMap<>();
+            for (int replica = 0; replica < replicaNum; replica++) {
+                int index = subtask * replicaNum + replica;
+                states.put(
+                        SinkIdentifier.of("db.t", index),
+                        Collections.singletonList("state-" + index));
+            }
+            checkpoint.add(new MultiTableState(states, Collections.emptyList()));
+        }
+
+        SinkWriter<SeaTunnelRow, MultiTableCommitInfo, MultiTableState> writer =
+                replicaSink(replicaNum, sink)
+                        .restoreWriter(new TestSinkWriterContext(), checkpoint);
+        try {
+            Assertions.assertEquals(replicaNum, sink.restoredWriters.get());
+            Assertions.assertEquals(replicaNum, sink.writers.size());
+            Assertions.assertEquals(
+                    replicaNum == 1
+                            ? Collections.singletonList("state-0")
+                            : Arrays.asList("state-0", "state-1"),
+                    sink.restoredStates);
+        } finally {
+            writer.close();
+        }
+    }
+
+    /** A changed replica count is rejected also when the parallelism changed with it. */
+    @Test
+    public void testRestoreWithFewerReplicasAndLowerParallelismFails() {
+        ModeSink sink =
+                new ModeSink(
+                        index ->
+                                new ModeSinkWriter(
+                                        MultiTableSinkReplicaMode.KEYED, Optional.of(0)));
+        List<MultiTableState> checkpoint = new ArrayList<>();
+        for (int subtask = 0; subtask < 2; subtask++) {
+            Map<SinkIdentifier, List<?>> states = new HashMap<>();
+            states.put(SinkIdentifier.of("db.t", subtask * 2), Collections.singletonList("a"));
+            // An empty state still counts as a writer of the checkpoint
+            states.put(SinkIdentifier.of("db.t", subtask * 2 + 1), Collections.emptyList());
+            checkpoint.add(new MultiTableState(states, Collections.emptyList()));
+        }
 
         IllegalArgumentException e =
                 Assertions.assertThrows(
                         IllegalArgumentException.class,
                         () ->
-                                replicaSink(2, sink)
+                                replicaSink(1, sink)
                                         .restoreWriter(new TestSinkWriterContext(), checkpoint));
 
         Assertions.assertTrue(e.getMessage().contains("writers [db.t#2]"), e.getMessage());
@@ -2443,6 +2485,7 @@ public class MultiTableSinkWriterTest {
         private final List<ModeSinkWriter> writers =
                 Collections.synchronizedList(new ArrayList<>());
         private final AtomicInteger restoredWriters = new AtomicInteger();
+        private final List<Object> restoredStates = new ArrayList<>();
 
         ModeSink(IntFunction<ModeSinkWriter> factory) {
             this.factory = factory;
@@ -2465,6 +2508,7 @@ public class MultiTableSinkWriterTest {
         public SinkWriter<SeaTunnelRow, TestSinkState, Object> restoreWriter(
                 SinkWriter.Context context, List<Object> states) {
             restoredWriters.incrementAndGet();
+            restoredStates.addAll(states);
             return createWriter(context);
         }
     }
