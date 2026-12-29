@@ -252,7 +252,10 @@ public class CheckpointCoordinatorTest
                             null) {
 
                         @Override
-                        protected void handleCheckpointError(int pipelineId, boolean neverRestore) {
+                        protected void handleCheckpointError(
+                                int pipelineId,
+                                boolean neverRestore,
+                                long checkpointCoordinatorEpoch) {
                             threadIsInterrupted.complete(Thread.interrupted());
                         }
                     };
@@ -301,7 +304,10 @@ public class CheckpointCoordinatorTest
                             server.getEngineContext(),
                             null) {
                         @Override
-                        protected void handleCheckpointError(int pipelineId, boolean neverRestore) {
+                        protected void handleCheckpointError(
+                                int pipelineId,
+                                boolean neverRestore,
+                                long checkpointCoordinatorEpoch) {
                             invokedHandleCheckpointError.complete(true);
                         }
                     };
