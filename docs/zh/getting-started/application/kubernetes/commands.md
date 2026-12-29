@@ -5,14 +5,16 @@ title: 命令参考
 
 # Kubernetes application 命令
 
-`bin/seatunnel-application.sh` 在 Kubernetes 上提交、查看和取消 application。操作类型、参数、
+`bin/seatunnel-application.sh` 在 Kubernetes 上提交、查看、停止和取消 application。操作类型、参数、
 等待语义与退出码见公共的[命令行](../cli.md)参考；本页说明这些命令在集群里具体做什么。
 
 ## 命令格式
 
 ```bash
-bin/seatunnel-application.sh submit --target kubernetes -a kubernetes.conf [-c job.conf]
+bin/seatunnel-application.sh submit --target kubernetes -a kubernetes.conf -c job.conf [-c another.conf ...]
+bin/seatunnel-application.sh submit --target kubernetes -a kubernetes.conf --restore-application-id OLD_APP_ID [--add-config job.conf]
 bin/seatunnel-application.sh status --target kubernetes --id APPLICATION_ID -a kubernetes.conf [--wait]
+bin/seatunnel-application.sh stop --target kubernetes --id APPLICATION_ID -a kubernetes.conf [--savepoint]
 bin/seatunnel-application.sh cancel --target kubernetes --id APPLICATION_ID -a kubernetes.conf
 ```
 
@@ -26,10 +28,17 @@ Job ID: 917381145928572929
 ```
 
 application ID 由 `application.name` 生成，同时是 Kubernetes Job 名和所有自有资源上的归属
-label 值。当部署文件通过 `kubernetes.job-config-file` 选择挂载的作业文件时，`-c` 可以省略。
+label 值。
 
 命令在 API 接受并启动 Job 后立即返回，镜像拉取、准入和调度慢都不会让提交失败；资源创建本身
 失败时，本次创建的资源会先回滚再抛出错误。
+
+重复 `-c` 可在同一个 Kubernetes Job 下并发运行多个 Zeta 作业，每个作业有独立的 Job ID。
+
+## stop
+
+`stop` 默认和 `cancel` 一样删除应用。`stop --savepoint` 通过 Master 请求每个运行中的作业保存状态后停止。
+参见[按应用恢复并追加作业](checkpoint-recovery.md)。
 
 ## status
 

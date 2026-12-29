@@ -5,6 +5,16 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Application Mode job submission
+
+Deployment files (`-a`) and `-D` overrides now configure only the shared application and platform resources.
+Remove `kubernetes.job-config-file` and any Secret or ConfigMap entries used only to supply a job. Put each job in its own local file and pass it with `-c`.
+Move `application.job-id` and `application.restore-job-id` to `--job-id` and `--restore-job-id` after the corresponding file. For example, use `submit -t kubernetes -a kubernetes.conf -c orders.conf --job-id 101 --restore-job-id 91 -c inventory.conf`.
+Java callers can set IDs on `JobSpecification` or use the single-job `ApplicationSpecification` builder. The former job ID and mounted job file options have been removed.
+Custom master entry points that constructed an `ApplicationJobRunner` directly should now call `new ApplicationJobManager(server, specification).run()`. The deployment SPI is unchanged.
+Existing Secrets and ConfigMaps still supply credentials and runtime files. Use environment placeholders in job files to keep credentials out of the Job and persisted plan.
+See [Application Mode CLI](../../getting-started/application/cli.md).
+
 ### Dirty-data collector configuration and extension SPI
 
 These changes apply to the development dirty-data API introduced by #10502.

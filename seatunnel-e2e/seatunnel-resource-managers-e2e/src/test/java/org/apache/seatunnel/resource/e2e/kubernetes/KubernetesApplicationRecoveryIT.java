@@ -18,6 +18,8 @@
 package org.apache.seatunnel.resource.e2e.kubernetes;
 
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
+import org.apache.seatunnel.engine.common.config.spec.JobSpecification;
+import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
 import org.apache.seatunnel.engine.common.runtime.ApplicationStatus;
 import org.apache.seatunnel.resource.kubernetes.client.KubernetesApplicationClient;
 
@@ -32,7 +34,9 @@ import io.kubernetes.client.util.Yaml;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -45,15 +49,86 @@ public class KubernetesApplicationRecoveryIT extends AbstractKubernetesApplicati
     private static final long CHECKPOINT_TIMEOUT_SECONDS = 180;
     private static final long RESTORED_WORKER_TIMEOUT_SECONDS = 30;
 
-    @Test
-    void durableCheckpointRestoresSourceProgressAfterWorkerFailure() throws Exception {
+    private String claim;
+
+    @Override
+    protected void startScenarioFixtures() throws Exception {
         V1PersistentVolumeClaim checkpointVolume =
                 Yaml.loadAs(suiteFile("checkpoints-pvc.yaml"), V1PersistentVolumeClaim.class);
-        String claim = checkpointVolume.getMetadata().getName();
+        claim = checkpointVolume.getMetadata().getName();
         core.createNamespacedPersistentVolumeClaim(
                 namespace, checkpointVolume, null, null, null, null);
+    }
+
+    @Test
+    void restoresTwoUnnamedJobsUsingDeletedApplicationId() throws Exception {
+        ApplicationSpecification template = specification("checkpoint");
+        WorkerSpecification worker = template.getWorkerSpecification();
+        ApplicationSpecification initial =
+                template.toBuilder()
+                        .jobs(
+                                List.of(
+                                        new JobSpecification(11001L, template.getJobConfig(), null),
+                                        new JobSpecification(
+                                                11002L, template.getJobConfig(), null)))
+                        .workerSpecification(
+                                new WorkerSpecification(
+                                        worker.getMemoryMb(), worker.getCpuCores(), 6))
+                        .build();
+        String sourceId;
+        try (KubernetesApplicationClient first = deployApplication(initial, "checkpoint")) {
+            sourceId = first.getClusterId();
+            try {
+                awaitWorkersRunning(first, 1);
+                for (JobSpecification job : initial.getJobs()) {
+                    awaitDurableCheckpoint(first, job.getJobId(), 2);
+                }
+                core.deleteNamespacedPod(
+                        workers(first).get(0).getMetadata().getName(),
+                        namespace,
+                        null,
+                        null,
+                        0,
+                        null,
+                        "Background",
+                        null);
+                awaitStatus(first, ApplicationStatus.FAILED);
+                awaitWorkersRemoved(first);
+            } finally {
+                cancelAndAwait(first);
+            }
+        }
+        ApplicationSpecification restart =
+                initial.toBuilder().jobs(List.of()).restoreApplicationId(sourceId).build();
+        try (KubernetesApplicationClient restored = deployApplication(restart, "checkpoint")) {
+            try {
+                awaitWorkersRunning(restored, 1);
+                for (JobSpecification job : initial.getJobs()) {
+                    Pattern pattern =
+                            Pattern.compile(
+                                    "Starting application job ([0-9]+) with restore source "
+                                            + job.getJobId());
+                    String master = masterPod(restored).getMetadata().getName();
+                    Awaitility.await()
+                            .atMost(CHECKPOINT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                            .until(() -> pattern.matcher(livePodLogs(restored, master)).find());
+                    Matcher matcher = pattern.matcher(livePodLogs(restored, master));
+                    assertTrue(matcher.find());
+                    long newJobId = Long.parseLong(matcher.group(1));
+                    assertNotEquals(job.getJobId(), newJobId);
+                    awaitDurableCheckpoint(restored, newJobId, 1);
+                }
+            } finally {
+                cancelAndAwait(restored);
+            }
+        }
+    }
+
+    @Test
+    void durableCheckpointRestoresSourceProgressAfterWorkerFailure() throws Exception {
         String marker = "APPLICATION_E2E_DATA";
-        ApplicationSpecification firstSpecification = specification("checkpoint");
+        ApplicationSpecification firstSpecification =
+                specification("checkpoint").toBuilder().jobId(10001L).build();
         try (KubernetesApplicationClient first =
                 deployApplication(firstSpecification, "checkpoint")) {
             try {
@@ -87,7 +162,12 @@ public class KubernetesApplicationRecoveryIT extends AbstractKubernetesApplicati
         assertTrue(
                 retained.getMetadata().getOwnerReferences() == null
                         || retained.getMetadata().getOwnerReferences().isEmpty());
-        ApplicationSpecification restoredSpecification = specification("checkpoint-restore");
+        ApplicationSpecification restoredSpecification =
+                specification("checkpoint-restore")
+                        .toBuilder()
+                        .jobId(10002L)
+                        .restoreJobId(firstSpecification.getJobId())
+                        .build();
         assertEquals(firstSpecification.getJobId(), restoredSpecification.getRestoreJobId());
         assertNotEquals(firstSpecification.getJobId(), restoredSpecification.getJobId());
         try (KubernetesApplicationClient restored =

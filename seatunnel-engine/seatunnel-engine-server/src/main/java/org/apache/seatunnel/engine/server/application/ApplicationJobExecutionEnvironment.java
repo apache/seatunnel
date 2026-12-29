@@ -22,6 +22,7 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.tuple.ImmutablePair;
 
 import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.engine.common.config.JobConfig;
+import org.apache.seatunnel.engine.common.config.spec.JobSpecification;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.actions.Action;
@@ -34,29 +35,46 @@ import org.apache.seatunnel.engine.core.parse.MultipleTableJobConfigParser;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 
+import com.hazelcast.internal.serialization.Data;
+import lombok.extern.slf4j.Slf4j;
+
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 
-/** Builds and submits one job on the application master; the caller owns the cluster lifecycle. */
+/**
+ * Builds and submits one native job on the application master. Each environment has its own job
+ * context, parser inputs and DAG. {@link ApplicationJobManager} owns the shared workers and the
+ * application outcome.
+ *
+ * <p>The manager calls {@link #prepare()} on a preparation thread. After every job is ready, the
+ * application thread calls {@link #execute(CompletableFuture)} in submission order. Callers
+ * submitting a job directly can use {@code execute} without a separate preparation step.
+ */
+@Slf4j
 public final class ApplicationJobExecutionEnvironment extends AbstractJobEnvironment {
     private final SeaTunnelServer server;
     private final Config seaTunnelJobConfig;
     private final long jobId;
     private final Long restoreSourceJobId;
-    private boolean executed;
+    // Held only between preparation and submission. The coordinator then owns the serialized DAG.
+    private Data jobData;
+    private CompletableFuture<Void> cancellation;
+    private CompletableFuture<JobResult> result;
 
+    /** Binds the resolved job configuration and native execution ID to this master. */
     public ApplicationJobExecutionEnvironment(
             JobConfig jobConfig,
             Config seaTunnelJobConfig,
             SeaTunnelServer server,
             long jobId,
             Long restoreSourceJobId) {
-        super(jobConfig, restoreSourceJobId == null ? RestoreMode.NONE : RestoreMode.CHECKPOINT);
+        super(jobConfig, restoreMode(jobId, restoreSourceJobId));
         this.server = server;
         this.seaTunnelJobConfig = seaTunnelJobConfig;
         this.jobId = jobId;
@@ -64,15 +82,32 @@ public final class ApplicationJobExecutionEnvironment extends AbstractJobEnviron
         jobConfig.setJobContext(new JobContext(jobId));
     }
 
-    /** Loads the job parser and, when requested, the previous application's checkpoint. */
+    /**
+     * Selects the native restore mode from the resolved job identity. Only {@link
+     * JobSpecification#resumeFromSavepoint()} can reuse a source ID. A checkpoint restore reads the
+     * previous job's state and writes future checkpoints under a new ID.
+     */
+    private static RestoreMode restoreMode(long jobId, Long sourceJobId) {
+        if (sourceJobId == null) {
+            return RestoreMode.NONE;
+        }
+        if (sourceJobId == jobId) {
+            return RestoreMode.SAVEPOINT;
+        }
+        return RestoreMode.CHECKPOINT;
+    }
+
+    /**
+     * Loads the restore state once for the parser. An explicit restore with no usable state must
+     * fail before submission because a fresh start could replay committed data.
+     */
     @Override
     protected MultipleTableJobConfigParser getJobConfigParser() {
         List<JobPipelineCheckpointData> checkpoints = Collections.emptyList();
         if (restoreMode.isRestore()) {
             checkpoints =
                     server.getCheckpointService()
-                            .getLatestCheckpointData(
-                                    String.valueOf(restoreSourceJobId), restoreMode);
+                            .getLatestCheckpointData(restoreSourceJobId.toString(), restoreMode);
             if (checkpoints == null || checkpoints.isEmpty()) {
                 throw new IllegalArgumentException(
                         "No checkpoint found for jobId="
@@ -108,23 +143,10 @@ public final class ApplicationJobExecutionEnvironment extends AbstractJobEnviron
         return getLogicalDagGenerator().generate();
     }
 
-    /**
-     * Submits the job and returns its native terminal result, without waiting for workers or
-     * releasing resources.
-     *
-     * @param cancellation caller-owned signal; completing it cancels the actual job, including when
-     *     submission is still pending. Canceling the returned future alone does not cancel the job.
-     */
-    public CompletableFuture<JobResult> execute(CompletableFuture<Void> cancellation) {
-        if (executed) {
-            throw new IllegalStateException("An application job has already been submitted");
-        }
-        executed = true;
+    /** Builds the coordinator payload without reserving slots or submitting the job. */
+    void prepare() {
         LogicalDag dag = getLogicalDag();
-        if (cancellation.isDone()) {
-            throw new CancellationException("Application stopped before job submission");
-        }
-        JobImmutableInformation job =
+        JobImmutableInformation information =
                 new JobImmutableInformation(
                         jobId,
                         jobConfig.getName(),
@@ -134,15 +156,39 @@ public final class ApplicationJobExecutionEnvironment extends AbstractJobEnviron
                         dag,
                         new ArrayList<>(jarUrls),
                         new ArrayList<>(connectorJarIdentifiers));
+        jobData = server.getNodeEngine().toData(information);
+        // Other jobs may still be preparing. Release the action graph as soon as it is encoded.
+        actions.clear();
+    }
+
+    /**
+     * Submits the job once. The coordinator registers the job asynchronously, so both result
+     * tracking and cancellation must wait for the submission acknowledgement.
+     *
+     * @param cancellation caller-owned signal that requests cancellation of the native job
+     * @return the native terminal result, or an exceptional future if submission or tracking fails
+     */
+    public CompletableFuture<JobResult> execute(CompletableFuture<Void> cancellation) {
+        if (this.cancellation != null) {
+            throw new IllegalStateException("An application job has already been submitted");
+        }
+        this.cancellation = Objects.requireNonNull(cancellation, "cancellation");
+        if (jobData == null) {
+            prepare();
+        }
+        if (cancellation.isDone()) {
+            throw new CancellationException("Application stopped before job submission");
+        }
+        log.info("Starting application job {} with restore source {}", jobId, restoreSourceJobId);
         CoordinatorService coordinator = server.getCoordinatorService();
         CompletableFuture<Void> submitted =
-                coordinator.submitJob(
-                        jobId, server.getNodeEngine().toData(job), job.isStartWithSavePoint());
-        CompletableFuture<JobResult> result =
+                coordinator.submitJob(jobId, jobData, isStartWithSavePoint);
+        jobData = null;
+        result =
                 new CompletableFuture<>(
                         submitted.thenCompose(ignored -> coordinator.waitForJobComplete(jobId)));
-        // Cancellation must follow submission acknowledgement: cancelJob is a no-op before the
-        // coordinator registers the job. The returned result still tracks native job termination.
+        // An early cancelJob would be ignored for an unknown ID. Even after cancellation is
+        // acknowledged, keep waiting for the terminal result before releasing shared workers.
         cancellation
                 .thenCompose(ignored -> submitted)
                 .thenCompose(ignored -> coordinator.cancelJob(jobId))
@@ -153,5 +199,21 @@ public final class ApplicationJobExecutionEnvironment extends AbstractJobEnviron
                             }
                         });
         return result;
+    }
+
+    long getJobId() {
+        return jobId;
+    }
+
+    /** Returns null if startup failed before this job was submitted. */
+    CompletableFuture<JobResult> getResultFuture() {
+        return result;
+    }
+
+    /** Signals cancellation once. The manager waits for all pending results together. */
+    void cancel() {
+        if (cancellation != null) {
+            cancellation.complete(null);
+        }
     }
 }

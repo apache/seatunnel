@@ -4,6 +4,16 @@
 
 ## dev
 
+### Application 模式的作业提交
+
+部署文件（`-a`）和 `-D` 只配置应用和平台资源。请删除 `kubernetes.job-config-file`，并移除仅用于提供作业文件的 Secret 或 ConfigMap 条目。
+将每个作业保存为提交端的独立文件，用 `-c` 传入。把 `application.job-id`、`application.restore-job-id` 分别改为对应文件后的 `--job-id`、`--restore-job-id`。
+例如 `submit -t kubernetes -a kubernetes.conf -c orders.conf --job-id 101 --restore-job-id 91 -c inventory.conf`。
+Java 调用方可在 `JobSpecification` 或单作业 `ApplicationSpecification` Builder 上设置 ID。原来的全局作业 ID 和挂载作业文件选项已移除。
+如果自定义 Master 入口直接构造了引擎内部的 `ApplicationJobRunner`，请改为调用 `new ApplicationJobManager(server, specification).run()`。部署 SPI 保持不变。
+Secret 和 ConfigMap 仍可提供凭据和运行时文件。作业文件中使用环境变量占位符，避免凭据写入 Kubernetes Job 和持久化清单。
+详见 [Application 模式命令行](../../getting-started/application/cli.md)。
+
 ### 脏数据收集器配置与扩展 SPI
 
 以下变化针对 #10502 引入的开发版脏数据 API。

@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.common.statestore;
 
+import org.apache.seatunnel.engine.server.common.statestore.application.ApplicationJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 
 import java.util.Objects;
@@ -26,10 +27,14 @@ public class DefaultAuthoritativeStateStores implements AuthoritativeStateStores
 
     private final CounterStateStore<String> checkpointCounterStore;
     private final CounterStateStore<String> errorHandlerCounterStore;
+    private final ApplicationJobStateStore applicationJobStateStore;
 
     public DefaultAuthoritativeStateStores(
             CounterStateStore<String> checkpointCounterStore,
-            CounterStateStore<String> errorHandlerCounterStore) {
+            CounterStateStore<String> errorHandlerCounterStore,
+            ApplicationJobStateStore applicationJobStateStore) {
+        this.applicationJobStateStore =
+                Objects.requireNonNull(applicationJobStateStore, "applicationJobStateStore");
         this.checkpointCounterStore =
                 Objects.requireNonNull(checkpointCounterStore, "checkpointCounterStore");
         this.errorHandlerCounterStore =
@@ -44,5 +49,10 @@ public class DefaultAuthoritativeStateStores implements AuthoritativeStateStores
     @Override
     public CounterStateStore<String> errorHandlerCounterStore() {
         return errorHandlerCounterStore;
+    }
+
+    @Override
+    public ApplicationJobStateStore applicationJobStateStore() {
+        return applicationJobStateStore;
     }
 }

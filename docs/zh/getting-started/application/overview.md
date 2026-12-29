@@ -6,7 +6,7 @@ title: 概述
 # Application Mode 简介
 
 Application Mode 一次提交部署一套自包含的 application：资源平台启动专用的 Zeta Master 和固定数量
-的 Worker，Master 只运行一个作业，作业结束后平台回收全部进程。
+的 Worker，Master 并发提交一个或多个作业，整个应用结束后平台回收全部进程。
 
 Worker 注册、slot 调度、任务执行和 checkpoint 仍由 Zeta 自己负责，资源平台只提供并回收计算资源。
 正是这层边界，让同一个作业文件无需改动就能跑在不同的资源平台上。
@@ -20,15 +20,14 @@ application 状态直接映射为平台对象，用 `status` 和 `cancel` 就能
 
 ### 大规模批处理团队
 
-同时运行大量批处理作业的团队可以获得按作业隔离的能力：每个作业独享 Master 和固定数量的 Worker，
-有自己的 CPU、内存、slot 占用，以及 namespace 和 label。作业之间不会互相借占 slot 或干扰状态，
-配额和策略也按 application 生效。checkpoint 跨 application 存活，新的 application 可以按原生
-job ID 恢复此前的作业。
+同时提交的作业共享 Master 和固定数量的 Worker，每个作业有独立的 Job ID 和 checkpoint。
+只有全部作业成功，应用才成功。任一作业失败，Master 会取消其余未结束的作业。
+需要独立分配资源或独立处理故障时，请分别提交。
 
 ## 适用场景
 
 - 已经有资源平台，不想再维护长期运行的共享 SeaTunnel 集群；
-- 每个作业都希望拥有独立集群和固定资源占用；
+- 每次提交都希望拥有独立集群和固定资源占用；
 - 希望用平台对象查看和管理作业生命周期。
 
 ## 不适用场景
@@ -41,8 +40,8 @@ job ID 恢复此前的作业。
 
 - 一个应用程序运行一个 Zeta Master 和固定数量的 Worker，作业运行期间不增减成员；
 - Worker 在作业启动前把 slot 注册到 Master；
-- Master 将作业结果映射为平台终态，并在退出前释放全部 Worker；
-- checkpoint 存放在引擎侧的持久化存储中，可跨应用程序生命周期，由新的应用程序按作业 ID 恢复。
+- Master 汇总所有作业的结果并上报平台终态，并在退出前释放全部 Worker；
+- checkpoint 存放在引擎侧的持久化存储中，可跨应用程序生命周期，可按应用 ID 整体恢复，也可按作业 ID 逐个恢复。
 
 ## 前提条件
 
@@ -56,7 +55,7 @@ job ID 恢复此前的作业。
 
 | 术语 | 定义 |
 | --- | --- |
-| Application | 一个作业加上专属的 Master 和固定 Worker，用平台原生 ID 标识 |
+| Application | 一个或多个作业共享专属的 Master 和固定 Worker，用平台原生 ID 标识 |
 | Master | 唯一运行作业、协调 Worker 并发布结果的 Zeta 成员 |
 | Worker | 固定数量的 Zeta 成员，注册 slot 并执行任务 |
 | 资源管理器 | Engine 中通过平台 driver 管理 Worker 生命周期的组件 |

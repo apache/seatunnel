@@ -22,6 +22,8 @@ import org.apache.seatunnel.engine.server.common.statestore.AuxiliaryStateStores
 import org.apache.seatunnel.engine.server.common.statestore.DefaultAuthoritativeStateStores;
 import org.apache.seatunnel.engine.server.common.statestore.DefaultAuxiliaryStateStores;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
+import org.apache.seatunnel.engine.server.common.statestore.application.ApplicationJobStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.application.hazelcast.HazelcastApplicationJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.hazelcast.HazelcastCheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
@@ -33,6 +35,8 @@ import com.hazelcast.spi.impl.NodeEngine;
 
 import java.util.Objects;
 
+import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.APPLICATION_JOB_PLANS;
+import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.APPLICATION_JOB_RESULTS;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.CHECKPOINT_ID;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.CHECKPOINT_MONITOR;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.ERROR_HANDLER_COUNTER;
@@ -79,9 +83,15 @@ public class HazelcastEngineStateStores implements EngineStateStores {
             CheckpointOverviewStateStore checkpointOverviewStateStore =
                     new HazelcastCheckpointOverviewStateStore(
                             nodeEngine.getHazelcastInstance().getMap(CHECKPOINT_MONITOR));
+            ApplicationJobStateStore applicationJobStateStore =
+                    new HazelcastApplicationJobStateStore(
+                            nodeEngine.getHazelcastInstance().getMap(APPLICATION_JOB_PLANS),
+                            nodeEngine.getHazelcastInstance().getMap(APPLICATION_JOB_RESULTS));
             this.authoritativeStateStores =
                     new DefaultAuthoritativeStateStores(
-                            checkpointCounterStore, errorHandlerCounterStore);
+                            checkpointCounterStore,
+                            errorHandlerCounterStore,
+                            applicationJobStateStore);
             this.auxiliaryStateStores =
                     new DefaultAuxiliaryStateStores(
                             metricsSnapshotStore, checkpointOverviewStateStore);

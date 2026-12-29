@@ -5,10 +5,8 @@ title: 配置参考
 
 # Kubernetes 配置参考
 
-Application Mode 在提交机上读取部署文件（`-a`，包含 `application.*` 和 `kubernetes.*` 选项）；
-作业本身来自 `-c`，或来自平台挂载到 application 内的文件（例如 `kubernetes.job-config-file`）。
-本页是部署文件的参考；首次提交见[快速开始](quick-start.md)，恢复相关见
-[Checkpoint 恢复](checkpoint-recovery.md)。
+提交端从部署文件（`-a`）读取 `application.*` 和 `kubernetes.*` 选项。每个作业通过 `-c` 单独指定。
+首次提交见[快速开始](quick-start.md)，恢复流程见 [Checkpoint 恢复](checkpoint-recovery.md)。
 
 ## 配置来源
 
@@ -16,7 +14,7 @@ Application Mode 在提交机上读取部署文件（`-a`，包含 `application.
 | --- | --- | --- |
 | 部署文件（`-a`） | `application.*` 和 `kubernetes.*` | 在提交机解析。敏感值写在这里，不要放命令行。 |
 | 命令行覆盖（`-Dkey=value`） | 任意部署选项 | 同样在提交机解析；命令行参数可能被同机其他用户看到。 |
-| 作业文件（`-c`） | 作业本身 | 可选：也可以用 `kubernetes.job-config-file` 在 application 内挂载作业。未配置挂载文件时原样带到 Master，包含未解析的 `${VAR}` 占位符；配置了则只使用挂载文件，内联正文不参与传输。 |
+| 作业文件（`-c`） | 每个文件对应一个作业 | 提交端原样传递文件内容，Master 在运行时解析 `${VAR}`。 |
 | Pod 环境 | 作业中的 `${VAR}` | Master 上由 `kubernetes.env`、`kubernetes.env-from.*` 和挂载的 Secret/ConfigMap 文件组成。 |
 
 :::caution
@@ -37,11 +35,10 @@ Application Mode 在提交机上读取部署文件（`-a`，包含 `application.
 | `kubernetes.service-account` | string | no | `default` | Master 使用的已有 ServiceAccount。 |
 | `kubernetes.seatunnel-home` | string | no | `/opt/seatunnel` | 镜像内发行包绝对路径，不能包含 `:`。 |
 | `kubernetes.configmap.<entry>` | map | no | - | ConfigMap 挂载条目：`ref` 引用已有 ConfigMap 并按 `subPath` 挂载声明的 key；`data` 则由 SeaTunnel 创建并持有 ConfigMap。可选 `name` 覆盖默认的 `<application-id>-<entry>`，便于其他配置按名字引用。 |
-| `kubernetes.secret-ref` | string | no | - | 已有 Secret，只读挂载到 `/etc/seatunnel-secrets/application`，永不创建或删除；由它提供作业配置时，把 `kubernetes.job-config-file` 指向 `<secret-directory>/job.conf`。 |
+| `kubernetes.secret-ref` | string | no | - | 已有的 Secret，应用只读挂载，清理时会保留该 Secret。 |
 | `kubernetes.secret.name` | string | no | application Job 名称 | SeaTunnel 根据 `kubernetes.secret.data.*` 创建 Secret 时使用的名称。 |
 | `kubernetes.secret.data.<KEY>` | map | no | - | SeaTunnel 创建的 application Secret 键值；该 Secret 由 Job 拥有，取消时自动删除。 |
-| `kubernetes.secret-directory` | string | no | `/etc/seatunnel-secrets/application` | application Secret 只读挂载的绝对路径；由它提供作业配置时，把 `kubernetes.job-config-file` 指到该目录下的文件。 |
-| `kubernetes.job-config-file` | string | no | - | 可选的作业配置文件，在解析前替换内联作业配置：`<seatunnel-home>/config` 下的文件名（ConfigMap 友好）或绝对路径（例如 `<secret-directory>/job.conf`）；不设置时使用提交的 `-c` 文件。 |
+| `kubernetes.secret-directory` | string | no | `/etc/seatunnel-secrets/application` | 只读挂载应用 Secret 的绝对路径。 |
 | `kubernetes.env.<NAME>` | map | no | - | 每个环境变量一行：字面值、`secret:<name>/<key>` 或 `configmap:<name>/<key>`。 |
 | `kubernetes.env-from.secret` | string | no | - | 已有 Secret，其全部 key 注入为环境变量（等价 Kubernetes `envFrom.secretRef`）。 |
 | `kubernetes.env-from.configmap` | string | no | - | 已有 ConfigMap，其全部 key 注入为环境变量（等价 Kubernetes `envFrom.configMapRef`）。 |
@@ -71,8 +68,6 @@ Application Mode 在提交机上读取部署文件（`-a`，包含 `application.
 | 名称 | 类型 | 是否必须 | 默认值 | 描述 |
 | --- | --- | --- | --- | --- |
 | `application.name` | string | no | `seatunnel` | 唯一 Job 名称的可读前缀。 |
-| `application.job-id` | long | no | 自动生成 | 正数原生 Zeta job ID。 |
-| `application.restore-job-id` | long | no | - | 从历史 job ID 的最新有效 checkpoint 恢复。 |
 | `application.worker-count` | int | no | `1` | 固定 Worker Pod 数量。 |
 | `application.worker.memory-mb` | int | no | `1024` | 每个 Worker 的 memory request 和 limit，单位 MiB。 |
 | `application.worker.cpu-cores` | int | no | `1` | 每个 Worker 的 CPU request 和 limit。 |
@@ -149,60 +144,17 @@ taint 的节点池上一直 `Pending`，事件里是 `had untolerated taint`。
 
 ## 作业配置
 
-`-c job.conf` 在提交机上是**原样读取**并放入本地化配置的，提交端只做一次“允许占位符未解析”的
-解析检查。作业也可以来自 Pod 内的挂载文件，由 `kubernetes.job-config-file` 选择——正是这个选项
-让 `-c` 变成可选；两个来源都没有的提交会在创建任何资源之前被拒绝。
+每个作业都通过 `-c` 单独传入文件，文件后可指定该作业的 `--job-id` 和 `--restore-job-id`。
+部署文件和 `-D` 只配置共享的部署参数。恢复已有应用时，在命令行传入 `--restore-application-id`。详见[命令行](../cli.md)。
 
 :::caution
-内联作业配置以 Base64 编码保存在 application Job 的 Pod 模板里（只是编码，不是加密），凡是能
-读取该 Namespace 中 Job 或 Pod 的身份都能看到它，包括作业文件里明文写的凭据；暴露时间与 Job
-的保留时间一致（`kubernetes.finished-job-retention-seconds`，默认 24 小时）。建议不要把凭据
-放在内联作业里：用 `kubernetes.job-config-file` 从 Secret 挂载作业文件，或对敏感值启用
-[配置加密](../../../introduction/configuration/config-encryption-decryption.md)，由 Master 在
-运行时解密。
-:::
-
-该选项解析出的是 `<seatunnel-home>/config` 下的文件名，或 Secret/ConfigMap key 挂载的绝对路径。
-作业解析前：
-
-- **未配置该选项（默认）**：使用提交的 `-c` 文件，此时 `-c` 必传。
-- **已配置且文件存在**：用挂载文件替换提交的内容，内联 `-c` 正文不会进入 Job 对象。
-- **已配置但文件不存在**：Master 直接失败，而不是无作业启动；只有老版本提交端写出的配置仍会回退到内联正文。
-
-最终文本只在 Master 解析一次，`${VAR}` 在此时结合 Pod 环境解析，所以提交机的值不会被烘进作业。
-
-**ConfigMap（推荐）**：把 `kubernetes.job-config-file` 设为相对文件名，并把该 key 挂到
-`<seatunnel-home>/config` 下，不需要任何 Secret 权限：
-
-```hocon
-kubernetes {
-  job-config-file = job.conf
-  configmap.job-conf {
-    ref = platform-job-config
-    mount.job.conf = /opt/seatunnel/config/job.conf
-  }
-}
-```
-
-**Secret**：保留 Secret 挂载，并显式指向挂载出来的文件：
-
-```hocon
-kubernetes {
-  secret-ref = platform-job-secrets
-  job-config-file = /etc/seatunnel-secrets/application/job.conf
-}
-```
-
-:::tip
-直接写在部署文件里的值会在提交机解析；但写在引号（或三引号）字符串里的 `${VAR}` 会被原样保留，
-因此由 SeaTunnel 创建的 Secret/ConfigMap data 也可以承载带 Master 端占位符的作业文件。
+所有提交的作业文件和本地化配置经 Base64 编码后合计不能超过 96 KiB。Master 的 Pod 模板通过一个环境变量保存这些内容，能读取 Job 或 Pod 的用户都能解码。应用 IMap 也会存储作业原文。请把凭据保存在 Secret 中，在作业文件中通过 `${VAR}` 引用，由 Master 在运行时解析。
 :::
 
 ## Secret
 
 application Secret 有两种互斥模式。两种模式都会把 Secret 只读挂载到 Master 和 Worker Pod 的
-`kubernetes.secret-directory`（默认 `/etc/seatunnel-secrets/application`）；需要由 Secret 提供
-作业配置时，把 `kubernetes.job-config-file` 指到 `<secret-directory>/job.conf`。
+`kubernetes.secret-directory`（默认 `/etc/seatunnel-secrets/application`）。
 
 | 模式 | 配置 | 生命周期 |
 | --- | --- | --- |
@@ -236,33 +188,6 @@ kubernetes {
 }
 ```
 
-创建型 Secret 也可以承载作业文件；由于默认路径指向 `<seatunnel-home>/config`，需要显式选择：
-
-```hocon
-kubernetes {
-  secret {
-    name = seatunnel-job-secrets
-    data.job.conf = """
-      env {
-        job.mode = "BATCH"
-        parallelism = 2
-      }
-      source {
-        FakeSource {
-          row.num = 10
-          schema { fields { id = int } }
-        }
-      }
-      sink {
-        Console {}
-      }
-      """
-  }
-  secret-directory = /etc/seatunnel-secrets/application
-  job-config-file = /etc/seatunnel-secrets/application/job.conf
-}
-```
-
 :::caution
 凭据不要放进 ConfigMap：它不具备保密性。作业需要凭据时使用 Secret + `kubernetes.env` /
 `${VAR}` 注入。
@@ -293,13 +218,10 @@ kubernetes.configmap {
 }
 ```
 
-**由 SeaTunnel 创建全部运行时文件**：`data` 支持 YAML、properties 和普通文本，每个文件用三引号
-字符串书写并挂到容器实际读取的路径。下面的例子一次性替换引擎配置、Hazelcast 主/从配置、日志、
-JVM 参数和作业文件：
+在 `data` 中使用三引号字符串定义 YAML、properties 和普通文本。下面的示例提供引擎、Hazelcast、日志及 JVM 配置文件。
 
 ```hocon
 kubernetes {
-  job-config-file = job.conf
   configmap.runtime {
     name = seatunnel-runtime
     data.seatunnel.yaml = """
@@ -336,30 +258,11 @@ kubernetes {
       -XX:+UseG1GC
       -XX:MaxMetaspaceSize=2g
       """
-    data.job.conf = """
-      env {
-        job.mode = "BATCH"
-        parallelism = 2
-      }
-      source {
-        FakeSource {
-          plugin_output = "example"
-          row.num = 10
-          schema { fields { id = int } }
-        }
-      }
-      sink {
-        Console {
-          plugin_input = "example"
-        }
-      }
-      """
     mount.seatunnel.yaml = /opt/seatunnel/config/seatunnel.yaml
     mount.hazelcast-master.yaml = /opt/seatunnel/config/hazelcast-master.yaml
     mount.hazelcast-worker.yaml = /opt/seatunnel/config/hazelcast-worker.yaml
     mount.log4j2_client.properties = /opt/seatunnel/config/log4j2_client.properties
     mount.jvm_options = /opt/seatunnel/config/jvm_options
-    mount.job.conf = /opt/seatunnel/config/job.conf
   }
   master.hazelcast-config = hazelcast-master.yaml
   worker.hazelcast-config = hazelcast-worker.yaml
@@ -383,8 +286,7 @@ application 一起删除；其他选项需要按名字引用它时必须设置 `
 
 运行时文件路径由各选项选择：`kubernetes.seatunnel-config-file`（引擎配置）、
 `kubernetes.master.hazelcast-config` / `kubernetes.worker.hazelcast-config`、
-`kubernetes.jvm-options-file` 及角色文件、`kubernetes.log4j-config-file`、
-`kubernetes.job-config-file`。
+`kubernetes.jvm-options-file` 及角色文件、`kubernetes.log4j-config-file`。
 
 ## 环境变量
 
@@ -403,7 +305,7 @@ kubernetes {
 }
 ```
 
-注入的值会进入 Master Pod 的环境，作业配置（内联或挂载文件）里的 `${VAR}` 就在那里解析。
+Master 使用 Pod 环境变量解析各作业文件中的 `${VAR}`。
 
 :::note
 同名时显式 `env.<NAME>` 优先于 `env-from`；Kubernetes 会跳过 `envFrom` 中不是合法环境变量名的 key。
@@ -454,9 +356,8 @@ kubernetes {
   image = "registry.example.com/seatunnel/application:3.1.0"
   image-pull-policy = IfNotPresent
   service-account = seatunnel-application
-  job-config-file = job.conf
 
-  # 平台管理的运行时文件；job.conf 由上面的选项显式选中
+  # 平台管理的运行时文件
   configmap.runtime {
     ref = platform-runtime-config
     mount.seatunnel.yaml = /opt/seatunnel/config/seatunnel.yaml
@@ -464,7 +365,6 @@ kubernetes {
     mount.hazelcast-master.yaml = /opt/seatunnel/config/hazelcast-master.yaml
     mount.hazelcast-worker.yaml = /opt/seatunnel/config/hazelcast-worker.yaml
     mount.jvm_options = /opt/seatunnel/config/jvm_options
-    mount.job.conf = /opt/seatunnel/config/job.conf
   }
 
   # 凭据放在 Secret 里，作业用 ${VAR} 引用
@@ -481,7 +381,7 @@ kubernetes {
 ```
 
 ```bash
-bin/seatunnel-application.sh submit --target kubernetes -a kubernetes.conf
+bin/seatunnel-application.sh submit --target kubernetes -a kubernetes.conf -c orders.conf -c customers.conf
 ```
 
 ## 容量规划

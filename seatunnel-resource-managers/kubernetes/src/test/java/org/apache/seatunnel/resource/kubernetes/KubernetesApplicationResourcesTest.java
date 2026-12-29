@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
 import org.apache.seatunnel.engine.common.config.server.ApplicationOptions;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
+import org.apache.seatunnel.engine.common.config.spec.JobSpecification;
 import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceEventHandler;
 import org.apache.seatunnel.resource.kubernetes.cli.SeatunnelKubernetesApplicationCli;
@@ -38,9 +39,6 @@ import org.apache.seatunnel.resource.kubernetes.kubeclient.resources.KubernetesS
 import org.apache.seatunnel.resource.kubernetes.worker.SeatunnelKubernetesApplicationWorker;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledOnOs;
-import org.junit.jupiter.api.condition.OS;
-import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -56,11 +54,8 @@ import io.kubernetes.client.openapi.models.V1Toleration;
 import io.kubernetes.client.openapi.models.V1Volume;
 import io.kubernetes.client.openapi.models.V1VolumeMount;
 
-import java.io.IOException;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
@@ -77,8 +72,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class KubernetesApplicationResourcesTest {
-
-    @TempDir Path temporary;
 
     private static final String mainClass = SeatunnelKubernetesApplicationCli.class.getName();
 
@@ -535,12 +528,12 @@ class KubernetesApplicationResourcesTest {
     @Test
     void rejectsLocalizedSpecificationsAboveTheEnvTransportLimit() {
         Map<String, String> options = options();
-        String oversizedJobOption = new String(new char[80 * 1024]).replace('\0', 'x');
+        String job = "env { oversized = \"" + "x".repeat(40 * 1024) + "\" }";
         ApplicationSpecification specification =
-                SeatunnelApplicationConfig.parse(
-                        "env { job.mode = BATCH }\nenv { oversized = \""
-                                + oversizedJobOption
-                                + "\" }",
+                SeatunnelApplicationConfig.forJobs(
+                        List.of(
+                                new JobSpecification(101L, job, null),
+                                new JobSpecification(102L, job, null)),
                         options);
         KubernetesApplicationConfig parameters =
                 KubernetesApplicationConfig.from(
@@ -552,6 +545,7 @@ class KubernetesApplicationResourcesTest {
                                 KubernetesApplicationClusterDescriptor.assembleApplication(
                                         "app", mainClass, parameters));
         assertTrue(failure.getMessage().contains("too large"), failure.getMessage());
+        assertTrue(failure.getMessage().contains("combined size"));
     }
 
     @Test
@@ -900,256 +894,45 @@ class KubernetesApplicationResourcesTest {
     }
 
     @Test
-    @DisabledOnOs(
-            value = OS.WINDOWS,
-            disabledReason =
-                    "Job-config paths are validated as container paths, which a Windows drive letter cannot express")
-    void keepsTheSubmittedJobConfigurationWithoutAConfiguredJobConfigFile() throws Exception {
-        Path seatunnelHome = temporary.resolve("seatunnel-home");
-        Path jobConfigFile = seatunnelHome.resolve("config").resolve("job.conf");
-        Files.createDirectories(jobConfigFile.getParent());
-        Files.write(jobConfigFile, "env { job.mode = STREAMING }".getBytes(StandardCharsets.UTF_8));
+    void localizesEverySubmittedJob() throws Exception {
         Map<String, String> options = options();
-        options.put(KubernetesOptions.SEATUNNEL_HOME.key(), seatunnelHome.toString());
-        ApplicationSpecification specification =
-                SeatunnelApplicationConfig.parse("env { job.mode = BATCH }", options);
-        KubernetesApplicationConfig parameters =
-                KubernetesApplicationConfig.from(
-                        specification, ReadonlyConfig.fromMap(new HashMap<>(options)));
+        ApplicationSpecification spec =
+                specification()
+                        .toBuilder()
+                        .jobs(
+                                List.of(
+                                        new JobSpecification(101, "env { parallelism = 1 }", 11L),
+                                        new JobSpecification(102, "env { parallelism = 2 }", null)))
+                        .build();
         StringWriter writer = new StringWriter();
-        parameters.write(writer);
-        // The option defaults to null: without an explicit kubernetes.job-config-file the mounted
-        // file is ignored and nothing is localized.
-        assertFalse(writer.toString().contains(KubernetesOptions.JOB_CONFIG_FILE.key()));
-        String encoded =
-                Base64.getEncoder()
-                        .encodeToString(writer.toString().getBytes(StandardCharsets.UTF_8));
-        KubernetesApplicationConfig restored = KubernetesApplicationConfig.read(encoded);
-        assertEquals("env { job.mode = BATCH }", restored.getSpecification().getJobConfig());
-    }
-
-    @Test
-    @DisabledOnOs(
-            value = OS.WINDOWS,
-            disabledReason =
-                    "Job-config paths are validated as container paths, which a Windows drive letter cannot express")
-    void replacesInlineJobConfigurationWithAMountedSecretFile() throws Exception {
-        Path secretDirectory = temporary.resolve("secrets");
-        Path jobConfigFile = secretDirectory.resolve("job.conf");
-        Files.createDirectories(secretDirectory);
-        Files.write(jobConfigFile, "env { job.mode = STREAMING }".getBytes(StandardCharsets.UTF_8));
-        Map<String, String> options = options();
-        options.put(KubernetesOptions.SECRET_DIRECTORY.key(), secretDirectory.toString());
-        // A Secret-provided job file is selected explicitly.
-        options.put(KubernetesOptions.JOB_CONFIG_FILE.key(), jobConfigFile.toString());
-        ApplicationSpecification specification =
-                SeatunnelApplicationConfig.parse("env { job.mode = BATCH }", options);
-        KubernetesApplicationConfig parameters =
-                KubernetesApplicationConfig.from(
-                        specification, ReadonlyConfig.fromMap(new HashMap<>(options)));
-        StringWriter writer = new StringWriter();
-        parameters.write(writer);
-        String encoded =
-                Base64.getEncoder()
-                        .encodeToString(writer.toString().getBytes(StandardCharsets.UTF_8));
-        KubernetesApplicationConfig restored = KubernetesApplicationConfig.read(encoded);
-        assertEquals("env { job.mode = STREAMING }", restored.getSpecification().getJobConfig());
-    }
-
-    @Test
-    void rejectsSubmissionsWithoutAnyJobConfiguration() {
-        Map<String, String> options = options();
-        assertThrows(
-                IllegalArgumentException.class,
-                () ->
-                        KubernetesApplicationConfig.from(
-                                SeatunnelApplicationConfig.parse("", options),
-                                ReadonlyConfig.fromMap(new HashMap<>(options))));
-    }
-
-    @Test
-    @DisabledOnOs(
-            value = OS.WINDOWS,
-            disabledReason =
-                    "Job-config paths are validated as container paths, which a Windows drive letter cannot express")
-    void acceptsSubmissionsThatRelyOnAMountedJobConfigFile() throws Exception {
-        Path jobConfigFile = temporary.resolve("mounted-job.conf");
-        Files.write(jobConfigFile, "env { job.mode = STREAMING }".getBytes(StandardCharsets.UTF_8));
-        Map<String, String> options = options();
-        options.put(KubernetesOptions.JOB_CONFIG_FILE.key(), jobConfigFile.toString());
-        ApplicationSpecification specification = SeatunnelApplicationConfig.parse("", options);
-        KubernetesApplicationConfig parameters =
-                KubernetesApplicationConfig.from(
-                        specification, ReadonlyConfig.fromMap(new HashMap<>(options)));
-        assertEquals("", parameters.getSpecification().getJobConfig());
-        assertEquals(jobConfigFile.toString(), parameters.getJobConfigFile());
-        StringWriter writer = new StringWriter();
-        parameters.write(writer);
-        String encoded =
-                Base64.getEncoder()
-                        .encodeToString(writer.toString().getBytes(StandardCharsets.UTF_8));
-        KubernetesApplicationConfig restored = KubernetesApplicationConfig.read(encoded);
-        assertEquals("env { job.mode = STREAMING }", restored.getSpecification().getJobConfig());
-    }
-
-    @Test
-    @DisabledOnOs(
-            value = OS.WINDOWS,
-            disabledReason =
-                    "Job-config paths are validated as container paths, which a Windows drive letter cannot express")
-    void failsWhenTheMountedJobConfigFileIsMissingAndNothingWasSubmitted() throws Exception {
-        Path jobConfigFile = temporary.resolve("missing-job.conf");
-        Map<String, String> options = options();
-        options.put(KubernetesOptions.JOB_CONFIG_FILE.key(), jobConfigFile.toString());
-        ApplicationSpecification specification = SeatunnelApplicationConfig.parse("", options);
-        KubernetesApplicationConfig parameters =
-                KubernetesApplicationConfig.from(
-                        specification, ReadonlyConfig.fromMap(new HashMap<>(options)));
-        StringWriter writer = new StringWriter();
-        parameters.write(writer);
-        String encoded =
-                Base64.getEncoder()
-                        .encodeToString(writer.toString().getBytes(StandardCharsets.UTF_8));
-        IOException failure =
-                assertThrows(IOException.class, () -> KubernetesApplicationConfig.read(encoded));
-        assertTrue(failure.getMessage().contains("carries no inline job configuration"));
-    }
-
-    @Test
-    @DisabledOnOs(
-            value = OS.WINDOWS,
-            disabledReason =
-                    "Job-config paths are validated as container paths, which a Windows drive letter cannot express")
-    void doesNotTransportTheInlineJobWhenAJobConfigFileIsConfigured() throws Exception {
-        Path jobConfigFile = temporary.resolve("job.conf");
-        Files.write(jobConfigFile, "env { job.mode = STREAMING }".getBytes(StandardCharsets.UTF_8));
-        Map<String, String> options = options();
-        options.put(KubernetesOptions.JOB_CONFIG_FILE.key(), jobConfigFile.toString());
-        ApplicationSpecification specification =
-                SeatunnelApplicationConfig.parse(
-                        "env { job.mode = BATCH, password = \"inline-secret\" }", options);
-        KubernetesApplicationConfig parameters =
-                KubernetesApplicationConfig.from(
-                        specification, ReadonlyConfig.fromMap(new HashMap<>(options)));
-        StringWriter writer = new StringWriter();
-        parameters.write(writer);
-        // The mounted file supplies the job, so the submitted text must not travel in the spec.
-        assertFalse(writer.toString().contains(SeatunnelApplicationConfig.JOB_CONFIG_KEY));
-        assertFalse(writer.toString().contains("inline-secret"));
-        assertTrue(writer.toString().contains(KubernetesOptions.JOB_CONFIG_FILE.key()));
-    }
-
-    @Test
-    @DisabledOnOs(
-            value = OS.WINDOWS,
-            disabledReason =
-                    "Job-config paths are validated as container paths, which a Windows drive letter cannot express")
-    void resolvesJobConfigFileNamesUnderTheConfigDirectory() throws Exception {
-        Path seatunnelHome = temporary.resolve("seatunnel-home");
-        Path jobConfigFile = seatunnelHome.resolve("config").resolve("custom-job.conf");
-        Files.createDirectories(jobConfigFile.getParent());
-        Files.write(jobConfigFile, "env { job.mode = STREAMING }".getBytes(StandardCharsets.UTF_8));
-        Map<String, String> options = options();
-        options.put(KubernetesOptions.SEATUNNEL_HOME.key(), seatunnelHome.toString());
-        options.put(KubernetesOptions.JOB_CONFIG_FILE.key(), "custom-job.conf");
-        ApplicationSpecification specification =
-                SeatunnelApplicationConfig.parse("env { job.mode = BATCH }", options);
-        KubernetesApplicationConfig parameters =
-                KubernetesApplicationConfig.from(
-                        specification, ReadonlyConfig.fromMap(new HashMap<>(options)));
-        StringWriter writer = new StringWriter();
-        parameters.write(writer);
-        String encoded =
-                Base64.getEncoder()
-                        .encodeToString(writer.toString().getBytes(StandardCharsets.UTF_8));
-        KubernetesApplicationConfig restored = KubernetesApplicationConfig.read(encoded);
-        assertEquals("env { job.mode = STREAMING }", restored.getSpecification().getJobConfig());
-    }
-
-    @Test
-    @DisabledOnOs(
-            value = OS.WINDOWS,
-            disabledReason =
-                    "Job-config paths are validated as container paths, which a Windows drive letter cannot express")
-    void replacesInlineJobConfigurationWithAFileFromAConfigMap() throws Exception {
-        Path jobConfigFile = temporary.resolve("config").resolve("job.conf");
-        Files.createDirectories(jobConfigFile.getParent());
-        Files.write(
-                jobConfigFile,
-                "env { job.mode = STREAMING, parallelism = ${E2E_PARALLELISM} }"
-                        .getBytes(StandardCharsets.UTF_8));
-        Map<String, String> options = options();
-        options.put(KubernetesOptions.JOB_CONFIG_FILE.key(), jobConfigFile.toString());
-        options.put("kubernetes.configmap.job-conf.name", "seatunnel-job-conf");
-        options.put(
-                "kubernetes.configmap.job-conf.data.job.conf",
-                "env { job.mode = STREAMING, parallelism = ${E2E_PARALLELISM} }");
-        options.put("kubernetes.configmap.job-conf.mount.job.conf", jobConfigFile.toString());
-        ApplicationSpecification specification =
-                SeatunnelApplicationConfig.parse("env { job.mode = BATCH }", options);
-        KubernetesApplicationConfig parameters =
-                KubernetesApplicationConfig.from(
-                        specification, ReadonlyConfig.fromMap(new HashMap<>(options)));
-        // The master reads the mounted file instead of the inline configuration.
-        StringWriter writer = new StringWriter();
-        parameters.write(writer);
-        String encoded =
-                Base64.getEncoder()
-                        .encodeToString(writer.toString().getBytes(StandardCharsets.UTF_8));
-        KubernetesApplicationConfig restored = KubernetesApplicationConfig.read(encoded);
-        // The file content replaces the inline job verbatim; the master resolves the placeholder
-        // against the Pod environment when it parses the job.
+        KubernetesApplicationConfig.from(spec, ReadonlyConfig.fromMap(new HashMap<>(options)))
+                .write(writer);
+        ApplicationSpecification restored =
+                KubernetesApplicationConfig.read(
+                                Base64.getEncoder()
+                                        .encodeToString(
+                                                writer.toString().getBytes(StandardCharsets.UTF_8)))
+                        .getSpecification();
+        assertEquals(2, restored.getJobs().size());
+        assertEquals(Long.valueOf(11), restored.getJobs().get(0).getRestoreJobId());
+        assertEquals(102L, restored.getJobs().get(1).getJobId());
         assertEquals(
-                "env { job.mode = STREAMING, parallelism = ${E2E_PARALLELISM} }",
-                restored.getSpecification().getJobConfig());
-        // The created ConfigMap is mounted as one subPath file at that exact container path.
-        List<KubernetesResource<?>> application =
-                KubernetesApplicationClusterDescriptor.assembleApplication(
-                        "app", mainClass, parameters);
-        V1Job job = applicationJob(application).getInternalResource();
-        V1Volume volume = configMapVolume(job, "seatunnel-job-conf");
-        assertEquals(
-                jobConfigFile.toString(),
-                subPath(job, volume.getName(), "job.conf").getMountPath());
-        assertEquals("job.conf", subPath(job, volume.getName(), "job.conf").getSubPath());
+                spec.getJobs().get(1).getJobConfig(), restored.getJobs().get(1).getJobConfig());
     }
 
     @Test
-    @DisabledOnOs(
-            value = OS.WINDOWS,
-            disabledReason =
-                    "Job-config paths are validated as container paths, which a Windows drive letter cannot express")
-    void keepsTheSubmittedJobConfigurationWhenTheOptionIsEmpty() throws Exception {
-        Path seatunnelHome = temporary.resolve("seatunnel-home");
-        Path jobConfigFile = seatunnelHome.resolve("config").resolve("job.conf");
-        Files.createDirectories(jobConfigFile.getParent());
-        Files.write(jobConfigFile, "env { job.mode = STREAMING }".getBytes(StandardCharsets.UTF_8));
+    void rejectsRemovedJobFileOption() {
         Map<String, String> options = options();
-        options.put(KubernetesOptions.SEATUNNEL_HOME.key(), seatunnelHome.toString());
-        options.put(KubernetesOptions.JOB_CONFIG_FILE.key(), "");
-        ApplicationSpecification specification =
-                SeatunnelApplicationConfig.parse("env { job.mode = BATCH }", options);
-        KubernetesApplicationConfig parameters =
-                KubernetesApplicationConfig.from(
-                        specification, ReadonlyConfig.fromMap(new HashMap<>(options)));
-        StringWriter writer = new StringWriter();
-        parameters.write(writer);
-        String encoded =
-                Base64.getEncoder()
-                        .encodeToString(writer.toString().getBytes(StandardCharsets.UTF_8));
-        KubernetesApplicationConfig restored = KubernetesApplicationConfig.read(encoded);
-        assertEquals("env { job.mode = BATCH }", restored.getSpecification().getJobConfig());
-    }
-
-    @Test
-    void rejectsRelativeJobConfigFiles() {
-        Map<String, String> relative = options();
-        relative.put(KubernetesOptions.JOB_CONFIG_FILE.key(), "config/job.conf");
-        assertThrows(
-                IllegalArgumentException.class,
-                () ->
-                        KubernetesApplicationConfig.from(
-                                specification(), ReadonlyConfig.fromMap(new HashMap<>(relative))));
+        String removedOption = "kubernetes.job-config-file";
+        options.put(removedOption, "job.conf");
+        IllegalArgumentException error =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                KubernetesApplicationConfig.from(
+                                        specification(),
+                                        ReadonlyConfig.fromMap(new HashMap<>(options))));
+        assertTrue(error.getMessage().contains("Unknown Kubernetes option " + removedOption));
     }
 
     @Test

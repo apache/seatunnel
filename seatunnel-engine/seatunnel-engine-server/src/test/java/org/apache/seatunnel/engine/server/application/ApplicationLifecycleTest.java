@@ -26,6 +26,7 @@ import org.apache.seatunnel.engine.common.config.server.ApplicationOptions;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
+import org.apache.seatunnel.engine.common.config.spec.JobSpecification;
 import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
@@ -34,9 +35,12 @@ import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
+import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.common.statestore.application.ApplicationJobStateStore;
+import org.apache.seatunnel.engine.server.persistence.FileMapStoreFactory;
 import org.apache.seatunnel.engine.server.resourcemanager.ApplicationResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceEventHandler;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDriver;
@@ -52,6 +56,7 @@ import org.mockito.MockedStatic;
 
 import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
+import com.hazelcast.internal.serialization.Data;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -71,19 +76,23 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.LongStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -93,7 +102,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** Exercises application lifecycle against real master/worker engine instances and native jobs. */
@@ -204,6 +215,246 @@ class ApplicationLifecycleTest {
         assertTrue(driver.closed);
     }
 
+    private SeaTunnelServer applicationMaster(ApplicationResourceManager<?> resources)
+            throws InterruptedException {
+        SeaTunnelServer server = mock(SeaTunnelServer.class, RETURNS_DEEP_STUBS);
+        when(server.awaitCoordinatorService(anyLong()).getResourceManager()).thenReturn(resources);
+        when(resources.getApplicationId()).thenReturn("multi-job");
+        when(resources.getFailureFuture()).thenReturn(new CompletableFuture<>());
+        when(server.getClassLoaderService()).thenReturn(null);
+        when(server.getSeaTunnelConfig()).thenReturn(engineConfig());
+        when(server.getNodeEngine().toData(any())).thenReturn(mock(Data.class));
+        return server;
+    }
+
+    @Test
+    void preparesManyJobsConcurrentlyBeforeSubmittingAny() throws Exception {
+        ApplicationResourceManager<?> resources = mock(ApplicationResourceManager.class);
+        SeaTunnelServer server = applicationMaster(resources);
+        CoordinatorService coordinator = server.getCoordinatorService();
+        List<JobSpecification> jobs =
+                LongStream.rangeClosed(1, 32)
+                        .mapToObj(id -> new JobSpecification(id, JOB, null))
+                        .collect(Collectors.toList());
+        ApplicationSpecification specification =
+                specification(JOB, 30000).toBuilder().jobs(jobs).build();
+        CountDownLatch concurrent = new CountDownLatch(2);
+        AtomicInteger prepared = new AtomicInteger();
+        AtomicInteger active = new AtomicInteger();
+        AtomicInteger peak = new AtomicInteger();
+        Data payload = mock(Data.class);
+        when(server.getNodeEngine().toData(any()))
+                .thenAnswer(
+                        invocation -> {
+                            peak.accumulateAndGet(active.incrementAndGet(), Math::max);
+                            concurrent.countDown();
+                            assertTrue(
+                                    concurrent.await(10, TimeUnit.SECONDS),
+                                    "DAG preparation is serialized");
+                            active.decrementAndGet();
+                            prepared.incrementAndGet();
+                            return payload;
+                        });
+        when(coordinator.submitJob(anyLong(), eq(payload), eq(false)))
+                .thenAnswer(
+                        invocation -> {
+                            assertEquals(jobs.size(), prepared.get());
+                            return new PassiveCompletableFuture<>(
+                                    CompletableFuture.completedFuture(null));
+                        });
+        when(coordinator.waitForJobComplete(anyLong()))
+                .thenReturn(
+                        new PassiveCompletableFuture<>(
+                                CompletableFuture.completedFuture(
+                                        new JobResult(JobStatus.FINISHED))));
+        new ApplicationJobManager(server, specification).run();
+        assertTrue(peak.get() >= 2 && peak.get() <= 8);
+        verify(coordinator, times(jobs.size())).submitJob(anyLong(), eq(payload), eq(false));
+        verify(resources).finish(eq(ApplicationStatus.SUCCEEDED), any());
+    }
+
+    @Test
+    void missingCheckpointInterruptsSlowPreparationWithoutSubmittingAnyJob() throws Exception {
+        ApplicationResourceManager<?> resources = mock(ApplicationResourceManager.class);
+        SeaTunnelServer server = applicationMaster(resources);
+        ApplicationSpecification specification =
+                specification(JOB, 30000)
+                        .toBuilder()
+                        .jobs(
+                                List.of(
+                                        new JobSpecification(11, JOB, 1L),
+                                        new JobSpecification(12, JOB, 2L)))
+                        .build();
+        CountDownLatch reading = new CountDownLatch(1);
+        CountDownLatch interrupted = new CountDownLatch(1);
+        when(server.getCheckpointService()
+                        .getLatestCheckpointData(anyString(), eq(RestoreMode.CHECKPOINT)))
+                .thenAnswer(
+                        invocation -> {
+                            if ("1".equals(invocation.getArgument(0))) {
+                                reading.countDown();
+                                try {
+                                    new CountDownLatch(1).await(15, TimeUnit.SECONDS);
+                                    throw new AssertionError("The slow read was not interrupted");
+                                } catch (InterruptedException e) {
+                                    interrupted.countDown();
+                                    throw e;
+                                }
+                            }
+                            assertTrue(reading.await(10, TimeUnit.SECONDS));
+                            return List.of();
+                        });
+        IllegalArgumentException failure =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> new ApplicationJobManager(server, specification).run());
+        assertTrue(failure.getMessage().contains("restoreSourceJobId=2"));
+        assertTrue(interrupted.await(5, TimeUnit.SECONDS));
+        verify(server.getCoordinatorService(), never()).submitJob(anyLong(), any(), eq(false));
+        verifyNoInteractions(server.getEngineContext().getStateStores().applicationJobStateStore());
+        verify(resources).stopApplicationWorkers();
+        verify(resources).finish(eq(ApplicationStatus.FAILED), any());
+        verify(resources).close();
+    }
+
+    @Test
+    void laterJobFailureCancelsUnfinishedJobBeforeReleasingSharedWorkers() throws Exception {
+        ApplicationResourceManager<?> resources = mock(ApplicationResourceManager.class);
+        SeaTunnelServer server = applicationMaster(resources);
+        CoordinatorService coordinator = server.getCoordinatorService();
+        ApplicationSpecification specification =
+                specification(JOB, 30000)
+                        .toBuilder()
+                        .jobs(
+                                List.of(
+                                        new JobSpecification(71, JOB, null),
+                                        new JobSpecification(72, JOB, null)))
+                        .build();
+        CompletableFuture<JobResult> streaming = new CompletableFuture<>();
+        when(coordinator.submitJob(anyLong(), any(), eq(false)))
+                .thenReturn(
+                        new PassiveCompletableFuture<>(CompletableFuture.completedFuture(null)));
+        when(coordinator.waitForJobComplete(71L))
+                .thenReturn(new PassiveCompletableFuture<>(streaming));
+        when(coordinator.waitForJobComplete(72L))
+                .thenReturn(
+                        new PassiveCompletableFuture<>(
+                                CompletableFuture.completedFuture(
+                                        new JobResult(JobStatus.FAILED, "sink failed"))));
+        when(coordinator.cancelJob(71L))
+                .thenAnswer(
+                        invocation -> {
+                            streaming.complete(new JobResult(JobStatus.CANCELED));
+                            return new PassiveCompletableFuture<>(
+                                    CompletableFuture.completedFuture(null));
+                        });
+        Exception failure =
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> new ApplicationJobManager(server, specification).run());
+        assertTrue(failure.getMessage().contains("72"));
+        assertTrue(failure.getMessage().contains("sink failed"));
+        assertEquals(JobStatus.CANCELED, streaming.getNow(null).getStatus());
+        verify(resources).stopApplicationWorkers();
+        verify(resources).finish(eq(ApplicationStatus.FAILED), any());
+        verify(resources).close();
+    }
+
+    @Test
+    void freshAndCheckpointSubmissionsNeverReadPreviousApplications() throws Exception {
+        ApplicationJobStateStore store = mock(ApplicationJobStateStore.class);
+        ApplicationSpecification submission =
+                specification(JOB, 30000)
+                        .toBuilder()
+                        .jobs(
+                                List.of(
+                                        new JobSpecification(11L, JOB, null),
+                                        new JobSpecification(12L, JOB, 42L)))
+                        .build();
+        List<JobSpecification> jobs = ApplicationJobManager.resolveJobs(submission, store);
+        assertSame(submission.getJobs(), jobs);
+        assertNull(jobs.get(0).getRestoreJobId());
+        assertEquals(Long.valueOf(42), jobs.get(1).getRestoreJobId());
+        verifyNoInteractions(store);
+    }
+
+    @Test
+    void recoversByIdWithoutNamesAndSkipsOnlyFinishedJobs() throws Exception {
+        ApplicationJobStateStore store = mock(ApplicationJobStateStore.class);
+        ApplicationSpecification spec =
+                specification(JOB, 30000)
+                        .toBuilder()
+                        .jobs(
+                                List.of(
+                                        new JobSpecification(11L, JOB, null),
+                                        new JobSpecification(12L, JOB, null),
+                                        new JobSpecification(
+                                                13L, "env { token = ${RUNTIME_SECRET} }", null)))
+                        .build();
+        when(store.getJobs("previous")).thenReturn(spec.getJobs());
+        when(store.getResult("previous", 12L)).thenReturn(JobStatus.FINISHED);
+        when(store.getResult("previous", 13L)).thenReturn(JobStatus.SAVEPOINT_DONE);
+        ApplicationSpecification restart =
+                spec.toBuilder()
+                        .restoreApplicationId("previous")
+                        .jobs(List.of(new JobSpecification(21L, JOB, null)))
+                        .build();
+        List<JobSpecification> jobs = ApplicationJobManager.resolveJobs(restart, store);
+        assertEquals(3, jobs.size());
+        assertEquals(Long.valueOf(11), jobs.get(0).getRestoreJobId());
+        assertTrue(jobs.get(0).getJobId() != 11L);
+        assertEquals(Long.valueOf(13), jobs.get(1).getRestoreJobId());
+        assertEquals(13L, jobs.get(1).getJobId());
+        assertEquals("env { token = ${RUNTIME_SECRET} }", jobs.get(1).getJobConfig());
+        assertEquals(21L, jobs.get(2).getJobId());
+        assertNull(jobs.get(2).getRestoreJobId());
+        when(store.getResult("previous", 11L)).thenReturn(JobStatus.FINISHED);
+        when(store.getResult("previous", 13L)).thenReturn(JobStatus.FINISHED);
+        assertEquals(restart.getJobs(), ApplicationJobManager.resolveJobs(restart, store));
+        ApplicationSpecification emptyRestart = restart.toBuilder().jobs(List.of()).build();
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ApplicationJobManager.resolveJobs(emptyRestart, store));
+        assertThrows(
+                IOException.class,
+                () ->
+                        ApplicationJobManager.resolveJobs(
+                                restart.toBuilder().restoreApplicationId("missing").build(),
+                                store));
+        assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        ApplicationJobManager.resolveJobs(
+                                restart.toBuilder()
+                                        .jobs(List.of(new JobSpecification(12L, JOB, null)))
+                                        .build(),
+                                store));
+        JobSpecification repeated = spec.getJobs().get(0);
+        when(store.getJobs("previous")).thenReturn(List.of(repeated, repeated));
+        IOException duplicate =
+                assertThrows(
+                        IOException.class, () -> ApplicationJobManager.resolveJobs(restart, store));
+        assertTrue(duplicate.getMessage().contains("Duplicate job 11"));
+    }
+
+    @Test
+    void runsTwoNativeBatchJobsOnTheSameWorker() throws Exception {
+        LocalDriver driver = new LocalDriver("multi-batch");
+        ApplicationSpecification spec =
+                specification(JOB, 30000, Map.of(ApplicationOptions.WORKER_SLOTS.key(), "6"))
+                        .toBuilder()
+                        .jobs(
+                                List.of(
+                                        new JobSpecification(81, JOB, null),
+                                        new JobSpecification(82, JOB, null)))
+                        .build();
+        runApplication("multi-batch", spec, driver, engineConfig());
+        assertEquals(ApplicationStatus.SUCCEEDED, driver.finalStatus);
+        assertEquals(1, driver.requests);
+        assertEquals(1, driver.releases);
+        assertTrue(driver.closed);
+    }
+
     @Test
     void cleanupFailureKeepsTheSuccessfulOutcome() throws Exception {
         LocalDriver driver =
@@ -234,10 +485,11 @@ class ApplicationLifecycleTest {
         StackOverflowError failure = new StackOverflowError("worker registration failed");
         doThrow(failure).when(resources).awaitWorkerRegistration();
 
-        ApplicationJobRunner runner = new ApplicationJobRunner(server, specification(JOB, 30000));
+        ApplicationJobManager manager =
+                new ApplicationJobManager(server, specification(JOB, 30000));
         // A JVM Error must reach the caller unchanged instead of a synthetic "job did not
         // complete" failure, and resource cleanup must still run.
-        assertSame(failure, assertThrows(StackOverflowError.class, runner::run));
+        assertSame(failure, assertThrows(StackOverflowError.class, manager::run));
         verify(resources).stopApplicationWorkers();
         verify(resources)
                 .finish(
@@ -277,17 +529,14 @@ class ApplicationLifecycleTest {
                         return failed;
                     }
                 };
-        Map<String, String> options = new HashMap<>();
-        options.put(ApplicationOptions.RESTORE_JOB_ID.key(), "42");
+        ApplicationSpecification restore =
+                specification(JOB, 30000).toBuilder().restoreJobId(42L).build();
         Exception failure =
                 assertThrows(
                         Exception.class,
                         () ->
                                 runApplication(
-                                        "failed-with-cleanup",
-                                        specification(JOB, 30000, options),
-                                        driver,
-                                        engineConfig()));
+                                        "failed-with-cleanup", restore, driver, engineConfig()));
         assertTrue(failure.getMessage().contains("No checkpoint found"));
         assertTrue(
                 java.util.Arrays.stream(failure.getSuppressed())
@@ -302,19 +551,21 @@ class ApplicationLifecycleTest {
 
     @Test
     void missingCheckpointFailsWithoutExecutingFreshJob() throws Exception {
-        Map<String, String> options = new HashMap<>();
-        options.put(ApplicationOptions.RESTORE_JOB_ID.key(), "42");
-        options.put(ApplicationOptions.JOB_ID.key(), "43");
+        ApplicationSpecification restore =
+                specification(JOB, 30000)
+                        .toBuilder()
+                        .jobs(
+                                List.of(
+                                        new JobSpecification(41L, JOB, null),
+                                        new JobSpecification(43L, JOB, 42L)))
+                        .build();
         LocalDriver driver = new LocalDriver("missing-checkpoint");
         Exception failure =
                 assertThrows(
                         Exception.class,
                         () ->
                                 runApplication(
-                                        "missing-checkpoint",
-                                        specification(JOB, 30000, options),
-                                        driver,
-                                        engineConfig()));
+                                        "missing-checkpoint", restore, driver, engineConfig()));
         assertTrue(failure.getMessage().contains("No checkpoint found"));
         assertEquals(ApplicationStatus.FAILED, driver.finalStatus);
         assertEquals(1, driver.releases);
@@ -328,58 +579,172 @@ class ApplicationLifecycleTest {
     void restoresPersistentCheckpointAfterOriginalApplicationStops() throws Exception {
         String streamingJob =
                 readJobConfig("/application_lifecycle_streaming_fake_to_console.conf");
-        Map<String, String> options = new HashMap<>();
-        ApplicationSpecification source = specification(streamingJob, 30000, options);
-        List<Long> sourceCheckpoints = runUntilCheckpoints(source, checkpoints, true);
+        ApplicationSpecification source = specification(streamingJob, 30000);
+        List<Long> sourceCheckpoints =
+                runUntilCheckpoints(source, checkpoints, ApplicationStatus.FAILED);
         long lastSourceCheckpoint = Collections.max(sourceCheckpoints);
 
-        options.put(ApplicationOptions.RESTORE_JOB_ID.key(), Long.toString(source.getJobId()));
-        ApplicationSpecification restored = specification(streamingJob, 30000, options);
-        List<Long> restoredCheckpoints = runUntilCheckpoints(restored, checkpoints, false);
+        ApplicationSpecification restored =
+                specification(streamingJob, 30000)
+                        .toBuilder()
+                        .restoreJobId(source.getJobId())
+                        .build();
+        List<Long> restoredCheckpoints =
+                runUntilCheckpoints(restored, checkpoints, ApplicationStatus.CANCELED);
         assertTrue(
                 Collections.min(restoredCheckpoints) > lastSourceCheckpoint,
                 "The new application must continue the persisted checkpoint sequence");
         assertFalse(checkpointIds(checkpoints.resolve(Long.toString(source.getJobId()))).isEmpty());
     }
 
+    @Test
+    @Timeout(180)
+    void restoresBothUnnamedStreamingJobsUsingOnlyThePreviousApplicationId() throws Exception {
+        String stream = readJobConfig("/application_lifecycle_streaming_fake_to_console.conf");
+        Map<String, String> options = Map.of(ApplicationOptions.WORKER_SLOTS.key(), "6");
+        ApplicationSpecification first =
+                specification(stream, 30000, options)
+                        .toBuilder()
+                        .jobs(
+                                List.of(
+                                        new JobSpecification(101L, stream, null),
+                                        new JobSpecification(102L, stream, null)))
+                        .build();
+        runStreams("streams", first, 2, ApplicationStatus.FAILED);
+        ApplicationSpecification restored =
+                specification(stream, 30000, options)
+                        .toBuilder()
+                        .jobs(List.of())
+                        .restoreApplicationId("streams")
+                        .build();
+        List<JobSpecification> jobs =
+                runStreams("resumed", restored, 2, ApplicationStatus.CANCELED);
+        for (int i = 0; i < 2; i++) {
+            JobSpecification job = jobs.get(i);
+            assertEquals(first.getJobs().get(i).getJobId(), job.getRestoreJobId().longValue());
+            List<Long> oldIds =
+                    checkpointIds(checkpoints.resolve(job.getRestoreJobId().toString()));
+            List<Long> newIds = checkpointIds(checkpoints.resolve(Long.toString(job.getJobId())));
+            assertTrue(
+                    Collections.min(newIds) > Collections.max(oldIds),
+                    "Each job must resume its own checkpoint sequence");
+        }
+    }
+
+    @Test
+    @Timeout(180)
+    void resumesSavepointsAndStartsAnAdditionalJob() throws Exception {
+        String stream = readJobConfig("/application_lifecycle_streaming_fake_to_console.conf");
+        Map<String, String> options = Map.of(ApplicationOptions.WORKER_SLOTS.key(), "9");
+        ApplicationSpecification first =
+                specification(stream, 30000, options)
+                        .toBuilder()
+                        .jobs(
+                                List.of(
+                                        new JobSpecification(111L, stream, null),
+                                        new JobSpecification(112L, stream, null)))
+                        .build();
+        runStreams("savepoints", first, 2, ApplicationStatus.SUCCEEDED);
+        ApplicationSpecification restored =
+                specification(stream, 30000, options)
+                        .toBuilder()
+                        .jobs(List.of(new JobSpecification(113L, stream, null)))
+                        .restoreApplicationId("savepoints")
+                        .build();
+        List<JobSpecification> jobs =
+                runStreams("appended", restored, 3, ApplicationStatus.CANCELED);
+        assertEquals(Long.valueOf(111), jobs.get(0).getRestoreJobId());
+        assertEquals(Long.valueOf(112), jobs.get(1).getRestoreJobId());
+        assertNull(jobs.get(2).getRestoreJobId());
+        assertEquals(
+                List.of(111L, 112L, 113L),
+                jobs.stream().map(JobSpecification::getJobId).collect(Collectors.toList()));
+    }
+
+    private boolean allJobsCheckpointed(List<JobSpecification> jobs, int count) throws IOException {
+        if (jobs.size() != count) {
+            return false;
+        }
+        for (JobSpecification job : jobs) {
+            if (checkpointIds(checkpoints.resolve(Long.toString(job.getJobId()))).size() < 2) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private List<Long> runUntilCheckpoints(
-            ApplicationSpecification specification, Path checkpointRoot, boolean failWorker)
+            ApplicationSpecification specification,
+            Path checkpointRoot,
+            ApplicationStatus expectedStatus)
             throws Exception {
-        LocalDriver driver = new LocalDriver("checkpoint-" + specification.getJobId());
+        runStreams("checkpoint-" + specification.getJobId(), specification, 1, expectedStatus);
+        return checkpointIds(checkpointRoot.resolve(Long.toString(specification.getJobId())));
+    }
+
+    private List<JobSpecification> runStreams(
+            String id,
+            ApplicationSpecification specification,
+            int count,
+            ApplicationStatus expected)
+            throws Exception {
+        LocalDriver driver = new LocalDriver(id);
         AtomicReference<Exception> outcome = new AtomicReference<>();
         Thread application =
                 new Thread(
                         () -> {
                             try {
-                                runApplication(
-                                        "checkpoint-" + specification.getJobId(),
-                                        specification,
-                                        driver,
-                                        engineConfig());
+                                SeaTunnelConfig config = engineConfig();
+                                FileMapStoreFactory.configureApplicationPersistence(
+                                        config.getHazelcastConfig(),
+                                        checkpoints.resolve("imap").toString(),
+                                        specification.getRestoreApplicationId() != null);
+                                runApplication(id, specification, driver, config);
                             } catch (Exception failure) {
                                 outcome.set(failure);
                             }
                         });
-        Path jobCheckpoints = checkpointRoot.resolve(Long.toString(specification.getJobId()));
+        List<JobSpecification> jobs = List.of();
         application.start();
         try {
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
-            while (checkpointIds(jobCheckpoints).size() < 2
+            while (!allJobsCheckpointed(jobs, count)
                     && application.isAlive()
                     && System.nanoTime() < deadline) {
                 TimeUnit.MILLISECONDS.sleep(100);
+                if (jobs.isEmpty() && driver.server != null) {
+                    jobs =
+                            driver.server
+                                    .getEngineContext()
+                                    .getStateStores()
+                                    .applicationJobStateStore()
+                                    .getJobs(id);
+                }
+            }
+            if (outcome.get() != null) {
+                throw outcome.get();
             }
             assertTrue(
-                    checkpointIds(jobCheckpoints).size() >= 2,
-                    () ->
-                            outcome.get() == null
-                                    ? "Application did not persist two completed checkpoints"
-                                    : outcome.get().getMessage());
-            if (failWorker) {
-                // The external driver can report failure before Hazelcast or the native job does.
-                // Cleanup then cancels that running job; its persisted state must remain usable.
+                    allJobsCheckpointed(jobs, count),
+                    "Application did not persist two completed checkpoints");
+            ApplicationJobStateStore state =
+                    driver.server.getEngineContext().getStateStores().applicationJobStateStore();
+            for (JobSpecification job : jobs) {
+                assertNull(
+                        state.getResult(id, job.getJobId()),
+                        "A reused Job ID must not inherit a previous application's successful result");
+            }
+            if (expected == ApplicationStatus.FAILED) {
                 driver.events.onWorkerTerminated(
                         new ResourceID("local-worker"), "simulated platform failure");
+                application.join(30000);
+            } else if (expected == ApplicationStatus.SUCCEEDED) {
+                for (JobSpecification job : jobs) {
+                    driver.server
+                            .getCoordinatorService()
+                            .savePoint(job.getJobId())
+                            .get(20, TimeUnit.SECONDS);
+                }
                 application.join(30000);
             }
         } finally {
@@ -387,13 +752,10 @@ class ApplicationLifecycleTest {
             application.join(30000);
         }
         assertFalse(application.isAlive());
-        assertEquals(
-                failWorker ? ApplicationStatus.FAILED : ApplicationStatus.CANCELED,
-                driver.finalStatus,
-                outcome.get() == null ? "" : outcome.get().getMessage());
-        assertNotNull(outcome.get());
+        assertEquals(expected, driver.finalStatus, String.valueOf(outcome.get()));
+        assertEquals(expected == ApplicationStatus.SUCCEEDED, outcome.get() == null);
         assertTrue(driver.closed);
-        return checkpointIds(jobCheckpoints);
+        return jobs;
     }
 
     private List<Long> checkpointIds(Path directory) throws IOException {
@@ -666,10 +1028,11 @@ class ApplicationLifecycleTest {
         SeaTunnelServer server =
                 master.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
         try {
-            new ApplicationJobRunner(server, specification).run();
+            driver.server = server;
+            new ApplicationJobManager(server, specification).run();
             assertTrue(
                     master.getLifecycleService().isRunning(),
-                    "The runner must leave master shutdown to its caller");
+                    "The manager must leave master shutdown to its caller");
         } finally {
             boolean interrupted = Thread.interrupted();
             try {
@@ -693,9 +1056,10 @@ class ApplicationLifecycleTest {
             String config, long timeout, Map<String, String> additionalOptions) throws Exception {
         Map<String, String> options = new HashMap<>();
         try (ServerSocket socket = new ServerSocket(0)) {
-            options.put("application.master.port", Integer.toString(socket.getLocalPort()));
+            options.put(
+                    ApplicationOptions.MASTER_PORT.key(), Integer.toString(socket.getLocalPort()));
         }
-        options.put("application.startup-timeout-millis", Long.toString(timeout));
+        options.put(ApplicationOptions.STARTUP_TIMEOUT_MILLIS.key(), Long.toString(timeout));
         options.putAll(additionalOptions);
         options.put(ApplicationOptions.NAME.key(), "application-test");
         return SeatunnelApplicationConfig.parse(config, options);
@@ -713,6 +1077,12 @@ class ApplicationLifecycleTest {
         config.getEngineConfig().setCheckpointConfig(checkpoint);
         config.getEngineConfig().setStateCleanupDelayMillis(0);
         config.getHazelcastConfig().getNetworkConfig().setPort(0);
+        // Both members are in this JVM. Avoid advertising a host VPN interface to the worker.
+        config.getHazelcastConfig()
+                .getNetworkConfig()
+                .getInterfaces()
+                .setEnabled(true)
+                .addInterface("127.0.0.1");
         config.getHazelcastConfig().setProperty("hazelcast.operation.thread.count", "2");
         config.getHazelcastConfig().setProperty("hazelcast.operation.generic.thread.count", "2");
         config.getHazelcastConfig().setProperty("hazelcast.io.input.thread.count", "1");
@@ -752,6 +1122,7 @@ class ApplicationLifecycleTest {
         private Supplier<String> masterAddress;
         private ResourceEventHandler<ResourceID> events;
         private HazelcastInstance worker;
+        private volatile SeaTunnelServer server;
         private int requests;
         private int releases;
         private boolean closed;

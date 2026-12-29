@@ -30,4 +30,6 @@ public class EngineStateStoreNames {
     public static final String ERROR_HANDLER_COUNTER = "engine_error-handler-counter-map";
     public static final String RUNNING_JOB_METRICS = "engine_runningJobMetrics";
     public static final String CHECKPOINT_MONITOR = "engine_checkpoint_monitor";
+    public static final String APPLICATION_JOB_PLANS = "engine_application_job_plans";
+    public static final String APPLICATION_JOB_RESULTS = "engine_application_job_results";
 }

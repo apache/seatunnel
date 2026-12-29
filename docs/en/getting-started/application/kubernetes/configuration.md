@@ -5,11 +5,8 @@ title: Configuration
 
 # Kubernetes configuration
 
-Application Mode reads the deployment file (`-a`) with `application.*` and `kubernetes.*` options on
-the submitting host. The job itself comes from `-c` or from a file the platform mounts inside the
-application, for example through `kubernetes.job-config-file`. This page is the reference for the
-deployment file; see [Quick start](quick-start.md) for the first submission and
-[Checkpoint recovery](checkpoint-recovery.md) for restore behaviour.
+Application Mode reads the `application.*` and `kubernetes.*` deployment settings on the submitting host.
+Supply one job file per `-c`. For examples, see [Quick start](quick-start.md) and [Checkpoint recovery](checkpoint-recovery.md).
 
 ## Configuration sources
 
@@ -17,7 +14,7 @@ deployment file; see [Quick start](quick-start.md) for the first submission and
 | --- | --- | --- |
 | Deployment file (`-a`) | `application.*` and `kubernetes.*` | Resolved on the submitting host. Put sensitive values here, not on the command line. |
 | Option overrides (`-Dkey=value`) | Any deployment option | Resolved on the submitter too; command-line arguments may be visible to other users. |
-| Job file (`-c`) | The job itself | Optional: `kubernetes.job-config-file` can mount the job inside the application instead. Carried to the master verbatim, including unresolved `${VAR}` placeholders, unless a mounted file is configured — then only the file is used. |
+| Job files (`-c`) | One job per file | The master receives each document verbatim and resolves `${VAR}` at runtime. |
 | Pod environment | `${VAR}` values in the job | Built from `kubernetes.env`, `kubernetes.env-from.*` and mounted Secret/ConfigMap files on the master. |
 
 :::caution
@@ -38,11 +35,10 @@ Command-line overrides (`-Dkey=value`) may be visible to other users on the subm
 | `kubernetes.service-account` | string | no | `default` | Existing ServiceAccount used by the master. |
 | `kubernetes.seatunnel-home` | string | no | `/opt/seatunnel` | Absolute distribution path in the image, without `:`. |
 | `kubernetes.configmap.<entry>` | map | no | - | ConfigMap mount entry: `ref` references an existing ConfigMap and mounts declared keys through `subPath`, while `data` entries are written into a ConfigMap SeaTunnel creates and owns. An optional `name` overrides the default `<application-id>-<entry>` so other options can reference it. |
-| `kubernetes.secret-ref` | string | no | - | Existing Secret mounted read-only at `/etc/seatunnel-secrets/application`; never created or deleted. Point `kubernetes.job-config-file` at `<secret-directory>/job.conf` when it carries the job configuration. |
+| `kubernetes.secret-ref` | string | no | - | Existing Secret mounted read-only. The application leaves the Secret in place during cleanup. |
 | `kubernetes.secret.name` | string | no | Application Job name | Name of the Secret SeaTunnel creates from `kubernetes.secret.data.*` entries. |
 | `kubernetes.secret.data.<KEY>` | map | no | - | Key/value entry of the application Secret SeaTunnel creates; the Secret is owned by the Job and removed on cancellation. |
-| `kubernetes.secret-directory` | string | no | `/etc/seatunnel-secrets/application` | Absolute directory where the configured application Secret is mounted read-only; set `kubernetes.job-config-file` to a file there when the Secret carries the job configuration. |
-| `kubernetes.job-config-file` | string | no | - | Optional job configuration file that replaces the inline job configuration before parsing: a file name under `<seatunnel-home>/config` (ConfigMap-friendly) or an absolute path such as `<secret-directory>/job.conf`. Not set keeps the submitted `-c` file. |
+| `kubernetes.secret-directory` | string | no | `/etc/seatunnel-secrets/application` | Absolute directory for the read-only application Secret mount. |
 | `kubernetes.env.<NAME>` | map | no | - | One environment variable per name: a literal value, `secret:<name>/<key>` or `configmap:<name>/<key>`. |
 | `kubernetes.env-from.secret` | string | no | - | Existing Secret whose keys are all injected as environment variables (Kubernetes `envFrom.secretRef`). |
 | `kubernetes.env-from.configmap` | string | no | - | Existing ConfigMap whose keys are all injected as environment variables (Kubernetes `envFrom.configMapRef`). |
@@ -72,8 +68,6 @@ Command-line overrides (`-Dkey=value`) may be visible to other users on the subm
 | Name | Type | Required | Default value | Description |
 | --- | --- | --- | --- | --- |
 | `application.name` | string | no | `seatunnel` | Readable prefix of the unique Job name. |
-| `application.job-id` | long | no | Generated | Positive native Zeta job ID. |
-| `application.restore-job-id` | long | no | - | Historical job ID whose latest eligible checkpoint initializes this execution. |
 | `application.worker-count` | int | no | `1` | Fixed number of worker Pods. |
 | `application.worker.memory-mb` | int | no | `1024` | Worker memory request and limit in MiB. |
 | `application.worker.cpu-cores` | int | no | `1` | Worker CPU request and limit. |
@@ -154,68 +148,18 @@ events.
 
 ## Job configuration
 
-`-c job.conf` is read verbatim on the submitting host and carried inside the localized
-specification; the submitter only parse-checks it with placeholders left unresolved. The job may
-also come from a file inside the Pod, which is what `kubernetes.job-config-file` selects. That
-option is what makes `-c` optional: a submission that provides neither source is rejected before the
-first resource is created.
+Supply each job as a separate file with `-c`. Each file can have its own `--job-id` and `--restore-job-id`.
+The deployment file and `-D` options configure the shared application. Use `--restore-application-id` on the command line to recover a previous application. See [CLI](../cli.md).
 
 :::caution
-The inline job text is carried Base64-encoded in the Pod template of the application Job, so anyone
-who can read Jobs or Pods in the namespace can read it, including credentials written in the job
-file, for as long as the Job is retained (`kubernetes.finished-job-retention-seconds`, 24 hours by
-default). Base64 is not encryption. Keep credentials out of the inline job, mount the job file from
-a Secret through `kubernetes.job-config-file`, or encrypt the affected values with
-[config encryption](../../../introduction/configuration/config-encryption-decryption.md), which the
-master decrypts at runtime.
-:::
-
-The option resolves to a file name under `<seatunnel-home>/config` or to the absolute path a Secret
-or ConfigMap key is mounted at. Before the job is parsed:
-
-- **Option unset (the default):** the submitted `-c` file is used, so `-c` is required.
-- **Option set and the file exists:** the mounted file replaces the submitted content, and the
-  inline `-c` text is not carried in the Job object.
-- **Option set and the file is missing:** the master fails instead of starting without a job; only
-  a specification written by an older submitter still falls back to its inline text.
-
-The surviving text is parsed exactly once on the master, where `${VAR}` is resolved against the Pod
-environment, so the submitting host never bakes its own values into the job.
-
-**ConfigMap (recommended).** Point `kubernetes.job-config-file` at a relative name and mount that
-key under `<seatunnel-home>/config`; no Secret permission is involved:
-
-```hocon
-kubernetes {
-  job-config-file = job.conf
-  configmap.job-conf {
-    ref = platform-job-config
-    mount.job.conf = /opt/seatunnel/config/job.conf
-  }
-}
-```
-
-**Secret.** Keep the Secret mount and select the mounted file explicitly:
-
-```hocon
-kubernetes {
-  secret-ref = platform-job-secrets
-  job-config-file = /etc/seatunnel-secrets/application/job.conf
-}
-```
-
-:::tip
-Values written directly into the deployment file are resolved on the submitting host, but `${VAR}`
-inside a quoted (or triple-quoted) value is carried literally, which lets created Secret or
-ConfigMap data hold a job file with master-side placeholders.
+The Base64-encoded specification, including all submitted job files and localized settings, must fit in a single 96 KiB environment variable. The master Pod template contains that value. Anyone who can read the Job or Pod can decode them. The original documents are also stored in the application IMap. Keep credentials in Secrets and reference them with `${VAR}` in the job files. The master resolves these placeholders at runtime.
 :::
 
 ## Secrets
 
 An application Secret has two mutually exclusive modes. Both mount the Secret read-only at
 `kubernetes.secret-directory` (default `/etc/seatunnel-secrets/application`) in the master and
-worker Pods. Point `kubernetes.job-config-file` at `<secret-directory>/job.conf` when the Secret
-carries the job configuration.
+worker Pods.
 
 | Mode | Configuration | Lifecycle |
 | --- | --- | --- |
@@ -247,34 +191,6 @@ kubernetes {
     MYSQL_PASSWORD = "secret:seatunnel-job-secrets/MYSQL_PASSWORD"
     S3_SECRET_KEY = "secret:seatunnel-job-secrets/S3_SECRET_KEY"
   }
-}
-```
-
-A created Secret can also carry the job file; select it explicitly because the default path points
-at `<seatunnel-home>/config`:
-
-```hocon
-kubernetes {
-  secret {
-    name = seatunnel-job-secrets
-    data.job.conf = """
-      env {
-        job.mode = "BATCH"
-        parallelism = 2
-      }
-      source {
-        FakeSource {
-          row.num = 10
-          schema { fields { id = int } }
-        }
-      }
-      sink {
-        Console {}
-      }
-      """
-  }
-  secret-directory = /etc/seatunnel-secrets/application
-  job-config-file = /etc/seatunnel-secrets/application/job.conf
 }
 ```
 
@@ -310,14 +226,10 @@ kubernetes.configmap {
 }
 ```
 
-**Let SeaTunnel create every runtime file.** `data` accepts YAML, properties and plain text; write
-each file as a triple-quoted value and mount it at the path the container reads. The example below
-replaces the engine configuration, both Hazelcast member configurations, logging, JVM options and
-the job file:
+Use triple-quoted values in `data` for YAML, properties and plain text. This example supplies the engine, Hazelcast, logging and JVM configuration files.
 
 ```hocon
 kubernetes {
-  job-config-file = job.conf
   configmap.runtime {
     name = seatunnel-runtime
     data.seatunnel.yaml = """
@@ -354,30 +266,11 @@ kubernetes {
       -XX:+UseG1GC
       -XX:MaxMetaspaceSize=2g
       """
-    data.job.conf = """
-      env {
-        job.mode = "BATCH"
-        parallelism = 2
-      }
-      source {
-        FakeSource {
-          plugin_output = "example"
-          row.num = 10
-          schema { fields { id = int } }
-        }
-      }
-      sink {
-        Console {
-          plugin_input = "example"
-        }
-      }
-      """
     mount.seatunnel.yaml = /opt/seatunnel/config/seatunnel.yaml
     mount.hazelcast-master.yaml = /opt/seatunnel/config/hazelcast-master.yaml
     mount.hazelcast-worker.yaml = /opt/seatunnel/config/hazelcast-worker.yaml
     mount.log4j2_client.properties = /opt/seatunnel/config/log4j2_client.properties
     mount.jvm_options = /opt/seatunnel/config/jvm_options
-    mount.job.conf = /opt/seatunnel/config/job.conf
   }
   master.hazelcast-config = hazelcast-master.yaml
   worker.hazelcast-config = hazelcast-worker.yaml
@@ -400,10 +293,7 @@ Every key is mounted individually through `subPath`, so a ConfigMap never hides 
 image ships in the same directory. Referenced keys and created keys may not share a mount path.
 :::
 
-Runtime file options pick the mounted paths: `kubernetes.seatunnel-config-file` (engine
-configuration), `kubernetes.master.hazelcast-config` / `kubernetes.worker.hazelcast-config`,
-`kubernetes.jvm-options-file` plus the role-specific files, `kubernetes.log4j-config-file` and
-`kubernetes.job-config-file`.
+Select mounted files with `kubernetes.seatunnel-config-file`, `kubernetes.master.hazelcast-config`, `kubernetes.worker.hazelcast-config`, `kubernetes.jvm-options-file`, the role-specific JVM settings and `kubernetes.log4j-config-file`.
 
 ## Environment variables
 
@@ -423,8 +313,7 @@ kubernetes {
 }
 ```
 
-Injected values reach the master Pod environment, where `${VAR}` placeholders in the job
-configuration - inline or mounted - are resolved.
+The master resolves `${VAR}` placeholders in each job using its Pod environment.
 
 :::note
 An explicit `env.<NAME>` wins over a duplicate key from `env-from`, and Kubernetes skips `envFrom`
@@ -479,9 +368,8 @@ kubernetes {
   image = "registry.example.com/seatunnel/application:3.1.0"
   image-pull-policy = IfNotPresent
   service-account = seatunnel-application
-  job-config-file = job.conf
 
-  # Platform-managed runtime files; job.conf is selected explicitly above.
+  # Platform-managed runtime files
   configmap.runtime {
     ref = platform-runtime-config
     mount.seatunnel.yaml = /opt/seatunnel/config/seatunnel.yaml
@@ -489,7 +377,6 @@ kubernetes {
     mount.hazelcast-master.yaml = /opt/seatunnel/config/hazelcast-master.yaml
     mount.hazelcast-worker.yaml = /opt/seatunnel/config/hazelcast-worker.yaml
     mount.jvm_options = /opt/seatunnel/config/jvm_options
-    mount.job.conf = /opt/seatunnel/config/job.conf
   }
 
   # Credentials stay in a Secret; the job references them with ${VAR}.
@@ -506,7 +393,7 @@ kubernetes {
 ```
 
 ```bash
-bin/seatunnel-application.sh submit --target kubernetes -a kubernetes.conf
+bin/seatunnel-application.sh submit --target kubernetes -a kubernetes.conf -c orders.conf -c customers.conf
 ```
 
 ## Capacity planning

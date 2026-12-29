@@ -24,11 +24,14 @@ import org.apache.seatunnel.core.starter.exception.CommandExecuteException;
 import org.apache.seatunnel.core.starter.seatunnel.SeaTunnelApplication;
 import org.apache.seatunnel.core.starter.seatunnel.args.ApplicationCommandArgs;
 import org.apache.seatunnel.core.starter.utils.CommandLineUtils;
+import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.deployment.ApplicationClusterDeployer;
 import org.apache.seatunnel.engine.client.deployment.ApplicationClusterDescriptorFactory;
 import org.apache.seatunnel.engine.client.deployment.ClusterClientServiceLoader;
 import org.apache.seatunnel.engine.client.deployment.ClusterDescriptor;
+import org.apache.seatunnel.engine.client.job.JobClient;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
+import org.apache.seatunnel.engine.common.config.spec.JobSpecification;
 import org.apache.seatunnel.engine.common.runtime.ApplicationStatus;
 import org.apache.seatunnel.engine.common.runtime.DeployType;
 
@@ -48,13 +51,16 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.ServiceLoader;
 
 import static com.github.stefanbirkner.systemlambda.SystemLambda.catchSystemExit;
+import static com.github.stefanbirkner.systemlambda.SystemLambda.tapSystemOut;
 import static org.apache.seatunnel.core.starter.constants.SeaTunnelStarterConstants.USAGE_EXIT_CODE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -113,6 +119,196 @@ class ApplicationExecuteCommandTest {
     }
 
     @Test
+    void repeatedConfigSubmitsOneApplicationAndPrintsEachNativeId() throws Exception {
+        Path first =
+                Files.writeString(temporary.resolve("first, job.conf"), "env { parallelism = 1 }");
+        Path second =
+                Files.writeString(temporary.resolve("second.conf"), "env { parallelism = 2 }");
+        ApplicationCommandArgs args =
+                parse(
+                        "submit",
+                        "-t",
+                        "kubernetes",
+                        "-c",
+                        first.toString(),
+                        "--job-id",
+                        "101",
+                        "--restore-job-id=11",
+                        "--config=" + second,
+                        "--job-id=102",
+                        "--wait");
+        ClusterDescriptor<String> descriptor = mock(ClusterDescriptor.class);
+        ApplicationClusterDescriptorFactory<String> factory =
+                mock(ApplicationClusterDescriptorFactory.class);
+        when(factory.create(any())).thenReturn(descriptor);
+        when(descriptor.deployApplication(any())).thenReturn("new-app");
+        when(factory.parseApplicationId("new-app")).thenReturn("new-app");
+        when(descriptor.getApplicationStatus("new-app")).thenReturn(ApplicationStatus.SUCCEEDED);
+        try (MockedConstruction<ClusterClientServiceLoader> loaders =
+                mockConstruction(
+                        ClusterClientServiceLoader.class,
+                        (loader, context) ->
+                                when(loader.<String>getClusterClientFactory(DeployType.KUBERNETES))
+                                        .thenReturn(factory))) {
+            String output = tapSystemOut(() -> args.buildCommand().execute());
+            ArgumentCaptor<ApplicationSpecification> spec =
+                    ArgumentCaptor.forClass(ApplicationSpecification.class);
+            verify(descriptor).deployApplication(spec.capture());
+            verify(descriptor).getApplicationStatus("new-app");
+            assertEquals(101L, spec.getValue().getJobs().get(0).getJobId());
+            assertEquals(Long.valueOf(11), spec.getValue().getJobs().get(0).getRestoreJobId());
+            assertEquals(102L, spec.getValue().getJobs().get(1).getJobId());
+            assertNull(spec.getValue().getJobs().get(1).getRestoreJobId());
+            assertEquals(2, spec.getValue().getJobs().size());
+            assertTrue(output.contains("Application ID: new-app"));
+            List<Path> files = List.of(first, second);
+            for (int i = 0; i < files.size(); i++) {
+                JobSpecification job = spec.getValue().getJobs().get(i);
+                Path file = files.get(i);
+                assertEquals(Files.readString(file), job.getJobConfig());
+                assertTrue(output.contains("Job ID: " + job.getJobId() + " (" + file + ")"));
+            }
+        }
+    }
+
+    @Test
+    void singleJobFlagsCanPrecedeConfigAndWholeApplicationRestoreNeedsNoOldFiles()
+            throws Exception {
+        String path =
+                Files.writeString(temporary.resolve("extra.conf"), "env { parallelism = 1 }")
+                        .toString();
+        ApplicationCommandArgs single =
+                parse(
+                        "submit",
+                        "-t",
+                        "kubernetes",
+                        "--job-id=70",
+                        "--restore-job-id",
+                        "60",
+                        "-c",
+                        path);
+        single.buildCommand();
+        assertEquals(Long.valueOf(70), single.getJobId());
+        assertEquals(Long.valueOf(60), single.getRestoreJobId());
+        ClusterDescriptor<String> descriptor = mock(ClusterDescriptor.class);
+        ApplicationClusterDescriptorFactory<String> factory =
+                mock(ApplicationClusterDescriptorFactory.class);
+        when(factory.create(any())).thenReturn(descriptor);
+        when(descriptor.deployApplication(any())).thenReturn("new-app");
+        try (MockedConstruction<ClusterClientServiceLoader> loaders =
+                mockConstruction(
+                        ClusterClientServiceLoader.class,
+                        (loader, context) ->
+                                when(loader.<String>getClusterClientFactory(DeployType.KUBERNETES))
+                                        .thenReturn(factory))) {
+            parse("submit", "-t", "kubernetes", "--restore-application-id", "old")
+                    .buildCommand()
+                    .execute();
+            parse(
+                            "submit",
+                            "-t",
+                            "kubernetes",
+                            "--restore-application-id",
+                            "old",
+                            "--add-config",
+                            path,
+                            "--job-id=71",
+                            "--add-config",
+                            path)
+                    .buildCommand()
+                    .execute();
+            ArgumentCaptor<ApplicationSpecification> spec =
+                    ArgumentCaptor.forClass(ApplicationSpecification.class);
+            verify(descriptor, times(2)).deployApplication(spec.capture());
+            assertTrue(spec.getAllValues().get(0).getJobs().isEmpty());
+            assertEquals("old", spec.getValue().getRestoreApplicationId());
+            assertEquals(2, spec.getValue().getJobs().size());
+            assertEquals(71L, spec.getValue().getJobs().get(0).getJobId());
+        }
+    }
+
+    @Test
+    void stopOnlyConnectsToRunningJobsWhenSavepointsAreRequested() throws Exception {
+        ClusterDescriptor<String> descriptor = mock(ClusterDescriptor.class);
+        ApplicationClusterDescriptorFactory<String> factory =
+                mock(ApplicationClusterDescriptorFactory.class);
+        SeaTunnelClient client = mock(SeaTunnelClient.class);
+        when(factory.create(any())).thenReturn(descriptor);
+        when(factory.parseApplicationId("app")).thenReturn("app");
+        when(descriptor.retrieve("app")).thenReturn(() -> client);
+        JobClient jobClient = mock(JobClient.class);
+        when(client.getJobClient()).thenReturn(jobClient);
+        when(jobClient.listJobStatus(false))
+                .thenReturn(
+                        "[{\"jobId\":11,\"jobStatus\":\"RUNNING\"},{\"jobId\":12,\"jobStatus\":\"FINISHED\"},"
+                                + "{\"jobId\":13,\"jobStatus\":\"RUNNING\"}]");
+        try (MockedConstruction<ClusterClientServiceLoader> loaders =
+                mockConstruction(
+                        ClusterClientServiceLoader.class,
+                        (loader, context) ->
+                                when(loader.<String>getClusterClientFactory(DeployType.KUBERNETES))
+                                        .thenReturn(factory))) {
+            parse("stop", "-t", "kubernetes", "--id", "app").buildCommand().execute();
+            verify(descriptor).cancelApplication("app");
+            verify(descriptor, never()).retrieve(any());
+            parse("stop", "-t", "kubernetes", "--id", "app", "--savepoint")
+                    .buildCommand()
+                    .execute();
+            verify(jobClient).savePointJob(11L);
+            verify(jobClient, never()).savePointJob(12L);
+            verify(jobClient).savePointJob(13L);
+            verify(client).close();
+            verify(descriptor).cancelApplication("app");
+        }
+        assertThrows(
+                ParameterException.class,
+                () ->
+                        parse("cancel", "-t", "kubernetes", "--id", "app", "--savepoint")
+                                .buildCommand());
+    }
+
+    @Test
+    void rejectsInvalidMultiJobFlagCombinations() throws Exception {
+        String path = Files.createFile(temporary.resolve("job.conf")).toString();
+        for (String option : Arrays.asList("--job-id", "--restore-job-id")) {
+            assertThrows(
+                    ParameterException.class,
+                    () ->
+                            parse("submit", "-t", "kubernetes", option, "1", "-c", path, "-c", path)
+                                    .buildCommand());
+        }
+        assertThrows(
+                ParameterException.class,
+                () ->
+                        parse("submit", "-t", "kubernetes", "-c", path, "-c", path + ".missing")
+                                .buildCommand());
+        assertThrows(
+                ParameterException.class,
+                () ->
+                        parse(
+                                        "submit",
+                                        "-t",
+                                        "kubernetes",
+                                        "-c",
+                                        path,
+                                        "--restore-application-id",
+                                        "old")
+                                .buildCommand());
+        assertThrows(
+                ParameterException.class,
+                () ->
+                        parse(
+                                        "status",
+                                        "-t",
+                                        "kubernetes",
+                                        "--id",
+                                        "a",
+                                        "--restore-application-id",
+                                        "old")
+                                .buildCommand());
+    }
+
+    @Test
     void rejectsMissingCommandsTargetsAndRemovedOptionsButAllowsHelp() {
         assertThrows(ParameterException.class, () -> parse("--target", "kubernetes"));
         assertThrows(ParameterException.class, () -> parse("status", "--id", "app"));
@@ -142,7 +338,7 @@ class ApplicationExecuteCommandTest {
         Path application = temporary.resolve("application.config");
         Files.write(
                 application,
-                ("application { name = demo, worker-count = 2, job-id = 10, restore-job-id = 9 }\n"
+                ("application { name = demo, worker-count = 2 }\n"
                                 + "application.worker.slots = ${application.worker-count}\n"
                                 + "platform.queue = ${queue}\n")
                         .getBytes(StandardCharsets.UTF_8));
@@ -171,7 +367,6 @@ class ApplicationExecuteCommandTest {
                             "-a",
                             application.toString(),
                             "-Dapplication.worker-count=3",
-                            "-Dapplication.job-id=20",
                             "-Dqueue=analytics",
                             "--job-id",
                             "30",
@@ -189,44 +384,68 @@ class ApplicationExecuteCommandTest {
         assertEquals(30L, specification.getValue().getJobId());
         assertEquals(Long.valueOf(8), specification.getValue().getRestoreJobId());
         ArgumentCaptor<Map<String, String>> deploymentOptions = ArgumentCaptor.forClass(Map.class);
-        verify(factory, times(wait ? 2 : 1)).create(deploymentOptions.capture());
+        int statusQueries = 0;
+        if (wait) {
+            statusQueries = 1;
+        }
+        verify(factory, times(1 + statusQueries)).create(deploymentOptions.capture());
         assertEquals("analytics", deploymentOptions.getValue().get("platform.queue"));
         assertEquals(
                 1,
                 ConfigFactory.parseString(specification.getValue().getJobConfig())
                         .getInt("env.parallelism"));
-        verify(descriptor, times(wait ? 1 : 0)).getApplicationStatus("native-id");
-        verify(descriptor, times(wait ? 2 : 1)).close();
+        verify(descriptor, times(statusQueries)).getApplicationStatus("native-id");
+        verify(descriptor, times(1 + statusQueries)).close();
         verify(descriptor, never()).retrieve(any());
     }
 
-    @Test
-    void submitsWithoutAJobFileWhenTheProviderCarriesTheJob() throws Exception {
-        Path application = temporary.resolve("application.config");
-        Files.write(
-                application,
-                "kubernetes { job-config-file = \"/etc/seatunnel-secrets/application/job.conf\" }"
-                        .getBytes(StandardCharsets.UTF_8));
-        ClusterDescriptor<String> descriptor = mock(ClusterDescriptor.class);
-        ApplicationClusterDescriptorFactory<String> factory =
-                mock(ApplicationClusterDescriptorFactory.class);
-        when(factory.create(any())).thenReturn(descriptor);
-        when(descriptor.deployApplication(any())).thenReturn("application_1");
-        try (MockedConstruction<ClusterClientServiceLoader> loaders =
-                mockConstruction(
-                        ClusterClientServiceLoader.class,
-                        (loader, context) ->
-                                when(loader.<String>getClusterClientFactory(DeployType.KUBERNETES))
-                                        .thenReturn(factory))) {
-            parse("submit", "-t", "kubernetes", "-a", application.toString())
-                    .buildCommand()
-                    .execute();
+    @ParameterizedTest
+    @ValueSource(strings = {"job-id", "restore-job-id", "restore-application-id"})
+    void rejectsJobIdentityInDeploymentFilesAndOverrides(String key) throws Exception {
+        Path deployment =
+                Files.writeString(
+                        temporary.resolve("application.conf"), "application { " + key + " = 21 }");
+        Path job = Files.writeString(temporary.resolve("job.conf"), "env {}");
+        for (ApplicationCommandArgs args :
+                List.of(
+                        parse(
+                                "submit",
+                                "-t",
+                                "kubernetes",
+                                "-c",
+                                job.toString(),
+                                "-a",
+                                deployment.toString()),
+                        parse(
+                                "submit",
+                                "-t",
+                                "kubernetes",
+                                "-c",
+                                job.toString(),
+                                "-Dapplication." + key + "=21"))) {
+            CommandExecuteException failure =
+                    assertThrows(
+                            CommandExecuteException.class, () -> args.buildCommand().execute());
+            assertTrue(failure.getCause().getMessage().contains("--" + key));
         }
-        ArgumentCaptor<ApplicationSpecification> specification =
-                ArgumentCaptor.forClass(ApplicationSpecification.class);
-        verify(descriptor).deployApplication(specification.capture());
-        assertEquals("", specification.getValue().getJobConfig());
-        verify(descriptor).close();
+    }
+
+    @Test
+    void requiresJobFilesExceptForExplicitApplicationRecovery() throws Exception {
+        Path job = Files.writeString(temporary.resolve("job.conf"), "env {}");
+        assertThrows(
+                ParameterException.class,
+                () -> parse("submit", "-t", "kubernetes", "--job-id", "1").buildCommand());
+        assertThrows(
+                ParameterException.class,
+                () ->
+                        parse("submit", "-t", "kubernetes", "--add-config", job.toString())
+                                .buildCommand());
+        assertThrows(
+                ParameterException.class,
+                () ->
+                        parse("submit", "-t", "kubernetes", "-Dkubernetes.job-config-file=job.conf")
+                                .buildCommand());
     }
 
     @Test
@@ -355,14 +574,26 @@ class ApplicationExecuteCommandTest {
         when(factory.parseApplicationId("application_1")).thenReturn("native-id");
         when(descriptor.deployApplication(any())).thenReturn("application_1");
         when(descriptor.getApplicationStatus("native-id")).thenReturn(ApplicationStatus.UNKNOWN);
-        String[] arguments =
-                "submit".equals(operation)
-                        ? new String[] {
-                            "submit", "-t", "kubernetes", "-a", application.toString(), "--wait"
-                        }
-                        : new String[] {
-                            "status", "-t", "kubernetes", "--id", "application_1", "--wait"
-                        };
+        String[] arguments;
+        int connections = 1;
+        if ("submit".equals(operation)) {
+            Path job = Files.writeString(temporary.resolve("job.conf"), "env {}");
+            arguments =
+                    new String[] {
+                        "submit",
+                        "-t",
+                        "kubernetes",
+                        "-a",
+                        application.toString(),
+                        "-c",
+                        job.toString(),
+                        "--wait"
+                    };
+            connections = 2;
+        } else {
+            arguments =
+                    new String[] {"status", "-t", "kubernetes", "--id", "application_1", "--wait"};
+        }
         try (MockedConstruction<ClusterClientServiceLoader> loaders =
                 mockConstruction(
                         ClusterClientServiceLoader.class,
@@ -372,7 +603,7 @@ class ApplicationExecuteCommandTest {
             assertEquals(2, catchSystemExit(() -> SeaTunnelApplication.main(arguments)));
         }
         verify(descriptor).getApplicationStatus("native-id");
-        verify(descriptor, times("submit".equals(operation) ? 2 : 1)).close();
+        verify(descriptor, times(connections)).close();
         verify(descriptor, never()).cancelApplication(any());
     }
 
@@ -528,6 +759,7 @@ class ApplicationExecuteCommandTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void submitsWithDeploymentOverridesOnly(boolean wait) throws Exception {
+        Path job = Files.writeString(temporary.resolve("job.conf"), "env {}");
         ClusterDescriptor<String> descriptor = mock(ClusterDescriptor.class);
         ApplicationClusterDescriptorFactory<String> factory =
                 mock(ApplicationClusterDescriptorFactory.class);
@@ -549,7 +781,8 @@ class ApplicationExecuteCommandTest {
                             "-Dapplication.name=overrides-only",
                             "-Dapplication.worker-count=3",
                             "-Dkubernetes.image=example:latest",
-                            "-Dkubernetes.job-config-file=/etc/seatunnel/job.conf");
+                            "-c",
+                            job.toString());
             args.setWait(wait);
             args.buildCommand().execute();
         }
@@ -558,15 +791,16 @@ class ApplicationExecuteCommandTest {
         verify(descriptor).deployApplication(specification.capture());
         assertEquals("overrides-only", specification.getValue().getName());
         assertEquals(3, specification.getValue().getWorkerCount());
-        assertEquals("", specification.getValue().getJobConfig());
+        assertEquals("env {}", specification.getValue().getJobConfig());
         ArgumentCaptor<Map<String, String>> deploymentOptions = ArgumentCaptor.forClass(Map.class);
-        verify(factory, times(wait ? 2 : 1)).create(deploymentOptions.capture());
+        int statusQueries = 0;
+        if (wait) {
+            statusQueries = 1;
+        }
+        verify(factory, times(1 + statusQueries)).create(deploymentOptions.capture());
         assertEquals("example:latest", deploymentOptions.getValue().get("kubernetes.image"));
-        assertEquals(
-                "/etc/seatunnel/job.conf",
-                deploymentOptions.getValue().get("kubernetes.job-config-file"));
-        verify(descriptor, times(wait ? 1 : 0)).getApplicationStatus("native-id");
-        verify(descriptor, times(wait ? 2 : 1)).close();
+        verify(descriptor, times(statusQueries)).getApplicationStatus("native-id");
+        verify(descriptor, times(1 + statusQueries)).close();
     }
 
     @Test
@@ -588,6 +822,8 @@ class ApplicationExecuteCommandTest {
                         .contains("--wait is supported only with submit or status"));
 
         ApplicationCommandArgs submit = command(ApplicationOperation.SUBMIT, deploymentConfig);
+        assertThrows(ParameterException.class, submit::buildCommand);
+        submit.setConfig(Files.writeString(temporary.resolve("job.conf"), "env {}").toString());
         assertTrue(submit.buildCommand() instanceof ApplicationExecuteCommand);
         ApplicationCommandArgs submitWithMissingJob =
                 command(ApplicationOperation.SUBMIT, deploymentConfig);

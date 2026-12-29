@@ -5,16 +5,16 @@ title: Command Line
 
 # Application command line
 
-`bin/seatunnel-application.sh` is the only entry point of Application Mode. It exposes three
-operations, all of which target one external resource platform using matching deployment options,
-so `status` and `cancel` see exactly the application `submit` created.
+Use `bin/seatunnel-application.sh` to submit, inspect, stop or cancel an application. Use the same platform and deployment settings for all operations.
 
 ## Synopsis
 
 ```bash
-bin/seatunnel-application.sh submit -t <target> [-a application.config] [-Dkey=value ...] [-c job.conf]
+bin/seatunnel-application.sh submit -t <target> [-a application.config] [-Dkey=value ...] -c job.conf [--job-id ID] [--restore-job-id ID] ...
+bin/seatunnel-application.sh submit -t <target> [-a application.config] [-Dkey=value ...] --restore-application-id ID [--add-config job.conf] ...
 bin/seatunnel-application.sh status -t <target> --id APPLICATION_ID -a application.config [--wait] \
   [--wait-timeout <ms>] [--wait-interval <ms>]
+bin/seatunnel-application.sh stop -t <target> --id APPLICATION_ID -a application.config [--savepoint]
 bin/seatunnel-application.sh cancel -t <target> --id APPLICATION_ID -a application.config
 ```
 
@@ -24,55 +24,47 @@ The built-in help lists every option:
 bin/seatunnel-application.sh -h
 ```
 
-```text
-Usage: seatunnel-application.sh [options] submit | status | cancel
-  Options:
-    -a, --application-config Optional HOCON deployment file, e.g.
-                             application.config (not the job file)
-    -c, --config             SeaTunnel job configuration file (required for
-                             submit unless the provider supplies it, for
-                             example kubernetes.job-config-file)
-    -h, --help               Show the usage message
-    --id                     Platform application ID (required for
-                             status/cancel)
-    --job-id                 Optional native Zeta job ID for submit
-    --restore-job-id         Historical Zeta job ID whose latest checkpoint
-                             restores this new application
-  * -t, --target             External resource platform: kubernetes
-    --wait                   Wait for completion (submit/status only; default:
-                             return immediately) (default: false)
-    --wait-timeout           Maximum time in milliseconds that --wait polls for
-                             a terminal status before failing with the last
-                             observed status; 0 waits indefinitely (default: 0)
-    --wait-interval          Status poll interval in milliseconds while --wait
-                             blocks (default: 500)
-    -D                       Override a non-sensitive deployment option:
-                             -Dkey=value (syntax: -Dkey=value) (default: {})
-```
-
 ## Arguments
 
 | Argument | Operations | Meaning |
 | --- | --- | --- |
-| `submit` / `status` / `cancel` | all | Operation, the first positional argument |
+| `submit` / `status` / `stop` / `cancel` | all | Operation, the first positional argument |
 | `-t`, `--target` | all | Resource platform that runs the application |
-| `-c`, `--config` | submit | SeaTunnel job configuration file; optional when the platform carries the job, such as a mounted `job.conf` |
+| `-c`, `--config` | submit | Required for a fresh submission. Repeat once per job. |
 | `-a`, `--application-config` | all | Optional deployment file with common and platform options; options can also be supplied through `-D` |
 | `-Dkey=value` | all | Override one non-sensitive `application.*` or `kubernetes.*` deployment option, for example `-Dapplication.worker-count=4`; repeatable. Job `${...}` variables are resolved inside the Pod, not on the submitting host |
-| `--id` | status, cancel | Platform application ID printed by `submit` |
+| `--id` | status, stop, cancel | Platform application ID printed by `submit` |
 | `--wait` | submit, status | Poll until a terminal status |
 | `--wait-timeout <ms>` | submit, status | Maximum time in milliseconds that `--wait` polls before failing with the last observed status; `0` (the default) waits indefinitely. Requires `--wait` |
 | `--wait-interval <ms>` | submit, status | Status poll interval in milliseconds while `--wait` blocks; default `500`. Requires `--wait` |
-| `--job-id` | submit | Native Zeta job ID to use for this application instead of a generated one |
-| `--restore-job-id` | submit | Job ID whose latest durable checkpoint restores the new application |
+| `--job-id` | submit | Native Zeta job ID to use for the preceding file. Generated if omitted |
+| `--restore-job-id` | submit | Use the latest eligible checkpoint of this historical job for the preceding file |
+| `--restore-application-id` | submit | Recover unfinished jobs without resupplying their files |
+| `--add-config` | submit | Append a job during application recovery. Repeat for more jobs |
+| `--savepoint` | stop | Stop running jobs with their own savepoints |
 
 ## Operations
 
 | Operation | What it does | Result |
 | --- | --- | --- |
-| `submit` | Localizes the job, creates the application on the platform and starts it | Prints the application ID and the native job ID |
+| `submit` | Localizes the job, creates the application on the platform and starts it | Prints the application ID and the native IDs assigned at submission |
 | `status` | Reads the platform state and maps it to an `ApplicationStatus` | Prints the application ID and status; a successful plain query exits `0`; with `--wait`, follows the [waiting exit codes](#status-and-waiting) |
+| `stop` | Same as `cancel` by default. With `--savepoint`, connects to the running master | Reports the stop request |
 | `cancel` | Removes the application and the resources it owns | Prints the application ID and the cancellation result |
+
+## Submit concurrent jobs
+
+```bash
+bin/seatunnel-application.sh submit -t kubernetes -a kubernetes.conf \
+  -c orders.conf --job-id 101 --restore-job-id 91 \
+  -c customers.conf --job-id 102 \
+  -c inventory.conf
+```
+
+Orders resumes from the checkpoint of job 91. Customers and inventory start fresh. Inventory gets a generated ID.
+With repeated `-c`, each ID belongs to the preceding file. For one job, IDs can still precede `-c`.
+`env.job.name` is optional and names can repeat. Size the shared worker pool for concurrent slot demand.
+If a job fails, the master cancels unfinished jobs. See [stop, resume and append jobs](kubernetes/checkpoint-recovery.md).
 
 ## Submit returns immediately
 
@@ -81,13 +73,10 @@ and scheduling therefore never fail the command; add `--wait` to wait for the te
 inside the same command:
 
 ```bash
-bin/seatunnel-application.sh submit -t <target> -a application.config --wait
+bin/seatunnel-application.sh submit -t <target> -a application.config -c job.conf --wait
 ```
 
-The job comes from `-c` or from a file the platform mounts inside the application, for example
-`kubernetes.job-config-file`. A submission that provides neither is rejected before the first
-resource is created. Values written as `${VAR}` are resolved inside the running application, never
-on the submitting host, so platform-managed credentials can be injected through the environment.
+Use `-c` for a new submission. To resume existing jobs, pass `--restore-application-id` and optionally append jobs using `--add-config`. Job files can use `${VAR}` to read credentials from the master environment.
 
 The deployment file (`-a`) is optional when `-D` supplies the required deployment options.
 When both are given, `-D` overrides file values. Platform validation still applies: omitting
@@ -105,7 +94,7 @@ often the status is polled. The platform-independent states are:
 | `CREATED` | The platform accepted the submission but has not started the control plane |
 | `DEPLOYING` | The platform is provisioning the control plane |
 | `RUNNING` | The application is running; workers or the job may still be starting |
-| `SUCCEEDED` | The job completed successfully |
+| `SUCCEEDED` | All jobs completed successfully or stopped with savepoints |
 | `FAILED` | Startup, execution or reportable cleanup failed |
 | `CANCELED` | The platform reported a cancellation |
 | `UNKNOWN` | A known application has a platform state that cannot yet be mapped |

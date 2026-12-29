@@ -18,8 +18,9 @@
 package org.apache.seatunnel.resource.e2e.kubernetes;
 
 import org.apache.seatunnel.e2e.common.util.DependencyJar;
-import org.apache.seatunnel.engine.common.config.server.ApplicationOptions;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
+import org.apache.seatunnel.engine.common.config.spec.JobSpecification;
+import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
 import org.apache.seatunnel.engine.common.runtime.ApplicationStatus;
 import org.apache.seatunnel.resource.kubernetes.client.KubernetesApplicationClient;
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesOptions;
@@ -37,6 +38,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Base64;
+import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 
@@ -75,7 +77,7 @@ public class KubernetesApplicationBatchIT extends AbstractKubernetesApplicationI
                 assertEquals("V1", runtime.getProperty("format.version"));
                 assertEquals(
                         Long.toString(specification.getJobId()),
-                        runtime.getProperty(ApplicationOptions.JOB_ID.key()));
+                        runtime.getProperty("application.job-id"));
                 assertEquals(namespace, runtime.getProperty(KubernetesOptions.NAMESPACE.key()));
                 assertEquals(
                         "Never", runtime.getProperty(KubernetesOptions.IMAGE_PULL_POLICY.key()));
@@ -91,6 +93,40 @@ public class KubernetesApplicationBatchIT extends AbstractKubernetesApplicationI
                                 () ->
                                         core.readNamespacedConfigMap(
                                                 application.getClusterId(), namespace, null)));
+            } finally {
+                cancelAndAwait(application);
+            }
+        }
+    }
+
+    @Test
+    void twoBatchJobsShareOneApplicationAndReleaseWorkers() throws Exception {
+        ApplicationSpecification batchSpec = specification("batch");
+        WorkerSpecification worker = batchSpec.getWorkerSpecification();
+        ApplicationSpecification specification =
+                batchSpec
+                        .toBuilder()
+                        .jobs(
+                                List.of(
+                                        new JobSpecification(301L, batchSpec.getJobConfig(), null),
+                                        new JobSpecification(302L, batchSpec.getJobConfig(), null)))
+                        .workerSpecification(
+                                new WorkerSpecification(
+                                        worker.getMemoryMb(), worker.getCpuCores(), 6))
+                        .build();
+        try (KubernetesApplicationClient application = deployApplication(specification, "batch")) {
+            try {
+                awaitStatus(application, ApplicationStatus.SUCCEEDED);
+                awaitWorkersRemoved(application);
+                assertEquals(
+                        1,
+                        batch.readNamespacedJob(application.getClusterId(), namespace, null)
+                                .getStatus()
+                                .getSucceeded());
+                String logs = retainedPodLogs(masterPod(application).getMetadata().getName());
+                for (JobSpecification job : specification.getJobs()) {
+                    assertTrue(logs.contains("jobId: " + job.getJobId() + " , jobName:"), logs);
+                }
             } finally {
                 cancelAndAwait(application);
             }

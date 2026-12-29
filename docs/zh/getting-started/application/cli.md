@@ -5,16 +5,16 @@ title: 命令行
 
 # Application 命令行
 
-`bin/seatunnel-application.sh` 是 Application Mode 的唯一入口，只提供三个操作。三者都面向同一个
-外部资源平台并使用一致的部署选项，因此 `status`、`cancel` 看到的正是 `submit` 创建的
-application。
+使用 `bin/seatunnel-application.sh` 提交、查看、停止或取消应用。所有命令都应指向同一资源平台。
 
 ## 命令格式
 
 ```bash
-bin/seatunnel-application.sh submit -t <target> [-a application.config] [-Dkey=value ...] [-c job.conf]
+bin/seatunnel-application.sh submit -t <target> [-a application.config] [-Dkey=value ...] -c job.conf [--job-id ID] [--restore-job-id ID] ...
+bin/seatunnel-application.sh submit -t <target> [-a application.config] [-Dkey=value ...] --restore-application-id ID [--add-config job.conf] ...
 bin/seatunnel-application.sh status -t <target> --id APPLICATION_ID -a application.config [--wait] \
   [--wait-timeout <ms>] [--wait-interval <ms>]
+bin/seatunnel-application.sh stop -t <target> --id APPLICATION_ID -a application.config [--savepoint]
 bin/seatunnel-application.sh cancel -t <target> --id APPLICATION_ID -a application.config
 ```
 
@@ -24,55 +24,47 @@ bin/seatunnel-application.sh cancel -t <target> --id APPLICATION_ID -a applicati
 bin/seatunnel-application.sh -h
 ```
 
-```text
-Usage: seatunnel-application.sh [options] submit | status | cancel
-  Options:
-    -a, --application-config Optional HOCON deployment file, e.g.
-                             application.config (not the job file)
-    -c, --config             SeaTunnel job configuration file (required for
-                             submit unless the provider supplies it, for
-                             example kubernetes.job-config-file)
-    -h, --help               Show the usage message
-    --id                     Platform application ID (required for
-                             status/cancel)
-    --job-id                 Optional native Zeta job ID for submit
-    --restore-job-id         Historical Zeta job ID whose latest checkpoint
-                             restores this new application
-  * -t, --target             External resource platform: kubernetes
-    --wait                   Wait for completion (submit/status only; default:
-                             return immediately) (default: false)
-    --wait-timeout           Maximum time in milliseconds that --wait polls for
-                             a terminal status before failing with the last
-                             observed status; 0 waits indefinitely (default: 0)
-    --wait-interval          Status poll interval in milliseconds while --wait
-                             blocks (default: 500)
-    -D                       Override a non-sensitive deployment option:
-                             -Dkey=value (syntax: -Dkey=value) (default: {})
-```
-
 ## 参数
 
 | 参数 | 适用操作 | 说明 |
 | --- | --- | --- |
-| `submit` / `status` / `cancel` | 全部 | 操作类型，位于第一个位置参数 |
+| `submit` / `status` / `stop` / `cancel` | 全部 | 操作类型，位于第一个位置参数 |
 | `-t`、`--target` | 全部 | 运行 application 的资源平台 |
-| `-c`、`--config` | submit | SeaTunnel 作业配置文件；作业由平台提供（如挂载的 `job.conf`）时可省略 |
+| `-c`、`--config` | submit | 新提交必填。每个作业指定一个文件，可重复。 |
 | `-a`、`--application-config` | 全部 | 包含公共选项和平台选项的可选部署文件；也可通过 `-D` 提供选项 |
 | `-Dkey=value` | 全部 | 覆盖单个非敏感的 `application.*` / `kubernetes.*` 部署选项（例如 `-Dapplication.worker-count=4`），可重复；作业 `${...}` 变量在 Pod 内解析，不在提交机替换 |
-| `--id` | status、cancel | `submit` 打印的平台 application ID |
+| `--id` | status、stop、cancel | `submit` 打印的平台 application ID |
 | `--wait` | submit、status | 轮询直到终态 |
 | `--wait-timeout <ms>` | submit、status | `--wait` 等待终态的最长时间（毫秒），超时后带最后状态报错；默认 `0` 表示一直等待。需配合 `--wait` |
 | `--wait-interval <ms>` | submit、status | `--wait` 的状态轮询间隔（毫秒），默认 `500`。需配合 `--wait` |
 | `--job-id` | submit | 指定原生 Zeta 作业 ID，不指定时自动生成 |
-| `--restore-job-id` | submit | 用该作业 ID 的最新 checkpoint 恢复本次 application |
+| `--restore-job-id` | submit | 用该历史作业 ID 的最新有效 checkpoint 恢复前一个配置文件对应的作业 |
+| `--restore-application-id` | submit | 按旧应用 ID 恢复所有未完成的作业，无需原配置文件 |
+| `--add-config` | submit | 恢复应用时追加一个作业，可重复 |
+| `--savepoint` | stop | 为运行中的作业分别触发 savepoint 并停止 |
 
 ## 操作行为
 
 | 操作 | 做什么 | 结果 |
 | --- | --- | --- |
-| `submit` | 完成作业本地化，在平台上创建 application 并启动 | 打印 application ID 与原生作业 ID |
+| `submit` | 完成作业本地化，在平台上创建 application 并启动 | 打印应用 ID 和提交时分配的各作业 ID |
 | `status` | 读取平台状态并映射为 `ApplicationStatus` | 打印 application ID 与状态；普通查询成功时返回 `0`；带 `--wait` 时遵循[等待退出码规则](#状态与等待) |
+| `stop` | 默认与 `cancel` 相同。加 `--savepoint` 时连接运行中的 Master | 打印停止请求结果 |
 | `cancel` | 删除 application 及其自有资源 | 打印 application ID 与取消结果 |
+
+## 并发提交多个作业
+
+```bash
+bin/seatunnel-application.sh submit -t kubernetes -a kubernetes.conf \
+  -c orders.conf --job-id 101 --restore-job-id 91 \
+  -c customers.conf --job-id 102 \
+  -c inventory.conf
+```
+
+订单作业从 91 的 checkpoint 恢复，客户和库存作业从头启动。库存作业的 ID 自动生成。
+重复 `-c` 时，ID 参数只属于前一个文件。单作业仍可把 ID 放在 `-c` 前。`env.job.name` 可以省略或重复。
+所有作业共享 Worker，需为并发作业预留足够的 slot。任一作业失败会取消其余未结束的作业。
+参见[停止、恢复与追加作业](kubernetes/checkpoint-recovery.md)。
 
 ## submit 立即返回
 
@@ -80,13 +72,10 @@ Usage: seatunnel-application.sh [options] submit | status | cancel
 需要终态时加 `--wait` 在同一命令内等待：
 
 ```bash
-bin/seatunnel-application.sh submit -t <target> -a application.config --wait
+bin/seatunnel-application.sh submit -t <target> -a application.config -c job.conf --wait
 ```
 
-作业可以来自 `-c`，也可以来自平台挂载到 application 内的文件（例如
-`kubernetes.job-config-file`）；两者都没有的提交会在创建第一个资源之前被拒绝。写成 `${VAR}`
-的值在运行中的 application 内解析，不在提交机解析，因此可以通过环境变量注入平台管理的
-凭据。
+新提交要指定 `-c`。按应用恢复时传入 `--restore-application-id`，可通过 `--add-config` 追加作业。作业文件中的 `${VAR}` 由 Master 使用运行环境中的变量解析，可用于引用凭据。
 
 通过 `-D` 提供所需部署选项时，可以省略部署文件（`-a`）。两者同时提供时，`-D` 覆盖文件值。
 平台配置校验仍然生效：省略 `-a` 不代表不完整的部署配置可以提交成功。
@@ -102,7 +91,7 @@ bin/seatunnel-application.sh submit -t <target> -a application.config --wait
 | `CREATED` | 平台已接受提交，尚未启动控制面 |
 | `DEPLOYING` | 平台正在准备控制面 |
 | `RUNNING` | application 正在运行，Worker 或作业可能仍在启动 |
-| `SUCCEEDED` | 作业成功结束 |
+| `SUCCEEDED` | 所有作业成功结束或通过 savepoint 停止 |
 | `FAILED` | 启动、执行或可上报的清理失败 |
 | `CANCELED` | 平台报告已取消 |
 | `UNKNOWN` | 已知 application 的平台状态暂时无法映射 |

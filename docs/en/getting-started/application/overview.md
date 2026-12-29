@@ -5,9 +5,7 @@ title: Overview
 
 # About Application Mode
 
-Application Mode deploys one self-contained SeaTunnel application per submission: the resource
-platform starts a dedicated Zeta master and a fixed number of workers, the master runs exactly one
-job, and the platform reclaims every process when the application finishes.
+Each submission starts a dedicated Zeta master and a fixed pool of workers. The master submits one or more jobs concurrently and releases the workers when the application ends.
 
 Zeta itself owns worker registration, slot scheduling, task execution and checkpoints; the resource
 platform only provides and reclaims compute. That boundary is what lets the same job run on
@@ -23,17 +21,15 @@ state maps directly to platform objects, so `status` and `cancel` are enough to 
 
 ### Large-scale batch teams
 
-Teams that run many batch jobs at the same time get per-job isolation: every job owns its master and
-its fixed set of workers, with its own CPU, memory and slot footprint, namespace and labels. One job
-cannot borrow slots from another or disturb its state, and quotas and policies apply per
-application. Checkpoints survive the application, so a later application can restore an earlier job
-by its native job ID.
+Jobs in one submission share workers and slots. Each has a separate job ID and checkpoints.
+The application succeeds when every job succeeds. If a job fails, the master cancels all unfinished jobs.
+Submit separate applications when jobs require independent resources or failure handling.
 
 ## When to use Application Mode
 
 - You already operate a resource platform and do not want to maintain a long-running shared
   SeaTunnel cluster.
-- Every job should own an isolated cluster with a fixed resource footprint.
+- Each submission should own an isolated cluster with a fixed resource footprint.
 - The job lifecycle should be visible and manageable through platform objects.
 
 ## When not to use Application Mode
@@ -48,9 +44,9 @@ by its native job ID.
 - One application runs one Zeta master and a fixed number of workers; no member is added or removed
   while the job runs.
 - Workers register their slots with the master before the job starts.
-- The master maps the job result to the platform state and releases the workers before it exits.
+- The master maps the combined job results to the platform state and releases the workers before it exits.
 - Checkpoints live in engine-owned persistent storage and survive the application; a new application
-  can restore them by native job ID.
+  can restore all unfinished jobs by application ID or individual jobs by native job ID.
 
 ## Requirements
 
@@ -66,8 +62,8 @@ Platform-specific preparation, permissions and configuration are described in th
 
 | Term | Definition |
 | --- | --- |
-| Application | One job plus its dedicated master and fixed workers, identified by the platform-native ID. |
-| Master | The single Zeta member that runs the job, coordinates workers and publishes the result. |
+| Application | One or more jobs sharing a dedicated master and fixed workers, identified by the platform-native ID. |
+| Master | The single Zeta member that runs the jobs, coordinates workers and publishes the result. |
 | Worker | A fixed-size Zeta member that registers slots and executes tasks. |
 | Resource manager | The Engine component that owns worker lifecycle through a platform driver. |
 | Resource manager driver | The platform provider implementation that starts, observes and releases worker processes. |

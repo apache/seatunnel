@@ -70,8 +70,7 @@ public final class KubernetesOptions {
                     .noDefaultValue()
                     .withDescription(
                             "Existing Secret managed outside SeaTunnel. It is mounted read-only "
-                                    + "and never created or deleted; a job.conf key replaces the "
-                                    + "inline job configuration.");
+                                    + "and never created or deleted.");
     public static final Option<String> SECRET_NAME =
             Options.key("kubernetes.secret.name")
                     .stringType()
@@ -86,8 +85,7 @@ public final class KubernetesOptions {
                     .defaultValue(KubernetesConstants.APPLICATION_SECRET_DIRECTORY)
                     .withDescription(
                             "Absolute directory where the configured application Secret is "
-                                    + "mounted read-only; a job.conf key there replaces the inline "
-                                    + "job configuration.");
+                                    + "mounted read-only.");
     public static final Option<String> CHECKPOINT_DIRECTORY =
             Options.key("kubernetes.checkpoint-directory")
                     .stringType()
@@ -95,16 +93,6 @@ public final class KubernetesOptions {
                     .withDescription(
                             "Absolute container path where the existing checkpoint PVC is mounted "
                                     + "on the master.");
-    public static final Option<String> JOB_CONFIG_FILE =
-            Options.key("kubernetes.job-config-file")
-                    .stringType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Optional job configuration file that replaces the inline job "
-                                    + "configuration before parsing: a file name under "
-                                    + "<seatunnel-home>/config (ConfigMap-friendly) or an absolute "
-                                    + "path such as <secret-directory>/job.conf; unset keeps the "
-                                    + "submitted -c file.");
     public static final Option<String> MASTER_HAZELCAST_CONFIG =
             Options.key("kubernetes.master.hazelcast-config")
                     .stringType()

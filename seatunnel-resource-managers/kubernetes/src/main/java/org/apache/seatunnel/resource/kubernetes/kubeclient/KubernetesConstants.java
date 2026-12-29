@@ -105,9 +105,6 @@ public final class KubernetesConstants {
 
     public static final String SYSPROP_HAZELCAST_LOGGING = "-Dhazelcast.logging.type=log4j2";
 
-    /** Name of the reserved key whose content replaces the inline job configuration. */
-    public static final String JOB_CONFIG_FILE = "job.conf";
-
     /** Distribution files whose JVM options are applied through the Java argument-file syntax. */
     public static final String JVM_OPTIONS_FILE = "jvm_options";
 

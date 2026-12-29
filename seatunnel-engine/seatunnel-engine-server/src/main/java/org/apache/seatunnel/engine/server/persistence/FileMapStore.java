@@ -53,6 +53,7 @@ import java.util.Properties;
 public class FileMapStore implements EntryStore<Object, Object>, MapLoaderLifecycleSupport {
 
     private IMapStorage mapStorage;
+    private boolean loadExisting = true;
 
     @Override
     public void init(HazelcastInstance hazelcastInstance, Properties properties, String mapName) {
@@ -66,6 +67,14 @@ public class FileMapStore implements EntryStore<Object, Object>, MapLoaderLifecy
         }
 
         Map<String, Object> initMap = new HashMap<>(Maps.fromProperties(properties));
+        // Hazelcast can preload a map before the first get(). A fresh application only writes
+        // its own metadata, even when a job restores from a historical native checkpoint.
+        if (EngineStateStoreNames.APPLICATION_JOB_PLANS.equals(mapName)
+                || EngineStateStoreNames.APPLICATION_JOB_RESULTS.equals(mapName)) {
+            loadExisting =
+                    Boolean.parseBoolean(
+                            (String) initMap.remove(FileMapStoreFactory.LOAD_APPLICATION_STATE));
+        }
         String storageType = (String) initMap.get("type");
         try {
             this.mapStorage =
@@ -130,6 +139,9 @@ public class FileMapStore implements EntryStore<Object, Object>, MapLoaderLifecy
     @SneakyThrows
     @Override
     public Map<Object, MetadataAwareValue<Object>> loadAll(Collection<Object> keys) {
+        if (!loadExisting || keys.isEmpty()) {
+            return Collections.emptyMap();
+        }
         Map<Object, ExpirableValue> allMap = mapStorage.loadAllWithExpirationTime();
         Map<Object, MetadataAwareValue<Object>> retMap = new HashMap<>();
         keys.forEach(
@@ -148,6 +160,9 @@ public class FileMapStore implements EntryStore<Object, Object>, MapLoaderLifecy
 
     @Override
     public Iterable<Object> loadAllKeys() {
+        if (!loadExisting) {
+            return Collections.emptySet();
+        }
         return mapStorage.loadAllKeys();
     }
 

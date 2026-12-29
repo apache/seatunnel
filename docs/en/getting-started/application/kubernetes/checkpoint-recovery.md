@@ -5,7 +5,7 @@ title: Checkpoint Recovery
 
 # Kubernetes checkpoint recovery
 
-Recovery creates a new Kubernetes Job and a new Zeta job ID. This release does not provide automatic master failover or Job restart.
+Recovery creates a new Kubernetes Job. Checkpoint recovery assigns fresh Zeta job IDs. Savepoint recovery reuses the original IDs. This release does not provide automatic master failover or Job restart.
 
 ## Choose storage
 
@@ -61,7 +61,7 @@ seatunnel:
 ```
 
 :::caution
-The provider only mounts the PVC. Native checkpoint storage interprets the backend and namespace.
+The provider mounts the PVC and configures application metadata persistence. Native checkpoint storage interprets the backend and namespace.
 The master user must be able to write to the volume. The application never deletes this PVC.
 :::
 
@@ -96,3 +96,39 @@ instead of silently starting over.
 :::
 
 Keep topology, connector versions, state format, and parallelism compatible. Replay after the checkpoint and sink delivery guarantees depend on connector semantics.
+
+## Resume an application and append jobs
+
+Repeat `-c` on the initial submission. To stop manually, choose one of the following commands.
+
+```bash
+bin/seatunnel-application.sh stop -t kubernetes -a kubernetes.conf --id OLD_APP_ID
+bin/seatunnel-application.sh stop -t kubernetes -a kubernetes.conf --id OLD_APP_ID --savepoint
+```
+
+Plain `stop` deletes the application like `cancel`. Recovery uses existing durable checkpoints.
+`stop --savepoint` requires network access to the master Pod’s Hazelcast port and all unfinished jobs to be `RUNNING`.
+Savepoints are independent and may partially succeed. Use `status --wait` to confirm completion before resubmitting.
+
+```bash
+bin/seatunnel-application.sh submit -t kubernetes -a kubernetes.conf \
+  --restore-application-id OLD_APP_ID --add-config payments.conf
+```
+
+Omit `--add-config` to resume only existing jobs. Repeat it to append more jobs.
+Reuse the durable storage and namespace.
+Only `--restore-application-id` loads a previous application’s job plan. Fresh submissions and `--restore-job-id` never read an old plan.
+Stop the original application before restoring. Submission does not query its Kubernetes Job or Pods, so recovery works after Kubernetes removes them.
+
+- Finished jobs are skipped. Jobs stopped with savepoints resume from those savepoints under their original IDs.
+- Failed or canceled jobs receive fresh IDs and load their latest eligible checkpoints by historical ID.
+- Added jobs start fresh by default. The master logs the assigned IDs. Missing metadata or required state fails the application.
+
+:::caution
+The master stores the original job documents and IDs in `engine_application_job_plans` by application ID. It stores successful results in `engine_application_job_results` by application ID and job ID.
+With `kubernetes.checkpoint-pvc`, FileMapStore defaults to the `imap/` directory on the mounted volume. An existing MapStore takes precedence.
+For other storage, enable [MapStore persistence](../../../engines/zeta/state-storage-and-recovery.md) for these maps in the master’s Hazelcast configuration.
+Keep the same storage namespace and MapStore `clusterName` across deployments. In-memory IMaps disappear when the cluster shuts down.
+
+Restrict access and reference Secrets through `${VAR}`. Literal credentials in the files are persisted.
+:::

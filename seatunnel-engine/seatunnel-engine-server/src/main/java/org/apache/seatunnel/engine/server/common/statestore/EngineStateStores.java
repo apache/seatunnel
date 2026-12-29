@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.common.statestore;
 
+import org.apache.seatunnel.engine.server.common.statestore.application.ApplicationJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
@@ -46,6 +47,11 @@ public interface EngineStateStores extends AutoCloseable {
      * @return auxiliary state stores
      */
     AuxiliaryStateStores auxiliary();
+
+    /** Returns the authoritative store for application-mode job plans and results. */
+    default ApplicationJobStateStore applicationJobStateStore() {
+        return authoritative().applicationJobStateStore();
+    }
 
     /**
      * Returns the store for runtime task metrics snapshots.
