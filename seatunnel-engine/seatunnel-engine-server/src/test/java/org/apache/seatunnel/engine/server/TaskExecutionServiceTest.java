@@ -543,7 +543,13 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         Mockito.verify(taskExecutionService, Mockito.timeout(5000))
                 .notifyTaskStatusToMaster(
                         Mockito.eq(location),
-                        Mockito.argThat(state -> state.getExecutionState() == FAILED));
+                        Mockito.argThat(
+                                state ->
+                                        state.getExecutionState() == FAILED
+                                                && Long.valueOf(
+                                                                taskGroupImmutableInformation
+                                                                        .getExecutionId())
+                                                        .equals(state.getExecutionId())));
         testJar.delete();
     }
 

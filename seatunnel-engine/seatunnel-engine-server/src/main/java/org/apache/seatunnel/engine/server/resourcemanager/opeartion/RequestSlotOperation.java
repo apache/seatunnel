@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
+import org.apache.seatunnel.engine.server.service.slot.SlotService;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -45,7 +46,17 @@ public class RequestSlotOperation extends TracingOperation implements Identified
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        result = server.getSlotService().requestSlot(jobID, resourceProfile);
+        SlotService slots = server.getSlotService();
+        // Serialize the authority check with the takeover snapshot. A delayed request from the
+        // previous master must not create an untracked grant after the new master has synced.
+        synchronized (slots) {
+            if (getCallerAddress() == null
+                    || !getCallerAddress().equals(getNodeEngine().getMasterAddress())) {
+                throw new IllegalStateException(
+                        "Slot request from former master " + getCallerAddress());
+            }
+            result = slots.requestSlot(jobID, resourceProfile);
+        }
     }
 
     @Override

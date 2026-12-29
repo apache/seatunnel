@@ -45,6 +45,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
@@ -110,6 +111,7 @@ public class MultiTableSinkWriter
             new ConcurrentHashMap<>();
     private MultiTableResourceManager resourceManager;
     private volatile MultiTableRowErrorHandler rowErrorHandler;
+    private volatile Runnable writerAccessCheck = () -> {};
     private volatile boolean submitted = false;
     private volatile Throwable fatalThrowable;
     private volatile String fatalTableId;
@@ -288,6 +290,36 @@ public class MultiTableSinkWriter
         log.info("init multi table sink writer, queue size: {}", queueSize);
         initResourceManager(queueSize);
         registerInitialFailedTables(initialFailedTables);
+    }
+
+    /**
+     * Installs the runtime's access check before the queues start. A row may wait in a queue or
+     * retry long after its producer was authorized. A rejected check invalidates the entire writer,
+     * even when individual tables may be isolated.
+     *
+     * @param check waits for permission or throws if the execution can no longer use its writers
+     */
+    public void setWriterAccessCheck(Runnable check) {
+        Objects.requireNonNull(check, "check");
+        writerAccessCheck =
+                () -> {
+                    try {
+                        check.run();
+                    } catch (RuntimeException failure) {
+                        throw new WriterAccessException(failure);
+                    }
+                };
+        runnable.forEach(worker -> worker.setWriterAccessCheck(writerAccessCheck));
+    }
+
+    static final class WriterAccessException extends RuntimeException {
+        private WriterAccessException(Throwable cause) {
+            super("Multi-table writer access denied", cause);
+        }
+    }
+
+    private boolean canIsolate(Throwable error) {
+        return failurePolicy.continueOtherTables() && !(error instanceof WriterAccessException);
     }
 
     public void setRowErrorHandler(MultiTableRowErrorHandler rowErrorHandler) {
@@ -536,7 +568,7 @@ public class MultiTableSinkWriter
                 Thread.currentThread().interrupt();
                 throwAsIOException(error);
             } catch (Throwable error) {
-                if (failurePolicy.continueOtherTables()) {
+                if (canIsolate(error)) {
                     schemaChangeFailures.add(
                             new SchemaChangeFailure(
                                     dispatchTarget.getSinkIdentifier().getTableIdentifier(),
@@ -774,7 +806,7 @@ public class MultiTableSinkWriter
                         Thread.currentThread().interrupt();
                         throwAsIOException(error);
                     } catch (Throwable error) {
-                        if (failurePolicy.continueOtherTables()) {
+                        if (canIsolate(error)) {
                             handleTableFailure(
                                     sinkWriterEntry.getKey().getTableIdentifier(),
                                     MultiTableFailurePhase.CHECKPOINT,
@@ -857,7 +889,7 @@ public class MultiTableSinkWriter
                                             Thread.currentThread().interrupt();
                                             throw new RuntimeException(error);
                                         } catch (Throwable error) {
-                                            if (!failurePolicy.continueOtherTables()) {
+                                            if (!canIsolate(error)) {
                                                 throw new RuntimeException(error);
                                             }
                                             if (containsFatalRowErrorHandlingFailure(error)) {
@@ -922,6 +954,7 @@ public class MultiTableSinkWriter
             synchronized (runnable.get(i)) {
                 for (SinkWriter<SeaTunnelRow, ?, ?> sinkWriter :
                         sinkWritersWithIndex.get(i).values()) {
+                    writerAccessCheck.run();
                     try {
                         sinkWriter.abortPrepare();
                     } catch (Throwable e) {
@@ -1162,13 +1195,16 @@ public class MultiTableSinkWriter
                     RunnableWithException flushAction =
                             proxy == null ? null : proxy.getFlushAction();
                     if (flushAction != null) {
-                        flushAction.run();
+                        writerAccessCheck.run();
+                        if (!completion.isDone()) {
+                            flushAction.run();
+                        }
                     }
                 }
             } catch (Throwable error) {
                 if (error instanceof InterruptedException) {
                     Thread.currentThread().interrupt();
-                } else if (error instanceof Exception && failurePolicy.continueOtherTables()) {
+                } else if (error instanceof Exception && canIsolate(error)) {
                     // Keep this catch outside the queue monitor: isolation takes every queue lock.
                     // Holding ours while acquiring the writer monitor risks a lock-order cycle.
                     // Hold the writer monitor across the stop check and handleTableFailure(), so
@@ -1265,6 +1301,7 @@ public class MultiTableSinkWriter
             throws Throwable {
         int retriedTimes = 0;
         while (true) {
+            writerAccessCheck.run();
             try {
                 return operation.execute();
             } catch (InterruptedException error) {

@@ -96,6 +96,8 @@ On Kubernetes, the master owns the driver and `ApplicationResourceManager` waits
 
 `ProcessSlotService` reuses the assignment lock and heartbeat of `DefaultSlotService`. It reserves process capacity with the slot sequence and rolls back a rejected grant under the same lock. The master cannot observe a partial assignment. Local and remote deployments take the sequence from the original slot assignment. The `WorkerTaskExecutionService.deployTask` override passes the group and sequence to `ProcessResourceManager`. The sequence stays on the parent and is omitted from serialized task groups. A release must match the job and sequence before it returns capacity.
 
+If the master fails between granting a slot and publishing its assignment, the worker still holds the reservation. Before scheduling resumes, the new master compares process workers' grants with the published assignments by job, worker, slot ID and sequence. It returns only unmatched grants. A normal heartbeat cannot make this decision because a grant may still be in progress.
+
 The master checks tags against current worker capacity on every selection. Suppose two workers carry `team=etl` and each permits one slot per job. Once the first worker replies, the next selection sees its updated capacity. A retry for the second slot can therefore select the other worker.
 
 `TaskExecutionService` manages task threads, class loaders and group completion. In the child JVM, `ExecutorTaskService` decodes tasks with the IPC serializer, creates an `IpcTaskExecutionContext` and waits for connector cleanup before reporting a failed or canceled attempt. `TaskGroupExecution` checks the execution ID so a delayed cancellation cannot interrupt a restored group.
@@ -177,7 +179,7 @@ CREATED → DEPLOYING → RUNNING → FINISHED
 - **Final checkpoint handover** applies only to pipelines assigned at least one slot on a process worker. The master records the execution IDs, barrier timestamp and commit phase. Thread-only pipelines, regular checkpoints and savepoints keep their existing storage and notification paths. The child validates the barrier with its parent through `FINAL_BARRIER` before preparing a transaction. A new master can accept a confirmed checkpoint for the same executions and wait for delayed terminal reports. If the sink may have committed and the outcome is unknown, the job fails without an automatic retry. Check the external sink before restarting.
 - **Cancellation during master failover** retains `CANCELING`. The new master resumes cancellation and releases the existing slots without requesting another grant.
 - **Final metrics** cover just the completing group. They use the control lane before the terminal status. The parent ignores older samples for that execution and flushes the counters to the master before the job moves to history.
-- **Master takeover** uses the execution ID persisted by `PhysicalVertex`. The worker retains each terminal report until the master acknowledges it, even if the child has exited. A recovering master waits only for the matching execution. A delayed report cannot release a replacement's slot. With `WAIT`, a restoring job that already holds slots can resume behind a blocked request without changing the queue order.
+- **Master takeover** uses the execution ID persisted by `PhysicalVertex`. Both thread and process workers include the execution ID in terminal reports. The parent worker retains each child terminal report until the master acknowledges it, even if the child has exited. A recovering master waits only for the matching execution. A delayed report cannot release a replacement's slot. With `WAIT`, a restoring job that already holds slots can resume behind a blocked request without changing the queue order.
 
 ## 5. Bidirectional worker IPC
 
@@ -280,6 +282,8 @@ Each endpoint allows up to 256 outstanding requests. Ordinary traffic can use 18
 The guard cannot undo writes that an external system already accepted. End-to-end delivery guarantees still depend on the connector's transaction or idempotency semantics.
 
 `IpcTaskExecutionContext` binds the lease to each task in the child. Record writes, checkpoint commits, timer flushes and asynchronous error writes use the same lease when accessing sink resources. Thread-mode tasks use their original connector objects directly.
+
+For multi-table sinks, a queued row can outlive the producer's grant. The consumer checks the lease before each write attempt, including retries. Child flushes and checkpoint operations also check after waiting for the queue. Loss of ownership stops the entire writer even under `CONTINUE_OTHER_TABLES`.
 
 ## 8. Related documentation
 

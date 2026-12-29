@@ -44,6 +44,7 @@ import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.resource.process.SeaTunnelProcessWorker;
@@ -64,6 +65,7 @@ import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
@@ -219,6 +221,9 @@ public class DynamicSlotMasterFailoverIT {
                         .getEngineConfig()
                         .setWorkerResourceManager(WorkerExecutionMode.PROCESS);
             }
+            if (process && point == FailoverPoint.RUNNING) {
+                workerConfig.getEngineConfig().setJobProcessLimit(2);
+            }
             workerNode = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerConfig);
 
             awaitClusterSize(masterNode1, 3);
@@ -313,6 +318,17 @@ public class DynamicSlotMasterFailoverIT {
                 return;
             }
 
+            if (process) {
+                // Stop between a real grant and publication. Include an extra grant for the
+                // running job as well as the first grant for a job with no child to renew it.
+                reserveWithoutDeployment(activeMaster, jobId);
+                reserveWithoutDeployment(activeMaster, jobId + 1);
+                Assertions.assertEquals(
+                        EXPECTED_TASK_GROUP_SLOTS + 2, assignedDynamicSlots(workerServer).size());
+                Assertions.assertFalse(
+                        workerServer.getSlotService().getWorkerProfile().accepts(jobId + 2));
+            }
+
             // Kill the active master while the worker keeps the job's tasks and slots running.
             activeMaster.shutdown();
             awaitCoordinatorActive(standbyMaster, 60);
@@ -377,6 +393,18 @@ public class DynamicSlotMasterFailoverIT {
                 }
             }
         }
+    }
+
+    private static void reserveWithoutDeployment(HazelcastInstanceImpl master, long jobId)
+            throws Exception {
+        SlotProfile grant =
+                getServer(master)
+                        .getCoordinatorService()
+                        .getResourceManager()
+                        .applyResource(jobId, new ResourceProfile(), Collections.emptyMap())
+                        .get(SLOT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        Assertions.assertNotNull(grant);
+        Assertions.assertEquals(jobId, grant.getOwnerJobID());
     }
 
     /** Delay only the Worker-to-Master call. Real tasks, IPC, checkpoint and probe remain live. */

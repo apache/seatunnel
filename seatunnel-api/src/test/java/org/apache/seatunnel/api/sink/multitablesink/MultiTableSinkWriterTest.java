@@ -216,6 +216,67 @@ public class MultiTableSinkWriterTest {
     }
 
     @Test
+    void lostAccessStopsRetriesWithoutIsolatingTheTable() throws IOException {
+        SinkIdentifier id = SinkIdentifier.of("test.retry", 0);
+        RetryableWriteSinkWriter child = new RetryableWriteSinkWriter(1);
+        MultiTableSinkWriter writer =
+                new MultiTableSinkWriter(
+                        Map.of(id, child),
+                        1,
+                        Map.of(id, new TestSinkWriterContext()),
+                        MultiTableFailurePolicy.CONTINUE_OTHER_TABLES,
+                        JobMode.BATCH,
+                        2,
+                        0);
+        IllegalStateException revoked = new IllegalStateException("execution revoked");
+        writer.setWriterAccessCheck(
+                () -> {
+                    if (child.getWriteCount() > 0) {
+                        throw revoked;
+                    }
+                });
+        try {
+            writer.write(buildRow("test.retry", 1));
+            IOException failure =
+                    Assertions.assertThrows(IOException.class, () -> writer.prepareCommit(1L));
+            Assertions.assertSame(revoked, failure.getCause().getCause());
+            Assertions.assertEquals(1, child.getWriteCount());
+        } finally {
+            writer.close();
+        }
+    }
+
+    @Test
+    void lostAccessStopsTimerFlushBeforeCallingTheChild() throws Exception {
+        SinkIdentifier id = SinkIdentifier.of("test.flush", 0);
+        SinkContextProxy proxy = new SinkContextProxy(0, 1, new TestSinkWriterContext());
+        AtomicInteger flushes = new AtomicInteger();
+        proxy.registerFlushAction(flushes::incrementAndGet);
+        MultiTableSinkWriter writer =
+                new MultiTableSinkWriter(
+                        Map.of(id, new TestSinkWriter()),
+                        1,
+                        Map.of(id, proxy),
+                        MultiTableFailurePolicy.CONTINUE_OTHER_TABLES,
+                        JobMode.BATCH);
+        IllegalStateException revoked = new IllegalStateException("execution revoked");
+        writer.setWriterAccessCheck(
+                () -> {
+                    throw revoked;
+                });
+        try {
+            Exception failure =
+                    Assertions.assertThrows(
+                            MultiTableSinkWriter.WriterAccessException.class,
+                            () -> writer.aggregatedFlush(Map.of(id, proxy)));
+            Assertions.assertSame(revoked, failure.getCause());
+            Assertions.assertEquals(0, flushes.get());
+        } finally {
+            writer.close();
+        }
+    }
+
+    @Test
     public void testRuntimeWriteIsolatesFailedTableAfterRetryExhausted() throws IOException {
         Map<SinkIdentifier, SinkWriter<SeaTunnelRow, ?, ?>> sinkWriters = new HashMap<>();
         Map<SinkIdentifier, SinkWriter.Context> sinkWritersContext = new HashMap<>();

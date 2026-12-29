@@ -343,7 +343,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
 
     /** Reports the terminal state of a single deployment attempt. */
     protected void reportCompletion(long executionId, TaskExecutionState state) {
-        notifyTaskStatusToMaster(state.getTaskGroupLocation(), state);
+        notifyTaskStatusToMaster(state.getTaskGroupLocation(), state.withExecutionId(executionId));
     }
 
     /** Excludes finished groups retained only for checkpoint callbacks. */

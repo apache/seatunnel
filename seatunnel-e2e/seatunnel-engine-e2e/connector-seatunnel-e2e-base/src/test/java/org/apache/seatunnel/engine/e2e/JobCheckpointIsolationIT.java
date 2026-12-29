@@ -23,17 +23,27 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.api.serialization.DefaultSerializer;
 import org.apache.seatunnel.api.serialization.Serializer;
+import org.apache.seatunnel.api.sink.SeaTunnelSink;
+import org.apache.seatunnel.api.sink.SinkWriter;
+import org.apache.seatunnel.api.sink.SupportMultiTableSinkWriter;
+import org.apache.seatunnel.api.sink.multitablesink.MultiTableCommitInfo;
+import org.apache.seatunnel.api.sink.multitablesink.MultiTableSinkWriter;
+import org.apache.seatunnel.api.sink.multitablesink.MultiTableState;
+import org.apache.seatunnel.api.sink.multitablesink.SinkIdentifier;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.api.table.connector.TableSink;
 import org.apache.seatunnel.api.table.connector.TableSource;
 import org.apache.seatunnel.api.table.factory.Factory;
+import org.apache.seatunnel.api.table.factory.TableSinkFactoryContext;
 import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
+import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSinkWriter;
 import org.apache.seatunnel.connectors.seatunnel.fake.config.MultipleTableFakeSourceConfig;
 import org.apache.seatunnel.connectors.seatunnel.fake.source.FakeSource;
 import org.apache.seatunnel.connectors.seatunnel.fake.source.FakeSourceFactory;
@@ -56,17 +66,23 @@ import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 import org.apache.seatunnel.engine.e2e.jobisolation.CheckpointIsolationProbeLog;
 import org.apache.seatunnel.engine.e2e.jobisolation.CheckpointIsolationProbeLog.Event;
+import org.apache.seatunnel.engine.e2e.jobisolation.CheckpointIsolationProbeSinkFactory;
+import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
 import org.apache.seatunnel.resource.process.SeaTunnelProcessWorker;
+import org.apache.seatunnel.resource.process.lease.JobProcessLease;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.Mockito;
 
 import com.google.auto.service.AutoService;
 import com.hazelcast.client.config.ClientConfig;
@@ -76,6 +92,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.Serializable;
+import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -83,8 +100,10 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -156,6 +175,173 @@ public class JobCheckpointIsolationIT {
 
     /** Matches the {@code writer=<id>} token the probe records in every event detail. */
     private static final Pattern WRITER_ID_PATTERN = Pattern.compile("writer=(\\d+)");
+
+    /** A queued row must wait for a fresh grant even if its producer already held one. */
+    @Test
+    void queuedMultiTableWriteWaitsForRenewal(@TempDir Path dir) throws Exception {
+        String cluster = "QueuedWrite-" + UUID.randomUUID();
+        SeaTunnelConfig config = getSeaTunnelConfig(cluster);
+        Path conf = dir.resolve("queued.conf");
+        Files.writeString(
+                conf,
+                Files.readString(
+                                Path.of(
+                                        TestUtils.getResource(
+                                                "checkpoint-isolation/worker_loss.conf")))
+                        .replace("CheckpointIsolationProbe", "QueuedWriteProbe")
+                        .replace("checkpoint.interval = 1000", "checkpoint.interval = 60000")
+                        .replace("job.retry.times = 3", "job.retry.times = 0")
+                        .replace(
+                                "target/checkpoint-job-isolation-probe/neighbour.events",
+                                dir.toAbsolutePath().toString().replace('\\', '/')));
+        HazelcastInstanceImpl master = SeaTunnelServerStarter.createMasterHazelcastInstance(config);
+        HazelcastInstanceImpl worker = null;
+        try {
+            worker = startProcessWorker(cluster);
+            awaitClusterSize(master, 2);
+            Common.setDeployMode(DeployMode.CLUSTER);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(cluster));
+            try (SeaTunnelClient client = new SeaTunnelClient(clientConfig)) {
+                ClientJobProxy job = submit(client, conf, "queued-write", config);
+                try {
+                    awaitJobStatus(job, JobStatus.RUNNING);
+                    Awaitility.await()
+                            .atMost(30, TimeUnit.SECONDS)
+                            .until(
+                                    () ->
+                                            Files.exists(dir.resolve("queued"))
+                                                    && Files.exists(dir.resolve("first")));
+                    SeaTunnelServer server =
+                            master.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+                    pauseRenewals(server.getCoordinatorService(), dir);
+                    Awaitility.await()
+                            .atMost(6, TimeUnit.SECONDS)
+                            .until(() -> Files.exists(dir.resolve("second")));
+                    Assertions.assertEquals(
+                            Files.readString(dir.resolve("first")),
+                            Files.readString(dir.resolve("second")));
+                    Assertions.assertNotEquals(
+                            Long.toString(ProcessHandle.current().pid()),
+                            Files.readString(dir.resolve("second")));
+                    Assertions.assertEquals(JobStatus.RUNNING, job.getJobStatus());
+                } finally {
+                    Files.writeString(dir.resolve("release"), "");
+                    cancelQuietly(job);
+                }
+            }
+        } finally {
+            if (worker != null) {
+                worker.shutdown();
+            }
+            master.shutdown();
+        }
+    }
+
+    /** Return RETRYABLE through the real ownership RPC without interrupting the child's IPC. */
+    private static void pauseRenewals(CoordinatorService coordinator, Path dir) throws Exception {
+        CoordinatorService restoring = Mockito.mock(CoordinatorService.class);
+        CountDownLatch renewal = new CountDownLatch(1);
+        Mockito.when(restoring.isJobRestoreInProgress())
+                .thenAnswer(
+                        call -> {
+                            renewal.countDown();
+                            return true;
+                        });
+        Field checker = CoordinatorService.class.getDeclaredField("taskGroupOwnershipChecker");
+        checker.setAccessible(true);
+        Object original = checker.get(coordinator);
+        checker.set(coordinator, new TaskGroupOwnershipChecker(restoring));
+        try {
+            Assertions.assertTrue(renewal.await(5, TimeUnit.SECONDS));
+            TimeUnit.MILLISECONDS.sleep(JobProcessLease.writeMillis(15000L));
+            Files.createFile(dir.resolve("release"));
+            Awaitility.await()
+                    .atMost(3, TimeUnit.SECONDS)
+                    .until(() -> Files.exists(dir.resolve("returned")));
+            Awaitility.await()
+                    .during(600, TimeUnit.MILLISECONDS)
+                    .atMost(2, TimeUnit.SECONDS)
+                    .until(() -> !Files.exists(dir.resolve("second")));
+        } finally {
+            checker.set(coordinator, original);
+        }
+    }
+
+    @AutoService(Factory.class)
+    public static final class QueuedWriteProbeFactory extends CheckpointIsolationProbeSinkFactory {
+        @Override
+        public String factoryIdentifier() {
+            return "QueuedWriteProbe";
+        }
+
+        @Override
+        public TableSink createSink(TableSinkFactoryContext context) {
+            String directory = context.getOptions().get(PROBE_FILE);
+            return () -> new QueuedWriteProbe(directory);
+        }
+    }
+
+    /** One real queue, instrumented at enqueue and at entry to the child writer. */
+    private static final class QueuedWriteProbe
+            implements SeaTunnelSink<SeaTunnelRow, MultiTableState, MultiTableCommitInfo, Void> {
+        private final String directory;
+
+        private QueuedWriteProbe(String directory) {
+            this.directory = directory;
+        }
+
+        @Override
+        public String getPluginName() {
+            return "QueuedWriteProbe";
+        }
+
+        @Override
+        public MultiTableSinkWriter createWriter(SinkWriter.Context context) {
+            Path dir = Path.of(directory);
+            SinkIdentifier id = SinkIdentifier.of("probe", 0);
+            return new MultiTableSinkWriter(
+                    Map.of(id, new PausedWriter(dir)), 1, Map.of(id, context)) {
+                private int enqueued;
+
+                @Override
+                public void write(SeaTunnelRow row) throws IOException {
+                    super.write(row);
+                    if (++enqueued == 2) {
+                        Files.createFile(dir.resolve("queued"));
+                    }
+                }
+            };
+        }
+    }
+
+    private static final class PausedWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
+            implements SupportMultiTableSinkWriter<Void> {
+        private final Path dir;
+        private int writes;
+
+        private PausedWriter(Path dir) {
+            this.dir = dir;
+        }
+
+        @Override
+        public void write(SeaTunnelRow row) throws IOException {
+            if (++writes == 1) {
+                Files.writeString(
+                        dir.resolve("first"), Long.toString(ProcessHandle.current().pid()));
+                Awaitility.await()
+                        .atMost(45, TimeUnit.SECONDS)
+                        .until(() -> Files.exists(dir.resolve("release")));
+                Files.createFile(dir.resolve("returned"));
+            } else if (writes == 2) {
+                Files.writeString(
+                        dir.resolve("second"), Long.toString(ProcessHandle.current().pid()));
+            }
+        }
+
+        @Override
+        public void close() {}
+    }
 
     /** A half-written checkpoint must never replace the last durable sink state on retry. */
     @Test

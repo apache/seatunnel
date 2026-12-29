@@ -452,6 +452,10 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
         } else {
             this.writer = sink.restoreWriter(writerContext, states);
         }
+        // Install before error handling wraps the writer, for both fresh and restored queues.
+        if (writer instanceof MultiTableSinkWriter && lease != TaskExecutionLease.UNRESTRICTED) {
+            ((MultiTableSinkWriter) writer).setWriterAccessCheck(lease::awaitPermission);
+        }
         this.deferTerminalWriteOutcomes = writerContext.isDeferredTerminalWriteOutcomesEnabled();
         wrapWriterIfNeed();
     }

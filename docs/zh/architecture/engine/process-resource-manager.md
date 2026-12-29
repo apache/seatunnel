@@ -96,6 +96,8 @@ Kubernetes 的 `ApplicationResourceManager` 等待新 Worker 注册。进程模�
 
 `ProcessSlotService` 复用 `DefaultSlotService` 的分配锁和心跳。拿到 slot 后，它使用分配序号预留进程容量。被拒绝时，在同一把锁内退回 slot。Master 看不到只分配了 slot 的中间状态。本地和远程部署都从原有 Slot 请求中取得分配序号。`WorkerTaskExecutionService` 覆写 `deployTask` 将任务组和序号交给 `ProcessResourceManager`。分配序号只在父 Worker 使用，不写入任务组的序列化数据。释放时先校验作业与序号，再归还对应名额。
 
+如果 Master 在 Worker 授予 slot 后、任务归属发布前退出，Worker 仍会保留这笔预留。新 Master 在恢复调度前，按作业、Worker、slot ID 和分配序号核对进程模式 Worker 的分配记录，只归还没有匹配归属的 slot。正常心跳期间可能仍有申请在途，因此不会执行这项清理。
+
 Master 在每次选取 Worker 时都按标签读取最新的容量。假设两台 Worker 都带有 `team=etl`，每台只允许同一作业占用一个 slot。第一台返回分配结果后，第二个 slot 即使需要重试，也能看到第一台已满，转到第二台。
 
 `TaskExecutionService` 管理任务线程、类加载器和任务组的完成计数。子 JVM 中的 `ExecutorTaskService` 复用 IPC 序列化器解码任务，创建 `IpcTaskExecutionContext`，并在失败或取消时等待连接器关闭后再上报终态。`TaskGroupExecution` 按执行 ID 处理取消请求，确保旧请求不会中断已恢复的任务组。
@@ -177,7 +179,7 @@ CREATED → DEPLOYING → RUNNING → FINISHED
 - **最终检查点交接**仅用于至少有一个 Slot 分配到进程模式 Worker 的 Pipeline。Master 记录执行 ID、屏障时间戳和提交阶段。纯线程 Pipeline、常规检查点和 Savepoint 沿用现有的存储与通知流程。子 JVM 通过 `FINAL_BARRIER` 向父 Worker 校验屏障，再准备事务。切主时，已确认提交且执行 ID 匹配的 Pipeline 继续等待原任务的终态报告。若 Sink 可能已提交且无法确认结果，作业失败并停止自动重试，重启前需检查外部系统的提交记录。
 - **取消期间切主**保留 `CANCELING`，新 Master 继续释放原有 slot，避免重新排队申请资源。
 - **最终指标**只包含结束的任务组，通过控制通道先于终态送达。父 Worker 忽略同一执行迟到的周期快照，在 Master 归档作业前提交最终计数。
-- **Master 切换**时，`PhysicalVertex` 读取已持久化的执行 ID。即使子 JVM 已退出，父 Worker 仍保留终态，直到 Master 确认。新 Master 只等待相同执行 ID 的回执，旧回执不能释放新执行的 Slot。使用 `WAIT` 时，如果队首请求因资源不足而阻塞，已持有 Slot 的作业可以先恢复，原有排队顺序不变。
+- **Master 切换**时，`PhysicalVertex` 读取已持久化的执行 ID。线程模式和进程模式的 Worker 上报终态时都携带执行 ID。即使子 JVM 已退出，父 Worker 仍保留终态，直到 Master 确认。新 Master 只等待相同执行 ID 的回执，旧回执不能释放新执行的 Slot。使用 `WAIT` 时，如果队首请求因资源不足而阻塞，已持有 Slot 的作业可以先恢复，原有排队顺序不变。
 
 ## 5. 父子进程间的双向 IPC
 
@@ -280,6 +282,8 @@ sequenceDiagram
 这层检查无法撤销外部系统已经接收的写入。端到端一致性仍取决于连接器的事务或幂等语义。
 
 子 JVM 通过 `IpcTaskExecutionContext` 将租约绑定到任务。普通写入、检查点提交、定时刷新和异步错误写入在使用对应的 Sink 资源时遵守同一份租约。线程模式的任务可直接使用原始连接器对象。
+
+多表 Sink 的记录入队后，生产线程取得的授权可能在排队期间过期。消费线程在每次调用子 Writer 写入前检查租约，重试时重新检查。定时刷新和检查点操作也会在等待队列排空后再次检查。即使启用了 `CONTINUE_OTHER_TABLES`，失去授权也会停止整个 Writer。
 
 ## 8. 相关文档
 

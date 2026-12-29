@@ -65,6 +65,8 @@ public class MultiTableWriterRunnable implements Runnable {
     private volatile String currentTableId;
     /** Handles row-level write errors before the worker escalates to table failure. */
     private volatile MultiTableRowErrorHandler rowErrorHandler;
+
+    private volatile Runnable writerAccessCheck = () -> {};
     /** Invoked after rows are successfully persisted and no collected-row error consumed them. */
     private volatile Consumer<SeaTunnelRow> writeSuccessHandler = row -> {};
     /** Marks that this worker is actively writing a data row. */
@@ -121,6 +123,10 @@ public class MultiTableWriterRunnable implements Runnable {
         this.tableRetryTimes = Math.max(0, tableRetryTimes);
         this.tableRetryIntervalSeconds = Math.max(0, tableRetryIntervalSeconds);
         this.coalesceHandoffs = coalesceHandoffs;
+    }
+
+    void setWriterAccessCheck(Runnable writerAccessCheck) {
+        this.writerAccessCheck = writerAccessCheck;
     }
 
     public void setRowErrorHandler(MultiTableRowErrorHandler rowErrorHandler) {
@@ -244,6 +250,10 @@ public class MultiTableWriterRunnable implements Runnable {
             if (!consumeCollectedRowErrorOutcome(row)) {
                 writeSuccessHandler.accept(row);
             }
+        } catch (MultiTableSinkWriter.WriterAccessException denied) {
+            clearCollectedRowErrorOutcomeProbe(row);
+            throwable = denied;
+            throw denied;
         } catch (InterruptedException interruptedException) {
             clearCollectedRowErrorOutcomeProbe(row);
             throw interruptedException;
@@ -356,6 +366,7 @@ public class MultiTableWriterRunnable implements Runnable {
             throws Throwable {
         int retriedTimes = 0;
         while (true) {
+            writerAccessCheck.run();
             try {
                 writer.write(row);
                 return;

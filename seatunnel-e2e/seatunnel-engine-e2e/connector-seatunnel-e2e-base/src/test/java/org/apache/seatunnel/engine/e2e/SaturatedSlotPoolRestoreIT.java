@@ -29,6 +29,10 @@ import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.e2e.saturatedslotrestore.SaturatedSlotProbe;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.execution.ExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
@@ -45,6 +49,7 @@ import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -191,6 +196,16 @@ public class SaturatedSlotPoolRestoreIT {
                 originalAssignments.put(slot.getSlotID(), slot.getSequence());
             }
             Assertions.assertEquals(POOL_SIZE, originalAssignments.size());
+            TaskGroupLocation group =
+                    jobMaster(masterNode, jobId)
+                            .getPhysicalPlan()
+                            .getPipelineList()
+                            .get(0)
+                            .getPhysicalVertexList()
+                            .get(0)
+                            .getTaskGroupLocation();
+            TaskExecutionService tasks = seaTunnelServer(workerNode).getTaskExecutionService();
+            long failedExecution = tasks.getActiveExecutionContext(group).getExecutionId();
             recorder.arm();
             awaitFailure(recorder);
             awaitRestoredWriter(recorder);
@@ -235,6 +250,23 @@ public class SaturatedSlotPoolRestoreIT {
                     "Exactly one in-place restore attempt must be spent on the injected failure");
             awaitJobStatus(job, JobStatus.RUNNING);
             awaitSaturatedPool(workerNode);
+
+            // Replay a lost terminal acknowledgement through the real thread worker and RPC.
+            // The replacement must keep its slot and keep writing after the old FAILED arrives.
+            long replacement = tasks.getActiveExecutionContext(group).getExecutionId();
+            Assertions.assertNotEquals(failedExecution, replacement);
+            Method report =
+                    TaskExecutionService.class.getDeclaredMethod(
+                            "reportCompletion", long.class, TaskExecutionState.class);
+            report.setAccessible(true);
+            report.invoke(
+                    tasks,
+                    failedExecution,
+                    new TaskExecutionState(group, ExecutionState.FAILED, "late failure"));
+            Assertions.assertEquals(
+                    replacement, tasks.getActiveExecutionContext(group).getExecutionId());
+            Assertions.assertEquals(
+                    POOL_SIZE, liveWorkerProfile(workerNode).getAssignedSlots().length);
 
             // Replaying an old token must leave the new assignment intact, even for the same job.
             SlotService slots = seaTunnelServer(workerNode).getSlotService();
