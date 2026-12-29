@@ -63,6 +63,7 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.logging.Logger;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 class JdbcSinkFactoryTest {
 
@@ -173,6 +174,65 @@ class JdbcSinkFactoryTest {
                 new ArrayList<>(),
                 null,
                 "catalog");
+    }
+
+    /**
+     * A source table with a primary key on {@code id} plus unique/index constraints, used to verify
+     * which source constraints survive when the primary key is overridden.
+     */
+    private CatalogTable createCatalogTableWithSourceUniqueKeys() {
+        TableSchema schema =
+                TableSchema.builder()
+                        .column(PhysicalColumn.of("id", BasicType.LONG_TYPE, 22, false, null, "id"))
+                        .column(
+                                PhysicalColumn.of(
+                                        "name", BasicType.STRING_TYPE, 128, false, null, "name"))
+                        .column(
+                                PhysicalColumn.of(
+                                        "DATA_SOURCE",
+                                        BasicType.STRING_TYPE,
+                                        32,
+                                        false,
+                                        null,
+                                        "DATA_SOURCE"))
+                        .primaryKey(PrimaryKey.of("pk_id", Collections.singletonList("id")))
+                        .constraintKey(uniqueKey("uk_name", "name"))
+                        .constraintKey(uniqueKey("uk_name_data_source", "name", "DATA_SOURCE"))
+                        .constraintKey(uniqueKey("uk_id", "id"))
+                        .constraintKey(uniqueKey("uk_name_id", "name", "id"))
+                        .constraintKey(
+                                ConstraintKey.of(
+                                        ConstraintKey.ConstraintType.INDEX_KEY,
+                                        "idx_name",
+                                        Collections.singletonList(
+                                                ConstraintKey.ConstraintKeyColumn.of(
+                                                        "name", ConstraintKey.ColumnSortType.ASC))))
+                        .build();
+        return CatalogTable.of(
+                TableIdentifier.of("catalog", "ORCL", null, "TEST_TABLE"),
+                schema,
+                new HashMap<>(),
+                new ArrayList<>(),
+                null,
+                "catalog");
+    }
+
+    private static ConstraintKey uniqueKey(String name, String... columns) {
+        return ConstraintKey.of(
+                ConstraintKey.ConstraintType.UNIQUE_KEY,
+                name,
+                Arrays.stream(columns)
+                        .map(
+                                column ->
+                                        ConstraintKey.ConstraintKeyColumn.of(
+                                                column, ConstraintKey.ColumnSortType.ASC))
+                        .collect(Collectors.toList()));
+    }
+
+    private static List<String> constraintNames(CatalogTable table) {
+        return table.getTableSchema().getConstraintKeys().stream()
+                .map(ConstraintKey::getConstraintName)
+                .collect(Collectors.toList());
     }
 
     /**
@@ -804,6 +864,83 @@ class JdbcSinkFactoryTest {
         Assertions.assertEquals(
                 Collections.singletonList("name"),
                 writeTable.getTableSchema().getPrimaryKey().getColumnNames());
+    }
+
+    /**
+     * A mapped primary key that extends a source unique key must not keep that narrower unique key
+     * on the target table: with {@code UNIQUE(name)} still present, an upsert from another data
+     * source with the same {@code name} would overwrite the existing row instead of inserting a new
+     * one. Unique keys covered by the new primary key (narrower or equal) are dropped; other
+     * constraints are kept.
+     */
+    @Test
+    void testMultiTableConfigDropsSourceUniqueKeysCoveredByMappedPrimaryKey() {
+        Map<String, Object> cfg = baseConfig();
+        Map<String, Object> primaryKeys = new LinkedHashMap<>();
+        primaryKeys.put("^TEST_TABLE$", Arrays.asList("name", "DATA_SOURCE"));
+        Map<String, Object> multiTableConfig = new LinkedHashMap<>();
+        multiTableConfig.put("primary_keys", primaryKeys);
+        cfg.put("multi_table_config", multiTableConfig);
+
+        JdbcSink sink = createJdbcSink(cfg, createCatalogTableWithSourceUniqueKeys());
+        CatalogTable writeTable = sink.getWriteCatalogTable().get();
+
+        Assertions.assertEquals(
+                Arrays.asList("name", "DATA_SOURCE"),
+                writeTable.getTableSchema().getPrimaryKey().getColumnNames());
+        List<String> constraints = constraintNames(writeTable);
+        Assertions.assertFalse(
+                constraints.contains("uk_name"),
+                "UNIQUE(name) is narrower than the mapped primary key and must be dropped");
+        Assertions.assertFalse(
+                constraints.contains("uk_name_data_source"),
+                "UNIQUE(name, DATA_SOURCE) equals the mapped primary key and must be dropped");
+        Assertions.assertTrue(
+                constraints.contains("uk_id"),
+                "UNIQUE(id) is not covered by the mapped primary key and must be kept");
+        Assertions.assertTrue(
+                constraints.contains("uk_name_id"),
+                "UNIQUE(name, id) is not fully covered by the mapped primary key and must be kept");
+        Assertions.assertTrue(constraints.contains("idx_name"), "A non-unique index must be kept");
+    }
+
+    /** The shared rebuild applies the same unique-key filtering to the top-level primary_keys. */
+    @Test
+    void testTopLevelPrimaryKeysDropSourceUniqueKeysCoveredByNewPrimaryKey() {
+        Map<String, Object> cfg = baseConfig();
+        cfg.put("primary_keys", Arrays.asList("name", "DATA_SOURCE"));
+
+        JdbcSink sink = createJdbcSink(cfg, createCatalogTableWithSourceUniqueKeys());
+        CatalogTable writeTable = sink.getWriteCatalogTable().get();
+
+        Assertions.assertEquals(
+                Arrays.asList("name", "DATA_SOURCE"),
+                writeTable.getTableSchema().getPrimaryKey().getColumnNames());
+        List<String> constraints = constraintNames(writeTable);
+        Assertions.assertFalse(constraints.contains("uk_name"));
+        Assertions.assertFalse(constraints.contains("uk_name_data_source"));
+        Assertions.assertTrue(constraints.contains("uk_id"));
+        Assertions.assertTrue(constraints.contains("uk_name_id"));
+        Assertions.assertTrue(constraints.contains("idx_name"));
+    }
+
+    /** Without an explicit primary key override, the source schema and its constraints are kept. */
+    @Test
+    void testSourceConstraintsAreKeptWhenPrimaryKeyIsNotOverridden() {
+        Map<String, Object> cfg = baseConfig();
+
+        JdbcSink sink = createJdbcSink(cfg, createCatalogTableWithSourceUniqueKeys());
+        CatalogTable writeTable = sink.getWriteCatalogTable().get();
+
+        Assertions.assertEquals(
+                Collections.singletonList("id"),
+                writeTable.getTableSchema().getPrimaryKey().getColumnNames());
+        List<String> constraints = constraintNames(writeTable);
+        Assertions.assertTrue(constraints.contains("uk_name"));
+        Assertions.assertTrue(constraints.contains("uk_name_data_source"));
+        Assertions.assertTrue(constraints.contains("uk_id"));
+        Assertions.assertTrue(constraints.contains("uk_name_id"));
+        Assertions.assertTrue(constraints.contains("idx_name"));
     }
 
     /**

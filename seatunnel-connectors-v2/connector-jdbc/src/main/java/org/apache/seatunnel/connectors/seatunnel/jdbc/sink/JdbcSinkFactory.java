@@ -61,6 +61,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -202,6 +203,14 @@ public class JdbcSinkFactory implements TableSinkFactory, SupportSinkDryRunValid
      * left untouched, so a caller that resolved the columns from the existing configuration keeps
      * the value the user wrote.
      *
+     * <p>Source {@link ConstraintKey.ConstraintType#UNIQUE_KEY} constraints whose columns are all
+     * contained in the new primary key are dropped: they are implied by the primary key and would
+     * otherwise reject rows that the wider primary key intentionally allows. For example, mapping a
+     * table to {@code (id_txn_ctrl, DATA_SOURCE)} must not keep the copied {@code
+     * UNIQUE(id_txn_ctrl)}, because an upsert from another data source would then overwrite the
+     * existing row instead of inserting a new one. Other constraints, and unique keys that are not
+     * covered by the primary key, are kept unchanged.
+     *
      * @param catalogTable the table being processed
      * @param primaryKeys the resolved key columns
      * @return a new catalog table whose primary key is replaced with the resolved columns
@@ -216,13 +225,38 @@ public class JdbcSinkFactory implements TableSinkFactory, SupportSinkDryRunValid
                 catalogTable.getTableId(),
                 TableSchema.builder()
                         .primaryKey(configPk)
-                        .constraintKey(tableSchema.getConstraintKeys())
+                        .constraintKey(
+                                retainConstraintsNotImpliedByPrimaryKey(tableSchema, primaryKeys))
                         .columns(tableSchema.getColumns())
                         .build(),
                 catalogTable.getOptions(),
                 catalogTable.getPartitionKeys(),
                 catalogTable.getComment(),
                 catalogTable.getCatalogName());
+    }
+
+    /**
+     * Keeps every source constraint except unique keys whose columns are all part of the new
+     * primary key, including a unique key with the same columns. Such a unique key is implied by
+     * the primary key and keeping it would over-constrain the target table.
+     */
+    private static List<ConstraintKey> retainConstraintsNotImpliedByPrimaryKey(
+            TableSchema tableSchema, List<String> primaryKeys) {
+        Set<String> primaryKeyColumns = new LinkedHashSet<>(primaryKeys);
+        return tableSchema.getConstraintKeys().stream()
+                .filter(
+                        constraintKey ->
+                                constraintKey.getConstraintType()
+                                                != ConstraintKey.ConstraintType.UNIQUE_KEY
+                                        || !primaryKeyColumns.containsAll(
+                                                constraintColumnNames(constraintKey)))
+                .collect(Collectors.toList());
+    }
+
+    private static List<String> constraintColumnNames(ConstraintKey constraintKey) {
+        return constraintKey.getColumnNames().stream()
+                .map(ConstraintKey.ConstraintKeyColumn::getColumnName)
+                .collect(Collectors.toList());
     }
 
     /**

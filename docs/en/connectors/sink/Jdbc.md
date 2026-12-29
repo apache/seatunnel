@@ -385,6 +385,7 @@ multi_table_config {
 - Each value is a list of column names. The `${primary_key}` and `${unique_key}` placeholders are supported inside this option only, and can be mixed with static columns. `${primary_key}` expands to the upstream primary key columns, `${unique_key}` expands to the first upstream unique key columns.
 - If a table matches multiple patterns, the first pattern in declaration order wins.
 - If a matched table uses `${primary_key}` (or `${unique_key}`) but has no upstream primary key (or unique key), the job fails with a clear error.
+- When the sink creates the target table, a source `UNIQUE` constraint whose columns are all part of the resolved primary key is not copied, so a wider mapped primary key is not narrowed back by a source unique key; other constraints are kept.
 - The two placeholder passes run in a fixed order: the engine-level table placeholder replacement runs first and leaves this option untouched (it only rewrites top-level `String` values and single-element `String` lists), and the JDBC sink then expands `${primary_key}` / `${unique_key}` inside `multi_table_config.primary_keys` while the sink is created. See [sink option placeholders](../../introduction/configuration/sink-options-placeholders.md) for the general rules.
 - Regex keys are supported for every submission path: config files, and both the JSON and HOCON bodies of the REST submit-job API.
 

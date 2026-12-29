@@ -113,6 +113,24 @@ public class JdbcMysqlMultipleTablesIT extends TestSuiteBase implements TestReso
                     + "    `c_mediumint` mediumint(9) NOT NULL,\n"
                     + "    `c_varchar`   varchar(64)  DEFAULT NULL\n"
                     + ");";
+    // Dedicated fixture for the narrower source unique-key reproduction: two source databases each
+    // hold a table with the same name and a single-column UNIQUE key on id_txn_ctrl. The mapped
+    // composite primary key (id_txn_ctrl, DATA_SOURCE) must not keep that narrower unique key on
+    // the auto-created target table, otherwise an upsert from one source overwrites the other.
+    private static final String UPSERT_SOURCE_DATABASE_A = "source_upsert_a";
+    private static final String UPSERT_SOURCE_DATABASE_B = "source_upsert_b";
+    private static final String UPSERT_SOURCE_TABLE = "mtc_upsert_src";
+    private static final int UPSERT_ROWS_PER_SOURCE = 2;
+    private static final String CREATE_UPSERT_SOURCE_TABLE_SQL =
+            "CREATE TABLE IF NOT EXISTS %s\n"
+                    + "(\n"
+                    + "    `id`          bigint(20)  NOT NULL,\n"
+                    + "    `id_txn_ctrl` int(11)     NOT NULL,\n"
+                    + "    `DATA_SOURCE` int(11)     NOT NULL,\n"
+                    + "    `c_varchar`   varchar(64) DEFAULT NULL,\n"
+                    + "    PRIMARY KEY (`id`),\n"
+                    + "    UNIQUE KEY `uk_id_txn_ctrl` (`id_txn_ctrl`)\n"
+                    + ");";
     private static final String CREATE_TABLE_SQL =
             "CREATE TABLE IF NOT EXISTS %s\n"
                     + "(\n"
@@ -193,6 +211,7 @@ public class JdbcMysqlMultipleTablesIT extends TestSuiteBase implements TestReso
         initUnicodeTableData();
         createMultiTableConfigSourceTables();
         initMultiTableConfigSourceTablesData();
+        createMultiTableUpsertSourceTables();
     }
 
     @TestTemplate
@@ -278,6 +297,44 @@ public class JdbcMysqlMultipleTablesIT extends TestSuiteBase implements TestReso
                                     queryRowCount(SINK_DATABASE, "mtc_table2")));
         } finally {
             dropMultiTableConfigSinkTables();
+        }
+    }
+
+    /**
+     * Full reproduction of the narrower source unique-key data loss: two source databases each hold
+     * a table with the same name whose rows share {@code id_txn_ctrl} but differ in {@code
+     * DATA_SOURCE}. The sink maps the primary key of the auto-created target table to {@code
+     * (id_txn_ctrl, DATA_SOURCE)}. The copied source {@code UNIQUE(id_txn_ctrl)} must not survive
+     * on the target, otherwise the second source's upsert collides on it and overwrites the first
+     * source's row; with the narrower unique key dropped, all rows are kept.
+     */
+    @TestTemplate
+    public void testMysqlJdbcMultiTableConfigDropsNarrowerSourceUniqueKeyE2e(
+            TestContainer container) throws IOException, InterruptedException, SQLException {
+        dropTable(SINK_DATABASE, UPSERT_SOURCE_TABLE);
+        try {
+            Container.ExecResult execResult =
+                    container.executeJob(
+                            "/jdbc_mysql_source_and_sink_multi_table_config_upsert_unique_key.conf");
+            Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+
+            Assertions.assertAll(
+                    () ->
+                            Assertions.assertIterableEquals(
+                                    Arrays.asList("id_txn_ctrl", "DATA_SOURCE"),
+                                    queryPrimaryKeyColumns(SINK_DATABASE, UPSERT_SOURCE_TABLE)),
+                    () ->
+                            Assertions.assertEquals(
+                                    UPSERT_ROWS_PER_SOURCE * 2,
+                                    queryRowCount(SINK_DATABASE, UPSERT_SOURCE_TABLE)),
+                    () ->
+                            Assertions.assertTrue(
+                                    queryUniqueIndexes(SINK_DATABASE, UPSERT_SOURCE_TABLE)
+                                            .isEmpty(),
+                                    "The narrower source UNIQUE(id_txn_ctrl) must not be copied to"
+                                            + " the target table"));
+        } finally {
+            dropTable(SINK_DATABASE, UPSERT_SOURCE_TABLE);
         }
     }
 
@@ -652,6 +709,43 @@ public class JdbcMysqlMultipleTablesIT extends TestSuiteBase implements TestReso
         for (String table : MULTI_TABLE_CONFIG_TABLES) {
             dropTable(SINK_DATABASE, table);
         }
+    }
+
+    private void createMultiTableUpsertSourceTables() throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("create database if not exists " + UPSERT_SOURCE_DATABASE_A);
+            statement.execute("create database if not exists " + UPSERT_SOURCE_DATABASE_B);
+            statement.execute(
+                    String.format(
+                            CREATE_UPSERT_SOURCE_TABLE_SQL,
+                            UPSERT_SOURCE_DATABASE_A + "." + UPSERT_SOURCE_TABLE));
+            statement.execute(
+                    String.format(
+                            CREATE_UPSERT_SOURCE_TABLE_SQL,
+                            UPSERT_SOURCE_DATABASE_B + "." + UPSERT_SOURCE_TABLE));
+            statement.execute(
+                    String.format(
+                            "INSERT INTO %s.%s (`id`, `id_txn_ctrl`, `DATA_SOURCE`, `c_varchar`)"
+                                    + " VALUES (1, 7, 1, 'source_a_7'), (2, 8, 1, 'source_a_8')",
+                            UPSERT_SOURCE_DATABASE_A, UPSERT_SOURCE_TABLE));
+            statement.execute(
+                    String.format(
+                            "INSERT INTO %s.%s (`id`, `id_txn_ctrl`, `DATA_SOURCE`, `c_varchar`)"
+                                    + " VALUES (3, 7, 2, 'source_b_7'), (4, 8, 2, 'source_b_8')",
+                            UPSERT_SOURCE_DATABASE_B, UPSERT_SOURCE_TABLE));
+        }
+    }
+
+    private List<String> queryUniqueIndexes(String database, String table) {
+        return query(
+                        String.format(
+                                "SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS"
+                                        + " WHERE TABLE_SCHEMA = '%s' AND TABLE_NAME = '%s'"
+                                        + " AND NON_UNIQUE = 0 AND INDEX_NAME <> 'PRIMARY'",
+                                database, table))
+                .stream()
+                .map(row -> String.valueOf(row.get(0)))
+                .collect(Collectors.toList());
     }
 
     private List<List<Object>> query(String sql) {
