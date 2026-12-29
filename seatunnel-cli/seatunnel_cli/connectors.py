@@ -61,7 +61,9 @@ logger = logging.getLogger(__name__)
 #
 # In local mode (-m local): REST API is NOT available.
 # Users can override with SEATUNNEL_API_BASE env var — needed when
-# enable-dynamic-port moves the listener off 8080, or for a remote cluster.
+# enable-dynamic-port moves the listener off 8080, when a non-empty
+# seatunnel.engine.http.context-path mounts every servlet under a prefix
+# (the code default is empty), or for a remote cluster.
 _ENGINE_API_BASE = os.environ.get("SEATUNNEL_API_BASE", "http://localhost:8080")
 _API_CACHE: dict[str, dict] = {}  # memory cache: "source:Jdbc" → parsed response
 _ENGINE_AVAILABLE: bool | None = None  # None = not checked yet
@@ -545,6 +547,79 @@ def _find_metadata_export_sh() -> str | None:
 
 # ─── Unified metadata fetcher (two-tier priority) ───
 
+def _connector_lookup_key(name: str) -> str:
+    """Reduce a connector name to what is the same across spellings.
+
+    Case and separators carry no meaning in a plugin name, so `jdbc`, `JDBC`
+    and `Jdbc` are one connector, and `mysql-cdc`, `MySQL-CDC` and `MySqlCdc`
+    are another.
+    """
+    return re.sub(r"[^a-z0-9]", "", (name or "").lower())
+
+
+def canonicalize_connector(
+    name: str, plugin_type: str | None = None,
+) -> tuple[str | None, list[str]]:
+    """Resolve a plan's connector name to a registered one.
+
+    Returns `(canonical_name, candidates)`. `canonical_name` is set only when
+    the name resolves to exactly one registered connector; otherwise it is
+    `None` and `candidates` lists the registered names the caller could have
+    meant.
+
+    Resolution is deliberately limited to spellings of the same name --
+    case, separators, and for transforms a trailing "transform" (so
+    `SQLTransform` resolves to `Sql`). It does **not** guess at abbreviations:
+    `File` is not resolved to `LocalFile`, because 13 registered connectors
+    end in `File` (`LocalFile`, `S3File`, `OssFile`, `HdfsFile`, `SftpFile`
+    and more), and silently choosing one would point a job at the wrong
+    storage system. Those names come back as candidates instead, which is
+    information the caller can act on; a wrong guess is not.
+    """
+    registered: list[str] = []
+    try:
+        catalog = list_connector_names()
+    except Exception:  # noqa: BLE001 - registry unavailable is not fatal here
+        return (None, [])
+    buckets = {"source": "sources", "sink": "sinks", "transform": "transforms"}
+    keys = [buckets[plugin_type]] if plugin_type in buckets else list(buckets.values())
+    for key in keys:
+        registered.extend(catalog.get(key, []))
+
+    if name in registered:
+        return (name, [])
+
+    # De-duplicate first. Several connectors are registered under more than one
+    # type -- `Jdbc` is both a source and a sink -- so without this a lookup
+    # that is not scoped to a type sees the same name twice and calls one
+    # connector ambiguous with itself.
+    index: dict[str, list[str]] = {}
+    for candidate in dict.fromkeys(registered):
+        index.setdefault(_connector_lookup_key(candidate), []).append(candidate)
+
+    wanted = _connector_lookup_key(name)
+    for probe in [wanted] + (
+        # `SQLTransform` is the transform `Sql` with its kind spelled out.
+        [wanted[: -len("transform")]]
+        if plugin_type == "transform" and wanted.endswith("transform")
+        and len(wanted) > len("transform")
+        else []
+    ):
+        matches = index.get(probe, [])
+        if len(matches) == 1:
+            return (matches[0], [])
+        if len(matches) > 1:
+            return (None, sorted(matches))
+
+    # No spelling of this name is registered. Offer the names that contain it,
+    # which is how `File` surfaces the file connectors.
+    near = sorted(
+        candidate for key, names in index.items() for candidate in names
+        if wanted and (wanted in key or key in wanted)
+    )
+    return (None, near)
+
+
 def fetch_connector_metadata(
     plugin_name: str, plugin_type: str,
 ) -> dict | None:
@@ -574,7 +649,26 @@ def fetch_connector_metadata(
             logger.info(f"Metadata for {plugin_type}:{plugin_name} from runtime JSON")
             return detail
 
-    logger.warning(f"No metadata found for {plugin_type}:{plugin_name}")
+    # Tier 3: the name as written is not registered, but a different spelling
+    # of it may be. Planner output is free text, so `jdbc`, `MYSQL-CDC` and
+    # `SQLTransform` all reach here for connectors whose metadata exists.
+    # Only reached once the name as given has already failed, so a lookup that
+    # worked before behaves identically.
+    canonical, candidates = canonicalize_connector(plugin_name, plugin_type)
+    if canonical and canonical != plugin_name:
+        logger.info(
+            f"Resolved {plugin_type}:{plugin_name} to registered name "
+            f"{canonical}"
+        )
+        return fetch_connector_metadata(canonical, plugin_type)
+
+    if candidates:
+        logger.warning(
+            f"No metadata found for {plugin_type}:{plugin_name} — "
+            f"registered names it could mean: {', '.join(candidates)}"
+        )
+    else:
+        logger.warning(f"No metadata found for {plugin_type}:{plugin_name}")
     return None
 
 
@@ -734,6 +828,7 @@ KEYWORD_ALIASES: dict[str, list[str]] = {
     "rabbitmq": ["RabbitMQ"],
     "rocketmq": ["RocketMQ"],
     "activemq": ["ActiveMQ"],
+    "jms": ["Jms"],
     "mqtt": ["Mqtt"],
     "sqs": ["AmazonSqs"],
 
@@ -1252,13 +1347,22 @@ def validate_connector_options(
 
     # Only absolutely_required options are truly mandatory.
     # Conditional required options depend on trigger conditions.
+    #
+    # An option can be both "required" in the connector's OptionRule and
+    # carry a defaultValue -- e.g. JdbcSinkOptions.SCHEMA_SAVE_MODE, which
+    # SeaTunnel defaults to CREATE_SCHEMA_WHEN_NOT_EXIST when omitted. Such
+    # an option is required to have *some* value, which the engine already
+    # supplies; the user leaving it out is not a missing option.
     abs_required_keys = set()
     all_required_keys = set()
+    defaulted_keys = set()
     for opt in type_detail.get("required", []):
         all_required_keys.add(opt["key"])
         rule_type = opt.get("rule_type", "absolutely_required")
         if rule_type == "absolutely_required":
             abs_required_keys.add(opt["key"])
+        if opt.get("default") is not None:
+            defaulted_keys.add(opt["key"])
 
     optional_keys = {opt["key"] for opt in type_detail.get("optional", [])}
     all_known = all_required_keys | optional_keys
@@ -1279,7 +1383,7 @@ def validate_connector_options(
 
     missing = set()
     for key in abs_required_keys:
-        if key in provided_keys:
+        if key in provided_keys or key in defaulted_keys:
             continue
         fallbacks = fallback_map.get(key, set())
         if not (fallbacks & provided_keys):

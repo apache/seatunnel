@@ -45,6 +45,23 @@ While Overview is open and the job is running, the page polls both endpoints eve
 
 No chart data is written to disk.
 
+### Metrics push cadence on workers
+
+Workers push their local task metrics into the cluster IMap behind these endpoints on a schedule.
+The interval is `job-metrics-backup-interval` (seconds, default `10`) under `seatunnel.engine` in
+`seatunnel.yaml`:
+
+```yaml
+seatunnel:
+  engine:
+    # How often (seconds) each worker persists its local task metrics, default 10
+    job-metrics-backup-interval: 10
+```
+
+The REST poll interval controls how often the UI re-reads the latest snapshot; this option controls
+how often workers produce a new snapshot. Lowering it makes charts fresher at the cost of more
+inter-node metric traffic. It takes effect on worker restart.
+
 ## Shared fetch and chart contract
 
 Follow-up observability views such as the runtime graph ([#11351](https://github.com/apache/seatunnel/issues/11351)) and backpressure diagnosis ([#11352](https://github.com/apache/seatunnel/issues/11352)) should reuse these building blocks instead of adding another poll or chart library.

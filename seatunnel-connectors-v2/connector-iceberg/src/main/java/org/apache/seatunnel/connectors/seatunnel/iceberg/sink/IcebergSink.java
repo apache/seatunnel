@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.connectors.seatunnel.iceberg.sink;
 
+import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.common.SeaTunnelAPIErrorCode;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.serialization.DefaultSerializer;
@@ -34,6 +35,7 @@ import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.factory.CatalogFactory;
 import org.apache.seatunnel.api.table.schema.SchemaChangeType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.common.constants.JobMode;
 import org.apache.seatunnel.common.constants.PluginType;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSinkConfig;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.exception.IcebergConnectorException;
@@ -78,6 +80,18 @@ public class IcebergSink
     @Override
     public String getPluginName() {
         return PLUGIN_NAME;
+    }
+
+    /** Validates that full-table overwrite can publish the complete batch in one commit. */
+    @Override
+    public void setJobContext(JobContext jobContext) {
+        if (config.isOverwriteModeEnabled()
+                && jobContext != null
+                && (jobContext.getJobMode() == JobMode.STREAMING
+                        || jobContext.isEnableCheckpoint())) {
+            throw new IllegalArgumentException(
+                    "iceberg.table.overwrite-mode-enabled requires a batch job without periodic checkpoints");
+        }
     }
 
     @Override

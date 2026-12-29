@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.translation.spark.sink.write;
 
+import org.apache.seatunnel.api.sink.DirtyDataAwareSinkWriter;
 import org.apache.seatunnel.api.sink.MultiTableResourceManager;
 import org.apache.seatunnel.api.sink.SinkCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
@@ -91,7 +92,7 @@ public class SeaTunnelSparkDataWriter<CommitInfoT, StateT> implements DataWriter
         }
         SeaTunnelSparkWriterCommitMessage<CommitInfoT> seaTunnelSparkWriterCommitMessage =
                 new SeaTunnelSparkWriterCommitMessage<>(latestCommitInfoT);
-        cleanCommitInfo();
+        latestCommitInfoT = null;
         sinkWriter.close();
         context.getEventListener().onEvent(new WriterCloseEvent());
         try {
@@ -106,21 +107,36 @@ public class SeaTunnelSparkDataWriter<CommitInfoT, StateT> implements DataWriter
 
     @Override
     public void abort() throws IOException {
-        sinkWriter.abortPrepare();
-        if (sinkCommitter != null) {
-            if (latestCommitInfoT == null) {
-                sinkCommitter.abort(Collections.emptyList());
-            } else {
-                sinkCommitter.abort(Collections.singletonList(latestCommitInfoT));
+        Throwable abortFailure = null;
+        try {
+            sinkWriter.abortPrepare();
+        } catch (Throwable e) {
+            abortFailure = e;
+            throw e;
+        } finally {
+            CommitInfoT commitInfo = latestCommitInfoT;
+            latestCommitInfoT = null;
+            if (sinkCommitter != null) {
+                try {
+                    sinkCommitter.abort(
+                            commitInfo == null
+                                    ? Collections.emptyList()
+                                    : Collections.singletonList(commitInfo));
+                } catch (Throwable e) {
+                    if (abortFailure != null) {
+                        abortFailure.addSuppressed(e);
+                    } else {
+                        throw e;
+                    }
+                }
             }
         }
-        cleanCommitInfo();
-    }
-
-    private void cleanCommitInfo() {
-        latestCommitInfoT = null;
     }
 
     @Override
-    public void close() throws IOException {}
+    public void close() throws IOException {
+        if (sinkWriter instanceof DirtyDataAwareSinkWriter) {
+            ((DirtyDataAwareSinkWriter<?, ?, ?>) sinkWriter).closeCollector();
+        }
+    }
 }
