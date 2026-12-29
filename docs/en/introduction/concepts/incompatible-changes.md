@@ -13,6 +13,14 @@ You need to check this document before you upgrade to related version.
 - **Migration Guide**: For unambiguous local timestamps, configure the same `zone_id` on the source and sink. To preserve every instant across daylight-saving transitions, keep tree-model time or table-model TIME keys as `BIGINT` epoch milliseconds throughout the job, or use `zone_id = "UTC"` on both sides. Use UTC on both sides to preserve table-model TIMESTAMP FIELD values and their target type; numeric timestamp-key support does not apply to these FIELD columns. To retain previous sink timestamp conversion results, set the sink `zone_id = "UTC"`; this also changes a previously non-UTC client session, so review session/query behavior. When switching to the intended local time zone, remove any timestamp adjustments previously used to compensate for UTC conversion, such as subtracting eight hours for `Asia/Shanghai`. This change does not rewrite existing rows; correct previously shifted data separately if needed.
 
 
+### Text sources apply `null_format` to nested values
+
+Text readers now convert exact matches for `null_format` to `null` in array elements,
+map values and nested row fields. For example, with `null_format = "NA"`, a nested
+string previously read as `"NA"` now becomes `null`. Map keys retain their literal values.
+If your data contains the marker as ordinary text, choose a distinct marker and update
+both the input's null markers and the reader configuration before upgrading.
+
 ### Paimon source: stable split identifiers
 
 Paimon source now uses its generated split ID instead of the underlying Paimon split string

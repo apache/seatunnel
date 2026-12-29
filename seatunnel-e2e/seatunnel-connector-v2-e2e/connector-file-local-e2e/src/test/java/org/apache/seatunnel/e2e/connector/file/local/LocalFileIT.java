@@ -17,10 +17,12 @@
 
 package org.apache.seatunnel.e2e.connector.file.local;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileSystemType;
 import org.apache.seatunnel.connectors.seatunnel.file.hadoop.HadoopFileSystemProxy;
 import org.apache.seatunnel.connectors.seatunnel.file.local.catalog.LocalFileCatalog;
@@ -444,6 +446,35 @@ public class LocalFileIT extends TestSuiteBase {
         helper.execute("/text/fake_to_local_file_with_encoding.conf");
         helper.execute("/text/local_file_text_to_console_with_encoding.conf");
         helper.execute("/text/local_file_null_format_assert.conf");
+        assertNullFormatArrays(container);
+    }
+
+    private void assertNullFormatArrays(TestContainer container)
+            throws IOException, InterruptedException {
+        // The sink can run on a different worker. Match rows by id regardless of file order.
+        ObjectNode numbersById = JsonUtils.createObjectNode();
+        container.executeExtraCommands(
+                engine -> {
+                    Container.ExecResult output =
+                            engine.execInContainer(
+                                    "sh",
+                                    "-c",
+                                    "if test -d /tmp/seatunnel/text_null_format; then "
+                                            + "find /tmp/seatunnel/text_null_format -type f "
+                                            + "-name '*.json' -exec awk '1' {} +; fi");
+                    Assertions.assertEquals(0, output.getExitCode(), output.getStderr());
+                    for (String line : output.getStdout().split("\\R")) {
+                        if (!line.trim().isEmpty()) {
+                            ObjectNode row = JsonUtils.parseObject(line);
+                            String id = row.get("f1").asText();
+                            Assertions.assertFalse(numbersById.has(id), "Duplicate row " + id);
+                            numbersById.set(id, row.get("numbers"));
+                        }
+                    }
+                });
+        Assertions.assertEquals(JsonUtils.parseArray("[null, 2, 3]"), numbersById.get("1"));
+        Assertions.assertEquals(JsonUtils.parseArray("[1, null, 3]"), numbersById.get("2"));
+        Assertions.assertEquals(JsonUtils.parseArray("[1, 2, null]"), numbersById.get("3"));
     }
 
     @TestTemplate
