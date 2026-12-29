@@ -1865,48 +1865,65 @@ public class TaskExecutionService implements DynamicMetricsProvider {
          */
         private boolean runChildCall(TaskTracker tracker) {
             TaskGroupExecutionTracker group = tracker.taskGroupExecutionTracker;
-            if (group.isStopping()) {
-                return true;
-            }
-            Long id = tracker.task.getTaskID();
-            synchronized (group.childCalls) {
-                if (group.isStopping()) {
-                    return true;
-                }
-                group.childCalls.put(id, myThread);
-            }
-
-            boolean done = false;
-            Throwable failure = null;
+            // Keep the timer active through fallback close. A slow writer must not pin the
+            // shared worker and prevent another group from making progress.
             try {
                 if (exclusiveTaskTracker.get() == null) {
                     synchronized (timer) {
                         timer.timerStart(tracker);
                     }
                 }
-                myThread.setContextClassLoader(group.context.getClassLoaders().get(id));
-                done = tracker.task.call().isDone();
-            } catch (Throwable error) {
-                failure = error;
+                boolean done = false;
+                try {
+                    myThread.setContextClassLoader(
+                            group.context.getClassLoaders().get(tracker.task.getTaskID()));
+                    done = invokeChildTask(tracker);
+                } catch (Throwable failure) {
+                    if (!(failure instanceof InterruptedException && group.isCancel.get())) {
+                        group.exception(failure);
+                        // Interrupt siblings before a potentially slow fallback close.
+                        if (!group.isCancel.get()) {
+                            group.cancelAllTask();
+                        }
+                        logger.warning("Exception in " + tracker.task, failure);
+                    }
+                }
+                if (!done && group.isStopping()) {
+                    try {
+                        tracker.task.close();
+                    } catch (Throwable failure) {
+                        logger.severe("Close task error: " + tracker.task, failure);
+                    } finally {
+                        Thread.interrupted();
+                    }
+                    return true;
+                }
+                return done;
             } finally {
                 synchronized (timer) {
                     timer.timerStop();
                 }
+            }
+        }
+
+        private boolean invokeChildTask(TaskTracker tracker) throws Exception {
+            TaskGroupExecutionTracker group = tracker.taskGroupExecutionTracker;
+            Long id = tracker.task.getTaskID();
+            synchronized (group.childCalls) {
+                if (group.isStopping()) {
+                    return false;
+                }
+                group.childCalls.put(id, myThread);
+            }
+            try {
+                return tracker.task.call().isDone();
+            } finally {
                 synchronized (group.childCalls) {
                     group.childCalls.remove(id);
                 }
-                // Do not carry this call's interrupt into taskDone(), IPC or another task.
+                // Do not carry the call's interrupt into close(), IPC or another task.
                 Thread.interrupted();
             }
-
-            if (failure != null) {
-                if (!(failure instanceof InterruptedException && group.isCancel.get())) {
-                    group.exception(failure);
-                    logger.warning("Exception in " + tracker.task, failure);
-                }
-                return true;
-            }
-            return done || group.isStopping();
         }
     }
 
@@ -2092,7 +2109,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
          * @param task the task that completed
          */
         void taskDone(Task task) {
-            // Cooperative workers may skip close() on failure or cancellation.
+            // Startup may have stopped before a worker took ownership of the task.
             if (runner != null && task instanceof SeaTunnelTask) {
                 ((SeaTunnelTask) task).cancelPendingRestore();
             }

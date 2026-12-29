@@ -113,6 +113,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
     private final SinkAction<T, StateT, CommitInfoT, AggregatedCommitInfoT> sinkAction;
     private SinkWriter<T, CommitInfoT, StateT> writer;
     private Context writerContext;
+    private boolean processWriterCloseStarted;
 
     private transient Optional<Serializer<CommitInfoT>> commitInfoSerializer;
     private transient Optional<Serializer<StateT>> writerStateSerializer;
@@ -278,6 +279,15 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
     @Override
     public void close() throws IOException {
         super.close();
+        if (runningTask.getExecutionContext() != null
+                && runningTask.getExecutionContext().isIsolatedProcess()) {
+            // A child can stop before restore creates the writer, or re-enter cleanup after
+            // writer.close() itself failed. Never repeat a close-side commit.
+            if (writer == null || processWriterCloseStarted) {
+                return;
+            }
+            processWriterCloseStarted = true;
+        }
         JobProcessLease.check();
         writer.close();
         drainCollectedTerminalWriteOutcomes();

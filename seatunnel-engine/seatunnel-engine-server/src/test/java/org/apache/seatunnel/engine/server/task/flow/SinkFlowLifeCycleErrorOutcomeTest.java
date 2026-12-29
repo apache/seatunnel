@@ -27,6 +27,7 @@ import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
@@ -66,6 +67,25 @@ class SinkFlowLifeCycleErrorOutcomeTest {
 
     private static final TaskLocation TASK_LOCATION =
             new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 2L, 0);
+
+    @Test
+    void childFallbackSkipsMissingOrAlreadyClosingWriter() throws Exception {
+        TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
+        Mockito.when(context.isIsolatedProcess()).thenReturn(true);
+        SinkFlowLifeCycle<SeaTunnelRow, String, String, String> pending =
+                createFlow(new SeaTunnelMetricsContext(), null, null);
+        Mockito.when(pending.getRunningTask().getExecutionContext()).thenReturn(context);
+        pending.close();
+
+        SinkWriter<SeaTunnelRow, String, String> writer = Mockito.mock(SinkWriter.class);
+        Mockito.doThrow(new IOException("writer close failed")).when(writer).close();
+        SinkFlowLifeCycle<SeaTunnelRow, String, String, String> failed =
+                createFlow(new SeaTunnelMetricsContext(), writer, null);
+        Mockito.when(failed.getRunningTask().getExecutionContext()).thenReturn(context);
+        Assertions.assertThrows(IOException.class, failed::close);
+        failed.close();
+        Mockito.verify(writer).close();
+    }
 
     @Test
     void routedErrorDoesNotReportMainSinkSuccess() throws Exception {

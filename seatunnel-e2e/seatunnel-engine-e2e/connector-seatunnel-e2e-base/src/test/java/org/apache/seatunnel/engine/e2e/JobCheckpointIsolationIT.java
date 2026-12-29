@@ -154,13 +154,19 @@ public class JobCheckpointIsolationIT {
 
     @Test
     public void testCheckpointErrorInOneJobDoesNotPerturbAnotherJob() throws Exception {
-        verifyIsolation(0);
+        verifyIsolation(0, ThreadShareMode.OFF);
     }
 
     /** Exercise the same failure and restore with a dedicated master and two workers. */
     @Test
     public void testCheckpointIsolationWithJobProcesses() throws Exception {
-        verifyIsolation(2);
+        verifyIsolation(2, ThreadShareMode.OFF);
+    }
+
+    /** The failed cooperative writer must close before the replacement starts. */
+    @Test
+    public void cooperativeWriterClosesBeforeRestoreInJobProcess() throws Exception {
+        verifyIsolation(2, ThreadShareMode.ALL);
     }
 
     /** A half-written checkpoint must never replace the last durable sink state on retry. */
@@ -902,7 +908,7 @@ public class JobCheckpointIsolationIT {
                                         == 2);
     }
 
-    private void verifyIsolation(int processLimit) throws Exception {
+    private void verifyIsolation(int processLimit, ThreadShareMode mode) throws Exception {
         prepareProbeDirectory();
 
         String testClusterName = "JobCheckpointIsolationIT-" + UUID.randomUUID();
@@ -921,6 +927,7 @@ public class JobCheckpointIsolationIT {
                             : getSeaTunnelConfig(testClusterName);
             if (processLimit > 0) {
                 workerConfig.getEngineConfig().setJobProcessLimit(processLimit);
+                workerConfig.getEngineConfig().setTaskExecutionThreadShareMode(mode);
             }
             masterNode = SeaTunnelServerStarter.createMasterHazelcastInstance(masterConfig);
             if (processLimit > 0) {
@@ -930,6 +937,7 @@ public class JobCheckpointIsolationIT {
                 SeaTunnelConfig other = getSeaTunnelConfig(testClusterName);
                 other.getEngineConfig().getSlotServiceConfig().setSlotNum(3);
                 other.getEngineConfig().setJobProcessLimit(processLimit);
+                other.getEngineConfig().setTaskExecutionThreadShareMode(mode);
                 // Exercise nested local callbacks with the same small pool as a two-CPU worker.
                 workerConfig
                         .getHazelcastConfig()
@@ -1022,6 +1030,22 @@ public class JobCheckpointIsolationIT {
                     count(faultyEvents, CheckpointIsolationProbeLog.WRITER),
                     "the faulty job must have exactly one initial and one restored writer: "
                             + faultyEvents);
+
+            if (processLimit > 0) {
+                // The failed writer must close before the replacement is created.
+                List<Event> writers =
+                        faultyEvents.stream()
+                                .filter(
+                                        event ->
+                                                event.is(CheckpointIsolationProbeLog.WRITER)
+                                                        || event.is(
+                                                                CheckpointIsolationProbeLog.CLOSE))
+                                .collect(Collectors.toList());
+                Assertions.assertEquals(3, writers.size(), faultyEvents.toString());
+                Assertions.assertTrue(writers.get(1).is(CheckpointIsolationProbeLog.CLOSE));
+                Assertions.assertEquals(
+                        writerIdentity(writers.get(0)), writerIdentity(writers.get(1)));
+            }
 
             // 2. The neighbour job never noticed the faulty job's checkpoint error.
             Assertions.assertEquals(

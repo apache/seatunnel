@@ -844,6 +844,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             futures.add(loop);
             assertEquals(CANCELED, skipped.get(5, TimeUnit.SECONDS).getExecutionState());
             Mockito.verify(queued, Mockito.never()).call();
+            Mockito.verify(queued).close();
 
             Thread shared = null;
             Long previous = null;
@@ -885,6 +886,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                 assertEquals(CANCELED, state.getExecutionState());
                 assertEquals(execution, state.getExecutionId());
                 Mockito.verify(task).call();
+                Mockito.verify(task).close();
                 shared = current;
                 previous = execution;
             }
@@ -902,6 +904,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                             .get(5, TimeUnit.SECONDS)
                             .getExecutionState());
             Mockito.verify(sibling, Mockito.times(2)).call();
+            Mockito.verify(sibling, Mockito.never()).close();
             Assertions.assertFalse(loop.isDone());
 
             verifyChildFailureAfterYield(child);
@@ -927,6 +930,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                         failure -> {});
         assertEquals(CANCELED, early.get(5, TimeUnit.SECONDS).getExecutionState());
         Mockito.verify(beforeInit, Mockito.never()).init();
+        Mockito.verify(beforeInit, Mockito.never()).close();
     }
 
     private void verifyChildFailureAfterYield(TaskExecutionService child) throws Exception {
@@ -944,15 +948,20 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         Mockito.when(failing.getTaskID()).thenReturn(2L);
         Mockito.when(failing.isThreadsShare()).thenReturn(true);
         Mockito.when(failing.call()).thenThrow(new IllegalStateException("sibling failed"));
+        Mockito.doThrow(new IllegalStateException("close failed")).when(failing).close();
         Future<TaskExecutionState> failed =
                 deployLocalTask(
                         child,
                         new TaskGroupDefaultImpl(
                                 newTaskGroupLocation(), "failure", List.of(yielding, failing)));
         queued.countDown();
-        assertEquals(FAILED, failed.get(5, TimeUnit.SECONDS).getExecutionState());
+        TaskExecutionState state = failed.get(5, TimeUnit.SECONDS);
+        assertEquals(FAILED, state.getExecutionState());
+        assertTrue(state.getThrowableMsg().contains("sibling failed"));
         Mockito.verify(yielding).call();
         Mockito.verify(failing).call();
+        Mockito.verify(failing).close();
+        Mockito.verify(yielding).close();
     }
 
     private void verifyPromotedChildCancel(
@@ -1006,6 +1015,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         Assertions.assertFalse(dirty.get());
         Mockito.verify(promoted, Mockito.times(2)).call();
         Mockito.verify(promoted).cancelPendingRestore();
+        Mockito.verify(promoted).close();
     }
 
     @Test

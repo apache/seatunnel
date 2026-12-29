@@ -110,6 +110,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.platform.commons.support.ReflectionSupport;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
@@ -191,19 +192,32 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         return config;
     }
 
-    /** Blocking writer task whose fallback close() pauses on a cross-process counter barrier. */
+    /** Writer task whose fallback close() pauses on a cross-process counter barrier. */
     public static final class BarrierCloseTask extends TestTask {
         private final long taskId;
         private final String logPath;
         private transient TaskExecutionContext context;
-
         private final long jobId;
+        private final boolean failOnCall;
 
         public BarrierCloseTask(long jobId, long taskId, Path logPath) {
+            this(jobId, taskId, logPath, false);
+        }
+
+        private BarrierCloseTask(long jobId, long taskId, Path logPath, boolean failOnCall) {
             super(new AtomicBoolean(false), 50, false);
             this.taskId = taskId;
             this.logPath = logPath.toString();
             this.jobId = jobId;
+            this.failOnCall = failOnCall;
+        }
+
+        @Override
+        public ProgressState call() {
+            if (failOnCall) {
+                throw new IllegalStateException("Injected cooperative writer failure");
+            }
+            return super.call();
         }
 
         @Override
@@ -1457,14 +1471,17 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
     }
 
     /**
-     * R1: A non-last blocking task group must complete fallback close() before reporting terminal
-     * status while a sibling keeps the child JVM alive, preventing an old close-side commit from
-     * racing with a replacement attempt.
+     * A non-last task group must complete fallback close() before reporting terminal status while a
+     * sibling keeps the child JVM alive, preventing an old close-side commit from racing with a
+     * replacement attempt.
      */
-    @Test
+    @ParameterizedTest
+    @EnumSource(
+            value = ThreadShareMode.class,
+            names = {"OFF", "ALL"})
     @Timeout(30)
-    void nonLastGroupFinishesCloseBeforeReportingTerminalStatus(@TempDir Path temp)
-            throws Exception {
+    void nonLastGroupFinishesCloseBeforeReportingTerminalStatus(
+            ThreadShareMode mode, @TempDir Path temp) throws Exception {
         Path sinkLog = temp.resolve("sink-commits.log");
         long jobId = 71001L;
         TaskGroupLocation g1 = new TaskGroupLocation(jobId, 1, 1L);
@@ -1510,7 +1527,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
 
         EngineConfig config = new EngineConfig();
         config.setJobProcessLimit(1);
-        config.setTaskExecutionThreadShareMode(ThreadShareMode.OFF);
+        config.setTaskExecutionThreadShareMode(mode);
+        boolean failOnCall = mode == ThreadShareMode.ALL;
 
         try (JobProcessManager manager =
                 new JobProcessManager(owner, config, stores, CompletableFuture.EXECUTOR, null)) {
@@ -1529,11 +1547,13 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                                             jobId,
                                             102L,
                                             g1,
-                                            new BarrierCloseTask(jobId, 1L, sinkLog)))
+                                            new BarrierCloseTask(jobId, 1L, sinkLog, failOnCall)))
                             .isSuccess());
 
-            // Cancel non-last group g1 while sibling g2 keeps the same child JVM alive.
-            manager.cancel(g1);
+            // The cooperative task fails on its own. Cancel the blocking task explicitly.
+            if (!failOnCall) {
+                manager.cancel(g1);
+            }
             assertTrue(closeEntered.await(15, TimeUnit.SECONDS));
 
             // While g1's close() is paused, terminal status MUST NOT be reported to the master.
@@ -1543,7 +1563,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                     "Terminal status reported before non-last task group close() finished");
             assertFalse(Files.exists(sinkLog));
 
-            // Release close() -> old commit finishes first, then terminal CANCELED is reported.
+            // Release close() -> old commit finishes first, then the terminal state is reported.
             allowCloseToFinish.countDown();
             await().atMost(15, TimeUnit.SECONDS)
                     .until(
@@ -1551,6 +1571,9 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                                     reported.stream()
                                             .anyMatch(s -> g1.equals(s.getTaskGroupLocation())));
 
+            assertEquals(
+                    failOnCall ? ExecutionState.FAILED : ExecutionState.CANCELED,
+                    reported.get(0).getExecutionState());
             assertTrue(Files.exists(sinkLog));
             assertEquals("old-close-committed\n", Files.readString(sinkLog));
             // Sibling g2 is still running in the exact same child JVM.
