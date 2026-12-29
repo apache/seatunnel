@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.parser;
 
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableChangeColumnEvent;
@@ -213,6 +214,27 @@ public class CustomAlterTableParserListener extends MySqlParserBaseListener
         super.exitAlterByChangeColumn(ctx);
     }
 
+    /**
+     * {@code RENAME COLUMN old TO new} keeps the column definition, so the event carries only the
+     * new name. The schema change resolver completes it with the definition of the renamed column.
+     * Column names are case-insensitive in MySQL, and Debezium keeps the name of a column that a
+     * rename changes only in case, so such a rename has no event.
+     */
+    @Override
+    public void enterAlterByRenameColumn(MySqlParser.AlterByRenameColumnContext ctx) {
+        String oldColumnName = parser.parseName(ctx.oldColumn);
+        String newColumnName = parser.parseName(ctx.newColumn);
+        if (StringUtils.isNotBlank(newColumnName)
+                && !StringUtils.equalsIgnoreCase(oldColumnName, newColumnName)) {
+            changes.add(
+                    AlterTableChangeColumnEvent.change(
+                            tableIdentifier,
+                            oldColumnName,
+                            PhysicalColumn.builder().name(newColumnName).build()));
+        }
+        super.enterAlterByRenameColumn(ctx);
+    }
+
     @Override
     public void enterAlterByDropColumn(MySqlParser.AlterByDropColumnContext ctx) {
         String removedColName = parser.parseName(ctx.uid());
@@ -242,5 +264,23 @@ public class CustomAlterTableParserListener extends MySqlParserBaseListener
     @Override
     public org.apache.seatunnel.api.table.catalog.Column toSeatunnelColumn(Column column) {
         return MySqlTypeUtils.convertToSeaTunnelColumn(column, dbzConnectorConfig);
+    }
+
+    /**
+     * {@code SET} and {@code ENUM} do not take a length: Debezium keeps their option list in {@link
+     * Column#enumValues()} and the value of {@link Column#length()} is only a bookkeeping count
+     * ({@code 2 * options - 1}). Appending it would produce a type such as {@code SET(5)}, which is
+     * not valid DDL, and that value reaches generated auto-create statements through {@code
+     * org.apache.seatunnel.api.table.catalog.Column#getSourceType()} (see <a
+     * href="https://github.com/apache/seatunnel/issues/12354">issue #12354</a>). Render the option
+     * list instead, the way the base implementation renders length and scale for other types.
+     */
+    @Override
+    public String getSourceColumnTypeWithLengthScale(Column column) {
+        List<String> enumValues = column.enumValues();
+        if (enumValues != null && !enumValues.isEmpty()) {
+            return String.format("%s(%s)", column.typeName(), String.join(",", enumValues));
+        }
+        return SeatunnelDDLParser.super.getSourceColumnTypeWithLengthScale(column);
     }
 }

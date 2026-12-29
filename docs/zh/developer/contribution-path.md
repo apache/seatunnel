@@ -70,7 +70,7 @@ title: 贡献路径
 
 - [贡献 Transform-V2 插件](./contribute-transform-v2-guide.md)
 - [Transform 插件体系](../architecture/transform-plugin-system.md)
-- [Transforms 目录](../transforms)
+- [Transforms 目录](../transforms/overview.md)
 
 ### 性能贡献
 
@@ -132,6 +132,16 @@ title: 贡献路径
 
 对代码贡献来说，不要把无关清理和真实修复混在一起。
 
+### `dev` 分支的审批规则
+
+现有一票审批、`Build` 检查和合并队列规则继续生效。对于受保护路径，GitHub 的 **Protected paths review** 规则额外要求 ASF 管理的 SeaTunnel Committer 团队（`apache/seatunnel-committers`）提供两票审批。有影响评审内容的提交更新后，GitHub 会撤销过期审批。项目团队的合并队列备用路径不会绕过这条独立规则。
+
+受保护范围包括 Zeta 的运行代码与启动配置、Flink 和 Spark 的适配与启动代码、共用运行时 API，以及 JDBC、Kafka、MySQL CDC 和共享 CDC、文件模块中指定的读写、恢复与提交路径。PostgreSQL 系还包括 PostgreSQL CDC、openGauss CDC、共用的 PostgreSQL CDC 基础模块，以及 PostgreSQL（含旧版兼容模式）、openGauss、Kingbase、HighGo、Greenplum、CockroachDB、Aurora DSQL 和 Redshift 的 JDBC 方言及对应的 Catalog（如有）。ASF 规则、CI 工作流和动作、审批策略文件也在此范围内。普通连接器路径、文档、大多数测试和 Zeta Web UI 继续按现有规则审批。
+
+提示性的 `Review Policy` 状态用于检查匹配的 GitHub 原生团队审批规则是否已生效。审批人数及是否满足合并条件由 GitHub 的合并面板展示，无需配置团队成员读取密钥。原生规则未生效或无法读取时，该状态会报错。维护者应先确认 ASF 已根据 `.asf.yaml` 完成规则同步，再刷新此状态。
+
+规则生效后，需要确认受保护的 fork PR 必须获得团队两票审批，撤销或过期审批无法满足规则，并核对合并队列及其备用路径。普通 PR 仍使用现有审批规则。若要刷新已打开且目标为 `dev` 的 PR 的提示状态，可以手动运行 **SeaTunnel review policy** 并填入 PR 编号。
+
 ## 理解 Backend CI 的覆盖范围
 
 Pull Request 上要求通过的 Backend `Build`，映射自 PR head 仓库（通常是贡献者的 fork）中的 `push` workflow；它不是 base 仓库另外执行的一次完整矩阵。
@@ -146,6 +156,16 @@ workflow 按下面的规则选择 jobs：
 - 如果 CI 范围判断工具执行失败或返回非法结果，workflow 会回退到完整 API 覆盖
 
 判断一次绿色 Backend `Build` 是否包含所有 connector 集成测试分片前，请先查看该 Build 实际列出的 jobs。
+
+### 如果 Build 检查报 "Workflow run detection failed"
+
+这表示在你的 fork 中找不到 PR head 提交对应的 `Build` workflow 运行，并不是测试失败。可以按以下方式恢复：
+
+1. **fork 的 Actions 被禁用。** 打开你 fork 的 **Actions** 标签页：如果显示启用按钮或账单提示（账户级的账单/额度问题会导致所有仓库的 Actions 被禁用），先处理它——Actions 被禁用期间，fork 里不会运行任何构建。
+2. **GitHub 没有为这次 push 创建运行。** 在 fork 的 **Actions** 标签页选择 **Build** workflow，点击 **Run workflow** 并选中 PR 分支；定时的 `Update build status workflow` 会在 15 分钟内把这次运行同步回 PR 的 `Build` 检查。也可以推一个空提交：`git commit --allow-empty -m "Trigger CI" && git push`。
+3. **分支基于旧的 `dev`。** rebase 到最新 `dev` 后重新推送。
+
+如果 fork 中已有运行，但检查超过 15 分钟仍处于失败或排队状态，可以请 committer 在仓库的 **Actions** 标签页手动运行一次 `Update build status workflow`。
 
 ## 哪类首个贡献更容易落地
 

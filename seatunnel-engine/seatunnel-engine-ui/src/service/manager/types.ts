@@ -16,6 +16,10 @@
  */
 
 export interface Monitor {
+  uuid?: string
+  localMember?: boolean
+  error?: string
+  tags?: Record<string, string>
   isMaster: 'true' | 'false'
   processors: string
   host: string
@@ -64,4 +68,37 @@ export interface Monitor {
   'connection.active.count': string
   'client.connection.count': string
   'connection.count': string
+}
+
+export interface UpdateTagsRequest {
+  uuid: string
+  tags: Record<string, string>
+}
+
+export interface UpdateTagsResponse {
+  status: string
+  message: string
+}
+
+export interface WorkerResource {
+  address: string
+  tags?: Record<string, string>
+  totalSlots?: number
+  freeSlots?: number
+  usedSlots?: number
+  dynamicSlot?: boolean
+  totalCpuCores?: number | null
+  availableCpuCores?: number | null
+  totalHeapMemoryBytes?: number | null
+  availableHeapMemoryBytes?: number | null
+  cpuUsage?: number | null
+  memUsage?: number | null
+  // Only the count is displayed: JSON numbers cannot represent every Java long ID.
+  runningJobIds?: unknown[]
+}
+
+export interface WorkerResourceSnapshot {
+  available: boolean
+  collectedAt: number
+  workers: WorkerResource[]
 }

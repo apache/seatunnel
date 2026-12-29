@@ -91,21 +91,24 @@ sink {
 }
 ```
 
-If you need more transform options, see [Transforms Catalog](../transforms) and [Transform Common Options](../transforms/common-options/common-options.md).
+If you need more transform options, see [Transforms Catalog](../transforms/overview.md) and [Transform Common Options](../transforms/common-options/common-options.md).
 
 ## Running From A Source Checkout
 
-If you are running examples from the repository source tree, the example module is:
+If you are running examples from the repository source tree, the example modules are:
 
-- `seatunnel-examples/seatunnel-flink-connector-v2-example`
+- `seatunnel-examples/seatunnel-flink-examples/seatunnel-flink-13-example`
+- `seatunnel-examples/seatunnel-flink-examples/seatunnel-flink-15-example`
+- `seatunnel-examples/seatunnel-flink-examples/seatunnel-flink-20-example`
 
-The example entry point is:
+The example entry points are:
 
-- `org.apache.seatunnel.example.flink.v2.SeaTunnelApiExample`
+- `org.apache.seatunnel.example.flink.SeaTunnelBatchJobExample`
+- `org.apache.seatunnel.example.flink.SeaTunnelStreamingJobExample`
 
 ## Next Steps
 
 - [Quick Start With Flink](../getting-started/locally/quick-start-flink.md)
 - [Flink Translation Layer](../architecture/api-design/flink-translation-layer.md)
-- [Transforms Catalog](../transforms)
+- [Transforms Catalog](../transforms/overview.md)
 - [SeaTunnel Engine](./zeta/about.md) if you want to compare against the default engine

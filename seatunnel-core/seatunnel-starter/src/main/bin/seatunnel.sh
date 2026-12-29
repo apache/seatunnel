@@ -79,6 +79,14 @@ JAVA_OPTS="${JAVA_OPTS} -Dhazelcast.config=${HAZELCAST_CONFIG}"
 # JAVA_OPTS="${JAVA_OPTS} -Xdebug -Xrunjdwp:transport=dt_socket,server=y,address=5000,suspend=n"
 
 # Log4j2 Config
+# Keep validation diagnostics off the JSON protocol's stdout. Set the target before Log4j starts.
+previous_arg=""
+for arg in "${args[@]}"; do
+  if [[ ( "$previous_arg" == "--format" && "$arg" == [Jj][Ss][Oo][Nn] ) || "$arg" == --format=[Jj][Ss][Oo][Nn] ]]; then
+    JAVA_OPTS="${JAVA_OPTS} -Dseatunnel.console.target=SYSTEM_ERR"
+  fi
+  previous_arg="$arg"
+done
 JAVA_OPTS="${JAVA_OPTS} -Dlog4j2.isThreadContextMapInheritable=true"
 if [ -e "${CONF_DIR}/log4j2_client.properties" ]; then
   JAVA_OPTS="${JAVA_OPTS} -Dhazelcast.logging.type=log4j2 -Dlog4j2.configurationFile=${CONF_DIR}/log4j2_client.properties"
@@ -107,6 +115,32 @@ do
     JAVA_OPTS="${JAVA_OPTS} ${JVM_OPTION#*=}"
     break
   fi
+done
+
+# SeaTunnel requires Java 11 or newer. Fail fast with an actionable message instead of letting a
+# JDK 8 launcher abort on the JDK 9+ module flags below with a cryptic "Unrecognized option" error.
+JAVA_MAJOR_VERSION=$(java -version 2>&1 | awk -F '[".]' '/version/ {print ($2 == "1") ? $3 : $2; exit}')
+if [[ -n "$JAVA_MAJOR_VERSION" && "$JAVA_MAJOR_VERSION" -lt 11 ]]; then
+  echo "Error: SeaTunnel requires Java 11 or newer, but Java ${JAVA_MAJOR_VERSION} was detected. Point JAVA_HOME/PATH at a Java 11+ JDK." >&2
+  exit 1
+fi
+
+# These JDK module flags are mandatory on Java 11+: Hazelcast needs reflective access to JDK
+# internals and the Kerberos krb5.conf reload needs the jgss export. They are appended here, not
+# only shipped in the config/jvm_*_options templates, so an in-place upgrade that preserves an old
+# config directory (mounted Docker volume, K8s ConfigMap) cannot silently drop them. Appending a
+# flag twice is harmless, so config files that already carry them stay compatible.
+for module_flag in \
+  "--add-opens=java.base/java.lang=ALL-UNNAMED" \
+  "--add-opens=java.base/java.net=ALL-UNNAMED" \
+  "--add-opens=java.base/java.nio=ALL-UNNAMED" \
+  "--add-opens=java.base/java.util=ALL-UNNAMED" \
+  "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED" \
+  "--add-exports=java.security.jgss/sun.security.krb5=ALL-UNNAMED"; do
+  case " ${JAVA_OPTS} " in
+    *" ${module_flag} "*) ;;
+    *) JAVA_OPTS="${JAVA_OPTS} ${module_flag}" ;;
+  esac
 done
 
 # Ensure HeapDumpPath directory exists to avoid OOM dump failures.
@@ -146,4 +180,17 @@ if [[ -n "$GC_LOG_PATH" ]]; then
   fi
 fi
 
-java ${JAVA_OPTS} -cp ${CLASS_PATH} ${APP_MAIN} "${args[@]}"
+# log4j-api writes this notice to stdout on every JVM newer than Java 8, because
+# sun.reflect.Reflection.getCallerClass no longer exists there. It corrupts the machine readable
+# output of commands that emit JSON, such as `-j <jobId>`, so drop just that line.
+#
+# set -e is active from the top of the script, and grep exits 1 when it emits no lines at all, so
+# the pipeline has to run with errexit off or a command with empty stdout would abort the script
+# before the exit below. PIPESTATUS[0] then reports java's own status rather than grep's.
+# --line-buffered keeps job output streaming when stdout is redirected to a file.
+set +e
+java ${JAVA_OPTS} -cp ${CLASS_PATH} ${APP_MAIN} "${args[@]}" \
+  | grep -v --line-buffered '^WARNING: sun\.reflect\.Reflection\.getCallerClass is not supported'
+JAVA_EXIT_CODE=${PIPESTATUS[0]}
+set -e
+exit ${JAVA_EXIT_CODE}

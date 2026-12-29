@@ -32,7 +32,9 @@ import org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.transform.exception.TransformException;
 import org.apache.seatunnel.transform.sql.zeta.functions.ArrayFunction;
+import org.apache.seatunnel.transform.sql.zeta.functions.CryptoFunction;
 import org.apache.seatunnel.transform.sql.zeta.functions.DateTimeFunction;
+import org.apache.seatunnel.transform.sql.zeta.functions.JsonFunction;
 import org.apache.seatunnel.transform.sql.zeta.functions.MapFunction;
 import org.apache.seatunnel.transform.sql.zeta.functions.NumericFunction;
 import org.apache.seatunnel.transform.sql.zeta.functions.StringFunction;
@@ -76,6 +78,7 @@ import java.time.temporal.TemporalAccessor;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import static java.util.UUID.randomUUID;
@@ -128,6 +131,14 @@ public class ZetaSQLFunction {
     public static final String TRANSLATE = "TRANSLATE";
     public static final String SPLIT = "SPLIT";
     public static final String MURMUR64 = "MURMUR64";
+    public static final String MD5 = "MD5";
+
+    // -------------------------crypto functions----------------------------
+    public static final String AES_ENCRYPT = "AES_ENCRYPT";
+    public static final String AES_DECRYPT = "AES_DECRYPT";
+
+    // -------------------------json functions----------------------------
+    public static final String GET_JSON_OBJECT = "GET_JSON_OBJECT";
 
     // -------------------------numeric functions----------------------------
     public static final String ABS = "ABS";
@@ -194,6 +205,7 @@ public class ZetaSQLFunction {
     public static final String WEEK = "WEEK";
     public static final String YEAR = "YEAR";
     public static final String FROM_UNIXTIME = "FROM_UNIXTIME";
+    public static final String UNIX_TIMESTAMP = "UNIX_TIMESTAMP";
 
     // -------------------------lateralView functions----------------------------
     public static final String EXPLODE = "EXPLODE";
@@ -205,6 +217,7 @@ public class ZetaSQLFunction {
     public static final String IFNULL = "IFNULL";
     public static final String NULLIF = "NULLIF";
     public static final String MULTI_IF = "MULTI_IF";
+    public static final String IF = "IF";
 
     public static final String UUID = "UUID";
 
@@ -277,6 +290,21 @@ public class ZetaSQLFunction {
             SignedExpression signedExpression = (SignedExpression) expression;
             if (signedExpression.getSign() == '-') {
                 Object value = computeForValue(signedExpression.getExpression(), inputFields);
+                if (value == null) {
+                    return null;
+                }
+                if (value instanceof Byte) {
+                    return (byte) -((Byte) value);
+                }
+                if (value instanceof Short) {
+                    return (short) -((Short) value);
+                }
+                if (value instanceof Float) {
+                    return -((Float) value);
+                }
+                if (value instanceof BigDecimal) {
+                    return ((BigDecimal) value).negate();
+                }
                 if (value instanceof Integer) {
                     return -((Integer) value);
                 }
@@ -289,8 +317,8 @@ public class ZetaSQLFunction {
                 if (value instanceof Number) {
                     return -((Number) value).doubleValue();
                 }
-            } else {
-                return computeForValue(signedExpression, inputFields);
+            } else if (signedExpression.getSign() == '+') {
+                return computeForValue(signedExpression.getExpression(), inputFields);
             }
         }
         if (expression instanceof DoubleValue) {
@@ -375,6 +403,11 @@ public class ZetaSQLFunction {
                 return multiIfFunction(function, inputFields);
             }
 
+            // Special handling for IF to properly evaluate comparison expressions
+            if (IF.equalsIgnoreCase(functionName)) {
+                return ifFunction(function, inputFields);
+            }
+
             // Standard handling for other functions
             ExpressionList<Expression> expressionList =
                     (ExpressionList<Expression>) function.getParameters();
@@ -456,7 +489,7 @@ public class ZetaSQLFunction {
     public Object executeFunctionExpr(
             String functionName, List<Object> args, Expression expression) {
         SeaTunnelDataType<?> targetType = zetaSQLType.getExpressionType(expression);
-        switch (functionName.toUpperCase()) {
+        switch (functionName.toUpperCase(Locale.ROOT)) {
             case ASCII:
                 return StringFunction.ascii(args);
             case BIT_LENGTH:
@@ -532,6 +565,14 @@ public class ZetaSQLFunction {
                 return StringFunction.split(args);
             case MURMUR64:
                 return StringFunction.murmur64(args);
+            case MD5:
+                return StringFunction.md5(args);
+            case AES_ENCRYPT:
+                return CryptoFunction.aesEncrypt(args);
+            case AES_DECRYPT:
+                return CryptoFunction.aesDecrypt(args);
+            case GET_JSON_OBJECT:
+                return JsonFunction.getJsonObject(args);
             case ABS:
                 return NumericFunction.abs(args);
             case ACOS:
@@ -610,6 +651,8 @@ public class ZetaSQLFunction {
                 return DateTimeFunction.dayOfYear(args);
             case FROM_UNIXTIME:
                 return DateTimeFunction.fromUnixTime(args);
+            case UNIX_TIMESTAMP:
+                return DateTimeFunction.unixTimestamp(args);
             case EXTRACT:
                 return DateTimeFunction.extract(args);
             case FORMATDATETIME:
@@ -684,7 +727,7 @@ public class ZetaSQLFunction {
     }
 
     public Object executeTimeKeyExpr(String timeKeyExpr) {
-        switch (timeKeyExpr.toUpperCase()) {
+        switch (timeKeyExpr.toUpperCase(Locale.ROOT)) {
             case CURRENT_DATE:
             case CURRENT_DATE_P:
                 return DateTimeFunction.currentDate();
@@ -704,7 +747,7 @@ public class ZetaSQLFunction {
         String dataType = castExpression.getColDataType().getDataType();
         List<Object> args = new ArrayList<>(2);
         args.add(arg);
-        args.add(dataType.toUpperCase());
+        args.add(dataType.toUpperCase(Locale.ROOT));
         if (dataType.equalsIgnoreCase("DECIMAL")) {
             List<String> ps = castExpression.getColDataType().getArgumentsStringList();
             args.add(Integer.parseInt(ps.get(0)));
@@ -1061,6 +1104,60 @@ public class ZetaSQLFunction {
 
         // No condition was true, evaluate and return the default value (last argument)
         return computeForValue(expressions.get(expressions.size() - 1), inputFields);
+    }
+
+    /**
+     * Evaluates {@code IF(condition, trueValue, falseValue)}. Any boolean-typed condition
+     * expression (comparison, {@code IS NULL}, {@code IN}, {@code LIKE}, boolean combinations, with
+     * or without parentheses) is evaluated through the filter evaluator; a bare boolean column
+     * keeps the value path so a null value is treated as false, and a non-null non-boolean
+     * condition is an error. Type inference for both branches is eager during planning, but per row
+     * only the selected branch is evaluated, and a selected value already of the resolved common
+     * result type is returned unchanged, so identity-sensitive values such as byte arrays, arrays
+     * and maps survive; other values are converted to the common type following CAST semantics.
+     */
+    private Object ifFunction(Function function, Object[] inputFields) {
+        ExpressionList<Expression> expressionList =
+                (ExpressionList<Expression>) function.getParameters();
+        if (expressionList == null
+                || expressionList.getExpressions() == null
+                || expressionList.getExpressions().size() != 3) {
+            throw new TransformException(
+                    CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
+                    String.format("IF function requires exactly 3 arguments: %s", function));
+        }
+
+        List<Expression> expressions = expressionList.getExpressions();
+        Expression conditionExpr = expressions.get(0);
+        Object conditionResult;
+
+        Expression unwrappedCondition = conditionExpr;
+        while (unwrappedCondition instanceof Parenthesis) {
+            unwrappedCondition = ((Parenthesis) unwrappedCondition).getExpression();
+        }
+        if (zetaSQLFilter.isConditionExpr(conditionExpr)
+                && !(unwrappedCondition instanceof Column)) {
+            conditionResult = zetaSQLFilter.executeFilter(conditionExpr, inputFields);
+        } else {
+            conditionResult = computeForValue(conditionExpr, inputFields);
+        }
+
+        if (conditionResult != null && !(conditionResult instanceof Boolean)) {
+            throw new TransformException(
+                    CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
+                    String.format(
+                            "IF function condition must be boolean, but was %s",
+                            conditionResult.getClass().getSimpleName()));
+        }
+
+        Expression branchExpr =
+                Boolean.TRUE.equals(conditionResult) ? expressions.get(1) : expressions.get(2);
+        Object result = computeForValue(branchExpr, inputFields);
+        SeaTunnelDataType<?> resultType = zetaSQLType.getExpressionType(function);
+        if (result == null || resultType.equals(zetaSQLType.getExpressionType(branchExpr))) {
+            return result;
+        }
+        return SystemFunction.castAs(result, resultType);
     }
 
     private Object computeDateTimeLiteralExpression(DateTimeLiteralExpression expression) {

@@ -33,6 +33,7 @@ import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.LocatedFileStatus;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.fs.RemoteIterator;
+import org.apache.hadoop.io.IOUtils;
 import org.apache.hadoop.security.UserGroupInformation;
 
 import lombok.NonNull;
@@ -42,12 +43,17 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.Serializable;
+import java.nio.charset.StandardCharsets;
 import java.security.PrivilegedExceptionAction;
 import java.util.ArrayList;
 import java.util.List;
 
 @Slf4j
 public class HadoopFileSystemProxy implements Serializable, Closeable {
+
+    private static final int DEFAULT_BUFFER_SIZE = 4096;
+    private static final String APPEND_TARGET_LENGTH_MARKER_SUFFIX = ".append-target-length";
+    private static final String KRB5_CONF_PROPERTY = "java.security.krb5.conf";
 
     private transient UserGroupInformation userGroupInformation;
     private transient FileSystem fileSystem;
@@ -176,6 +182,115 @@ public class HadoopFileSystemProxy implements Serializable, Closeable {
                     }
                     return Void.class;
                 });
+    }
+
+    /**
+     * Appends a temporary file to an existing target file, or moves it when the target is absent.
+     *
+     * <p>The move path preserves the normal rename behavior for the first committed file. Later
+     * commits record the target length before appending. If a retry sees the expected post-append
+     * length, it only cleans the temporary file instead of appending the same bytes again.
+     *
+     * <p>A retry is therefore idempotent only when it replays the same aggregated commit info (for
+     * example a commit re-run after restore). Once abort() has deleted the transaction directory
+     * together with its markers, a later commit re-appends bytes that may already have been
+     * written: FTP append mode is at-least-once in that case, not exactly-once.
+     */
+    public void appendFile(@NonNull String sourceFilePath, @NonNull String targetFilePath)
+            throws IOException {
+        execute(
+                () -> {
+                    Path sourcePath = new Path(sourceFilePath);
+                    Path targetPath = new Path(targetFilePath);
+                    Path markerPath = new Path(sourceFilePath + APPEND_TARGET_LENGTH_MARKER_SUFFIX);
+                    FileSystem fileSystem = getFileSystem();
+                    if (!fileSystem.exists(sourcePath)) {
+                        deleteAppendMarkerIfExists(fileSystem, markerPath);
+                        log.warn(
+                                "append file:[{}] to [{}] already finished in the last commit, skip.",
+                                sourcePath,
+                                targetPath);
+                        return Void.class;
+                    }
+                    if (!fileSystem.exists(targetPath)) {
+                        renameFile(sourceFilePath, targetFilePath, false);
+                        return Void.class;
+                    }
+                    long sourceLength = fileSystem.getFileStatus(sourcePath).getLen();
+                    long initialTargetLength =
+                            getOrCreateAppendTargetLength(fileSystem, markerPath, targetPath);
+                    long expectedTargetLength = initialTargetLength + sourceLength;
+                    long currentTargetLength = fileSystem.getFileStatus(targetPath).getLen();
+                    if (currentTargetLength == expectedTargetLength) {
+                        cleanupCommittedAppend(fileSystem, sourcePath, markerPath);
+                        log.info(
+                                "append file:[{}] to [{}] already applied in the last commit, cleanup source file.",
+                                sourcePath,
+                                targetPath);
+                        return Void.class;
+                    }
+                    if (currentTargetLength != initialTargetLength) {
+                        throw new IOException(
+                                String.format(
+                                        "Cannot append file [%s] to [%s], target length changed from [%s] to [%s] before append.",
+                                        sourcePath,
+                                        targetPath,
+                                        initialTargetLength,
+                                        currentTargetLength));
+                    }
+                    try (FSDataInputStream inputStream = fileSystem.open(sourcePath);
+                            FSDataOutputStream outputStream =
+                                    fileSystem.append(targetPath, DEFAULT_BUFFER_SIZE, null)) {
+                        IOUtils.copyBytes(inputStream, outputStream, DEFAULT_BUFFER_SIZE, false);
+                    }
+                    long actualTargetLength = fileSystem.getFileStatus(targetPath).getLen();
+                    if (actualTargetLength != expectedTargetLength) {
+                        throw new IOException(
+                                String.format(
+                                        "Append file [%s] to [%s] finished with unexpected target length [%s], expected [%s].",
+                                        sourcePath,
+                                        targetPath,
+                                        actualTargetLength,
+                                        expectedTargetLength));
+                    }
+                    cleanupCommittedAppend(fileSystem, sourcePath, markerPath);
+                    log.info("append file:[{}] to [{}] finish", sourcePath, targetPath);
+                    return Void.class;
+                });
+    }
+
+    private long getOrCreateAppendTargetLength(
+            FileSystem fileSystem, Path markerPath, Path targetPath) throws IOException {
+        if (fileSystem.exists(markerPath)) {
+            try (FSDataInputStream inputStream = fileSystem.open(markerPath)) {
+                byte[] bytes = new byte[64];
+                int length = inputStream.read(bytes);
+                if (length <= 0) {
+                    throw new IOException("Append target length marker is empty: " + markerPath);
+                }
+                return Long.parseLong(new String(bytes, 0, length, StandardCharsets.UTF_8).trim());
+            }
+        }
+        long targetLength = fileSystem.getFileStatus(targetPath).getLen();
+        try (FSDataOutputStream outputStream = fileSystem.create(markerPath, false)) {
+            outputStream.write(Long.toString(targetLength).getBytes(StandardCharsets.UTF_8));
+        }
+        return targetLength;
+    }
+
+    private void cleanupCommittedAppend(FileSystem fileSystem, Path sourcePath, Path markerPath)
+            throws IOException {
+        if (!fileSystem.delete(sourcePath, false)) {
+            throw CommonError.fileOperationFailed("SeaTunnel", "delete", sourcePath.toString());
+        }
+        deleteAppendMarkerIfExists(fileSystem, markerPath);
+    }
+
+    private void deleteAppendMarkerIfExists(FileSystem fileSystem, Path markerPath)
+            throws IOException {
+        if (fileSystem.exists(markerPath) && !fileSystem.delete(markerPath, false)) {
+            log.warn("Delete append marker [{}] failed, ignore this cleanup error.", markerPath);
+        }
     }
 
     public void createDir(@NonNull String filePath) throws IOException {
@@ -336,6 +451,14 @@ public class HadoopFileSystemProxy implements Serializable, Closeable {
         return fileSystem;
     }
 
+    /** The {@link Configuration} this proxy was built with, initializing it if necessary. */
+    public Configuration getConfiguration() {
+        if (configuration == null) {
+            initialize();
+        }
+        return configuration;
+    }
+
     /** Returns the scheme of the initialized target or source file system. */
     public String getScheme() {
         return getFileSystem().getScheme();
@@ -370,7 +493,13 @@ public class HadoopFileSystemProxy implements Serializable, Closeable {
             }
         } finally {
             if (fileSystem != null) {
-                fileSystem.close();
+                try {
+                    fileSystem.close();
+                } finally {
+                    // Drop the reference so a later getFileSystem() re-initializes instead of
+                    // handing back a closed FileSystem.
+                    fileSystem = null;
+                }
             }
         }
     }
@@ -534,16 +663,43 @@ public class HadoopFileSystemProxy implements Serializable, Closeable {
         }
     }
 
+    /**
+     * Refreshes the Kerberos TGT when it is close to expiry.
+     *
+     * <p>{@link UserGroupInformation#checkTGTAndReloginFromKeytab()} interacts with JVM-global
+     * Kerberos state ({@code java.security.krb5.conf} and UGI configuration) in the same way as
+     * {@link HadoopLoginFactory#loginWithKerberos}. Running it under the same {@code
+     * synchronized(UserGroupInformation.class)} monitor and scoping any {@code krb5Path} override
+     * to the relogin call prevents concurrent multi-cluster logins/relogins from corrupting each
+     * other's handshake (e.g., {@code KrbException 906}) without leaking a modified process-wide
+     * {@code java.security.krb5.conf} to proxies relying on the JVM default.
+     */
     private void maybeRelogin() {
-        if (!isAuthTypeKerberos) {
-            return;
-        }
-        if (userGroupInformation == null) {
+        if (!isAuthTypeKerberos || userGroupInformation == null) {
             return;
         }
         try {
             if (userGroupInformation.isFromKeytab()) {
-                userGroupInformation.checkTGTAndReloginFromKeytab();
+                synchronized (UserGroupInformation.class) {
+                    String krb5Path = hadoopConf.getKrb5Path();
+                    boolean overrideKrb5 = StringUtils.isNotEmpty(krb5Path);
+                    String previousKrb5 =
+                            overrideKrb5 ? System.getProperty(KRB5_CONF_PROPERTY) : null;
+                    if (overrideKrb5) {
+                        System.setProperty(KRB5_CONF_PROPERTY, krb5Path);
+                    }
+                    try {
+                        userGroupInformation.checkTGTAndReloginFromKeytab();
+                    } finally {
+                        if (overrideKrb5) {
+                            if (previousKrb5 == null) {
+                                System.clearProperty(KRB5_CONF_PROPERTY);
+                            } else {
+                                System.setProperty(KRB5_CONF_PROPERTY, previousKrb5);
+                            }
+                        }
+                    }
+                }
             }
         } catch (IOException e) {
             log.warn("Kerberos re-login from keytab failed: {}", e.getMessage());

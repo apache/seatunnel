@@ -19,6 +19,8 @@ package org.apache.seatunnel.e2e.connector.fake;
 
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
+import org.apache.seatunnel.e2e.common.container.TestContainerId;
+import org.apache.seatunnel.e2e.common.junit.ReuseTestContainers;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.TestTemplate;
@@ -26,18 +28,28 @@ import org.testcontainers.containers.Container;
 
 import java.io.IOException;
 
+@ReuseTestContainers(TestContainerId.SEATUNNEL)
 public class FakeIT extends TestSuiteBase {
     @TestTemplate
     public void testFakeConnector(TestContainer container)
             throws IOException, InterruptedException {
+        if (container.identifier() == TestContainerId.SEATUNNEL) {
+            SharedContainerTestSupport.assertSameContainer(container);
+        }
         Container.ExecResult textWriteResult = container.executeJob("/fake_to_assert.conf");
         Assertions.assertEquals(0, textWriteResult.getExitCode());
         Container.ExecResult fakeWithRange =
                 container.executeJob("/fake_to_assert_with_range.conf");
         Assertions.assertEquals(0, fakeWithRange.getExitCode());
+        Container.ExecResult scaledDouble =
+                container.executeJob("/fake_to_assert_with_double_scale.conf");
+        Assertions.assertEquals(0, scaledDouble.getExitCode(), scaledDouble.getStderr());
         Container.ExecResult fakeWithTemplate =
                 container.executeJob("/fake_to_assert_with_template.conf");
         Assertions.assertEquals(0, fakeWithTemplate.getExitCode());
+        Container.ExecResult templateBounds =
+                container.executeJob("/fake_to_assert_with_template_bounds.conf");
+        Assertions.assertEquals(0, templateBounds.getExitCode(), templateBounds.getStderr());
         Container.ExecResult fakeComplex =
                 container.executeJob("/fake_generic_row_type_to_assert.conf");
         Assertions.assertEquals(0, fakeWithTemplate.getExitCode());
