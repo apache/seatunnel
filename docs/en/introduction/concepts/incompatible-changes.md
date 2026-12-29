@@ -784,10 +784,15 @@ If you project a timestamp as a string in the source query and keep it a `STRING
   `vector.dimension` and `binary.vector.dimension` must be > 0; `row.num`,
   `split.read-interval`, `map.size`, `array.size`, `bytes.length` and `string.length` must be
   >= 0; `tinyint.min/max`, `smallint.min/max`, `int.min/max`, `bigint.min/max`,
-  `float.min/max`, `double.min/max` and `vector.float.min/max` must satisfy min <= max.
+  `float.min/max`, `double.min/max` and `vector.float.min/max` must satisfy `min <= max`.
   Note that `row.num = 0` (empty source) is still valid. Existing jobs that set invalid
   values and previously ran successfully will now fail fast at startup with a validation
   error.
+- Before generating rows, FakeSource now rejects `null` or out-of-range values in
+  `tinyint.template` (`[-128, 127]`) and `smallint.template` (`[-32768, 32767]`).
+  An empty list (`[]`) now fails validation in `template` mode but still uses the configured
+  range in explicit or default `range` mode. To migrate, remove the template and use `range`
+  mode, or supply a non-empty list of integers within the inclusive bounds.
 
 ### SQL Numeric Predicate Precision
 
