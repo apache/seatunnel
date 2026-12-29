@@ -22,6 +22,12 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 public class SourceConfig implements FlowConfig {
 
     private TaskLocation enumeratorTask;
+    // Assigned by physical planning for the dedicated fact reader, never for ordinary sources.
+    private boolean dynamicLookupFactGate;
+    // Enables the ordered bootstrap marker on the paired dimension source.
+    private boolean dynamicLookupDimension;
+    // Local handoff from lookup checkpoint completion to the fact reader's lifecycle thread.
+    private IntermediateQueueConfig dynamicLookupGateCommandQueue;
 
     public TaskLocation getEnumeratorTask() {
         return enumeratorTask;
@@ -29,5 +35,30 @@ public class SourceConfig implements FlowConfig {
 
     public void setEnumeratorTask(TaskLocation enumeratorTask) {
         this.enumeratorTask = enumeratorTask;
+    }
+
+    public boolean isDynamicLookupFactGate() {
+        return dynamicLookupFactGate;
+    }
+
+    public boolean isDynamicLookupDimension() {
+        return dynamicLookupDimension;
+    }
+
+    public void setDynamicLookupDimension(boolean dynamicLookupDimension) {
+        this.dynamicLookupDimension = dynamicLookupDimension;
+    }
+
+    public void setDynamicLookupFactGate(boolean dynamicLookupFactGate) {
+        this.dynamicLookupFactGate = dynamicLookupFactGate;
+    }
+
+    public IntermediateQueueConfig getDynamicLookupGateCommandQueue() {
+        return dynamicLookupGateCommandQueue;
+    }
+
+    public void setDynamicLookupGateCommandQueue(
+            IntermediateQueueConfig dynamicLookupGateCommandQueue) {
+        this.dynamicLookupGateCommandQueue = dynamicLookupGateCommandQueue;
     }
 }

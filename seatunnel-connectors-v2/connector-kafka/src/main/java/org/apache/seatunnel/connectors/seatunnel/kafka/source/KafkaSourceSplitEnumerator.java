@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.kafka.source;
 
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 
+import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.common.config.Common;
@@ -72,6 +73,7 @@ public class KafkaSourceSplitEnumerator
     private ScheduledExecutorService executor;
     private ScheduledFuture<?> scheduledFuture;
     private volatile boolean initialized;
+    private boolean gateRestored;
     private final Object lock = new Object();
     private final Map<String, TablePath> topicMappingTablePathMap = new HashMap<>();
     private final Set<TopicPartition> restoringSplits = new HashSet<>();
@@ -265,6 +267,38 @@ public class KafkaSourceSplitEnumerator
         }
     }
 
+    /**
+     * Assignment metadata only. The gate retains sole ownership of reader activation and offsets.
+     */
+    static final class RestoredGateSplits implements SourceEvent {
+        private static final long serialVersionUID = 1L;
+        private final List<KafkaSourceSplit> splits;
+
+        RestoredGateSplits(List<KafkaSourceSplit> splits) {
+            this.splits = splits.stream().map(KafkaSourceSplit::copy).collect(Collectors.toList());
+        }
+    }
+
+    /** Exclude gate-owned partitions from discovery without queuing them for reassignment. */
+    @Override
+    public void handleSourceEvent(int subtaskId, SourceEvent sourceEvent) {
+        if (!(sourceEvent instanceof RestoredGateSplits)) {
+            return;
+        }
+        synchronized (lock) {
+            if (initialized || !isRestored) {
+                throw new IllegalStateException(
+                        "Unexpected Kafka gate restore from reader "
+                                + subtaskId
+                                + " outside enumerator restore");
+            }
+            for (KafkaSourceSplit split : ((RestoredGateSplits) sourceEvent).splits) {
+                assignedSplit.put(split.getTopicPartition(), split);
+            }
+            gateRestored = true;
+        }
+    }
+
     @Override
     public void addSplitsBack(List<KafkaSourceSplit> splits, int subtaskId) {
         if (!splits.isEmpty()) {
@@ -436,6 +470,11 @@ public class KafkaSourceSplitEnumerator
 
         readySplit.forEach(
                 (id, split) -> {
+                    // Zeta interprets an empty assignment as NoMoreSplits. Keep the restored
+                    // gate's marker intact while more partitions can still be discovered.
+                    if (gateRestored && discoveryIntervalMillis > 0 && split.isEmpty()) {
+                        return;
+                    }
                     context.assignSplit(id, split);
                     if (discoveryIntervalMillis <= 0) {
                         context.signalNoMoreSplits(id);

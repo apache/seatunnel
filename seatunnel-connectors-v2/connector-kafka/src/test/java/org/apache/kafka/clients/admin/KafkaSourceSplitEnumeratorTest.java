@@ -176,6 +176,30 @@ class KafkaSourceSplitEnumeratorTest {
     }
 
     @Test
+    void discoveryOnlyInitializesPartitionsNotOwnedByTheRestoredReader() throws Exception {
+        ConsumerMetadata metadata = new ConsumerMetadata();
+        metadata.setTopic("test");
+        metadata.setStartMode(StartMode.EARLIEST);
+        Mockito.when(kafkaSourceConfig.getMapMetadata())
+                .thenReturn(Collections.singletonMap(TablePath.DEFAULT, metadata));
+        Map<TopicPartition, KafkaSourceSplit> assigned = new HashMap<>();
+        assigned.put(
+                partition0,
+                new KafkaSourceSplit(TablePath.DEFAULT, partition0, 123L, Long.MAX_VALUE));
+        Map<TopicPartition, KafkaSourceSplit> pending = new HashMap<>();
+        KafkaSourceSplitEnumerator enumerator =
+                new KafkaSourceSplitEnumerator(
+                        adminClient, kafkaSourceConfig, pending, assigned, true, true);
+
+        enumerator.fetchPendingPartitionSplit();
+        invokeSetPartitionStartOffset(enumerator);
+
+        Assertions.assertEquals(Collections.singleton(partition2), pending.keySet());
+        Assertions.assertEquals(0L, pending.get(partition2).getStartOffset());
+        Assertions.assertEquals(123L, assigned.get(partition0).getStartOffset());
+    }
+
+    @Test
     void addStreamingSplits() throws ExecutionException, InterruptedException {
         // test
         Map<TopicPartition, KafkaSourceSplit> assignedSplit =

@@ -42,6 +42,8 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 
+import static io.debezium.relational.RelationalChangeRecordEmitter.PK_UPDATE_NEWKEY_FIELD;
+import static io.debezium.relational.RelationalChangeRecordEmitter.PK_UPDATE_OLDKEY_FIELD;
 import static org.apache.seatunnel.connectors.cdc.base.source.split.wartermark.WatermarkEvent.isHighWatermarkEvent;
 import static org.apache.seatunnel.connectors.cdc.base.source.split.wartermark.WatermarkEvent.isLowWatermarkEvent;
 import static org.apache.seatunnel.connectors.cdc.base.source.split.wartermark.WatermarkEvent.isSchemaChangeAfterWatermarkEvent;
@@ -88,6 +90,13 @@ public class IncrementalSourceRecordEmitter<T>
 
     private Offset resolvedPosition;
 
+    private boolean checkDimensionKey;
+
+    /** Enabled only for a lookup dimension, before the first poll. */
+    void enableDimensionKeyCheck() {
+        checkDimensionKey = true;
+    }
+
     public IncrementalSourceRecordEmitter(
             DebeziumDeserializationSchema<T> debeziumDeserializationSchema,
             OffsetFactory offsetFactory,
@@ -109,6 +118,14 @@ public class IncrementalSourceRecordEmitter<T>
         while (elementIterator.hasNext()) {
             SourceRecord next = elementIterator.next();
             try {
+                // Debezium represents a key rewrite as DELETE + CREATE. Row conversion loses
+                // the linking headers, so reject either half before advancing the split offset.
+                if (checkDimensionKey
+                        && (next.headers().lastWithName(PK_UPDATE_NEWKEY_FIELD) != null
+                                || next.headers().lastWithName(PK_UPDATE_OLDKEY_FIELD) != null)) {
+                    throw new IllegalStateException(
+                            "Dynamic lookup dimension does not support primary key changes");
+                }
                 reportMetrics(next);
                 resolvedPositionRecord = null;
                 resolvedPosition = null;
