@@ -49,6 +49,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -94,6 +95,7 @@ public class AbstractReadStrategyTest {
     }
 
     @ParameterizedTest
+    @ResourceLock("java.util.Locale")
     @ValueSource(strings = {"en-US", "tr-TR"})
     void testReadZipArchiveIndependentOfDefaultLocale(String languageTag, @TempDir File tempDir)
             throws Exception {
@@ -127,6 +129,7 @@ public class AbstractReadStrategyTest {
     }
 
     @ParameterizedTest
+    @ResourceLock("java.util.Locale")
     @ValueSource(strings = {"en-US", "tr-TR"})
     void testUpdateModeAcceptsBinaryIndependentOfDefaultLocale(String languageTag)
             throws Exception {
@@ -146,6 +149,7 @@ public class AbstractReadStrategyTest {
     }
 
     @ParameterizedTest
+    @ResourceLock("java.util.Locale")
     @CsvSource({"en-US,TEXT", "tr-TR,TEXT", "en-US,CSV", "tr-TR,CSV", "en-US,JSON", "tr-TR,JSON"})
     void testCompressCodecIndependentOfDefaultLocale(String languageTag, FileFormat fileFormat)
             throws Exception {
