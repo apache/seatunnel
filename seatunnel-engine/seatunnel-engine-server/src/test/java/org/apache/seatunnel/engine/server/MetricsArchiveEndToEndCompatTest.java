@@ -22,8 +22,10 @@ import org.apache.seatunnel.api.common.metrics.Measurement;
 import org.apache.seatunnel.api.common.metrics.MetricNames;
 import org.apache.seatunnel.api.common.metrics.MetricTags;
 import org.apache.seatunnel.api.common.metrics.RawJobMetrics;
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.JobConfig;
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
@@ -58,6 +60,8 @@ import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.AdditionalAnswers;
 import org.mockito.Mockito;
 
@@ -101,6 +105,98 @@ public class MetricsArchiveEndToEndCompatTest
         history.registerActiveRunOwner(jobId, runId, submittedAt);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void takeoverWaitsForInterruptedFirstRegistrationUnlessCanceled(boolean cancel) {
+        long id = cancel ? 912494L : 912493L;
+        String run = "first-registration-" + id;
+        TaskGroupLocation loc = new TaskGroupLocation(id, 1, 1);
+        MetricsArchiveCoordinator archive =
+                server.getCoordinatorService().getMetricsArchiveCoordinator();
+        registerRunOwner(
+                server.getCoordinatorService().getJobHistoryService(),
+                id,
+                run,
+                System.currentTimeMillis());
+        archive.registerRun(run, id, Collections.singletonList(1), 1L, null);
+        archive.authorizePipelineDispatch(run, id, 1, 1L, Collections.singleton(loc), false);
+        long deadline = System.currentTimeMillis() + 60000L;
+        Assertions.assertFalse(
+                archive.authorizeAndPrepareAttempt(
+                        run, 1, loc, 1L, 1, 101L, "worker", deadline, deadline + 1, true));
+        PhysicalVertex vertex = createHandoverVertex(id, loc);
+        PhysicalPlan plan = Mockito.mock(PhysicalPlan.class);
+        SubPlan pipeline = Mockito.mock(SubPlan.class);
+        Mockito.when(plan.getPipelineList()).thenReturn(Collections.singletonList(pipeline));
+        Mockito.when(plan.getJobStatus()).thenReturn(JobStatus.RUNNING);
+        PhysicalVertex survivor = Mockito.mock(PhysicalVertex.class);
+        Mockito.when(survivor.restoreExecutionIdentityFromArchive()).thenReturn(true);
+        Mockito.when(pipeline.getCoordinatorVertexList())
+                .thenReturn(Collections.singletonList(vertex));
+        Mockito.when(pipeline.getPhysicalVertexList())
+                .thenReturn(Collections.singletonList(survivor));
+        JobMaster master = Mockito.mock(JobMaster.class, Mockito.CALLS_REAL_METHODS);
+        ReflectionUtils.setField(master, JobMaster.class, "jobRunId", run);
+        ReflectionUtils.setField(master, JobMaster.class, "seaTunnelServer", server);
+        ReflectionUtils.setField(master, JobMaster.class, "physicalPlan", plan);
+        ReflectionUtils.setField(
+                master,
+                JobMaster.class,
+                "jobImmutableInformation",
+                Mockito.mock(JobImmutableInformation.class));
+        ReflectionUtils.setField(master, JobMaster.class, "executionIdentityPending", true);
+        vertex.setJobMaster(master);
+        Assertions.assertFalse(master.preparePendingMetrics());
+        Assertions.assertTrue(master.needsPendingMetricsPreparation());
+        Assertions.assertEquals(0, vertex.getCurrentAttemptSeq());
+        Mockito.verify(survivor).restoreExecutionIdentityFromArchive();
+        if (cancel) {
+            Mockito.when(plan.getJobStatus()).thenReturn(JobStatus.CANCELING);
+            Assertions.assertTrue(master.preparePendingMetrics());
+            Assertions.assertFalse(master.needsPendingMetricsPreparation());
+            Mockito.verify(survivor, Mockito.times(2)).restoreExecutionIdentityFromArchive();
+            Assertions.assertEquals(0, vertex.getCurrentAttemptSeq());
+            return;
+        }
+        // The first master's delayed Group write resolves the wait without a second dispatch.
+        Assertions.assertTrue(
+                archive.authorizeAndPrepareAttempt(
+                        run, 1, loc, 1L, 1, 101L, "worker", deadline, deadline - 1, true));
+        Assertions.assertTrue(master.preparePendingMetrics());
+        Assertions.assertFalse(master.needsPendingMetricsPreparation());
+        Assertions.assertEquals(1, vertex.getCurrentAttemptSeq());
+    }
+
+    private PhysicalVertex createHandoverVertex(long jobId, TaskGroupLocation loc) {
+        IMap<Object, Object> stateMap = instance.getMap("test_e2e_pv_state_" + jobId);
+        IMap<Object, Long[]> tsMap = instance.getMap("test_e2e_pv_ts_" + jobId);
+        FlakeIdGenerator idGen = instance.getFlakeIdGenerator("test_e2e_pv_id_" + jobId);
+
+        JobConfig jobConfig = new JobConfig();
+        jobConfig.setName("e2e-handover-job");
+        JobImmutableInformation jobImmutableInformation =
+                Mockito.mock(JobImmutableInformation.class);
+        Mockito.when(jobImmutableInformation.getJobId()).thenReturn(jobId);
+        Mockito.when(jobImmutableInformation.getJobConfig()).thenReturn(jobConfig);
+
+        TaskGroupDefaultImpl taskGroup =
+                new TaskGroupDefaultImpl(loc, "sink-group", Collections.emptyList());
+        return new PhysicalVertex(
+                0,
+                1,
+                taskGroup,
+                idGen,
+                1,
+                1,
+                Collections.emptyList(),
+                Collections.emptyList(),
+                jobImmutableInformation,
+                System.currentTimeMillis(),
+                nodeEngine,
+                stateMap,
+                tsMap);
+    }
+
     @Test
     public void testCrossWorkerRedeployHandoverThroughPhysicalVertexMirrorsIntoLegacyJobMetrics()
             throws Exception {
@@ -116,34 +212,7 @@ public class MetricsArchiveEndToEndCompatTest
         registerRunOwner(historyService, jobId, runId, System.currentTimeMillis());
         archiveCoordinator.registerRun(runId, jobId, Collections.singletonList(1), 1L, null);
 
-        IMap<Object, Object> stateMap = instance.getMap("test_e2e_pv_state_" + jobId);
-        IMap<Object, Long[]> tsMap = instance.getMap("test_e2e_pv_ts_" + jobId);
-        FlakeIdGenerator idGen = instance.getFlakeIdGenerator("test_e2e_pv_id_" + jobId);
-
-        JobConfig jobConfig = new JobConfig();
-        jobConfig.setName("e2e-handover-job");
-        JobImmutableInformation jobImmutableInformation =
-                Mockito.mock(JobImmutableInformation.class);
-        Mockito.when(jobImmutableInformation.getJobId()).thenReturn(jobId);
-        Mockito.when(jobImmutableInformation.getJobConfig()).thenReturn(jobConfig);
-
-        TaskGroupDefaultImpl taskGroup =
-                new TaskGroupDefaultImpl(loc, "sink-group", Collections.emptyList());
-        PhysicalVertex vertex =
-                new PhysicalVertex(
-                        0,
-                        1,
-                        taskGroup,
-                        idGen,
-                        1,
-                        1,
-                        Collections.emptyList(),
-                        Collections.emptyList(),
-                        jobImmutableInformation,
-                        System.currentTimeMillis(),
-                        nodeEngine,
-                        stateMap,
-                        tsMap);
+        PhysicalVertex vertex = createHandoverVertex(jobId, loc);
 
         JobMaster jobMaster = Mockito.mock(JobMaster.class);
         SubPlan subPlan = Mockito.mock(SubPlan.class);

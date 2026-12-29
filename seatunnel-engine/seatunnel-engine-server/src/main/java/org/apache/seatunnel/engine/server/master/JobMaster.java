@@ -149,8 +149,11 @@ public class JobMaster {
 
     private final JobHistoryService jobHistoryService;
 
-    /** The pending scheduler may retry the same run before resource allocation. */
-    private volatile boolean savepointMetricsPrepared;
+    /** The scheduler may reserve the same job again after preparation or a termination request. */
+    private volatile boolean pendingMetricsPrepared;
+
+    /** A takeover can see a deployment authorization before the previous master's Group write. */
+    private volatile boolean executionIdentityPending;
 
     private CheckpointManager checkpointManager;
 
@@ -380,7 +383,7 @@ public class JobMaster {
             this.physicalPlan = planTuple.f0();
             this.physicalPlan.setJobMaster(this);
             if (restart) {
-                restoreVerticesExecutionIdentity();
+                executionIdentityPending = !restoreVerticesExecutionIdentity();
             }
             this.checkpointPlanMap = planTuple.f1();
         } finally {
@@ -1374,31 +1377,51 @@ public class JobMaster {
         return seaTunnelServer.getCoordinatorService().getMetricsArchiveCoordinator();
     }
 
-    private void restoreVerticesExecutionIdentity() {
+    /** Visit every vertex so cancellation can still reach the surviving attempts. */
+    private boolean restoreVerticesExecutionIdentity() {
         if (physicalPlan == null || jobRunId == null) {
-            return;
+            return true;
         }
+        boolean ready = true;
         for (SubPlan subPlan : physicalPlan.getPipelineList()) {
             for (PhysicalVertex coordinator : subPlan.getCoordinatorVertexList()) {
-                coordinator.restoreExecutionIdentityFromArchive();
+                ready &= coordinator.restoreExecutionIdentityFromArchive();
             }
             for (PhysicalVertex vertex : subPlan.getPhysicalVertexList()) {
-                vertex.restoreExecutionIdentityFromArchive();
+                ready &= vertex.restoreExecutionIdentityFromArchive();
             }
         }
+        return ready;
     }
 
-    /** Indicates whether the pending scheduler needs to prepare Savepoint inheritance. */
-    public boolean needsSavepointMetricsPreparation() {
-        return !savepointMetricsPrepared && jobImmutableInformation.isStartWithSavePoint();
+    /** Keep the scheduler's fast path local. Remote reads run on the preparation executor. */
+    public boolean needsPendingMetricsPreparation() {
+        return !pendingMetricsPrepared
+                && (executionIdentityPending || jobImmutableInformation.isStartWithSavePoint());
     }
 
-    /** Resolves a pending inheritance without aborting submission or a master takeover. */
-    public void prepareSavepointMetrics() {
-        if (needsSavepointMetricsPreparation()) {
-            claimAndAttachSavepointBaselines();
-            savepointMetricsPrepared = true;
+    /** Return false to retry before reserving slots, without spending a deployment retry. */
+    public boolean preparePendingMetrics() {
+        if (executionIdentityPending) {
+            boolean ready = restoreVerticesExecutionIdentity();
+            JobStatus status = physicalPlan.getJobStatus();
+            if (status == JobStatus.CANCELING
+                    || status == JobStatus.FAILING
+                    || (status != null && status.isEndState())) {
+                // Allow the existing termination path to proceed even on a savepoint restore.
+                pendingMetricsPrepared = true;
+                return true;
+            }
+            if (!ready) {
+                return false;
+            }
+            executionIdentityPending = false;
         }
+        if (jobImmutableInformation.isStartWithSavePoint()) {
+            claimAndAttachSavepointBaselines();
+        }
+        pendingMetricsPrepared = true;
+        return true;
     }
 
     private void claimAndAttachSavepointBaselines() {

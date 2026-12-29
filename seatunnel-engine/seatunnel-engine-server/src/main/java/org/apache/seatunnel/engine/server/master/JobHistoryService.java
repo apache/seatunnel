@@ -39,6 +39,7 @@ import org.apache.seatunnel.engine.server.execution.PendingJobInfo;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.metrics.archive.MetricsArchiveCoordinator;
 import org.apache.seatunnel.engine.server.metrics.archive.MetricsQuality;
+import org.apache.seatunnel.engine.server.metrics.archive.RunArchiveRecord;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.telemetry.log.operation.CleanLogOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
@@ -359,6 +360,25 @@ public class JobHistoryService implements AutoCloseable {
         JobState jobStatus = getJobDetailState(jobId);
         if (null != jobStatus) {
             try {
+                // Only expose an archive ticket for a matching terminal decision. Status
+                // remains readable for legacy jobs and while the archive is unavailable.
+                if (jobStatus.getJobStatus() != null && jobStatus.getJobStatus().isEndState()) {
+                    try {
+                        RunArchiveRecord run = latestRun(jobId);
+                        if (run != null
+                                && jobStatus
+                                        .getJobStatus()
+                                        .name()
+                                        .equals(run.getTerminalJobStatus())) {
+                            ObjectNode detail = objectMapper.valueToTree(jobStatus);
+                            detail.put("jobRunId", run.getJobRunId());
+                            detail.put("metricsReady", run.isLegacyProjectionDone());
+                            return objectMapper.writeValueAsString(detail);
+                        }
+                    } catch (RuntimeException unavailable) {
+                        logger.warning("Unable to read archive status for " + jobId, unavailable);
+                    }
+                }
                 return objectMapper.writeValueAsString(jobStatus);
             } catch (JsonProcessingException e) {
                 logger.severe("serialize jobStateMapper err", e);
@@ -526,6 +546,37 @@ public class JobHistoryService implements AutoCloseable {
         if (owner instanceof String && jobRunId.equals(parseOwnerRunId((String) owner))) {
             ownerMap.remove(key, owner);
         }
+    }
+
+    /**
+     * The latest run's dispatch decision survives state cleanup and precedes metrics publication.
+     * An empty projection from a queued cancellation must not consume the job ID. Older jobs have
+     * no run manifest and retain their original history-based check.
+     */
+    public boolean hasPriorSubmission(long jobId) {
+        JobState finished = finishedJobStateImap.get(jobId);
+        if (finished != null && finished.getJobStatus() == JobStatus.FINISHED) {
+            return true;
+        }
+        RunArchiveRecord run = latestRun(jobId);
+        return run == null
+                ? finishedJobMetricsImap.containsKey(jobId)
+                : run.getAuthorizedPipelines().containsValue(Boolean.TRUE);
+    }
+
+    /** Resolve the run through the existing projection owner, including before publication. */
+    private RunArchiveRecord latestRun(long jobId) {
+        IMap<Object, Object> owners =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_METRICS_GROUP_STATE);
+        Object owner = owners.get(JOB_METRICS_OWNER_KEY_PREFIX + jobId);
+        String runId = owner instanceof String ? parseOwnerRunId((String) owner) : null;
+        if (runId == null) {
+            return null;
+        }
+        IMap<String, RunArchiveRecord> runs =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_METRICS_RUN_ARCHIVE);
+        RunArchiveRecord run = runs.get(runId);
+        return run != null && run.getJobId() == jobId ? run : null;
     }
 
     /** Confirms ownership before retrying terminal cleanup after JobInfo has been removed. */

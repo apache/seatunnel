@@ -80,9 +80,10 @@ public class MetricsArchiveCoordinator {
          * @param canFreeClaim {@code true} once {@code D + clockSkewMarginMs} has elapsed so the
          *     worker can remove the claim entry completely
          * @return {@code true} only when confirmed cleaned by the target worker or the target
-         *     member UUID has permanently left the cluster
+         *     member UUID has permanently left the cluster, false on failure, null when the sweep
+         *     budget ran out before the attempt
          */
-        boolean cleanWorkerExecution(
+        Boolean cleanWorkerExecution(
                 String jobRunId,
                 TaskGroupLocation location,
                 int attemptSeq,
@@ -1199,7 +1200,7 @@ public class MetricsArchiveCoordinator {
                         clockTrusted
                                 && (target.getCreateDeadlineMs() <= 0L
                                         || safeNowMs >= safeClaimThreshold);
-                boolean cleaned =
+                Boolean cleaned =
                         workerCleaner.cleanWorkerExecution(
                                 jobRunId,
                                 target.getLocation(),
@@ -1207,6 +1208,10 @@ public class MetricsArchiveCoordinator {
                                 target.getExecutionId(),
                                 target.getMemberUuid(),
                                 canFreeClaim);
+                if (cleaned == null) {
+                    // Only rotate attempted targets. The next sweep starts with this one.
+                    break;
+                }
                 pipelineArchiveMap.executeOnKey(
                         workKey,
                         PipelineWorkEntryProcessor.recordWorkerCleanupAttempt(
@@ -1451,8 +1456,13 @@ public class MetricsArchiveCoordinator {
                             || receipt.getPhase() == ExecutionReceiptRecord.Phase.OPEN)) {
                 continue;
             }
-            if (!cleaner.cleanWorkerExecution(
-                    run, loc, seq, target.getExecutionId(), target.getMemberUuid(), true)) {
+            Boolean cleaned =
+                    cleaner.cleanWorkerExecution(
+                            run, loc, seq, target.getExecutionId(), target.getMemberUuid(), true);
+            if (cleaned == null) {
+                return;
+            }
+            if (!cleaned) {
                 pipelineArchiveMap.executeOnKey(
                         key,
                         PipelineWorkEntryProcessor.recordWorkerCleanupAttempt(
@@ -1803,6 +1813,11 @@ public class MetricsArchiveCoordinator {
         result.sort(MetricsArchiveCoordinator::compareWorkKeys);
         lastSweptWorkKey = result.size() < limit ? null : result.get(result.size() - 1);
         return result;
+    }
+
+    /** Override the page cursor when the RPC budget only covered a prefix of the page. */
+    public void resumeWorkSweepAfter(PipelineWorkRecord.Key lastProcessed) {
+        lastSweptWorkKey = lastProcessed;
     }
 
     private static int compareWorkKeys(PipelineWorkRecord.Key left, PipelineWorkRecord.Key right) {

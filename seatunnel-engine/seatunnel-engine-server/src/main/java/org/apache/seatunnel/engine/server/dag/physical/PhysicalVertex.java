@@ -921,7 +921,23 @@ public class PhysicalVertex {
                             effectiveRunId, taskGroupLocation.getPipelineId());
             int maxKnownSeq = 0;
             if (work != null) {
-                maxKnownSeq = Math.max(maxKnownSeq, work.getMaxAttemptSeq(taskGroupLocation));
+                maxKnownSeq = work.getMaxAttemptSeq(taskGroupLocation);
+                // A previous master may still create the first Group. Keep takeover in the
+                // preparation queue until that Group appears or the original grant expires.
+                if (group == null
+                        && maxKnownSeq > 0
+                        && !work.isCreateEligibilityClosed()
+                        && !archiveCoordinator.canReauthorizeEmptyGroupAfterInitTimeout(
+                                effectiveRunId,
+                                taskGroupLocation.getPipelineId(),
+                                taskGroupLocation,
+                                nodeEngine.getClusterService().getClusterTime(),
+                                jobMaster
+                                        .getSeaTunnelServer()
+                                        .getCoordinatorService()
+                                        .isArchiveClockAndPartitionsTrusted())) {
+                    return false;
+                }
             }
             if (group != null) {
                 maxKnownSeq = Math.max(maxKnownSeq, group.getCurrentAttemptSeq());

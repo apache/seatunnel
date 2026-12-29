@@ -36,6 +36,7 @@ import com.hazelcast.internal.metrics.impl.DefaultMetricDescriptorSupplier;
 import com.hazelcast.internal.metrics.impl.MetricsCompressor;
 import com.hazelcast.map.IMap;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -407,6 +408,14 @@ public class MetricsArchiveCoordinatorTest
                 PipelineHistoryRecord.Status.READY,
                 coordinator.archivePipeline(runId, 2, "FINISHED", 16_500L).getStatus());
 
+        // A short page can still exhaust the RPC budget before the third pipeline.
+        List<PipelineWorkRecord.Key> page = coordinator.listCompactedWorkKeysForSweep(30_000L, 64);
+        Assertions.assertEquals(3, page.size());
+        coordinator.resumeWorkSweepAfter(page.get(1));
+        Assertions.assertEquals(
+                Collections.singletonList(new PipelineWorkRecord.Key(runId, 3)),
+                coordinator.listCompactedWorkKeysForSweep(30_000L, 64));
+
         MetricsArchiveCoordinator.WorkerContextCleaner alwaysOk =
                 (rId, l, seq, execId, uuid, canFree) -> true;
         Assertions.assertTrue(
@@ -662,6 +671,32 @@ public class MetricsArchiveCoordinatorTest
         Assertions.assertFalse(
                 coordinator.reclaimPipelineWorkStep(runId, 1, 50_000L, true, 10, null));
         Assertions.assertNotNull(pipeMap.get(new PipelineWorkRecord.Key(runId, 1)));
+
+        // Two timeouts exhaust the RPC budget. The unattempted worker must lead the next sweep.
+        List<String> order = new ArrayList<>();
+        coordinator.reclaimPipelineWorkStep(
+                runId,
+                1,
+                50_000L,
+                true,
+                10,
+                (r, l, seq, id, member, free) -> {
+                    order.add(member);
+                    return order.size() <= 2 ? Boolean.FALSE : null;
+                });
+        Assertions.assertEquals(Arrays.asList("worker-A", "worker-B", "worker-C"), order);
+        List<String> next = new ArrayList<>();
+        coordinator.reclaimPipelineWorkStep(
+                runId,
+                1,
+                50_000L,
+                true,
+                10,
+                (r, l, seq, id, member, free) -> {
+                    next.add(member);
+                    return null;
+                });
+        Assertions.assertEquals(Collections.singletonList("worker-C"), next);
 
         // 2. Cleaner fails on worker-B -> A and C succeed, Work MUST remain pending retry for B!
         AtomicBoolean failWorkerB = new AtomicBoolean(true);

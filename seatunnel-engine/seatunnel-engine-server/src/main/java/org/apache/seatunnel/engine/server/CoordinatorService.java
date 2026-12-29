@@ -496,19 +496,22 @@ public class CoordinatorService {
                 String.format(
                         "Start calculating whether pending task resources are enough: %s", jobId));
 
-        if (jobMaster.needsSavepointMetricsPreparation()) {
+        if (jobMaster.needsPendingMetricsPreparation()) {
             try {
                 executorService.execute(
                         () -> {
+                            boolean prepared = true;
                             try {
                                 if (isPendingJobSchedulerCurrent(scheduleEpoch)
                                         && pendingJobQueue.getById(jobId) == pendingJobInfo) {
-                                    jobMaster.prepareSavepointMetrics();
+                                    prepared = jobMaster.preparePendingMetrics();
                                 }
                             } catch (Exception failure) {
                                 logger.warning(
-                                        "Failed to prepare savepoint metrics for job " + jobId,
-                                        failure);
+                                        "Failed to prepare metrics for job " + jobId, failure);
+                                prepared = false;
+                            }
+                            if (!prepared) {
                                 masterActiveListener.schedule(
                                         () -> releasePreparedJob(pendingJobInfo, scheduleEpoch),
                                         3L,
@@ -1610,9 +1613,10 @@ public class CoordinatorService {
                                         runningJobInfoIMap,
                                         engineConfig,
                                         seaTunnelServer);
+                        // Publication is asynchronous. Only explicit restores may reuse a
+                        // dispatched ID.
                         if (!isStartWithSavePoint
-                                && getJobHistoryService().getJobMetrics(jobId)
-                                        != JobMetrics.empty()) {
+                                && getJobHistoryService().hasPriorSubmission(jobId)) {
                             throw new JobException(
                                     String.format(
                                             "The job id %s has already been submitted and is not starting with a savepoint.",
@@ -2745,9 +2749,10 @@ public class CoordinatorService {
             long deadlineNanos) {
         return (jobRunId, location, attemptSeq, executionId, targetMemberUuid, canFreeClaim) -> {
             long remainingNanos = deadlineNanos - System.nanoTime();
-            if (remainingNanos <= 0
-                    || nodeEngine == null
-                    || nodeEngine.getClusterService() == null) {
+            if (remainingNanos <= 0) {
+                return null;
+            }
+            if (nodeEngine == null || nodeEngine.getClusterService() == null) {
                 return false;
             }
             if (targetMemberUuid == null || targetMemberUuid.isEmpty()) {
@@ -2865,10 +2870,6 @@ public class CoordinatorService {
                 }
             }
 
-            long deadlineNanos =
-                    System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ARCHIVE_CLEANUP_BUDGET_MS);
-            MetricsArchiveCoordinator.WorkerContextCleaner cleaner =
-                    createWorkerContextCleaner(deadlineNanos);
             List<PipelineWorkRecord.Key> compactedWorkKeys =
                     archiveCoordinator.listCompactedWorkKeysForSweep(
                             nowMs, MAX_ARCHIVE_WORKS_PER_SWEEP);
@@ -2877,6 +2878,10 @@ public class CoordinatorService {
                     trusted
                             ? Math.min(nowMs, nodeEngine.getClusterService().getClusterTime())
                             : nowMs;
+            long deadlineNanos =
+                    System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ARCHIVE_CLEANUP_BUDGET_MS);
+            MetricsArchiveCoordinator.WorkerContextCleaner cleaner =
+                    createWorkerContextCleaner(deadlineNanos);
             for (PipelineWorkRecord.Key workKey : compactedWorkKeys) {
                 archiveCoordinator.reclaimPipelineWorkStep(
                         workKey.getJobRunId(),
@@ -2889,6 +2894,10 @@ public class CoordinatorService {
                                 cleanupPipelineMetrics(
                                         new PipelineLocation(w.getJobId(), w.getPipelineId()),
                                         w.getJobRunId()));
+                if (deadlineNanos - System.nanoTime() <= 0) {
+                    archiveCoordinator.resumeWorkSweepAfter(workKey);
+                    break;
+                }
             }
             if (seaTunnelServer.getCheckpointService() != null) {
                 CheckpointStorage storage =
