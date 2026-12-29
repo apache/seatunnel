@@ -1619,6 +1619,7 @@ public class JdbcPostgresIT extends TestSuiteBase implements TestResource {
         executeSQL("CREATE TYPE enum_bind.\"Order Status\" AS ENUM ('open', 'closed')");
         executeSQL("CREATE TYPE enum_bind.\"Role\" AS ENUM ('ADMIN', 'reader')");
         executeSQL("CREATE TYPE enum_bind.\"text\" AS ENUM ('literal', 'other')");
+        executeSQL("CREATE TYPE enum_bind.\"Order\"\"Status\" AS ENUM ('quoted', 'other')");
         executeSQL("CREATE TYPE enum_bind_other.\"Role\" AS ENUM ('reader')");
         executeSQL(
                 "CREATE TABLE enum_bind.sink ("
@@ -1627,7 +1628,9 @@ public class JdbcPostgresIT extends TestSuiteBase implements TestResource {
                         + "order_status enum_bind.\"Order Status\", "
                         + "roles enum_bind.\"Role\"[], "
                         + "text_enum enum_bind.\"text\", "
-                        + "note jsonb)");
+                        + "note jsonb, "
+                        + "quote_status enum_bind.\"Order\"\"Status\", "
+                        + "quote_statuses enum_bind.\"Order\"\"Status\"[])");
         try {
             TablePath sinkPath =
                     TablePath.of(POSTGRESQL_CONTAINER.getDatabaseName(), "enum_bind", "sink");
@@ -1647,16 +1650,29 @@ public class JdbcPostgresIT extends TestSuiteBase implements TestResource {
             String orderStatus = databaseTableSchema.getColumn("order_status").getSourceType();
             String roles = databaseTableSchema.getColumn("roles").getSourceType();
             String textEnum = databaseTableSchema.getColumn("text_enum").getSourceType();
+            String quoteStatus = databaseTableSchema.getColumn("quote_status").getSourceType();
+            String quoteStatuses = databaseTableSchema.getColumn("quote_statuses").getSourceType();
             Assertions.assertEquals(
                     BasicType.STRING_TYPE,
                     databaseTableSchema.getColumn("element_type").getDataType());
             Assertions.assertEquals(
                     ArrayType.STRING_ARRAY_TYPE,
                     databaseTableSchema.getColumn("roles").getDataType());
+            Assertions.assertEquals(
+                    BasicType.STRING_TYPE,
+                    databaseTableSchema.getColumn("quote_status").getDataType());
+            Assertions.assertEquals(
+                    ArrayType.STRING_ARRAY_TYPE,
+                    databaseTableSchema.getColumn("quote_statuses").getDataType());
             Assertions.assertTrue(elementType.contains("enum_bind"));
             Assertions.assertTrue(elementType.contains("ChapterElementType"));
             Assertions.assertTrue(orderStatus.contains("Order Status"));
             Assertions.assertTrue(roles.contains("enum_bind") && roles.endsWith("[]"));
+            Assertions.assertTrue(quoteStatus.contains("enum_bind"));
+            Assertions.assertTrue(quoteStatus.contains("Order\"\"Status"));
+            Assertions.assertTrue(
+                    quoteStatuses.contains("enum_bind") && quoteStatuses.endsWith("[]"));
+            Assertions.assertTrue(quoteStatuses.contains("Order\"\"Status"));
             // format_type leaves a name unquoted when it needs no quotes.
             Assertions.assertEquals("enum_bind.text", textEnum);
             Assertions.assertEquals("jsonb", databaseTableSchema.getColumn("note").getSourceType());
@@ -1695,6 +1711,16 @@ public class JdbcPostgresIT extends TestSuiteBase implements TestResource {
                                                     .name("note")
                                                     .dataType(BasicType.STRING_TYPE)
                                                     .sourceType("jsonb")
+                                                    .build(),
+                                            PhysicalColumn.builder()
+                                                    .name("quote_status")
+                                                    .dataType(BasicType.STRING_TYPE)
+                                                    .sourceType("\"Order\"\"Status\"")
+                                                    .build(),
+                                            PhysicalColumn.builder()
+                                                    .name("quote_statuses")
+                                                    .dataType(ArrayType.STRING_ARRAY_TYPE)
+                                                    .sourceType("\"Order\"\"Status\"[]")
                                                     .build()))
                             .build();
             String jdbcUrl = POSTGRESQL_CONTAINER.getJdbcUrl();
@@ -1712,13 +1738,16 @@ public class JdbcPostgresIT extends TestSuiteBase implements TestResource {
                                     "open",
                                     new String[] {"ADMIN"},
                                     "literal",
-                                    "{\"a\":1}"
+                                    "{\"a\":1}",
+                                    "quoted",
+                                    new String[] {"quoted", "other"}
                                 });
                 try (PreparedStatement statement =
                         connection.prepareStatement(
                                 "INSERT INTO enum_bind.sink "
-                                        + "(id, element_type, order_status, roles, text_enum, note) "
-                                        + "VALUES (?,?,?,?,?,?)")) {
+                                        + "(id, element_type, order_status, roles, text_enum, note, "
+                                        + "quote_status, quote_statuses) "
+                                        + "VALUES (?,?,?,?,?,?,?,?)")) {
                     new PostgresJdbcRowConverter()
                             .toExternal(inputSchema, databaseTableSchema, row, statement);
                     Assertions.assertEquals(1, statement.executeUpdate());
@@ -1728,13 +1757,18 @@ public class JdbcPostgresIT extends TestSuiteBase implements TestResource {
             List<List<Object>> written =
                     querySql(
                             "SELECT element_type::text, order_status::text, roles[1]::text, "
-                                    + "text_enum::text, (note = '{\"a\":1}'::jsonb) "
+                                    + "text_enum::text, (note = '{\"a\":1}'::jsonb), "
+                                    + "quote_status::text, quote_statuses[1]::text, "
+                                    + "quote_statuses[2]::text "
                                     + "FROM enum_bind.sink");
             Assertions.assertEquals("paragraph", String.valueOf(written.get(0).get(0)));
             Assertions.assertEquals("open", String.valueOf(written.get(0).get(1)));
             Assertions.assertEquals("ADMIN", String.valueOf(written.get(0).get(2)));
             Assertions.assertEquals("literal", String.valueOf(written.get(0).get(3)));
             Assertions.assertEquals("true", String.valueOf(written.get(0).get(4)));
+            Assertions.assertEquals("quoted", String.valueOf(written.get(0).get(5)));
+            Assertions.assertEquals("quoted", String.valueOf(written.get(0).get(6)));
+            Assertions.assertEquals("other", String.valueOf(written.get(0).get(7)));
         } finally {
             executeSQL("DROP SCHEMA IF EXISTS enum_bind CASCADE");
             executeSQL("DROP SCHEMA IF EXISTS enum_bind_other CASCADE");

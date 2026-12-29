@@ -42,11 +42,13 @@ import javax.annotation.Nullable;
 
 import java.math.BigDecimal;
 import java.sql.Array;
+import java.sql.Connection;
 import java.sql.Date;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.sql.Types;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -115,6 +117,17 @@ public class PostgresJdbcRowConverter extends AbstractJdbcRowConverter {
 
     private static final int BINARY_NUMERIC_NEGATIVE_INFINITY = 0xF000;
 
+    /**
+     * Looks up a user type by the decoded catalog {@code typname}. Parameter 2 is the schema, or
+     * null when the name is unqualified and {@code current_schemas} should be searched.
+     */
+    private static final String LOOKUP_USER_TYPE_SQL =
+            "SELECT t.oid FROM pg_catalog.pg_type t"
+                    + " JOIN pg_catalog.pg_namespace n ON t.typnamespace = n.oid"
+                    + " WHERE t.typname = ?"
+                    + " AND (n.nspname = ? OR (? AND n.nspname = ANY (current_schemas(true))))"
+                    + " ORDER BY t.oid DESC LIMIT 1";
+
     private final boolean numericSpecialValueAsNull;
 
     /**
@@ -122,6 +135,13 @@ public class PostgresJdbcRowConverter extends AbstractJdbcRowConverter {
      * per column, so that a large table with many special values cannot flood the log.
      */
     private final Set<Integer> loggedNumericSpecialValueColumns = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Catalog identities already confirmed on this converter. The key is the decoded schema and
+     * type name, so a later row with the same escaped-quote type skips the lookup.
+     */
+    private final ConcurrentHashMap<String, Boolean> resolvedCatalogUserTypes =
+            new ConcurrentHashMap<>();
 
     public PostgresJdbcRowConverter() {
         this(false);
@@ -411,10 +431,11 @@ public class PostgresJdbcRowConverter extends AbstractJdbcRowConverter {
                         } else {
                             String enumType = postgresUserTypeName(sourceType);
                             if (enumType != null) {
-                                PGobject enumObject = new PGobject();
-                                enumObject.setType(enumType);
-                                enumObject.setValue((String) row.getField(fieldIndex));
-                                statement.setObject(statementIndex, enumObject);
+                                bindPostgresUserType(
+                                        statement,
+                                        statementIndex,
+                                        enumType,
+                                        (String) row.getField(fieldIndex));
                             } else {
                                 statement.setString(
                                         statementIndex, (String) row.getField(fieldIndex));
@@ -487,11 +508,8 @@ public class PostgresJdbcRowConverter extends AbstractJdbcRowConverter {
                         String enumElementType = postgresEnumArrayElementType(arraySourceType);
                         if (enumElementType != null
                                 && SqlType.STRING.equals(elementType.getSqlType())) {
-                            statement.setArray(
-                                    statementIndex,
-                                    statement
-                                            .getConnection()
-                                            .createArrayOf(enumElementType, array));
+                            bindPostgresUserTypeArray(
+                                    statement, statementIndex, enumElementType, array);
                             break;
                         }
                         if (SqlType.TINYINT.equals(elementType.getSqlType())) {
@@ -670,6 +688,117 @@ public class PostgresJdbcRowConverter extends AbstractJdbcRowConverter {
                     + normalized.substring(normalized.length() - 2);
         }
         return normalized;
+    }
+
+    /**
+     * Binds a scalar user-defined type. Names that pgjdbc can resolve stay on {@code PGobject}.
+     * pgjdbc strips only the outer quotes of a type name, so a decoded identifier that still
+     * contains {@code "} is looked up in {@code pg_type} and bound as {@code Types.OTHER}. That
+     * bind uses {@code Oid.UNSPECIFIED}, and PostgreSQL coerces the value from the target column.
+     */
+    private void bindPostgresUserType(
+            PreparedStatement statement, int statementIndex, String enumType, String value)
+            throws SQLException {
+        if (requiresCatalogIdentity(enumType)) {
+            resolveCatalogUserType(statement.getConnection(), enumType);
+            statement.setObject(statementIndex, value, Types.OTHER);
+            return;
+        }
+        PGobject enumObject = new PGobject();
+        enumObject.setType(enumType);
+        enumObject.setValue(value);
+        statement.setObject(statementIndex, enumObject);
+    }
+
+    /**
+     * Binds an enum array. {@code setArray} asks pgjdbc to resolve {@code getBaseTypeName()} again,
+     * so an escaped-quote element type is sent as an unspecified array literal after the catalog
+     * lookup.
+     */
+    private void bindPostgresUserTypeArray(
+            PreparedStatement statement, int statementIndex, String enumElementType, Object[] array)
+            throws SQLException {
+        if (requiresCatalogIdentity(enumElementType)) {
+            resolveCatalogUserType(statement.getConnection(), enumElementType);
+            statement.setObject(statementIndex, postgresArrayLiteral(array), Types.OTHER);
+            return;
+        }
+        statement.setArray(
+                statementIndex, statement.getConnection().createArrayOf(enumElementType, array));
+    }
+
+    /**
+     * True when the decoded schema or type name contains a quote. Mixed-case names such as {@code
+     * "ChapterElementType"} stay on the driver lookup, which keeps case after stripping the outer
+     * quotes.
+     */
+    private static boolean requiresCatalogIdentity(String userTypeName) {
+        String[] parts = splitPgTypeName(userTypeName);
+        if (parts == null) {
+            return false;
+        }
+        return containsQuote(parts[0]) || containsQuote(parts[1]);
+    }
+
+    private static boolean containsQuote(@Nullable String identifier) {
+        return identifier != null && identifier.indexOf('"') >= 0;
+    }
+
+    /**
+     * Confirms that {@code userTypeName} exists under its decoded catalog spelling. The lookup uses
+     * bound parameters, so a quote inside the identifier is part of {@code typname} rather than SQL
+     * text.
+     */
+    private void resolveCatalogUserType(Connection connection, String userTypeName)
+            throws SQLException {
+        String[] parts = splitPgTypeName(userTypeName);
+        if (parts == null) {
+            throw new SQLException("Cannot parse PostgreSQL type name: " + userTypeName);
+        }
+        String cacheKey = (parts[0] == null ? "" : parts[0]) + '\0' + parts[1];
+        if (resolvedCatalogUserTypes.containsKey(cacheKey)) {
+            return;
+        }
+        try (PreparedStatement lookup = connection.prepareStatement(LOOKUP_USER_TYPE_SQL)) {
+            lookup.setString(1, parts[1]);
+            lookup.setString(2, parts[0]);
+            lookup.setBoolean(3, parts[0] == null);
+            try (ResultSet resultSet = lookup.executeQuery()) {
+                if (!resultSet.next()) {
+                    throw new SQLException("Unknown PostgreSQL type " + userTypeName);
+                }
+            }
+        }
+        resolvedCatalogUserTypes.put(cacheKey, Boolean.TRUE);
+    }
+
+    /**
+     * PostgreSQL array literal for an unspecified bind. Each non-null element is quoted so commas,
+     * braces, and spaces in an enum label stay inside that element.
+     */
+    private static String postgresArrayLiteral(Object[] array) {
+        StringBuilder literal = new StringBuilder("{");
+        for (int i = 0; i < array.length; i++) {
+            if (i > 0) {
+                literal.append(',');
+            }
+            if (array[i] == null) {
+                literal.append("NULL");
+            } else {
+                literal.append('"');
+                String value = array[i].toString();
+                for (int index = 0; index < value.length(); index++) {
+                    char current = value.charAt(index);
+                    if (current == '\\' || current == '"') {
+                        literal.append('\\');
+                    }
+                    literal.append(current);
+                }
+                literal.append('"');
+            }
+        }
+        literal.append('}');
+        return literal.toString();
     }
 
     /**

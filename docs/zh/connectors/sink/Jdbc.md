@@ -872,7 +872,7 @@ sink {
 
 ### PostgreSQL 枚举列
 
-标量枚举和枚举数组按目录元数据里的 PostgreSQL 类型名写入。引号、空格和模式名都会保留，例如 `"ChapterElementType"`、`"Order Status"` 和 `tenant."Role"[]`。`json`、`jsonb` 这类内置字符串类型仍然用 `setString` 写入。`jsonb` 列的 JDBC URL 需要带 `stringtype=unspecified`。目标列必须已经是该枚举。按 STRING 字段自动建列会建成 `text`，而不是枚举。
+标量枚举和枚举数组按目录元数据里的 PostgreSQL 类型名写入。引号、空格和模式名都会保留，例如 `"ChapterElementType"`、`"Order Status"` 和 `tenant."Role"[]`。如果解码后的类型名或模式名包含引号，例如 `"Order""Status"`，接收端会按目录拼写在 `pg_type` 中查找该类型，并把值作为未指定类型的 PostgreSQL 参数绑定。pgjdbc 查找带引号的标识符时只去掉最外层引号，否则会把该名称解析成 `Order""Status`。`json`、`jsonb` 这类内置字符串类型仍然用 `setString` 写入。`jsonb` 列的 JDBC URL 需要带 `stringtype=unspecified`。目标列必须已经是该枚举。按 STRING 字段自动建列会建成 `text`，而不是枚举。
 
 ### PostgreSQL 9.5 及以下版本 CDC 兼容模式
 

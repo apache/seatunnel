@@ -42,6 +42,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -79,6 +80,16 @@ public class PostgresJdbcRowConverterTest {
         }
         columns.add(builder.build());
         return TableSchema.builder().columns(columns).build();
+    }
+
+    private void stubCatalogTypeLookup(PreparedStatement statement) throws SQLException {
+        Connection connection = mock(Connection.class);
+        PreparedStatement lookup = mock(PreparedStatement.class);
+        ResultSet resultSet = mock(ResultSet.class);
+        when(statement.getConnection()).thenReturn(connection);
+        when(connection.prepareStatement(any())).thenReturn(lookup);
+        when(lookup.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
     }
 
     private void setupMockResultSet(
@@ -554,13 +565,25 @@ public class PostgresJdbcRowConverterTest {
 
         SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, "open"});
         PreparedStatement statement = mock(PreparedStatement.class);
+        stubCatalogTypeLookup(statement);
 
         converter.toExternal(tableSchema, null, row, statement);
 
-        ArgumentCaptor<Object> captor = ArgumentCaptor.forClass(Object.class);
-        verify(statement).setObject(eq(2), captor.capture());
-        PGobject pg = (PGobject) captor.getValue();
-        Assertions.assertEquals("\"Order\"\"Status\"", pg.getType());
+        verify(statement).setObject(2, "open", Types.OTHER);
+    }
+
+    @Test
+    public void testToExternalKeepsSchemaQualifiedEscapedQuoteEnum() throws SQLException {
+        TableSchema tableSchema =
+                createTableSchema("status", BasicType.STRING_TYPE, "tenant.\"Order\"\"Status\"");
+
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, "closed"});
+        PreparedStatement statement = mock(PreparedStatement.class);
+        stubCatalogTypeLookup(statement);
+
+        converter.toExternal(tableSchema, null, row, statement);
+
+        verify(statement).setObject(2, "closed", Types.OTHER);
     }
 
     @Test
@@ -668,5 +691,20 @@ public class PostgresJdbcRowConverterTest {
         converter.toExternal(tableSchema, null, row, statement);
 
         verify(statement).setArray(2, sqlArray);
+    }
+
+    @Test
+    public void testToExternalBindsEscapedQuoteEnumArray() throws SQLException {
+        TableSchema tableSchema =
+                createTableSchema("statuses", ArrayType.STRING_ARRAY_TYPE, "\"Order\"\"Status\"[]");
+
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, new String[] {"OPEN", "CLOSED"}});
+        PreparedStatement statement = mock(PreparedStatement.class);
+        stubCatalogTypeLookup(statement);
+
+        converter.toExternal(tableSchema, null, row, statement);
+
+        verify(statement).setObject(2, "{\"OPEN\",\"CLOSED\"}", Types.OTHER);
+        verify(statement, never()).setArray(eq(2), any(Array.class));
     }
 }
