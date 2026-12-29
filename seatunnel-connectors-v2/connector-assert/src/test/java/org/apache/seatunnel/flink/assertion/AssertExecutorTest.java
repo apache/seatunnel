@@ -562,4 +562,68 @@ public class AssertExecutorTest {
             assertNotNull(failRule);
         }
     }
+
+    @Test
+    public void testBigintMinMaxExactBounds() {
+        SeaTunnelRowType schema =
+                new SeaTunnelRowType(
+                        new String[] {"id"}, new SeaTunnelDataType<?>[] {BasicType.LONG_TYPE});
+
+        // MAX = 9007199254740992
+        List<AssertFieldRule> maxRules = buildRule("id", "MAX", 9007199254740992L);
+        assertNull(
+                assertExecutor
+                        .fail(new SeaTunnelRow(new Object[] {9007199254740992L}), schema, maxRules)
+                        .orElse(null));
+        assertNotNull(
+                assertExecutor
+                        .fail(new SeaTunnelRow(new Object[] {9007199254740993L}), schema, maxRules)
+                        .orElse(null));
+        assertNotNull(
+                assertExecutor
+                        .fail(new SeaTunnelRow(new Object[] {9007199254740994L}), schema, maxRules)
+                        .orElse(null));
+
+        // MIN = 9007199254740993
+        List<AssertFieldRule> minRules = buildRule("id", "MIN", 9007199254740993L);
+        assertNotNull(
+                assertExecutor
+                        .fail(new SeaTunnelRow(new Object[] {9007199254740992L}), schema, minRules)
+                        .orElse(null));
+
+        // MIN = -9007199254740992
+        List<AssertFieldRule> negMinRules = buildRule("id", "MIN", -9007199254740992L);
+        assertNotNull(
+                assertExecutor
+                        .fail(
+                                new SeaTunnelRow(new Object[] {-9007199254740993L}),
+                                schema,
+                                negMinRules)
+                        .orElse(null));
+
+        // Fractional bound check
+        SeaTunnelRowType doubleSchema =
+                new SeaTunnelRowType(
+                        new String[] {"val"}, new SeaTunnelDataType<?>[] {BasicType.DOUBLE_TYPE});
+        List<AssertFieldRule> fracMaxRules = buildRule("val", "MAX", 10.5);
+        assertNull(
+                assertExecutor
+                        .fail(new SeaTunnelRow(new Object[] {10.5}), doubleSchema, fracMaxRules)
+                        .orElse(null));
+        assertNotNull(
+                assertExecutor
+                        .fail(new SeaTunnelRow(new Object[] {10.51}), doubleSchema, fracMaxRules)
+                        .orElse(null));
+    }
+
+    private List<AssertFieldRule> buildRule(String fieldName, String ruleType, Object ruleValue) {
+        Map<String, Object> bound = new HashMap<>();
+        bound.put("rule_type", ruleType);
+        bound.put("rule_value", ruleValue);
+        Map<String, Object> field = new HashMap<>();
+        field.put("field_name", fieldName);
+        field.put("field_value", Collections.singletonList(bound));
+        return new AssertRuleParser()
+                .parseRules(Collections.singletonList(ConfigFactory.parseMap(field)));
+    }
 }

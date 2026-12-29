@@ -22,6 +22,8 @@ import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import lombok.Data;
 
 import java.io.Serializable;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.List;
 
 @Data
@@ -34,7 +36,46 @@ public class AssertFieldRule implements Serializable {
     public static class AssertRule implements Serializable {
         private AssertRuleType ruleType;
         private Double ruleValue;
+        private BigDecimal exactRuleValue;
         private Object equalTo;
+
+        public BigDecimal getExactRuleValue() {
+            if (exactRuleValue != null) {
+                return exactRuleValue;
+            }
+            if (ruleValue != null) {
+                return BigDecimal.valueOf(ruleValue);
+            }
+            return null;
+        }
+
+        public void setExactRuleValue(BigDecimal exactRuleValue) {
+            this.exactRuleValue = exactRuleValue;
+            this.ruleValue = exactRuleValue == null ? null : exactRuleValue.doubleValue();
+        }
+    }
+
+    public static BigDecimal toBigDecimal(Object rawValue) {
+        if (rawValue instanceof BigDecimal) {
+            return (BigDecimal) rawValue;
+        }
+        if (rawValue instanceof BigInteger) {
+            return new BigDecimal((BigInteger) rawValue);
+        }
+        if (rawValue instanceof Long
+                || rawValue instanceof Integer
+                || rawValue instanceof Short
+                || rawValue instanceof Byte) {
+            return BigDecimal.valueOf(((Number) rawValue).longValue());
+        }
+        if (rawValue instanceof Double || rawValue instanceof Float) {
+            return BigDecimal.valueOf(((Number) rawValue).doubleValue());
+        }
+        if (rawValue instanceof String) {
+            return new BigDecimal(((String) rawValue).trim());
+        }
+        throw new IllegalArgumentException(
+                String.format("Unsupported numeric value type: %s", rawValue.getClass()));
     }
 
     /**

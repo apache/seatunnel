@@ -150,14 +150,18 @@ public class AssertExecutor {
                     if (Objects.isNull(value) || !(value instanceof Number)) {
                         return Boolean.FALSE;
                     }
-                    return ((Number) value).doubleValue() <= valueRule.getRuleValue();
+                    return AssertFieldRule.toBigDecimal(value)
+                                    .compareTo(valueRule.getExactRuleValue())
+                            <= 0;
                 }
             case MIN:
                 {
                     if (Objects.isNull(value) || !(value instanceof Number)) {
                         return Boolean.FALSE;
                     }
-                    return ((Number) value).doubleValue() >= valueRule.getRuleValue();
+                    return AssertFieldRule.toBigDecimal(value)
+                                    .compareTo(valueRule.getExactRuleValue())
+                            >= 0;
                 }
             case MAX_LENGTH:
                 {

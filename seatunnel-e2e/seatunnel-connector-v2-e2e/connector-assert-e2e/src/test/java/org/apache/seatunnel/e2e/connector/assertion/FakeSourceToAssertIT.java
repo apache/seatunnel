@@ -59,6 +59,21 @@ public class FakeSourceToAssertIT extends TestSuiteBase {
         assertRuleValidationFailed(container.executeJob("/assertion/fake_row_extra_field.conf"));
     }
 
+    @TestTemplate
+    public void testBigintBoundaryPass(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult execResult =
+                container.executeJob("/assertion/fake_bigint_bound_pass.conf");
+        Assertions.assertEquals(0, execResult.getExitCode());
+    }
+
+    @TestTemplate
+    public void testBigintAboveMaxFails(TestContainer container)
+            throws IOException, InterruptedException {
+        assertRuleValidationFailed(
+                container.executeJob("/assertion/fake_bigint_above_max_fail.conf"));
+    }
+
     private void assertRuleValidationFailed(Container.ExecResult result) {
         String output = result.getStdout() + result.getStderr();
         Assertions.assertNotEquals(0, result.getExitCode(), output);

@@ -113,7 +113,8 @@ public class AssertRuleParser {
                                                 config.getString(RULE_TYPE)));
                             }
                             if (config.hasPath(RULE_VALUE)) {
-                                valueRule.setRuleValue(config.getDouble(RULE_VALUE));
+                                Object rawValue = config.getValue(RULE_VALUE).unwrapped();
+                                valueRule.setExactRuleValue(AssertFieldRule.toBigDecimal(rawValue));
                             }
                             if (config.hasPath(EQUALS_TO)) {
                                 valueRule.setEqualTo(config.getValue(EQUALS_TO).unwrapped());
