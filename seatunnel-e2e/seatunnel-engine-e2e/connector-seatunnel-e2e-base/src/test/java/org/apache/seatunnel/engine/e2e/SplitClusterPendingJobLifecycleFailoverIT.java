@@ -17,6 +17,15 @@
 
 package org.apache.seatunnel.engine.e2e;
 
+import org.apache.seatunnel.api.configuration.Option;
+import org.apache.seatunnel.api.configuration.Options;
+import org.apache.seatunnel.api.configuration.util.OptionRule;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.connector.TableTransform;
+import org.apache.seatunnel.api.table.factory.Factory;
+import org.apache.seatunnel.api.table.factory.TableTransformFactory;
+import org.apache.seatunnel.api.table.factory.TableTransformFactoryContext;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.common.constants.JobMode;
@@ -51,6 +60,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
 import org.apache.seatunnel.engine.server.utils.PeekBlockingQueue;
+import org.apache.seatunnel.transform.common.IdentityMapTransform;
 
 import org.awaitility.Awaitility;
 import org.jetbrains.annotations.NotNull;
@@ -60,6 +70,7 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.testcontainers.shaded.org.apache.commons.lang3.tuple.ImmutablePair;
 
+import com.google.auto.service.AutoService;
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
@@ -69,6 +80,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -1738,10 +1750,11 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
         ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
         clientConfig.setClusterName(config.getHazelcastConfig().getClusterName());
         clientConfig.getNetworkConfig().setAddresses(members);
+        Path holdOwners = Files.createFile(root.resolve("hold-owners"));
         DeployMode previousMode = Common.getDeployMode();
         Common.setDeployMode(DeployMode.CLIENT);
         List<HazelcastInstanceImpl> nodes = new ArrayList<>();
-        try {
+        try (AutoCloseable releaseOnFailure = () -> Files.deleteIfExists(holdOwners)) {
             HazelcastInstanceImpl active =
                     SeaTunnelServerStarter.createMasterHazelcastInstance(config);
             nodes.add(active);
@@ -1769,10 +1782,13 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
                 }
                 for (Map.Entry<String, Long> owner : jobs.entrySet()) {
                     assertRunningJobGraphWithTimeout(active, owner.getValue(), 30);
-                    Path staging = root.resolve(owner.getKey()).resolve("staging");
+                    Path dir = root.resolve(owner.getKey());
                     Awaitility.await()
                             .atMost(20, TimeUnit.SECONDS)
-                            .until(() -> hasStagedRows(staging));
+                            .until(
+                                    () ->
+                                            Files.exists(dir.resolve("paused"))
+                                                    && hasStagedRows(dir.resolve("staging")));
                 }
                 assertFullPool(slots, owners);
                 for (int rows : new int[] {2731, 8003, 9001}) {
@@ -1826,7 +1842,10 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
                     standby.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
             CoordinatorService coordinator = promoted.getCoordinatorService();
             Awaitility.await().atMost(20, TimeUnit.SECONDS).until(() -> head.getCheckTimes() > 0);
+            Assertions.assertTrue(head.getLastSnapshot().getLackingTaskGroups() > 0);
+            assertFullPool(slots, owners);
             log.info("Blocked restore head W2={} failed its resource check", head.getJobId());
+            Files.delete(holdOwners);
             // Inspect every output even on a timeout: workers may commit while all jobs still
             // appear pending on the new master.
             List<Executable> checks = new ArrayList<>();
@@ -1923,6 +1942,63 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
         try (Stream<Path> files = Files.walk(staging)) {
             return files.filter(Files::isRegularFile)
                     .anyMatch(file -> file.toFile().length() >= 16384);
+        }
+    }
+
+    /** Pause each owner in the fused reader/writer after enough rows have reached LocalFile. */
+    @AutoService(Factory.class)
+    public static class OwnerGateFactory implements TableTransformFactory {
+        private static final Option<String> JOB_DIR =
+                Options.key("job_dir")
+                        .stringType()
+                        .noDefaultValue()
+                        .withDescription("Directory for this job's pause marker");
+
+        @Override
+        public String factoryIdentifier() {
+            return "OwnerGate";
+        }
+
+        @Override
+        public OptionRule optionRule() {
+            return OptionRule.builder().required(JOB_DIR).build();
+        }
+
+        @Override
+        public TableTransform<SeaTunnelRow> createTransform(TableTransformFactoryContext context) {
+            return () ->
+                    new OwnerGate(
+                            context.getCatalogTables().get(0), context.getOptions().get(JOB_DIR));
+        }
+    }
+
+    private static class OwnerGate extends IdentityMapTransform {
+        private final String jobDir;
+        private int rows;
+
+        OwnerGate(CatalogTable table, String jobDir) {
+            super(table);
+            this.jobDir = jobDir;
+        }
+
+        @Override
+        protected SeaTunnelRow transformRow(SeaTunnelRow row) {
+            if (++rows == 8192) {
+                Path dir = Path.of(jobDir);
+                Path hold = dir.getParent().resolve("hold-owners");
+                if (Files.exists(hold)) {
+                    try {
+                        Files.createFile(dir.resolve("paused"));
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                    Awaitility.await()
+                            .pollInSameThread()
+                            .atMost(5, TimeUnit.MINUTES)
+                            .until(() -> Files.notExists(hold));
+                }
+            }
+            return row;
         }
     }
 
