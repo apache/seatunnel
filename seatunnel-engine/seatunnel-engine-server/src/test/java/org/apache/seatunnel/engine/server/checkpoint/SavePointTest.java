@@ -123,15 +123,28 @@ public class SavePointTest extends AbstractSeaTunnelServerTest<SavePointTest> {
     }
 
     @Test
-    public void testRestoreWithNoSavepointFile() {
+    public void testRestoreWithNoSavepointFileFailsInsteadOfStartingFresh() {
         long jobId = System.currentTimeMillis();
-        startJob(jobId, BATCH_CONF_PATH, true);
-        await().atMost(120000, TimeUnit.MILLISECONDS)
-                .untilAsserted(
-                        () ->
-                                Assertions.assertEquals(
-                                        server.getCoordinatorService().getJobStatus(jobId),
-                                        JobStatus.FINISHED));
+        Exception error =
+                Assertions.assertThrows(
+                        Exception.class,
+                        () -> startJob(jobId, BATCH_CONF_PATH, true),
+                        "restoring without any stored state must be rejected");
+        Assertions.assertTrue(
+                messages(error).contains("No SAVEPOINT state found"),
+                "the rejection must explain that no state exists, but was: " + messages(error));
+    }
+
+    private static String messages(Throwable throwable) {
+        StringBuilder builder = new StringBuilder();
+        Throwable current = throwable;
+        while (current != null) {
+            if (current.getMessage() != null) {
+                builder.append(current.getMessage()).append(" | ");
+            }
+            current = current.getCause();
+        }
+        return builder.toString();
     }
 
     @Test

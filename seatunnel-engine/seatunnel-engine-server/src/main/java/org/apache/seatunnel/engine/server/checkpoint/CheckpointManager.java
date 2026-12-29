@@ -20,6 +20,10 @@ package org.apache.seatunnel.engine.server.checkpoint;
 import org.apache.seatunnel.api.tracing.MDCTracer;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
+import org.apache.seatunnel.engine.checkpoint.storage.savepoint.SavepointData;
+import org.apache.seatunnel.engine.checkpoint.storage.savepoint.SavepointHandle;
+import org.apache.seatunnel.engine.checkpoint.storage.savepoint.SavepointStorage;
+import org.apache.seatunnel.engine.checkpoint.storage.savepoint.SavepointWriter;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
@@ -45,6 +49,7 @@ import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.savepoint.serialization.SavepointReaderRegistry;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
@@ -58,8 +63,10 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -85,6 +92,9 @@ public class CheckpointManager {
 
     private final CheckpointStorage checkpointStorage;
 
+    /** Savepoint bundle capability; null when the storage plugin does not support it. */
+    private final SavepointStorage savepointStorage;
+
     private final CheckpointConfig checkpointConfig;
 
     private final JobMaster jobMaster;
@@ -103,6 +113,7 @@ public class CheckpointManager {
             Map<Integer, CheckpointPlan> checkpointPlanMap,
             CheckpointConfig checkpointConfig,
             CheckpointStorage checkpointStorage,
+            SavepointStorage savepointStorage,
             ExecutorService executorService,
             IMap<Object, Object> runningJobStateIMap,
             SeaTunnelEngineContext engineContext,
@@ -118,6 +129,7 @@ public class CheckpointManager {
                 checkpointPlanMap,
                 checkpointConfig,
                 checkpointStorage,
+                savepointStorage,
                 executorService,
                 runningJobStateIMap,
                 engineContext,
@@ -141,6 +153,7 @@ public class CheckpointManager {
             Map<Integer, CheckpointPlan> checkpointPlanMap,
             CheckpointConfig checkpointConfig,
             CheckpointStorage checkpointStorage,
+            SavepointStorage savepointStorage,
             ExecutorService executorService,
             IMap<Object, Object> runningJobStateIMap,
             SeaTunnelEngineContext engineContext,
@@ -149,10 +162,31 @@ public class CheckpointManager {
         this.nodeEngine = nodeEngine;
         this.jobMaster = jobMaster;
         this.checkpointStorage = checkpointStorage;
+        this.savepointStorage = savepointStorage;
         this.checkpointConfig = checkpointConfig;
         this.checkpointMonitorService = checkpointMonitorService;
         CounterStateStore<String> checkpointCounterStore =
                 engineContext.getStateStores().checkpointCounterStore();
+
+        // Resolve the restore source once for the whole job, but only when a pipeline actually
+        // needs the original source. On master takeover every pipeline may already have a
+        // checkpoint under the current job id; in that case the historical savepoint storage must
+        // not be touched at all (it may be unavailable after the failover).
+        final SavepointBundle restoreBundle;
+        try {
+            restoreBundle =
+                    needsOriginalRestoreState(
+                                    checkpointPlanMap,
+                                    isRestoreJob,
+                                    restoreMode,
+                                    restoreSourceJobId,
+                                    masterFailoverRestore)
+                            ? resolveSavepointBundle(isRestoreJob, restoreMode, restoreSourceJobId)
+                            : null;
+        } catch (Exception e) {
+            throw new RuntimeException(
+                    "Failed to resolve the savepoint bundle for job " + jobId, e);
+        }
 
         this.coordinatorMap =
                 MDCTracer.tracing(checkpointPlanMap.values().parallelStream())
@@ -166,7 +200,7 @@ public class CheckpointManager {
                                     try {
                                         idCounter.start();
                                         PipelineState pipelineState = null;
-                                        if (checkpointConfig.isCheckpointEnable() && isRestoreJob) {
+                                        if (isRestoreJob) {
                                             if (masterFailoverRestore) {
                                                 pipelineState =
                                                         checkpointStorage
@@ -178,12 +212,44 @@ public class CheckpointManager {
                                             }
                                             if (pipelineState == null
                                                     && restoreSourceJobId != null) {
-                                                pipelineState =
-                                                        getLatestCheckpointStateByType(
-                                                                String.valueOf(restoreSourceJobId),
-                                                                String.valueOf(
-                                                                        plan.getPipelineId()),
-                                                                restoreMode);
+                                                if (restoreBundle != null) {
+                                                    pipelineState =
+                                                            restoreBundle.getPipelineState(
+                                                                    plan.getPipelineId());
+                                                    if (pipelineState == null) {
+                                                        throw new RuntimeException(
+                                                                String.format(
+                                                                        "Savepoint bundle %s of job %s has no payload for pipeline %s",
+                                                                        restoreBundle
+                                                                                .getSavepointId(),
+                                                                        restoreSourceJobId,
+                                                                        plan.getPipelineId()));
+                                                    }
+                                                } else {
+                                                    if (restoreMode == RestoreMode.SAVEPOINT
+                                                            && savepointStorage != null) {
+                                                        log.warn(
+                                                                "No savepoint bundle found for job {}, fall back to legacy checkpoint-directory restore",
+                                                                restoreSourceJobId);
+                                                    }
+                                                    pipelineState =
+                                                            getLatestCheckpointStateByType(
+                                                                    String.valueOf(
+                                                                            restoreSourceJobId),
+                                                                    String.valueOf(
+                                                                            plan.getPipelineId()),
+                                                                    restoreMode);
+                                                }
+                                            }
+                                            if (pipelineState == null
+                                                    && restoreMode != null
+                                                    && restoreMode.isRestore()) {
+                                                throw new IllegalStateException(
+                                                        String.format(
+                                                                "No %s state found for job %s, pipeline %s; restore cannot continue without a savepoint bundle or checkpoint.",
+                                                                restoreMode,
+                                                                restoreSourceJobId,
+                                                                plan.getPipelineId()));
                                             }
                                             if (pipelineState != null) {
                                                 long checkpointId = pipelineState.getCheckpointId();
@@ -217,6 +283,96 @@ public class CheckpointManager {
                                         CheckpointCoordinator::getPipelineId, Function.identity()));
     }
 
+    public SavepointStorage getSavepointStorage() {
+        return savepointStorage;
+    }
+
+    /**
+     * Returns whether any pipeline has to fall back to the original restore source.
+     *
+     * <p>A normal savepoint restore always needs it. On master takeover the current job id is
+     * authoritative: the original bundle is only resolved when at least one pipeline has no
+     * checkpoint under the current job id, so an unavailable historical storage cannot block a
+     * takeover that can already resume every pipeline locally.
+     */
+    private boolean needsOriginalRestoreState(
+            Map<Integer, CheckpointPlan> checkpointPlanMap,
+            boolean isRestoreJob,
+            RestoreMode restoreMode,
+            Long restoreSourceJobId,
+            boolean masterFailoverRestore)
+            throws Exception {
+        if (!isRestoreJob
+                || restoreMode != RestoreMode.SAVEPOINT
+                || restoreSourceJobId == null
+                || savepointStorage == null) {
+            return false;
+        }
+        if (!masterFailoverRestore) {
+            return true;
+        }
+        for (CheckpointPlan plan : checkpointPlanMap.values()) {
+            PipelineState current =
+                    checkpointStorage.getLatestCheckpointByJobIdAndPipelineId(
+                            String.valueOf(jobId), String.valueOf(plan.getPipelineId()));
+            if (current == null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Resolves the savepoint bundle that this job restores from, once.
+     *
+     * <p>Listing, reading and decoding are done a single time for the whole job; every pipeline
+     * initializer then only looks up its own payload. This guarantees that all pipelines come from
+     * the same bundle and avoids reading/decoding the complete bundle N times for N pipelines.
+     *
+     * @return the resolved bundle, or {@code null} when this restore does not use a bundle (not a
+     *     savepoint restore, no storage capability) or when no completed bundle exists (the caller
+     *     then falls back to the legacy checkpoint-directory scan)
+     */
+    private SavepointBundle resolveSavepointBundle(
+            boolean isRestoreJob, RestoreMode restoreMode, Long restoreSourceJobId)
+            throws Exception {
+        if (!isRestoreJob
+                || restoreMode != RestoreMode.SAVEPOINT
+                || restoreSourceJobId == null
+                || savepointStorage == null) {
+            return null;
+        }
+        String sourceJobId = String.valueOf(restoreSourceJobId);
+        List<SavepointHandle> handles = savepointStorage.listCompletedSavepoints(sourceJobId);
+        if (handles.isEmpty()) {
+            return null;
+        }
+        SavepointHandle newest = handles.get(0);
+        SavepointData data = savepointStorage.readSavepoint(sourceJobId, newest.getSavepointId());
+        Map<Integer, byte[]> payloads = new HashMap<>();
+        data.getPipelineStates().forEach((pid, state) -> payloads.put(pid, state.getStates()));
+        Map<Integer, CompletedCheckpoint> restored =
+                SavepointReaderRegistry.forVersion(data.getMeta()).read(data.getMeta(), payloads);
+        Map<Integer, PipelineState> pipelineStates = new HashMap<>();
+        for (Map.Entry<Integer, PipelineState> entry : data.getPipelineStates().entrySet()) {
+            CompletedCheckpoint checkpoint = restored.get(entry.getKey());
+            if (checkpoint == null) {
+                continue;
+            }
+            PipelineState pipelineState = entry.getValue();
+            // engine-wire payload -> runtime CompletedCheckpoint -> legacy byte layout expected
+            // by CheckpointCoordinator.
+            pipelineState.setStates(serializer.serialize(checkpoint));
+            pipelineStates.put(entry.getKey(), pipelineState);
+        }
+        log.info(
+                "Restore source job {} uses savepoint bundle {} (pipelines: {})",
+                sourceJobId,
+                newest.getSavepointId(),
+                pipelineStates.keySet());
+        return new SavepointBundle(newest.getSavepointId(), pipelineStates);
+    }
+
     private PipelineState getLatestCheckpointStateByType(
             String sourceJobId, String pipelineId, RestoreMode restoreMode) throws Exception {
         if (restoreMode == null || !restoreMode.isRestore()) {
@@ -233,6 +389,26 @@ public class CheckpointManager {
                                         restoreMode))
                 .max(Comparator.comparingLong(PipelineState::getCheckpointId))
                 .orElse(null);
+    }
+
+    /** One resolved savepoint bundle: a single selection shared by every pipeline initializer. */
+    private static final class SavepointBundle {
+
+        private final String savepointId;
+        private final Map<Integer, PipelineState> pipelineStates;
+
+        private SavepointBundle(String savepointId, Map<Integer, PipelineState> pipelineStates) {
+            this.savepointId = savepointId;
+            this.pipelineStates = pipelineStates;
+        }
+
+        private String getSavepointId() {
+            return savepointId;
+        }
+
+        private PipelineState getPipelineState(int pipelineId) {
+            return pipelineStates.get(pipelineId);
+        }
     }
 
     private CompletedCheckpoint deserializeCheckpoint(PipelineState pipelineState) {
@@ -252,6 +428,18 @@ public class CheckpointManager {
         return MDCTracer.tracing(coordinatorMap.values().parallelStream())
                 .map(CheckpointCoordinator::startSavepoint)
                 .toArray(PassiveCompletableFuture[]::new);
+    }
+
+    /**
+     * Trigger savepoints and return futures that complete after every checkpoint coordinator
+     * reaches a stable terminal state. All coordinators write into the same savepoint attempt via
+     * the given writer (engine-wire v1 payloads); a null writer keeps the legacy behavior.
+     */
+    @SuppressWarnings("unchecked")
+    public PassiveCompletableFuture<CheckpointCoordinatorState>[] triggerSavePointsAndWaitComplete(
+            SavepointWriter writer) {
+        coordinatorMap.values().forEach(coordinator -> coordinator.setSavepointWriter(writer));
+        return triggerSavePointsAndWaitComplete();
     }
 
     /**
@@ -426,6 +614,11 @@ public class CheckpointManager {
                 .map(CheckpointCoordinator::isEndOfSavePoint)
                 .reduce((v1, v2) -> v1 && v2)
                 .orElse(false);
+    }
+
+    /** Pipeline ids of the job; a savepoint bundle must cover exactly these pipelines. */
+    public Set<Integer> getPipelineIds() {
+        return coordinatorMap.keySet();
     }
 
     public boolean isPipelineSavePointEnd(PipelineLocation pipelineLocation) {

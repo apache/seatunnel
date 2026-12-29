@@ -147,7 +147,10 @@ public class ClientJobExecutionEnvironment extends AbstractJobEnvironment {
                                 + ", restoreMode="
                                 + restoreMode
                                 + ", restoreSourceJobId="
-                                + restoreSourceJobId);
+                                + restoreSourceJobId
+                                + "; No "
+                                + restoreMode
+                                + " state found");
             }
         }
         MetadataConfig metaDataConfig = seaTunnelConfig.getEngineConfig().getMetadataConfig();

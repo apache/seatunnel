@@ -19,6 +19,9 @@ package org.apache.seatunnel.engine.e2e;
 
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
+import org.apache.seatunnel.engine.checkpoint.storage.api.AbstractCheckpointStorage;
+import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
+import org.apache.seatunnel.engine.checkpoint.storage.savepoint.SavepointStorageConstants;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
@@ -44,6 +47,8 @@ import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -245,7 +250,8 @@ public class ForceStopDuringPartialSavepointIT {
                 heldPipeline.isHolding(),
                 "the savepoint barrier of pipeline-2 is not parked anymore");
 
-        // Pipeline-1 stored its part of the savepoint; pipeline-2 has nothing in storage yet.
+        // Pipeline-1 writes its part into the savepoint staging attempt; the bundle itself is not
+        // published until every pipeline acknowledges the savepoint.
         Awaitility.await()
                 .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .pollInterval(100, TimeUnit.MILLISECONDS)
@@ -254,21 +260,14 @@ public class ForceStopDuringPartialSavepointIT {
                         () ->
                                 Assertions.assertEquals(
                                         1,
-                                        storedSavepoints(jobId).size(),
-                                        "pipeline-1 did not store its savepoint part"));
-        CompletedCheckpoint storedPart = storedSavepoints(jobId).get(0);
-        Assertions.assertEquals(
-                1, storedPart.getPipelineId(), "the stored savepoint must belong to pipeline-1");
-        Assertions.assertTrue(
-                storedPart.getCheckpointType().isSavepoint(),
-                "the stored checkpoint must be the savepoint, but was "
-                        + storedPart.getCheckpointType());
-        long savepointId = storedPart.getCheckpointId();
+                                        stagingPayloadFiles(jobId, 1).size(),
+                                        "pipeline-1 did not stage its savepoint part"));
+        String stagedPart = stagingPayloadFiles(jobId, 1).get(0).getName();
         log.info(
-                "Holding pipeline-2 savepoint barrier {} of job {} while pipeline-1 already stored"
-                        + " its part",
-                savepointId,
-                jobId);
+                "Holding pipeline-2 savepoint barrier of job {} while pipeline-1 already staged"
+                        + " its part {}",
+                jobId,
+                stagedPart);
 
         // The storage wait above is the last point where the hold could expire unnoticed, so the
         // active held epoch is revalidated before the force stop is driven into the window.
@@ -369,25 +368,23 @@ public class ForceStopDuringPartialSavepointIT {
                 ackPipeline.snapshotCalls(),
                 "pipeline-1 must only see the one savepoint barrier");
 
-        // The retained checkpoint data must expose at most the partial savepoint, never a complete
-        // savepoint set for both pipelines.
-        List<CompletedCheckpoint> retainedSavepoints = storedSavepoints(jobId);
-        Assertions.assertEquals(
-                1,
-                retainedSavepoints.size(),
-                "a half-done savepoint must stay a single stored part: "
-                        + describeSavepoints(retainedSavepoints));
-        Assertions.assertEquals(
-                1,
-                retainedSavepoints.get(0).getPipelineId(),
-                "the retained part must still be pipeline-1's savepoint");
-        Assertions.assertEquals(
-                1,
-                storedSavepointData(jobId).size(),
-                "the savepoint restore selection must expose only the partial part");
+        // A force stop aborts the staging attempt: no partial bundle may be published, and the
+        // staged part must be cleaned up.
+        Awaitility.await()
+                .atMost(30, TimeUnit.SECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .ignoreExceptions()
+                .untilAsserted(
+                        () ->
+                                Assertions.assertTrue(
+                                        stagingPayloadFiles(jobId, 1).isEmpty(),
+                                        "the aborted staging attempt must be cleaned up"));
         Assertions.assertTrue(
-                storedSavepointData(jobId).stream().noneMatch(data -> data.getPipelineId() == 2),
-                "pipeline-2 must not expose a savepoint that was never acknowledged");
+                storedSavepoints(jobId).isEmpty(),
+                "a force stop must not publish a half-done savepoint bundle");
+        Assertions.assertTrue(
+                storedSavepointData(jobId).isEmpty(),
+                "the savepoint restore selection must not expose a partial bundle");
 
         // A client savepoint restore of that job must be rejected before any job is submitted: the
         // pipeline count of the stored savepoint set does not match the job's pipelines.
@@ -403,8 +400,8 @@ public class ForceStopDuringPartialSavepointIT {
         String restoreMessage = flattenMessages(restoreFailure);
         log.info("Savepoint restore rejected with: {}", restoreMessage);
         Assertions.assertTrue(
-                restoreMessage.contains("pipeline checkpoints must be equal"),
-                "the restore must be rejected by the per-pipeline savepoint completeness check,"
+                restoreMessage.contains("No SAVEPOINT state found"),
+                "the restore must be rejected because the aborted savepoint left no bundle,"
                         + " but failed with: "
                         + restoreMessage);
 
@@ -415,10 +412,9 @@ public class ForceStopDuringPartialSavepointIT {
         Assertions.assertNull(
                 server().getCoordinatorService().getJobMaster(jobId),
                 "the rejected restore must not allocate a job master for the terminal job id");
-        Assertions.assertEquals(
-                1,
-                storedSavepoints(jobId).size(),
-                "the rejected restore must not rewrite the retained savepoint parts");
+        Assertions.assertTrue(
+                storedSavepoints(jobId).isEmpty(),
+                "the rejected restore must not publish a savepoint bundle");
 
         // The force stop must have released both pipelines' fixed slots: a replacement job with the
         // same two-pipeline footprint has to become RUNNING, then cancel to CANCELED.
@@ -507,6 +503,45 @@ public class ForceStopDuringPartialSavepointIT {
         SeaTunnelServer server = node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
         Assertions.assertNotNull(server, "the SeaTunnel server service must be started");
         return server;
+    }
+
+    /**
+     * Payload files of one pipeline in the staging attempt of a savepoint. A bundle is published
+     * only when {@code _metadata.ser} is committed, so a partial savepoint is visible here and
+     * never through {@link #storedSavepoints(long)}.
+     */
+    private List<File> stagingPayloadFiles(long jobId, int pipelineId) {
+        CheckpointStorage checkpointStorage =
+                server().getCheckpointService().getCheckpointStorage();
+        if (!(checkpointStorage instanceof AbstractCheckpointStorage)) {
+            return Collections.emptyList();
+        }
+        File stagingRoot =
+                new File(
+                        new File(
+                                new File(
+                                        ((AbstractCheckpointStorage) checkpointStorage)
+                                                .getStorageParentDirectory(),
+                                        SavepointStorageConstants.SAVEPOINT_ROOT_DIR),
+                                String.valueOf(jobId)),
+                        SavepointStorageConstants.STAGING_DIR);
+        List<File> payloads = new ArrayList<>();
+        collectStagingPayloads(payloads, stagingRoot, pipelineId + "-");
+        return payloads;
+    }
+
+    private static void collectStagingPayloads(List<File> payloads, File dir, String prefix) {
+        File[] children = dir.listFiles();
+        if (children == null) {
+            return;
+        }
+        for (File child : children) {
+            if (child.isDirectory()) {
+                collectStagingPayloads(payloads, child, prefix);
+            } else if (child.getName().startsWith(prefix) && child.getName().endsWith(".ser")) {
+                payloads.add(child);
+            }
+        }
     }
 
     private List<CompletedCheckpoint> storedSavepoints(long jobId) {

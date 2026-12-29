@@ -332,11 +332,13 @@ curl -X POST "http://<master>:8080/submit-job?restoreMode=SAVEPOINT&restoreSourc
 
 ### 6.3 Restoring from an explicit savepoint path
 
-The REST API does not support pointing at a specific savepoint path. There are no env options such
-as `restore.mode` or `savepoint.path`; restore is driven only by the `restoreMode` and
-`restoreSourceJobId` request parameters, and `restoreMode=SAVEPOINT` always picks up the **latest**
-savepoint of the referenced job (per pipeline, the one with the highest checkpoint id). There is no
-supported way to select an older savepoint through the REST API.
+The REST API does not support restoring from an explicit savepoint path or ID. Restore is driven
+only by the `restoreMode` and `restoreSourceJobId` request parameters; there are no
+`restore.mode` / `savepoint.path` env options. `restoreMode=SAVEPOINT` restores from the newest
+completed savepoint bundle of `restoreSourceJobId`, the same selection the CLI `--restore` flag
+uses (`--restore-with-checkpoint` restores from the newest checkpoint instead). To restore from an
+older bundle, remove or rename the unwanted bundles under `<namespace>/savepoint/<job-id>/` before
+submitting the job.
 
 ---
 

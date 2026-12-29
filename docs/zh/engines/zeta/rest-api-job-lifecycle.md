@@ -321,11 +321,11 @@ curl -X POST "http://<master>:8080/submit-job?restoreMode=SAVEPOINT&restoreSourc
 
 ### 6.3 从显式 Savepoint 路径恢复
 
-REST API 不支持指定具体的 Savepoint 路径进行恢复。不存在 `restore.mode` 或 `savepoint.path` 之类的
-env 选项；恢复行为只由请求参数 `restoreMode` 和 `restoreSourceJobId` 控制，并且
-`restoreMode=SAVEPOINT` 总是选取所引用作业**最新**的 Savepoint（按 pipeline 取 checkpoint id 最高的那
-个）。REST API 没有选择更早 Savepoint 的受支持方式。恢复来源也可由 CLI 的 `--restore` /
-`--restore-with-checkpoint` 参数指定。
+REST API 不支持指定具体的 Savepoint 路径或 ID 进行恢复。恢复行为只由请求参数 `restoreMode` 和
+`restoreSourceJobId` 控制，不存在 `restore.mode` / `savepoint.path` 之类的 env 选项。
+`restoreMode=SAVEPOINT` 会从 `restoreSourceJobId` 最新提交的 Savepoint bundle 恢复，与 CLI
+`--restore` 的选择一致（`--restore-with-checkpoint` 则从最新 checkpoint 恢复）。如需从更早的
+bundle 恢复，请在提交作业前删除或重命名 `<namespace>/savepoint/<job-id>/` 中不需要的 bundle。
 
 ---
 
