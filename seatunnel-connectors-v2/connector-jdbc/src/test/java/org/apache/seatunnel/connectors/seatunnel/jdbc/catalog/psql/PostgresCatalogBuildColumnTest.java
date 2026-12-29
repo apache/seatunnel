@@ -101,6 +101,14 @@ class PostgresCatalogBuildColumnTest {
     }
 
     @Test
+    void testBuildLtreeColumnAsString() throws SQLException {
+        Column column = catalog.buildColumn(mockColumn("path", "ltree", "ltree", "b", true));
+
+        Assertions.assertEquals(BasicType.STRING_TYPE, column.getDataType());
+        Assertions.assertEquals("ltree", column.getSourceType());
+    }
+
+    @Test
     void testBuildUnsupportedNonEnumColumnStillFails() throws SQLException {
         ResultSet resultSet = mockColumn("v", "tsvector", "tsvector", "b", true);
 

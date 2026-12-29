@@ -100,6 +100,9 @@ public class PostgresTypeConverter implements TypeConverter<BasicTypeDefine> {
     public static final String PG_UUID = "uuid";
     public static final String PG_GEOMETRY = "geometry";
     public static final String PG_GEOGRAPHY = "geography";
+    // ltree is a PostgreSQL extension type. Catalog metadata reports the type name
+    // without a JDBC type code, so it has to be mapped by name.
+    public static final String PG_LTREE = "ltree";
     public static final String PG_DATE = "date";
     public static final String PG_INTERVAL = "interval";
 
@@ -242,6 +245,7 @@ public class PostgresTypeConverter implements TypeConverter<BasicTypeDefine> {
             case PG_CIDR:
             case PG_MAC_ADDR:
             case PG_MAC_ADDR8:
+            case PG_LTREE:
                 builder.dataType(BasicType.STRING_TYPE);
                 builder.sourceType(pgDataType);
                 break;
@@ -427,6 +431,12 @@ public class PostgresTypeConverter implements TypeConverter<BasicTypeDefine> {
                 builder.dataType(PG_BYTEA);
                 break;
             case STRING:
+                if (column.getSourceType() != null
+                        && PG_LTREE.equalsIgnoreCase(column.getSourceType())) {
+                    builder.columnType(PG_LTREE);
+                    builder.dataType(PG_LTREE);
+                    break;
+                }
                 if (column.getColumnLength() == null || column.getColumnLength() <= 0) {
                     builder.columnType(PG_TEXT);
                     builder.dataType(PG_TEXT);

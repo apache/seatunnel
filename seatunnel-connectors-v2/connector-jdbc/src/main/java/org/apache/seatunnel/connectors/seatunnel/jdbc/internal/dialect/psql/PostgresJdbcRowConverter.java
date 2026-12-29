@@ -63,6 +63,7 @@ import static org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.ps
 import static org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresTypeConverter.PG_GEOMETRY;
 import static org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresTypeConverter.PG_INET;
 import static org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresTypeConverter.PG_INTERVAL;
+import static org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresTypeConverter.PG_LTREE;
 import static org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresTypeConverter.PG_MAC_ADDR;
 import static org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresTypeConverter.PG_MAC_ADDR8;
 
@@ -370,6 +371,13 @@ public class PostgresJdbcRowConverter extends AbstractJdbcRowConverter {
                             }
                             intervalObject.setValue(intervalVal);
                             statement.setObject(statementIndex, intervalObject);
+                        } else if (PG_LTREE.equalsIgnoreCase(sourceType)) {
+                            // pgjdbc binds setString as varchar, and PostgreSQL will not cast that
+                            // to ltree.
+                            PGobject ltreeObject = new PGobject();
+                            ltreeObject.setType(PG_LTREE);
+                            ltreeObject.setValue((String) row.getField(fieldIndex));
+                            statement.setObject(statementIndex, ltreeObject);
                         } else {
                             statement.setString(statementIndex, (String) row.getField(fieldIndex));
                         }
