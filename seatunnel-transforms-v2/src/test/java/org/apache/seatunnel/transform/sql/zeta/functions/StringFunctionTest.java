@@ -341,6 +341,81 @@ public class StringFunctionTest {
     }
 
     @Test
+    public void testToBase64AndRawToHexControlCases() {
+        byte[] rawBytes = new byte[] {65, 66};
+        Assertions.assertEquals(
+                "QUI=", StringFunction.toBase64(Collections.singletonList(rawBytes)));
+        Assertions.assertEquals(
+                "4142", StringFunction.rawtohex(Collections.singletonList(rawBytes)));
+
+        Assertions.assertEquals("QUI=", StringFunction.toBase64(Collections.singletonList("AB")));
+        Assertions.assertEquals(
+                "00410042", StringFunction.rawtohex(Collections.singletonList("AB")));
+
+        Assertions.assertNull(StringFunction.toBase64(Collections.singletonList(null)));
+        Assertions.assertNull(StringFunction.rawtohex(Collections.singletonList(null)));
+    }
+
+    @Test
+    public void testToBase64RejectsArrayInput() {
+        IllegalArgumentException boxedByteArray =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                StringFunction.toBase64(
+                                        Collections.singletonList(new Byte[] {65, 66})));
+        Assertions.assertEquals(
+                "TO_BASE64 expects a scalar string or binary argument, unsupported array type: "
+                        + "[Ljava.lang.Byte;",
+                boxedByteArray.getMessage());
+
+        IllegalArgumentException boxedByteArrayWithCharset =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () -> StringFunction.toBase64(Arrays.asList(new Byte[] {65, 66}, "UTF-8")));
+        Assertions.assertEquals(
+                "TO_BASE64 expects a scalar string or binary argument, unsupported array type: "
+                        + "[Ljava.lang.Byte;",
+                boxedByteArrayWithCharset.getMessage());
+
+        IllegalArgumentException stringArray =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                StringFunction.toBase64(
+                                        Collections.singletonList(new String[] {"A", "B"})));
+        Assertions.assertEquals(
+                "TO_BASE64 expects a scalar string or binary argument, unsupported array type: "
+                        + "[Ljava.lang.String;",
+                stringArray.getMessage());
+    }
+
+    @Test
+    public void testRawToHexRejectsArrayInput() {
+        IllegalArgumentException boxedByteArray =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                StringFunction.rawtohex(
+                                        Collections.singletonList(new Byte[] {65, 66})));
+        Assertions.assertEquals(
+                "RAWTOHEX expects a scalar string or binary argument, unsupported array type: "
+                        + "[Ljava.lang.Byte;",
+                boxedByteArray.getMessage());
+
+        IllegalArgumentException stringArray =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                StringFunction.rawtohex(
+                                        Collections.singletonList(new String[] {"A", "B"})));
+        Assertions.assertEquals(
+                "RAWTOHEX expects a scalar string or binary argument, unsupported array type: "
+                        + "[Ljava.lang.String;",
+                stringArray.getMessage());
+    }
+
+    @Test
     public void testMd5WithBytesInput() {
         List<Object> args = new ArrayList<>();
         args.add("abc".getBytes(StandardCharsets.UTF_8));

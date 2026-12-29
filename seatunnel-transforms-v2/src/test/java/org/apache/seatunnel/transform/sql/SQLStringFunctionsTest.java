@@ -20,6 +20,7 @@ package org.apache.seatunnel.transform.sql;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
+import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
@@ -366,6 +367,124 @@ public class SQLStringFunctionsTest {
         Assertions.assertEquals(
                 "TO_BASE64 does not support charset for bytes input",
                 exception.getCause().getMessage());
+    }
+
+    @Test
+    public void testToBase64AndRawtohexControlCases() {
+        SeaTunnelRowType bytesRowType =
+                new SeaTunnelRowType(
+                        new String[] {"data"},
+                        new SeaTunnelDataType[] {PrimitiveByteArrayType.INSTANCE});
+        SeaTunnelRow bytesRow =
+                runSql(
+                        "select TO_BASE64(data) as b64, RAWTOHEX(data) as hex,"
+                                + " TO_BASE64(CAST('AB' AS BINARY)) as cast_b64,"
+                                + " RAWTOHEX(CAST('AB' AS BINARY)) as cast_hex"
+                                + " from dual",
+                        bytesRowType,
+                        (Object) new byte[] {65, 66});
+        Assertions.assertEquals("QUI=", bytesRow.getField(0));
+        Assertions.assertEquals("4142", bytesRow.getField(1));
+        Assertions.assertEquals("QUI=", bytesRow.getField(2));
+        Assertions.assertEquals("4142", bytesRow.getField(3));
+
+        SeaTunnelRow nullBytesRow =
+                runSql(
+                        "select TO_BASE64(data) as b64, RAWTOHEX(data) as hex from dual",
+                        bytesRowType,
+                        (Object) null);
+        Assertions.assertNull(nullBytesRow.getField(0));
+        Assertions.assertNull(nullBytesRow.getField(1));
+
+        SeaTunnelRowType stringRowType =
+                new SeaTunnelRowType(
+                        new String[] {"data"}, new SeaTunnelDataType[] {BasicType.STRING_TYPE});
+        SeaTunnelRow stringRow =
+                runSql(
+                        "select TO_BASE64(data) as b64, RAWTOHEX(data) as hex from dual",
+                        stringRowType,
+                        "AB");
+        Assertions.assertEquals("QUI=", stringRow.getField(0));
+        Assertions.assertEquals("00410042", stringRow.getField(1));
+
+        SeaTunnelRow nullStringRow =
+                runSql(
+                        "select TO_BASE64(data) as b64, RAWTOHEX(data) as hex from dual",
+                        stringRowType,
+                        (Object) null);
+        Assertions.assertNull(nullStringRow.getField(0));
+        Assertions.assertNull(nullStringRow.getField(1));
+    }
+
+    @Test
+    public void testToBase64AndRawtohexRejectArrayColumns() {
+        SeaTunnelRowType byteArrayRowType =
+                new SeaTunnelRowType(
+                        new String[] {"data"},
+                        new SeaTunnelDataType<?>[] {ArrayType.BYTE_ARRAY_TYPE});
+
+        TransformException toBase64ByteArrayEx =
+                Assertions.assertThrows(
+                        TransformException.class,
+                        () ->
+                                runSql(
+                                        "select TO_BASE64(data) as encoded from dual",
+                                        byteArrayRowType,
+                                        (Object) new Byte[] {65, 66}));
+        Assertions.assertInstanceOf(IllegalArgumentException.class, toBase64ByteArrayEx.getCause());
+        Assertions.assertEquals(
+                "TO_BASE64 expects a scalar string or binary argument, unsupported array type: "
+                        + "[Ljava.lang.Byte;",
+                toBase64ByteArrayEx.getCause().getMessage());
+
+        TransformException rawtohexByteArrayEx =
+                Assertions.assertThrows(
+                        TransformException.class,
+                        () ->
+                                runSql(
+                                        "select RAWTOHEX(data) as encoded from dual",
+                                        byteArrayRowType,
+                                        (Object) new Byte[] {65, 66}));
+        Assertions.assertInstanceOf(IllegalArgumentException.class, rawtohexByteArrayEx.getCause());
+        Assertions.assertEquals(
+                "RAWTOHEX expects a scalar string or binary argument, unsupported array type: "
+                        + "[Ljava.lang.Byte;",
+                rawtohexByteArrayEx.getCause().getMessage());
+
+        SeaTunnelRowType stringArrayRowType =
+                new SeaTunnelRowType(
+                        new String[] {"data"},
+                        new SeaTunnelDataType<?>[] {ArrayType.STRING_ARRAY_TYPE});
+
+        TransformException toBase64StringArrayEx =
+                Assertions.assertThrows(
+                        TransformException.class,
+                        () ->
+                                runSql(
+                                        "select TO_BASE64(data) as encoded from dual",
+                                        stringArrayRowType,
+                                        (Object) new String[] {"A", "B"}));
+        Assertions.assertInstanceOf(
+                IllegalArgumentException.class, toBase64StringArrayEx.getCause());
+        Assertions.assertEquals(
+                "TO_BASE64 expects a scalar string or binary argument, unsupported array type: "
+                        + "[Ljava.lang.String;",
+                toBase64StringArrayEx.getCause().getMessage());
+
+        TransformException rawtohexStringArrayEx =
+                Assertions.assertThrows(
+                        TransformException.class,
+                        () ->
+                                runSql(
+                                        "select RAWTOHEX(data) as encoded from dual",
+                                        stringArrayRowType,
+                                        (Object) new String[] {"A", "B"}));
+        Assertions.assertInstanceOf(
+                IllegalArgumentException.class, rawtohexStringArrayEx.getCause());
+        Assertions.assertEquals(
+                "RAWTOHEX expects a scalar string or binary argument, unsupported array type: "
+                        + "[Ljava.lang.String;",
+                rawtohexStringArrayEx.getCause().getMessage());
     }
 
     @Test
