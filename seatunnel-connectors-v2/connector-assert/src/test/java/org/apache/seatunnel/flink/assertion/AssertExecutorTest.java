@@ -167,6 +167,60 @@ public class AssertExecutorTest {
         assertNull(failRule);
     }
 
+    @Test
+    public void testFieldRulesWithoutFieldValueFromConfig() {
+        String rulesConfig = "rules = [{field_name = age, field_type = int}]";
+        List<? extends Config> ruleConfigList =
+                ConfigFactory.parseString(rulesConfig).getConfigList("rules");
+
+        List<AssertFieldRule> rules = new AssertRuleParser().parseRules(ruleConfigList);
+        assertEquals(Collections.emptyList(), rules.get(0).getFieldRules());
+        assertNull(assertExecutor.fail(row, rowType, rules).orElse(null));
+    }
+
+    @Test
+    public void testNullFieldValueRulesAreTreatedAsEmpty() {
+        AssertFieldRule rule = new AssertFieldRule();
+        rule.setFieldName("age");
+        rule.setFieldType(BasicType.INT_TYPE);
+
+        assertNull(assertExecutor.fail(row, rowType, Collections.singletonList(rule)).orElse(null));
+    }
+
+    @Test
+    public void testFieldRulesWithExplicitEmptyFieldValueFromConfig() {
+        String rulesConfig = "rules = [{field_name = age, field_type = int, field_value = []}]";
+        List<? extends Config> ruleConfigList =
+                ConfigFactory.parseString(rulesConfig).getConfigList("rules");
+
+        List<AssertFieldRule> rules = new AssertRuleParser().parseRules(ruleConfigList);
+        assertNull(assertExecutor.fail(row, rowType, rules).orElse(null));
+    }
+
+    @Test
+    public void testFieldRulesWithoutFieldValueStillChecksConfiguredType() {
+        String rulesConfig = "rules = [{field_name = age, field_type = string}]";
+        List<? extends Config> ruleConfigList =
+                ConfigFactory.parseString(rulesConfig).getConfigList("rules");
+
+        List<AssertFieldRule> rules = new AssertRuleParser().parseRules(ruleConfigList);
+        AssertFieldRule failRule = assertExecutor.fail(row, rowType, rules).orElse(null);
+        assertNotNull(failRule);
+    }
+
+    @Test
+    public void testConfiguredValueRuleStillAppliesWhenFieldValueIsPresent() {
+        String rulesConfig =
+                "rules = [{field_name = age, field_type = int, "
+                        + "field_value = [{rule_type = MIN, rule_value = 18}]}]";
+        List<? extends Config> ruleConfigList =
+                ConfigFactory.parseString(rulesConfig).getConfigList("rules");
+
+        List<AssertFieldRule> rules = new AssertRuleParser().parseRules(ruleConfigList);
+        AssertFieldRule failRule = assertExecutor.fail(row, rowType, rules).orElse(null);
+        assertNotNull(failRule);
+    }
+
     private AssertFieldRule newFieldRule(
             String fieldName, AssertFieldRule.AssertRuleType ruleType) {
         AssertFieldRule rule = new AssertFieldRule();
@@ -341,6 +395,36 @@ public class AssertExecutorTest {
                 ConfigFactory.parseString("{equals_to = [[1]]}").getValue("equals_to"),
                 assertFieldType,
                 new SeaTunnelRow(new Object[] {new SeaTunnelRow(new Object[] {1})}));
+    }
+
+    @Test
+    public void testRowEqualsToWithNullArray() {
+        SeaTunnelRowType type =
+                new SeaTunnelRowType(
+                        new String[] {"items"}, new SeaTunnelDataType[] {ArrayType.INT_ARRAY_TYPE});
+        ConfigValue expected =
+                ConfigFactory.parseString("equals_to = [null]").getValue("equals_to");
+        assertFieldRuleEqualsTo(expected, type, new SeaTunnelRow(new Object[] {null}));
+        assertFieldRuleEqualsTo(
+                expected, type, new SeaTunnelRow(new Object[] {new Integer[] {1}}), false);
+    }
+
+    @Test
+    public void testArrayEqualsToWithNullElement() {
+        ConfigValue expected =
+                ConfigFactory.parseString("equals_to = [null, 1]").getValue("equals_to");
+        assertFieldRuleEqualsTo(expected, ArrayType.INT_ARRAY_TYPE, new Integer[] {null, 1});
+        assertFieldRuleEqualsTo(
+                expected, ArrayType.INT_ARRAY_TYPE, new Integer[] {null, null}, false);
+    }
+
+    @Test
+    public void testMapEqualsToWithNullValue() {
+        MapType<String, String> type = new MapType<>(BasicType.STRING_TYPE, BasicType.STRING_TYPE);
+        ConfigValue expected =
+                ConfigFactory.parseString("equals_to = { k0 = null }").getValue("equals_to");
+        assertFieldRuleEqualsTo(expected, type, Collections.singletonMap("k0", null));
+        assertFieldRuleEqualsTo(expected, type, Collections.singletonMap("k1", null), false);
     }
 
     @Test

@@ -126,6 +126,12 @@ public class AssertRuleParserTest {
         assertEquals(
                 new BigDecimal("9007199254740993"),
                 rules.get(0).getFieldRules().get(0).getExactRuleValue());
+    public void testParseRulesWithoutFieldValueInitializesEmptyRules() {
+        Config config = ConfigFactory.parseString("rules = [{field_name = age, field_type = int}]");
+
+        List<AssertFieldRule> rules = parser.parseRules(config.getConfigList("rules"));
+
+        assertEquals(Collections.emptyList(), rules.get(0).getFieldRules());
     }
 
     private List<? extends Config> assembleConfig() {

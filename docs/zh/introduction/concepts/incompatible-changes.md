@@ -83,11 +83,15 @@ checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求�
 `--allowNonRestoredState` 不是安全迁移方案：保留源端位点但丢弃 schema 进度或等待行，
 可能导致数据丢失或使用错误表结构解释数据。
 
-请保留旧任务构件和可恢复的 savepoint 用于回滚。建议规划受控切换：向独立目标执行新的全量快照，
-校验表结构和数据后再切换消费者。复用已有目标时必须显式对账并协调目标结构；
-不要简单丢弃状态后从最新源端位点继续。
+请保留旧任务构件以及升级前创建的、可恢复的 savepoint 用于回滚。升级到本版本时，仍支持从旧版
+keyed 协议生成的 checkpoint（包括 v0 Split 封装与旧版 7 个 `SchemaOperator` 状态）恢复；但本版本
+写入的新快照会清空那 7 个旧版状态并仅将按表协议状态写入 `schemaEvolutionProtocolState`，因此本版本
+生成的 checkpoint 和 savepoint 只能由本版本或更新版本恢复，回滚到旧版二进制必须使用升级前创建的
+savepoint。建议规划受控切换：向独立目标执行新的全量快照，校验表结构和数据后再切换消费者。复用已有目标时
+必须显式对账并协调目标结构；不要简单丢弃状态后从最新源端位点继续。
 
-增量读取并行度必须为一。Sink 仍支持表间并行，但每张源表只分配给一个 Flink Sink 子任务。
+增量读取并行度必须为一，且必须开启 Flink checkpointing（启用 schema evolution 的 Flink 流式作业若关闭
+checkpointing，会在启动构图阶段直接报错）。Sink 仍支持表间并行，但每张源表只分配给一个 Flink Sink 子任务。
 连接器要求及共享物理目标表的限制见 [Flink 路由与故障恢复](../configuration/schema-evolution.md#flink-路由与故障恢复)。
 
 ### Http Sink：`array_mode = true` 时每行作为 JSON 对象发送
@@ -131,6 +135,13 @@ checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求�
   - **描述**：Lance Sink 创建数据集时，会把 `BIGINT` 列声明为 Arrow `int32`，并用 `Number.intValue()` 写入每个值，因此超出有符号 32 位范围的值会被静默回绕。例如 `3000000000` 被存为 `-1294967296`，毫秒时间戳 `1739586083123` 被存为 `124328243`。现在 Sink 以及 Catalog 的 `createTable` 都把 `BIGINT` 声明为 `int64`，值按原样存储。
   - **影响**：本版本创建的数据集中该列为 `int64`，而早期版本创建的是 `int32`。已经存在的数据集保留原有的列类型，因为 Sink 会按已有的 schema 写入，所以其中的 `int32` 列仍会回绕较大的值。
   - **迁移指南**：无需修改配置。如果下游按 `int32` 读取这些列，请改为读取 `int64`。若要在早期版本创建的数据集中存储较大的值，请重新创建数据集，并从数据源重新写入数据。
+
+### JDBC Sink：`field_ide` 在任何语言环境下按相同规则转换大小写
+
+- **行为变更：`field_ide` 不再跟随工作节点的默认语言环境**
+  - **描述**：JDBC Sink 此前使用 JVM 默认语言环境解析 `field_ide` 并转换标识符大小写。在土耳其语或阿塞拜疆语默认语言环境下，`i` 和 `I` 会转换为带点的 `İ` 和不带点的 `ı`：`UPPERCASE` 会把 `user_id` 转为 `USER_İD`，`LOWERCASE` 会把 `USER_ID` 转为 `user_ıd`，而未设置 `field_ide` 或设置为 `ORIGINAL` 的 Sink 会在创建 writer 时失败，报错 `No enum constant ...FieldIdeEnum.ORİGİNAL`。现在这两处转换都使用 `Locale.ROOT`。
+  - **影响**：仅影响默认语言环境为土耳其语或阿塞拜疆语的工作节点。在这些节点上，`UPPERCASE` 和 `LOWERCASE` 现在分别生成 `USER_ID` 和 `user_id`，而此前生成 `USER_İD` 和 `user_ıd`；未设置 `field_ide` 或设置为 `ORIGINAL` 的 Sink 现在可以正常启动。其他默认语言环境的工作节点不受影响。
+  - **迁移指南**：无需修改配置。在这类节点上，如果 Sink 因 `field_ide` 创建或写入了名称中含有 `İ` 或 `ı` 的表或列，请在升级前将其重命名为 ASCII 拼写，否则 Sink 会访问不同的名称。
 
 ### Databend：BINARY 和 VARBINARY 列按字节读取和写入
 
@@ -658,8 +669,11 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
   `vector.dimension` 和 `binary.vector.dimension` 必须 > 0；`row.num`、`split.read-interval`、`map.size`、
   `array.size`、`bytes.length` 和 `string.length` 必须 >= 0；`tinyint.min/max`、`smallint.min/max`、
   `int.min/max`、`bigint.min/max`、`float.min/max`、`double.min/max` 和 `vector.float.min/max`
-  必须满足 min <= max。注意 `row.num = 0`（空 Source）仍然有效。此前设置了无效值且成功运行的现有作业，
+  必须满足 `min <= max`。注意 `row.num = 0`（空 Source）仍然有效。此前设置了无效值且成功运行的现有作业，
   将在启动时快速抛出校验错误并失败。
+- FakeSource 现在会在生成数据前拒绝 `tinyint.template`（`[-128, 127]`）和 `smallint.template`（`[-32768, 32767]`）中的 `null` 或越界值。
+  在 `template` 模式下，空列表 `[]` 也会触发校验异常。显式指定或默认使用 `range` 模式时，空列表仍按配置的范围生成数据。
+  升级时，请移除模板并使用 `range` 模式，或提供非空整数列表，确保每个值都在对应的闭区间内。
 
 ### SQL 数值条件的精度
 

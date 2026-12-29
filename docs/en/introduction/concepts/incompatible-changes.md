@@ -96,13 +96,21 @@ implementations are not supported upgrade inputs; there is no state migration ad
 `--allowNonRestoredState` is not a safe migration strategy: retaining source offsets while dropping
 schema progress or pending rows can lose data or interpret rows using the wrong schema.
 
-Keep the previous job artifacts and a recoverable savepoint for rollback. Plan a controlled
-cutover using a new full snapshot into a separate destination, validate schema and data, and then
-switch consumers. If reusing an existing destination, reconcile its data and schema explicitly;
-do not simply discard the old state and resume at the latest source offset.
+Keep the previous job artifacts and a recoverable savepoint taken before upgrading for rollback.
+Checkpoints written by the previous keyed-protocol version (including v0 split wrappers and the
+legacy 7-state `SchemaOperator` layout) remain restorable when upgrading to this version. However,
+new snapshots clear the seven legacy `SchemaOperator` list states and persist per-table protocol
+state only in `schemaEvolutionProtocolState`, so checkpoints and savepoints written by this version
+can only be restored by this version or newer; rolling back to an older SeaTunnel binary requires a
+savepoint taken before the upgrade. Plan a controlled cutover using a new full snapshot into a
+separate destination, validate schema and data, and then switch consumers. If reusing an existing
+destination, reconcile its data and schema explicitly; do not simply discard the old state and
+resume at the latest source offset.
 
-Incremental source parallelism must be one. Sink parallelism remains available across tables,
-but each source table is assigned to one Flink sink subtask. See
+Incremental source parallelism must be one, and Flink checkpointing must be enabled (Flink
+streaming jobs with schema evolution enabled now fail fast at startup if checkpointing is
+disabled). Sink parallelism remains available across tables, but each source table is assigned to
+one Flink sink subtask. See
 [Flink routing and recovery](../configuration/schema-evolution.md#flink-routing-and-recovery)
 for connector requirements and the restrictions on shared physical destinations.
 
@@ -157,6 +165,13 @@ for connector requirements and the restrictions on shared physical destinations.
   - **Description**: When the Lance sink created a dataset, it declared `BIGINT` columns as Arrow `int32` and wrote each value with `Number.intValue()`, so a value outside the signed 32-bit range was silently wrapped. For example, `3000000000` was stored as `-1294967296`, and the epoch millisecond `1739586083123` as `124328243`. The sink, and the catalog's `createTable`, now declare `BIGINT` as `int64` and store the value unchanged.
   - **Impact**: A dataset created by this version has an `int64` column where an earlier version created `int32`. A dataset that already exists keeps its column types, because the sink writes to the schema it finds, so its `int32` column still wraps large values.
   - **Migration Guide**: No configuration change is needed. If a consumer expects `int32` for these columns, update it to read `int64`. To store large values in a dataset created by an earlier version, recreate the dataset and write the rows again from the source.
+
+### JDBC sink: `field_ide` converts case the same way under every locale
+
+- **Behavior change: `field_ide` no longer follows the worker's default locale**
+  - **Description**: The JDBC sink read `field_ide` and converted identifier case with the JVM default locale. Under a Turkish or Azerbaijani default locale, `i` and `I` convert to the dotted `İ` and the dotless `ı`: `UPPERCASE` turned `user_id` into `USER_İD`, `LOWERCASE` turned `USER_ID` into `user_ıd`, and a sink without `field_ide`, or with `ORIGINAL`, failed when its writer was created, with `No enum constant ...FieldIdeEnum.ORİGİNAL`. Both conversions now use `Locale.ROOT`.
+  - **Impact**: Only workers whose default locale is Turkish or Azerbaijani. There, `UPPERCASE` and `LOWERCASE` now produce `USER_ID` and `user_id` where they produced `USER_İD` and `user_ıd`, and a sink without `field_ide`, or with `ORIGINAL`, now starts. Workers with any other default locale are unchanged.
+  - **Migration Guide**: No configuration change is needed. On such a worker, if the sink created or wrote to tables or columns whose names contain `İ` or `ı` because of `field_ide`, rename them to the ASCII spelling before upgrading, or the sink will address different names.
 
 ### Databend: BINARY and VARBINARY columns are read and written as bytes
 
@@ -776,10 +791,15 @@ If you project a timestamp as a string in the source query and keep it a `STRING
   `vector.dimension` and `binary.vector.dimension` must be > 0; `row.num`,
   `split.read-interval`, `map.size`, `array.size`, `bytes.length` and `string.length` must be
   >= 0; `tinyint.min/max`, `smallint.min/max`, `int.min/max`, `bigint.min/max`,
-  `float.min/max`, `double.min/max` and `vector.float.min/max` must satisfy min <= max.
+  `float.min/max`, `double.min/max` and `vector.float.min/max` must satisfy `min <= max`.
   Note that `row.num = 0` (empty source) is still valid. Existing jobs that set invalid
   values and previously ran successfully will now fail fast at startup with a validation
   error.
+- Before generating rows, FakeSource now rejects `null` or out-of-range values in
+  `tinyint.template` (`[-128, 127]`) and `smallint.template` (`[-32768, 32767]`).
+  An empty list (`[]`) now fails validation in `template` mode but still uses the configured
+  range in explicit or default `range` mode. To migrate, remove the template and use `range`
+  mode, or supply a non-empty list of integers within the inclusive bounds.
 
 ### SQL Numeric Predicate Precision
 
