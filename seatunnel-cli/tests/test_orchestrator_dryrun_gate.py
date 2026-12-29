@@ -24,7 +24,9 @@ the config could not stop it being delivered, and `_run_fix` was never given
 an engine error to work from -- it only ever saw the validator's text.
 """
 
+import json
 import os
+import shlex
 import shutil
 import stat
 import tempfile
@@ -317,9 +319,10 @@ class LauncherFailureIsNotAnEngineVerdictTest(unittest.TestCase):
             return dry_run_config(CONFIG_A)
 
     def test_a_bash_array_launcher_is_not_reported_as_a_rejection(self):
-        # Exactly the shape of seatunnel.sh line 50 and line 184.
         path = self._launcher(
-            '#!/bin/bash\nargs=("$@")\necho "checked ${args[@]}"\nexit 0\n'
+            '#!/bin/bash\nargs=("$@")\n'
+            '[[ " ${args[*]} " == *" --check --format json "* ]] || exit 1\n'
+            'echo \'{"schemaVersion":"1.0","valid":true,"phase":"static","errors":[]}\'\n'
         )
 
         result = self._run(path)
@@ -345,11 +348,13 @@ class LauncherFailureIsNotAnEngineVerdictTest(unittest.TestCase):
         self.assertIsNone(_engine_rejection(result))
 
     def test_a_real_engine_rejection_is_still_a_rejection(self):
-        # Exit code 1 with engine output on stderr is the engine's own verdict,
-        # and must still reach the repair loop.
+        # Only the structured error should reach the repair loop, not JVM logs.
         path = self._launcher(
             '#!/bin/bash\n'
-            'echo "ConfigRuntimeException: option [url] is required" >&2\n'
+            'echo "unrelated warning" >&2\n'
+            'echo \'{"schemaVersion":"1.0","valid":false,"phase":"static",'
+            '"errors":[{"location":"source[0](Jdbc)","plugin":"Jdbc","optionPath":"url",'
+            '"ruleCategory":"option","message":"option [url] is required"}]}\'\n'
             'exit 1\n'
         )
 
@@ -358,6 +363,55 @@ class LauncherFailureIsNotAnEngineVerdictTest(unittest.TestCase):
         self.assertTrue(result["phase2_check"].startswith("FAIL:"))
         self.assertIsNotNone(_engine_rejection(result))
         self.assertIn("option [url] is required", _engine_rejection(result))
+        self.assertNotIn("unrelated warning", result["summary"])
+
+    def test_launcher_failure_is_incomplete_even_with_exit_one(self):
+        for diagnostic in (
+            "SeaTunnel requires Java 11 or newer, but Java 8 was detected",
+            "Could not create the Java Virtual Machine",
+            "Unknown option: --format",
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                path = self._launcher(f"echo {shlex.quote(diagnostic)} >&2\nexit 1\n")
+                result = self._run(path)
+                self.assertFalse(result["valid"])
+                self.assertIn("INCOMPLETE", result["summary"])
+                self.assertIn(diagnostic, result["summary"])
+                self.assertIsNone(_engine_rejection(result))
+
+    def test_legacy_launcher_diagnostic_is_preserved_without_credentials(self):
+        path = self._launcher(
+            'echo \'{"error":"Unknown option: --format, token=example-secret"}\'\nexit 1\n'
+        )
+        result = self._run(path)
+        self.assertIn("Unknown option: --format", result["summary"])
+        self.assertNotIn("example-secret", result["summary"])
+        self.assertIsNone(_engine_rejection(result))
+
+    def test_untrusted_output_is_neither_a_pass_nor_a_rejection(self):
+        failure = {
+            "schemaVersion": "1.0", "phase": "static", "valid": False,
+            "errors": [{"message": "missing option"}],
+        }
+        for code, output in (
+            (0, ""), (0, "VALID"), (1, "invalid config"), (1, "{"), (1, "[]"),
+            (1, json.dumps(dict(failure, schemaVersion="2.0"))),
+            (1, json.dumps(dict(failure, phase="connectivity"))),
+            (1, json.dumps(dict(failure, valid=0))),
+            (1, json.dumps(dict(failure, errors=[]))),
+            (1, json.dumps(dict(failure, errors=[{"message": " "}]))),
+            (1, json.dumps(dict(failure, errors=[{"message": "Validation failed"}]))),
+            (1, json.dumps(dict(failure, errors=[{"message": "missing option"}, None]))),
+            (1, json.dumps(dict(failure, valid=True, errors=[]))),
+            (0, json.dumps(failure)),
+            (2, json.dumps(failure)),
+        ):
+            with self.subTest(code=code, output=output):
+                path = self._launcher(f"echo {shlex.quote(output)}\nexit {code}\n")
+                result = self._run(path)
+                self.assertFalse(result["valid"])
+                self.assertIn("INCOMPLETE", result["summary"])
+                self.assertIsNone(_engine_rejection(result))
 
 
 class CheckCommandHonoursTheVerdictTaxonomyTest(unittest.TestCase):
@@ -399,7 +453,7 @@ class CheckCommandHonoursTheVerdictTaxonomyTest(unittest.TestCase):
         })
 
         self.assertIn("ERROR", out)
-        self.assertIn("did not run", out)
+        self.assertIn("no verdict", out)
         self.assertNotIn("FAIL", out)
         # The decisive part: no repair round on a config nothing evaluated.
         self.assertEqual(diagnosed, [])

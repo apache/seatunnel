@@ -1295,7 +1295,7 @@ class SeaTunnelCLI:
             elif phase2.startswith("TIMEOUT"):
                 label = "[bold yellow]TIMEOUT[/bold yellow] (no verdict)"
             else:
-                label = "[bold yellow]ERROR[/bold yellow] (did not run)"
+                label = "[bold yellow]ERROR[/bold yellow] (no verdict)"
             self.console.print(f"  [2] Engine --check:   {label}", style="info")
             # Text(), not a plain str: this is engine stderr, and Console parses
             # a bare string as Rich markup. A diagnostic holding [endpoint]

@@ -208,11 +208,11 @@ things:
 |--------------|---------|
 | `📋 Generated SeaTunnel Config` (green) with `Dry-run: PASSED` | Nothing rejected it: the local checks passed, and the engine's `--check` either passed **or was not available to run**. See the note below. |
 | `⚠ Generated SeaTunnel Config (did not pass validation)` (yellow), plus an `⚠ Unresolved validation failure` panel | A gate rejected it and the repair attempts ran out. The config is still returned and saved, because one that needs a single edit beats none — but it is not finished. The panel holds the error verbatim. |
-| `**Dry-run note:**` in the explanation, or `Dry-run Incomplete` from `/check` | The check started but could **not** reach a verdict — the launcher failed to start, or the check timed out. This is not a verdict on your config, so nothing is rewritten. Fix the environment and run `/check` again. |
+| `**Dry-run note:**` in the explanation, or `Dry-run Incomplete` from `/check` | The launcher failed, the check timed out, or the engine returned no usable JSON result. The CLI leaves the config unchanged. Check the diagnostic and run `/check` again with a launcher that supports `--check --format json`. |
 
-The last case is deliberately kept separate from a rejection: a config the
-engine never evaluated is not repaired, because there is no error to repair
-from.
+An older launcher may exit successfully without validating the config. The CLI
+requires a supported JSON result before reporting an engine verdict. Only an
+explicit rejection with a validation error triggers automatic repair.
 
 :::note
 With no engine installed there is nothing to run `--check` with, and the

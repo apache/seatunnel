@@ -673,13 +673,6 @@ def validate_hocon(config_str: str) -> str:
 
 # ─── Dry-run validation ───
 
-# Exit codes that mean the shell never ran the launcher, so the engine cannot
-# have evaluated the config: 2 is a shell syntax error, 126 is "found but not
-# executable" and 127 is "not found". None of these can be an engine verdict,
-# and the engine's own starter reports a rejected config as 1.
-_LAUNCHER_STARTUP_EXIT_CODES = frozenset({2, 126, 127})
-
-
 def _find_seatunnel_sh() -> str | None:
     """Locate seatunnel.sh script."""
     from . import get_seatunnel_home
@@ -691,6 +684,47 @@ def _find_seatunnel_sh() -> str | None:
     return None
 
 
+def _check_verdict(proc: subprocess.CompletedProcess[str]) -> str:
+    """Read the static ConfigValidationResult. Exit 1 alone can also mean JVM startup failed."""
+    from .memory import redact_credentials
+
+    diagnostic = proc.stderr.strip()
+    try:
+        result = json.loads(proc.stdout)
+    except (ValueError, RecursionError):
+        diagnostic = diagnostic or proc.stdout.strip()
+        result = None
+
+    if (
+        isinstance(result, dict)
+        and result.get("schemaVersion") == "1.0"
+        and result.get("phase") == "static"
+    ):
+        errors = result.get("errors")
+        if proc.returncode == 0 and result.get("valid") is True and errors == []:
+            return "PASS"
+        if proc.returncode == 1 and result.get("valid") is False and isinstance(errors, list):
+            messages = []
+            for error in errors:
+                message = error.get("message") if isinstance(error, dict) else None
+                if not isinstance(message, str) or not message.strip():
+                    break
+                messages.append(message.strip())
+            else:
+                # The starter substitutes this placeholder for a missing exception message.
+                if any(message != "Validation failed" for message in messages):
+                    return "FAIL: " + "\n".join(messages)
+    elif isinstance(result, dict) and not diagnostic:
+        message = result.get("error") or result.get("message")
+        if isinstance(message, str):
+            diagnostic = message
+
+    # Older launchers may print plain text (or nothing) even on exit 0. Keep
+    # diagnostics for the user, but never send them to the repair loop.
+    reason = f"ERROR: no usable --check JSON result (exit {proc.returncode})"
+    return f"{reason}: {redact_credentials(diagnostic)[-500:]}" if diagnostic else reason
+
+
 def _engine_rejection(dryrun: dict) -> str | None:
     """Return the engine's own error when `--check` rejected the config.
 
@@ -698,7 +732,7 @@ def _engine_rejection(dryrun: dict) -> str | None:
 
       ``None``                  no engine on this host, nothing was checked
       ``"PASS"``                the engine loaded the config
-      ``"FAIL: <stderr>"``      the engine rejected the config
+      ``"FAIL: <message>"``     the engine rejected the config
       ``"TIMEOUT (30s)"`` /
       ``"ERROR: <exc>"``        the check could not be completed
 
@@ -775,7 +809,7 @@ def dry_run_config(config_str: str) -> dict:
                 )
                 return result
 
-            cmd = [interpreter, sh_path, "--check", "--config", tmp_path]
+            cmd = [interpreter, sh_path, "--check", "--format", "json", "--config", tmp_path]
             proc = subprocess.run(
                 cmd,
                 capture_output=True,
@@ -783,29 +817,14 @@ def dry_run_config(config_str: str) -> dict:
                 timeout=30,
             )
 
-            stderr = proc.stderr.strip() or proc.stdout.strip()
-            if proc.returncode == 0:
-                result["phase2_check"] = "PASS"
-            elif proc.returncode in _LAUNCHER_STARTUP_EXIT_CODES:
-                # The shell could not run the launcher (2 syntax error, 126 not
-                # executable, 127 not found), so the engine never evaluated the
-                # config. Only an engine verdict may be reported as FAIL:
-                # `_engine_rejection` routes that into a rewrite, and rewriting a
-                # config the engine never saw is the wrong answer to a broken
-                # install.
-                result["phase2_check"] = f"ERROR: could not run {sh_path}: {stderr[-500:]}"
+            verdict = _check_verdict(proc)
+            result["phase2_check"] = verdict
+            if verdict != "PASS":
+                status = "FAILED" if verdict.startswith("FAIL:") else "INCOMPLETE"
                 result["summary"] = (
-                    f"Dry-run INCOMPLETE (engine --check did not run)\n"
+                    f"Dry-run {status} (engine --check)\n"
                     f"Local: {local_result}\n"
-                    f"Engine: {result['phase2_check']}"
-                )
-                return result
-            else:
-                result["phase2_check"] = f"FAIL: {stderr[-500:]}"
-                result["summary"] = (
-                    f"Dry-run FAILED (engine --check)\n"
-                    f"Local: {local_result}\n"
-                    f"Engine: {result['phase2_check']}"
+                    f"Engine: {verdict}"
                 )
                 return result
         except subprocess.TimeoutExpired:
