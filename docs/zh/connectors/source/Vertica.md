@@ -51,14 +51,14 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | BIGINT UNSIGNED | DECIMAL(20,0) |
 | DECIMAL(x,y)(<38) | DECIMAL(x,y) |
 | DECIMAL(x,y)(>38) | DECIMAL(38,18) |
-| DECIMAL UNSIGNED | DECIMAL |
+| DECIMAL UNSIGNED | DECIMAL((列定义的 precision)+1, scale) |
 | FLOAT<br/>FLOAT UNSIGNED | FLOAT |
 | DOUBLE<br/>DOUBLE UNSIGNED | DOUBLE |
 | CHAR<br/>VARCHAR<br/>TINYTEXT<br/>MEDIUMTEXT<br/>TEXT<br/>LONGTEXT<br/>JSON | STRING |
 | DATE | DATE |
 | TIME | TIME |
 | DATETIME<br/>TIMESTAMP | TIMESTAMP |
-| TINYBLOB<br/>MEDIUMBLOB<br/>BLOB<br/>LONGBLOB<br/>BINARY<br/>VARBINAR | BYTES |
+| TINYBLOB<br/>MEDIUMBLOB<br/>BLOB<br/>LONGBLOB<br/>BINARY<br/>VARBINARY | BYTES |
 | GEOMETRY<br/>UNKNOWN | 暂不支持 |
 
 ## 源选项
@@ -70,6 +70,8 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | username | String | 否 | - | 连接实例用户名 |
 | password | String | 否 | - | 连接实例密码 |
 | query | String | 否 | - | 查询语句。未配置 `table_path` 和 `table_list` 时必填。 |
+| table_path | String | 否 | - | 要读取的表的完整路径，例如 `DATABASE.SCHEMA.TABLE`。未配置 `query` 或 `table_list` 时必填。 |
+| table_list | Array | 否 | - | 要读取的表列表；与顶层 `table_path`、`query` 互斥。每个条目可定义 `table_path`、可选的 `query` 以及分片相关配置。 |
 | connection_check_timeout_sec | Int | 否 | 30 | 等待用于验证连接的数据库操作完成的时间（秒） |
 | partition_column | String | 否 | - | 用于并行性分割的列名，支持数值、字符串和日期类型的列，只能配置一列。 |
 | partition_lower_bound | String | 否 | - | partition_column 的最小值用于扫描，如果未设置，SeaTunnel 将查询数据库获取最小值。 |
@@ -78,6 +80,7 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | fetch_size | Int | 否 | 0 | 对于返回大量对象的查询，您可以配置查询中使用的行提取大小，以通过减少满足选择条件所需的数据库命中次数来提高性能。零表示使用 jdbc 默认值。 |
 | properties | Map | 否 | - | 其他连接配置参数，当 properties 和 URL 具有相同参数时，优先级由驱动程序的具体实现确定。例如，在 MySQL 中，properties 优先于 URL。 |
 | common-options | | 否 | - | 源插件通用参数，请参考 [源通用选项](../common-options/source-common-options.md) 详见。 |
+| 其他 JDBC source 选项 | | 否 | - | 还支持 `where_condition`、`use_regex` 以及 `split.*` 等共享的 JDBC 分片调优选项，详见 [JDBC Source](Jdbc.md)。 |
 
 ### 提示
 
@@ -165,4 +168,3 @@ source {
 ## 变更日志
 
 <ChangeLog />
-

@@ -29,6 +29,7 @@ import org.apache.seatunnel.connectors.seatunnel.kudu.state.KuduSourceState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -93,8 +94,15 @@ public class KuduSourceSplitEnumerator
 
     @Override
     public void run() throws IOException {
-        try {
+        // Release the client after token discovery without masking assignment failures.
+        try (Closeable ignored = kuduInputFormat::closeInputFormat) {
             Set<Integer> readers = enumeratorContext.registeredReaders();
+            synchronized (stateLock) {
+                // A checkpoint can contain pending splits even after the last table was split.
+                if (!pendingSplits.isEmpty()) {
+                    assignSplit(readers);
+                }
+            }
             while (!pendingTables.isEmpty()) {
                 synchronized (stateLock) {
                     TablePath tablePath = pendingTables.poll();
@@ -115,10 +123,6 @@ public class KuduSourceSplitEnumerator
                     "No more splits to assign." + " Sending NoMoreSplitsEvent to reader {}.",
                     readers);
             readers.forEach(enumeratorContext::signalNoMoreSplits);
-        } finally {
-            // Scan tokens contain everything readers need, so the enumerator client can be
-            // released immediately instead of retaining Netty threads until job teardown.
-            kuduInputFormat.closeInputFormat();
         }
     }
 
@@ -164,6 +168,7 @@ public class KuduSourceSplitEnumerator
                             reader,
                             e);
                     pendingSplits.put(reader, assignmentForReader);
+                    throw e;
                 }
             }
         }
