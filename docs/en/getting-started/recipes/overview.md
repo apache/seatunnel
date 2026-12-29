@@ -21,7 +21,9 @@ The recipes in this section include concrete prerequisites, complete configurati
 | CDC from PostgreSQL into Iceberg | [PostgreSQL CDC to Iceberg](./postgresql-cdc-to-iceberg.md) |
 | HTTP ingestion into JDBC | [HTTP to JDBC](./http-to-jdbc.md) |
 | CDC from MySQL into Doris | [MySQL CDC to Doris](./mysql-cdc-to-doris.md) |
+| CDC from MySQL into StarRocks | [MySQL CDC to StarRocks](./mysql-cdc-to-starrocks.md) |
 | File-based loading into StarRocks | [File to StarRocks](./file-to-starrocks.md) |
+| Local CSV validation, SQL cleansing, and PII encryption into partitioned JSON with quarantine routing | [Local CSV Cleanse, Validate, and Encrypt](./local-file-cleanse-and-encrypt.md) |
 | Multi-table CDC orchestration | [Multi-Table CDC](./multi-table-cdc.md) |
 
 ## How To Read A Recipe

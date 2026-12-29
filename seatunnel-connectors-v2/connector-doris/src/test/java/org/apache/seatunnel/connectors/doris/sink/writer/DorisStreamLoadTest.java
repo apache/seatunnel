@@ -27,6 +27,7 @@ import org.apache.http.Header;
 import org.apache.http.ProtocolVersion;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpUriRequest;
+import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.message.BasicHeader;
 import org.apache.http.message.BasicStatusLine;
@@ -34,6 +35,8 @@ import org.apache.http.protocol.HttpContext;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.MockedConstruction;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -44,13 +47,66 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class DorisStreamLoadTest {
+
+    @Test
+    void testUploadFailureReachesBufferWhileStoppingLoad() throws Exception {
+        CloseableHttpClient upload = mock(CloseableHttpClient.class);
+        when(upload.execute(any(HttpUriRequest.class), any(HttpContext.class)))
+                .thenThrow(new IOException("upload rejected"));
+        try (MockedConstruction<HttpUtil> ignored =
+                        mockConstruction(
+                                HttpUtil.class,
+                                (util, context) ->
+                                        when(util.getStreamLoadHttpClient()).thenReturn(upload));
+                MockedConstruction<RecordStream> streams = mockConstruction(RecordStream.class)) {
+            DorisStreamLoad load =
+                    new DorisStreamLoad(
+                            "fe1:8030",
+                            TablePath.of("test_db", "test_table"),
+                            createSinkConfig(false, false),
+                            new LabelGenerator("test_job", false),
+                            mock(CloseableHttpClient.class));
+            try {
+                load.startLoad("test_job_1");
+                load.writeRecord(new byte[] {1});
+                Assertions.assertThrows(
+                        ExecutionException.class,
+                        () -> load.getPendingLoadFuture().get(5, TimeUnit.SECONDS));
+
+                // Run the same check as the scheduler exactly when endInput needs a free buffer.
+                RecordStream stream = streams.constructed().get(0);
+                doAnswer(
+                                invocation -> {
+                                    String error = load.getLoadFailedMsg();
+                                    Assertions.assertNotNull(error);
+                                    throw new IOException(error);
+                                })
+                        .when(stream)
+                        .endInput();
+
+                IOException failure = Assertions.assertThrows(IOException.class, load::stopLoad);
+                Assertions.assertTrue(failure.getMessage().contains("upload rejected"));
+                verify(stream).setErrorMessageByStreamLoad(failure.getMessage());
+                Assertions.assertNull(load.getPendingLoadFuture());
+                Assertions.assertNull(load.stopLoad());
+            } finally {
+                load.close();
+            }
+        }
+    }
 
     @Test
     void testAbortPreCommitAddsRedirectDiagnostics() throws Exception {
@@ -117,6 +173,41 @@ public class DorisStreamLoadTest {
         } finally {
             redirectServer.stop(0);
         }
+    }
+
+    @Test
+    void testAbortPreCommitUsesTheProvidedLabelPrefix() throws Exception {
+        CloseableHttpClient httpClient = mock(CloseableHttpClient.class);
+        CloseableHttpResponse preCommitResponse = mock(CloseableHttpResponse.class);
+        CloseableHttpResponse abortResponse = mock(CloseableHttpResponse.class);
+        when(preCommitResponse.getStatusLine())
+                .thenReturn(new BasicStatusLine(new ProtocolVersion("HTTP", 1, 1), 200, "Success"));
+        when(preCommitResponse.getEntity())
+                .thenReturn(
+                        new StringEntity(
+                                "{\"TxnId\":123,\"Status\":\"Success\",\"TwoPhaseCommit\":\"true\"}"));
+        when(abortResponse.getStatusLine())
+                .thenReturn(new BasicStatusLine(new ProtocolVersion("HTTP", 1, 1), 200, "Success"));
+        when(abortResponse.getEntity()).thenReturn(new StringEntity("{\"status\":\"Success\"}"));
+        when(httpClient.execute(any(HttpUriRequest.class), any(HttpContext.class)))
+                .thenReturn(preCommitResponse, abortResponse);
+
+        DorisStreamLoad streamLoad =
+                new DorisStreamLoad(
+                        "fe1:8030",
+                        TablePath.of("test_db", "test_table"),
+                        createSinkConfig(false, true),
+                        new LabelGenerator("active_prefix", true),
+                        httpClient);
+
+        streamLoad.abortPreCommit("restored_prefix", 1L);
+
+        ArgumentCaptor<HttpUriRequest> requestCaptor =
+                ArgumentCaptor.forClass(HttpUriRequest.class);
+        verify(httpClient, times(2)).execute(requestCaptor.capture(), any(HttpContext.class));
+        Header labelHeader = requestCaptor.getAllValues().get(0).getFirstHeader("label");
+        Assertions.assertNotNull(labelHeader);
+        Assertions.assertEquals("restored_prefix_1", labelHeader.getValue());
     }
 
     private DorisSinkConfig createSinkConfig(boolean directToBe, boolean enable2PC) {
