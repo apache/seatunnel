@@ -27,11 +27,14 @@ import org.apache.seatunnel.api.serialization.DeserializationSchema;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.type.ArrayType;
+import org.apache.seatunnel.api.table.type.CompositeType;
 import org.apache.seatunnel.api.table.type.MetadataUtil;
 import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.api.table.type.SqlType;
 import org.apache.seatunnel.common.exception.CommonError;
 import org.apache.seatunnel.format.json.JsonDeserializationSchema;
 
@@ -70,6 +73,8 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
 
     private final boolean debeziumEnabledSchema;
 
+    private final boolean skipSchema;
+
     private final TablePath tablePath;
 
     /** Cached {@link TablePath#toString()} to avoid rebuilding the table id on every row. */
@@ -87,8 +92,22 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
                 new JsonDeserializationSchema(catalogTable, false, ignoreParseErrors);
         this.debeziumRowConverter = new DebeziumRowConverter(rowType);
         this.debeziumEnabledSchema = debeziumEnabledSchema;
+        this.skipSchema = !hasTimestamp(rowType);
         this.tablePath = Optional.of(catalogTable).map(CatalogTable::getTablePath).orElse(null);
         this.tableId = tablePath != null ? tablePath.toString() : null;
+    }
+
+    /** Skip the envelope schema entirely when no timestamp column needs its logical type. */
+    private static boolean hasTimestamp(SeaTunnelDataType<?> type) {
+        if (type instanceof ArrayType) {
+            return hasTimestamp(((ArrayType<?, ?>) type).getElementType());
+        }
+        if (type instanceof CompositeType) {
+            return ((CompositeType<?>) type)
+                    .getChildren().stream()
+                            .anyMatch(DebeziumJsonDeserializationSchema::hasTimestamp);
+        }
+        return type.getSqlType() == SqlType.TIMESTAMP;
     }
 
     @Override
@@ -110,9 +129,7 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
         }
 
         try {
-            // Materialize only CDC fields; skip large unused objects such as source/schema.
-            JsonNode payload = readDebeziumPayload(message);
-            parsePayload(out, tablePath, payload);
+            readDebeziumMessage(message, out, tablePath);
         } catch (Exception e) {
             // a big try catch to protect the processing.
             if (!ignoreParseErrors) {
@@ -122,7 +139,12 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
     }
 
     public void parsePayload(Collector<SeaTunnelRow> out, JsonNode payload) throws IOException {
-        parsePayload(out, tablePath, payload);
+        parsePayload(out, payload, null);
+    }
+
+    void parsePayload(Collector<SeaTunnelRow> out, JsonNode payload, JsonNode schema)
+            throws IOException {
+        parsePayload(out, tablePath, payload, skipSchema ? null : schema);
     }
 
     @Override
@@ -130,7 +152,8 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
         return this.rowType;
     }
 
-    private void parsePayload(Collector<SeaTunnelRow> out, TablePath tablePath, JsonNode payload)
+    private void parsePayload(
+            Collector<SeaTunnelRow> out, TablePath tablePath, JsonNode payload, JsonNode schema)
             throws IOException {
         String op = payload.get(OP_KEY).asText();
         JsonNode tsNode = payload.get(DATA_TS);
@@ -140,13 +163,13 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
         switch (op) {
             case OP_CREATE:
             case OP_READ:
-                SeaTunnelRow insert = debeziumRowConverter.parse(payload.get(DATA_AFTER));
+                SeaTunnelRow insert = debeziumRowConverter.parse(payload, schema, DATA_AFTER);
                 insert.setRowKind(RowKind.INSERT);
                 applyRowMeta(insert, resolvedTableId, eventTime);
                 out.collect(insert);
                 break;
             case OP_UPDATE:
-                SeaTunnelRow before = debeziumRowConverter.parse(payload.get(DATA_BEFORE));
+                SeaTunnelRow before = debeziumRowConverter.parse(payload, schema, DATA_BEFORE);
                 if (before == null) {
                     throw new IllegalStateException(
                             String.format(REPLICA_IDENTITY_EXCEPTION, "UPDATE"));
@@ -154,14 +177,14 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
                 before.setRowKind(RowKind.UPDATE_BEFORE);
                 applyRowMeta(before, resolvedTableId, eventTime);
 
-                SeaTunnelRow after = debeziumRowConverter.parse(payload.get(DATA_AFTER));
+                SeaTunnelRow after = debeziumRowConverter.parse(payload, schema, DATA_AFTER);
                 after.setRowKind(RowKind.UPDATE_AFTER);
                 applyRowMeta(after, resolvedTableId, eventTime);
                 out.collect(before);
                 out.collect(after);
                 break;
             case OP_DELETE:
-                SeaTunnelRow delete = debeziumRowConverter.parse(payload.get(DATA_BEFORE));
+                SeaTunnelRow delete = debeziumRowConverter.parse(payload, schema, DATA_BEFORE);
                 if (delete == null) {
                     throw new IllegalStateException(
                             String.format(REPLICA_IDENTITY_EXCEPTION, "DELETE"));
@@ -202,24 +225,26 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
     }
 
     /**
-     * Parses a Debezium JSON envelope while skipping unused objects such as {@code source}, {@code
-     * transaction}, and the optional top-level {@code schema}. Only {@code op}, {@code ts_ms},
-     * {@code before}, and {@code after} (under {@code payload} when schema is included) are
-     * materialized into JsonNodes.
+     * Read the schema and payload in either order, skipping unused payload fields such as {@code
+     * source} and {@code transaction}.
      */
-    private JsonNode readDebeziumPayload(byte[] message) throws IOException {
+    private void readDebeziumMessage(
+            byte[] message, Collector<SeaTunnelRow> out, TablePath tablePath) throws IOException {
         ObjectMapper objectMapper = jsonDeserializer.getObjectMapper();
+        JsonNode schema = null;
+        JsonNode payload = null;
         try (JsonParser parser = objectMapper.getFactory().createParser(message)) {
             if (parser.nextToken() != JsonToken.START_OBJECT) {
                 throw new IOException("Expected START_OBJECT for Debezium JSON message");
             }
             if (debeziumEnabledSchema) {
-                JsonNode payload = null;
                 while (parser.nextToken() != JsonToken.END_OBJECT) {
                     String fieldName = parser.currentName();
                     parser.nextToken();
                     if (DATA_PAYLOAD.equals(fieldName)) {
                         payload = readPayloadFields(objectMapper, parser);
+                    } else if (!skipSchema && "schema".equals(fieldName)) {
+                        schema = objectMapper.readTree(parser);
                     } else {
                         parser.skipChildren();
                     }
@@ -227,10 +252,11 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
                 if (payload == null) {
                     throw new IOException("Missing payload field in schema-included Debezium JSON");
                 }
-                return payload;
+            } else {
+                payload = readPayloadFields(objectMapper, parser);
             }
-            return readPayloadFields(objectMapper, parser);
         }
+        parsePayload(out, tablePath, payload, schema);
     }
 
     /**

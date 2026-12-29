@@ -847,7 +847,7 @@ public class KafkaFormatIT extends TestSuiteBase implements TestResource {
                                         "This is a tiny text field",
                                         "This is a varchar field",
                                         LocalDate.parse("2022-04-27"),
-                                        LocalDateTime.parse("2022-04-27T14:30"),
+                                        LocalDateTime.parse("2023-11-14T22:13:20.123456"),
                                         LocalDateTime.parse("2023-04-27T03:08:40"),
                                         true,
                                         (byte) 0,
