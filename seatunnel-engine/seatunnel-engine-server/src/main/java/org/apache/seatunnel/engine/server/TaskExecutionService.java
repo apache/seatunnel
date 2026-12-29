@@ -774,10 +774,6 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             try {
                 invoke.get();
                 notifyStateSuccess = true;
-                logger.info(
-                        String.format(
-                                "[14364] master accepted state %s for %s",
-                                taskExecutionState.getExecutionState(), taskGroupLocation));
             } catch (InterruptedException e) {
                 logger.severe("send notify task status failed", e);
             } catch (JobNotFoundException e) {
@@ -903,8 +899,6 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      */
     public void notifyCleanTaskGroupContext(TaskGroupLocation taskGroupLocation) {
         finishedExecutionContexts.remove(taskGroupLocation);
-        logger.info(
-                String.format("[14364] worker removed %s and its saved state", taskGroupLocation));
     }
 
     @Override
@@ -1642,19 +1636,12 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             Throwable ex = executionException.get();
             if (completionLatch.decrementAndGet() == 0) {
                 // Save how the task group ended before it moves to finishedExecutionContexts.
-                context.setEndState(
+                ExecutionState endState =
                         ex == null
                                 ? ExecutionState.FINISHED
-                                : isCancel.get() ? ExecutionState.CANCELED : ExecutionState.FAILED);
-                logger.info(
-                        String.format(
-                                "[14364] worker saved state %s for %s",
-                                context.getEndState(), taskGroupLocation));
+                                : isCancel.get() ? ExecutionState.CANCELED : ExecutionState.FAILED;
+                context.setState(endState);
                 finishExecution(taskGroupLocation);
-                logger.info(
-                        String.format(
-                                "[14364] worker moved %s to the ended list, now it sends the state to the master",
-                                taskGroupLocation));
                 try {
                     updateMetricsContextInImap();
                 } catch (Throwable t) {
@@ -1667,7 +1654,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     future.complete(
                             new TaskExecutionState(taskGroupLocation, ExecutionState.FINISHED));
                     return;
-                } else if (isCancel.get()) {
+                } else if (ExecutionState.CANCELED.equals(endState)) {
                     logger.info(
                             String.format(
                                     "taskGroup %s complete with CANCELED", taskGroupLocation));

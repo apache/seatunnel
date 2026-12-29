@@ -276,7 +276,7 @@ public class CheckpointManager {
         }
     }
 
-    /** Called after a master switch when all tasks of the pipeline have already finished. */
+    /** Called after a master switch when the final checkpoint has already completed. */
     public void completeFinishedPipeline(int pipelineId) {
         getCheckpointCoordinator(pipelineId).completeFinishedPipeline();
     }

@@ -19,10 +19,18 @@ package org.apache.seatunnel.engine.server;
 
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
+import org.apache.seatunnel.api.serialization.DefaultSerializer;
+import org.apache.seatunnel.api.sink.SeaTunnelSink;
+import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
+import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
+import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
+import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointFinishedOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskStartOperation;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.BlockTask;
 import org.apache.seatunnel.engine.server.execution.ExceptionTestTask;
@@ -41,8 +49,12 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TestTask;
+import org.apache.seatunnel.engine.server.task.AbstractTask;
+import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupStateOperation;
+import org.apache.seatunnel.engine.server.task.record.Barrier;
+import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import org.junit.jupiter.api.Assertions;
@@ -55,6 +67,7 @@ import org.mockito.Mockito;
 
 import com.hazelcast.flakeidgen.FlakeIdGenerator;
 import com.hazelcast.internal.serialization.Data;
+import com.hazelcast.spi.impl.operationservice.Operation;
 import lombok.NonNull;
 
 import java.io.File;
@@ -67,11 +80,13 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -85,6 +100,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static java.util.Collections.emptySet;
 import static org.apache.seatunnel.engine.server.execution.ExecutionState.CANCELED;
+import static org.apache.seatunnel.engine.server.execution.ExecutionState.CREATED;
 import static org.apache.seatunnel.engine.server.execution.ExecutionState.FAILED;
 import static org.apache.seatunnel.engine.server.execution.ExecutionState.FINISHED;
 import static org.apache.seatunnel.engine.server.execution.ExecutionState.RUNNING;
@@ -330,63 +346,160 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         assertTrue(futureMark.get());
     }
 
-    /** A new master asks the worker how a task group ended, so the worker must remember it. */
     @Test
-    public void testGetTaskGroupState() throws Exception {
-        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
+    public void testTaskGroupStateIsCreatedBeforeStart() throws Exception {
+        TaskLocation location = newTaskLocation();
+        deployTestTask(new StartableTestTask(location));
+        try {
+            assertEquals(CREATED, getTaskGroupState(location.getTaskGroupLocation()));
+        } finally {
+            server.getTaskExecutionService().cancelTaskGroup(location.getTaskGroupLocation());
+        }
+    }
 
-        AtomicBoolean stop = new AtomicBoolean(false);
-        TaskGroupLocation finished = newTaskGroupLocation();
-        CompletableFuture<TaskExecutionState> finishedFuture =
-                deployLocalTask(
-                        taskExecutionService,
-                        new TaskGroupDefaultImpl(
-                                finished,
-                                "finished",
-                                Lists.newArrayList(new TestTask(stop, 50, false))));
-        assertEquals(RUNNING, getTaskGroupState(finished));
-        stop.set(true);
-        finishedFuture.get(10, TimeUnit.SECONDS);
-        assertEquals(FINISHED, getTaskGroupState(finished));
+    @Test
+    public void testTaskGroupStateIsRunningAfterStart() throws Exception {
+        TaskLocation location = newTaskLocation();
+        deployTestTask(new StartableTestTask(location));
+        try {
+            sendToWorker(new NotifyTaskStartOperation(location));
+            assertEquals(RUNNING, getTaskGroupState(location.getTaskGroupLocation()));
+        } finally {
+            server.getTaskExecutionService().cancelTaskGroup(location.getTaskGroupLocation());
+        }
+    }
 
-        TaskGroupLocation failed = newTaskGroupLocation();
-        deployLocalTask(
-                        taskExecutionService,
-                        new TaskGroupDefaultImpl(
-                                failed,
-                                "failed",
-                                Lists.newArrayList(
-                                        new ExceptionTestTask(
-                                                50,
-                                                "failed",
-                                                Collections.singletonList(
-                                                        new IOException("test"))))))
-                .get(10, TimeUnit.SECONDS);
-        assertEquals(FAILED, getTaskGroupState(failed));
+    @Test
+    public void testTaskGroupStateIsFinishedAfterNormalEnd() throws Exception {
+        TaskLocation location = newTaskLocation();
+        StartableTestTask task = new StartableTestTask(location);
+        CompletableFuture<TaskExecutionState> result = deployTestTask(task);
+        sendToWorker(new NotifyTaskStartOperation(location));
 
-        TaskGroupLocation canceled = newTaskGroupLocation();
-        CompletableFuture<TaskExecutionState> canceledFuture =
-                deployLocalTask(
-                        taskExecutionService,
-                        new TaskGroupDefaultImpl(
-                                canceled,
-                                "canceled",
-                                Lists.newArrayList(
-                                        new TestTask(new AtomicBoolean(false), 50, false))));
-        taskExecutionService.cancelTaskGroup(canceled);
-        canceledFuture.get(10, TimeUnit.SECONDS);
-        assertEquals(CANCELED, getTaskGroupState(canceled));
+        task.finish = true;
 
+        assertEquals(FINISHED, result.get(10, TimeUnit.SECONDS).getExecutionState());
+        assertEquals(FINISHED, getTaskGroupState(location.getTaskGroupLocation()));
+    }
+
+    @Test
+    public void testTaskGroupStateIsFailedAfterError() throws Exception {
+        TaskLocation location = newTaskLocation();
+        StartableTestTask task = new StartableTestTask(location);
+        CompletableFuture<TaskExecutionState> result = deployTestTask(task);
+        sendToWorker(new NotifyTaskStartOperation(location));
+
+        task.error = new IOException("read failed");
+
+        assertEquals(FAILED, result.get(10, TimeUnit.SECONDS).getExecutionState());
+        assertEquals(FAILED, getTaskGroupState(location.getTaskGroupLocation()));
+    }
+
+    /** A sink reports a failed commit by throwing or by returning the failed commit infos. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @SuppressWarnings("unchecked")
+    public void testTaskGroupStateIsFailedAfterCommitError(boolean throwError) throws Exception {
+        SinkAggregatedCommitter<String, String> committer =
+                Mockito.mock(SinkAggregatedCommitter.class);
+        if (throwError) {
+            Mockito.when(committer.commit(Mockito.anyList()))
+                    .thenThrow(new IOException("move file failed"));
+        } else {
+            Mockito.when(committer.commit(Mockito.anyList()))
+                    .thenReturn(Collections.singletonList("move file failed"));
+        }
+        SeaTunnelSink<Object, Object, String, String> sink = Mockito.mock(SeaTunnelSink.class);
+        Mockito.when(sink.getCommitInfoSerializer())
+                .thenReturn(Optional.of(new DefaultSerializer<>()));
+        Mockito.when(sink.getAggregatedCommitInfoSerializer())
+                .thenReturn(Optional.of(new DefaultSerializer<>()));
+        SinkAction<Object, Object, String, String> action =
+                new SinkAction<>(1L, "sink", sink, emptySet(), emptySet());
+
+        TaskLocation location = newTaskLocation();
+        CountDownLatch initialized = new CountDownLatch(1);
+        SinkAggregatedCommitterTask<String, String> task =
+                new SinkAggregatedCommitterTask<String, String>(
+                        jobId, location, action, committer) {
+                    @Override
+                    protected void reportTaskStatus(SeaTunnelTaskState status) {
+                        // There is no job master in this test.
+                        initialized.countDown();
+                    }
+                };
+        CompletableFuture<TaskExecutionState> result = deployTestTask(task);
+        assertTrue(initialized.await(10, TimeUnit.SECONDS));
+        task.restoreState(Collections.emptyList());
+        sendToWorker(new NotifyTaskStartOperation(location));
+        assertEquals(RUNNING, getTaskGroupState(location.getTaskGroupLocation()));
+
+        Assertions.assertThrows(
+                ExecutionException.class,
+                () -> sendToWorker(new CheckpointFinishedOperation(location, 1L, true)));
+
+        assertEquals(FAILED, result.get(10, TimeUnit.SECONDS).getExecutionState());
+        assertEquals(FAILED, getTaskGroupState(location.getTaskGroupLocation()));
+        Mockito.verify(committer).commit(Mockito.anyList());
+    }
+
+    @Test
+    public void testTaskGroupStateIsCanceledAfterCancel() throws Exception {
+        TaskLocation location = newTaskLocation();
+        CompletableFuture<TaskExecutionState> result =
+                deployTestTask(new StartableTestTask(location));
+        sendToWorker(new NotifyTaskStartOperation(location));
+
+        server.getTaskExecutionService().cancelTaskGroup(location.getTaskGroupLocation());
+
+        assertEquals(CANCELED, result.get(10, TimeUnit.SECONDS).getExecutionState());
+        assertEquals(CANCELED, getTaskGroupState(location.getTaskGroupLocation()));
+    }
+
+    /** The start call can arrive while the task group is being canceled. */
+    @Test
+    public void testTaskGroupStateStaysCanceledWhenStartIsLate() throws Exception {
+        TaskLocation location = newTaskLocation();
+        CompletableFuture<TaskExecutionState> result =
+                deployTestTask(new StartableTestTask(location));
+        TaskGroupContext context =
+                server.getTaskExecutionService()
+                        .getExecutionContext(location.getTaskGroupLocation());
+        server.getTaskExecutionService().cancelTaskGroup(location.getTaskGroupLocation());
+        assertEquals(CANCELED, result.get(10, TimeUnit.SECONDS).getExecutionState());
+
+        context.setState(RUNNING);
+
+        assertEquals(CANCELED, getTaskGroupState(location.getTaskGroupLocation()));
+    }
+
+    @Test
+    public void testTaskGroupStateIsNullWhenUnknown() throws Exception {
         assertNull(getTaskGroupState(newTaskGroupLocation()));
     }
 
+    private TaskLocation newTaskLocation() {
+        return new TaskLocation(newTaskGroupLocation(), 1L, 0);
+    }
+
+    private CompletableFuture<TaskExecutionState> deployTestTask(AbstractTask task) {
+        return deployLocalTask(
+                server.getTaskExecutionService(),
+                new TaskGroupDefaultImpl(
+                        task.getTaskLocation().getTaskGroupLocation(),
+                        "state-test",
+                        Lists.newArrayList(task)));
+    }
+
+    /** Asks for the state in the same way as a new master does. */
     private ExecutionState getTaskGroupState(TaskGroupLocation location) throws Exception {
-        return (ExecutionState)
-                NodeEngineUtil.sendOperationToMemberNode(
-                                nodeEngine,
-                                new GetTaskGroupStateOperation(location),
-                                nodeEngine.getThisAddress())
-                        .get(10, TimeUnit.SECONDS);
+        return (ExecutionState) sendToWorker(new GetTaskGroupStateOperation(location));
+    }
+
+    private Object sendToWorker(Operation operation) throws Exception {
+        return NodeEngineUtil.sendOperationToMemberNode(
+                        nodeEngine, operation, nodeEngine.getThisAddress())
+                .get(10, TimeUnit.SECONDS);
     }
 
     @Test
@@ -1138,6 +1251,45 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                 timerFlushFutures = getField(taskExecutionService, "timerFlushFutures");
         executionContexts.remove(location, context);
         timerFlushFutures.remove(context);
+    }
+
+    /** Runs until the test finishes, fails or cancels it. */
+    private static class StartableTestTask extends AbstractTask {
+
+        private volatile boolean finish;
+        private volatile Exception error;
+
+        private StartableTestTask(TaskLocation taskLocation) {
+            super(taskLocation.getJobId(), taskLocation);
+        }
+
+        @Override
+        public ProgressState call() throws Exception {
+            if (error != null) {
+                throw error;
+            }
+            if (finish) {
+                return ProgressState.DONE;
+            }
+            Thread.sleep(50);
+            return ProgressState.MADE_PROGRESS;
+        }
+
+        @Override
+        public Set<URL> getJarsUrl() {
+            return emptySet();
+        }
+
+        @Override
+        public Set<ConnectorJarIdentifier> getConnectorPluginJars() {
+            return emptySet();
+        }
+
+        @Override
+        public void restoreState(List<ActionSubtaskState> actionStateList) {}
+
+        @Override
+        public void triggerBarrier(Barrier barrier) {}
     }
 
     private static class ContextInitializationFailureTask implements Task {

@@ -91,6 +91,9 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
 
     private volatile boolean receivedSinkWriter;
 
+    /** Set when a commit failed, so that this task ends as failed. */
+    private transient volatile Throwable commitError;
+
     public SinkAggregatedCommitterTask(
             long jobID,
             TaskLocation taskID,
@@ -135,6 +138,10 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
     }
 
     protected void stateProcess() throws Exception {
+        if (commitError != null) {
+            throw new CheckpointException(
+                    CheckpointCloseReason.AGGREGATE_COMMIT_ERROR, commitError);
+        }
         switch (currState) {
             case INIT:
                 currState = WAITING_RESTORE;
@@ -313,12 +320,17 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
                     checkpointCommitInfoMap.remove(key);
                     commitInfoCache.remove(key);
                 });
-        List<AggregatedCommitInfoT> commit = aggregatedCommitter.commit(aggregatedCommitInfo);
-        tryClose(checkpointId);
-        if (!CollectionUtils.isEmpty(commit)) {
-            log.error("aggregated committer error: {}", commit.size());
-            throw new CheckpointException(CheckpointCloseReason.AGGREGATE_COMMIT_ERROR);
+        try {
+            List<AggregatedCommitInfoT> commit = aggregatedCommitter.commit(aggregatedCommitInfo);
+            if (!CollectionUtils.isEmpty(commit)) {
+                log.error("aggregated committer error: {}", commit.size());
+                throw new CheckpointException(CheckpointCloseReason.AGGREGATE_COMMIT_ERROR);
+            }
+        } catch (Throwable e) {
+            commitError = e;
+            throw e;
         }
+        tryClose(checkpointId);
     }
 
     @Override

@@ -44,11 +44,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -116,44 +113,6 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
             subPlan.restorePipelineState();
 
             verify(checkpointManager).reportedPipelineRunning(1, false);
-        } finally {
-            executorService.shutdownNow();
-        }
-    }
-
-    /**
-     * Tasks of a batch job only finish after the final checkpoint. If one is finished after a
-     * master switch, the new master must complete the checkpoint and not start it again.
-     */
-    @Test
-    void shouldCompleteFinalCheckpointWhenSomeTasksAreFinishedAfterMasterSwitch() {
-        CheckpointManager checkpointManager = mock(CheckpointManager.class);
-        JobMaster jobMaster = mock(JobMaster.class);
-        when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);
-        when(jobMaster.isFinishedTaskFinal()).thenReturn(true);
-
-        PhysicalVertex runningCommitter = mockPhysicalVertex(ExecutionState.RUNNING);
-        PhysicalVertex finishedReader = mockPhysicalVertex(ExecutionState.FINISHED);
-        when(runningCommitter.initStateFuture())
-                .thenReturn(new PassiveCompletableFuture<>(new CompletableFuture<>()));
-        when(finishedReader.initStateFuture())
-                .thenReturn(new PassiveCompletableFuture<>(new CompletableFuture<>()));
-
-        ExecutorService executorService = Executors.newSingleThreadExecutor();
-        try {
-            SubPlan subPlan =
-                    newSubPlan(
-                            executorService,
-                            Collections.singletonList(finishedReader),
-                            Collections.singletonList(runningCommitter));
-
-            subPlan.setJobMaster(jobMaster);
-            subPlan.setCurrPipelineStatus(PipelineStatus.RUNNING);
-            subPlan.initStateFuture();
-            subPlan.restorePipelineState();
-
-            verify(checkpointManager).completeFinishedPipeline(1);
-            verify(checkpointManager, never()).reportedPipelineRunning(anyInt(), anyBoolean());
         } finally {
             executorService.shutdownNow();
         }

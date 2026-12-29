@@ -218,10 +218,6 @@ public class SubPlan {
     public synchronized PassiveCompletableFuture<PipelineExecutionState> initStateFuture() {
         // reset errorByPhysicalVertex when restore pipeline
         errorByPhysicalVertex = new AtomicReference<>();
-        log.info(
-                "[14364] SubPlan.initStateFuture, state of {} is {}",
-                pipelineFullName,
-                getPipelineState());
         physicalVertexList.forEach(
                 physicalVertex -> {
                     addPhysicalVertexCallBack(physicalVertex.initStateFuture(), physicalVertex);
@@ -728,12 +724,8 @@ public class SubPlan {
                             task.restoreExecutionState();
                         });
 
-        log.info(
-                "[14364] SubPlan.restorePipelineState, state of {} is {}, finalCheckpointCompleted = {}",
-                pipelineFullName,
-                getPipelineState(),
-                finalCheckpointCompleted);
-        if (getPipelineState().ordinal() < PipelineStatus.RUNNING.ordinal()) {
+        if (getPipelineState().ordinal() < PipelineStatus.RUNNING.ordinal()
+                || hasNotStartedTask()) {
             updatePipelineState(PipelineStatus.CANCELING);
         } else if (finalCheckpointCompleted) {
             jobMaster.getCheckpointManager().completeFinishedPipeline(pipelineId);
@@ -745,6 +737,12 @@ public class SubPlan {
                             isCheckpointCoordinatorAlreadyStarted());
         }
         startSubPlanStateProcess();
+    }
+
+    /** The previous master was lost before it started all tasks, so nothing is committed yet. */
+    private boolean hasNotStartedTask() {
+        return coordinatorVertexList.stream().anyMatch(PhysicalVertex::isNotStarted)
+                || physicalVertexList.stream().anyMatch(PhysicalVertex::isNotStarted);
     }
 
     /**
@@ -912,14 +910,9 @@ public class SubPlan {
                 break;
             case FAILED:
             case CANCELED:
-                log.info(
-                        "[14364] {} ended with {}, check if it must run again",
-                        pipelineFullName,
-                        state);
                 if (checkNeedRestore(state) && prepareRestorePipeline()) {
                     jobMaster.releasePipelineResource(this);
                     jobMaster.preApplyResources(this);
-                    log.info("[14364] {} RUNS AGAIN", pipelineFullName);
                     restorePipeline();
                     return;
                 }
@@ -929,7 +922,6 @@ public class SubPlan {
                         new PipelineExecutionState(pipelineId, state, errorByPhysicalVertex.get()));
                 return;
             case FINISHED:
-                log.info("[14364] {} is FINISHED, no second run", pipelineFullName);
                 subPlanDone(state);
                 stopSubPlanStateProcess();
                 pipelineFuture.complete(

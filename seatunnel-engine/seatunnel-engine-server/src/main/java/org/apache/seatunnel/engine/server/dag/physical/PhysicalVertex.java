@@ -124,6 +124,9 @@ public class PhysicalVertex {
 
     public volatile boolean isRunning = false;
 
+    /** True if the previous master deployed this task group but did not start it. */
+    private volatile boolean notStarted = false;
+
     /** The error throw by physicalVertex, should be set when physicalVertex throw error. */
     private AtomicReference<String> errorByPhysicalVertex = new AtomicReference<>();
 
@@ -197,9 +200,10 @@ public class PhysicalVertex {
         // exists.
         if (ExecutionState.RUNNING.equals(currExecutionState)) {
             ExecutionState workerState = getTaskGroupStateFromWorker();
+            notStarted = ExecutionState.CREATED.equals(workerState);
             if (ExecutionState.FINISHED.equals(workerState) && jobMaster.isFinishedTaskFinal()) {
                 updateTaskState(ExecutionState.FINISHED);
-            } else if (!ExecutionState.RUNNING.equals(workerState)) {
+            } else if (!ExecutionState.RUNNING.equals(workerState) && !notStarted) {
                 updateTaskState(ExecutionState.FAILING);
             }
         } else if (ExecutionState.DEPLOYING.equals(currExecutionState)) {
@@ -208,6 +212,10 @@ public class PhysicalVertex {
             }
         }
         return new PassiveCompletableFuture<>(this.taskFuture);
+    }
+
+    public boolean isNotStarted() {
+        return notStarted;
     }
 
     public void restoreExecutionState() {
@@ -256,34 +264,51 @@ public class PhysicalVertex {
 
     /** Asks the worker for the state of this task group. Returns null if it is unknown. */
     private ExecutionState getTaskGroupStateFromWorker() {
-        log.info("[14364] master asks the worker for the state of {}", taskFullName);
         SlotProfile slotProfile =
                 getOwnedSlotProfilesByTaskGroup(
                         taskGroupLocation,
                         nodeEngine
                                 .getHazelcastInstance()
                                 .getMap(Constant.IMAP_OWNED_SLOT_PROFILES));
-        if (slotProfile == null
-                || nodeEngine.getClusterService().getMember(slotProfile.getWorker()) == null) {
-            log.info("[14364] no worker found for {}", taskFullName);
+        if (slotProfile == null) {
+            log.warn("The task {} has no slot, its state is unknown", taskFullName);
             return null;
         }
-        log.info(
-                "[14364] send GetTaskGroupStateOperation to worker {} for {}",
-                slotProfile.getWorker(),
-                taskFullName);
         try {
+            // An unknown state runs the task again, so do not give up on a temporary error.
             ExecutionState state =
-                    (ExecutionState)
-                            NodeEngineUtil.sendOperationToMemberNode(
-                                            nodeEngine,
-                                            new GetTaskGroupStateOperation(taskGroupLocation),
-                                            slotProfile.getWorker())
-                                    .get();
-            log.info("[14364] {} state on worker is {}", taskFullName, state);
+                    RetryUtils.retryWithException(
+                            () -> {
+                                if (nodeEngine
+                                                .getClusterService()
+                                                .getMember(slotProfile.getWorker())
+                                        == null) {
+                                    log.warn(
+                                            "The node running the task {} no longer exists",
+                                            taskFullName);
+                                    return null;
+                                }
+                                return (ExecutionState)
+                                        NodeEngineUtil.sendOperationToMemberNode(
+                                                        nodeEngine,
+                                                        new GetTaskGroupStateOperation(
+                                                                taskGroupLocation),
+                                                        slotProfile.getWorker())
+                                                .get();
+                            },
+                            new RetryUtils.RetryMaterial(
+                                    Constant.OPERATION_RETRY_TIME,
+                                    true,
+                                    ExceptionUtil::isOperationNeedRetryException,
+                                    Constant.OPERATION_RETRY_SLEEP));
+            log.info(
+                    "The task {} is in state {} on worker {}",
+                    taskFullName,
+                    state,
+                    slotProfile.getWorker());
             return state;
         } catch (Exception e) {
-            log.warn("[14364] Get state of {} from worker failed", taskFullName, e);
+            log.warn("Get the state of task {} from worker failed", taskFullName, e);
             return null;
         }
     }

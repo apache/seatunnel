@@ -30,8 +30,9 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 import java.io.IOException;
 
 /**
- * Asks the worker for the state of a task group: RUNNING, or how it ended (FINISHED, CANCELED or
- * FAILED). The response is null if the worker does not know the task group.
+ * Asks the worker for the state of a task group: CREATED (not started yet), RUNNING, or how it
+ * ended (FINISHED, CANCELED or FAILED). The response is null if the worker does not know the task
+ * group.
  */
 public class GetTaskGroupStateOperation extends TracingOperation
         implements IdentifiedDataSerializable {
@@ -49,19 +50,13 @@ public class GetTaskGroupStateOperation extends TracingOperation
     public void runInternal() {
         SeaTunnelServer server = getService();
         try {
-            ExecutionState endState =
+            response =
                     server.getTaskExecutionService()
                             .getExecutionContext(taskGroupLocation)
-                            .getEndState();
-            response = endState == null ? ExecutionState.RUNNING : endState;
+                            .getState();
         } catch (TaskGroupContextNotFoundException e) {
             response = null;
         }
-        getLogger()
-                .info(
-                        String.format(
-                                "[14364] worker answers state %s for %s",
-                                response, taskGroupLocation));
     }
 
     @Override

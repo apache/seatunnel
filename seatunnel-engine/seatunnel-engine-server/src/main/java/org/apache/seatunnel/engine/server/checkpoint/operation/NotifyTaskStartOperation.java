@@ -21,6 +21,8 @@ import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.execution.ExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.AbstractTask;
@@ -51,6 +53,10 @@ public class NotifyTaskStartOperation extends TaskOperation {
         RetryUtils.retryWithException(
                 () -> {
                     AbstractTask task = server.getTaskExecutionService().getTask(taskLocation);
+                    TaskGroupContext context =
+                            server.getTaskExecutionService()
+                                    .getExecutionContext(taskLocation.getTaskGroupLocation());
+                    context.setState(ExecutionState.RUNNING);
                     task.startCall();
                     return null;
                 },

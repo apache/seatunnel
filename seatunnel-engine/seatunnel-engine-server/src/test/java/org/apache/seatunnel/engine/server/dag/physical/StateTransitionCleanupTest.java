@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.dag.physical;
 
 import org.apache.seatunnel.api.common.JobContext;
+import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.common.constants.JobMode;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.Constant;
@@ -69,6 +70,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -78,9 +80,14 @@ import java.util.concurrent.TimeUnit;
 import static org.apache.seatunnel.engine.common.config.server.QueueType.BLOCKINGQUEUE;
 import static org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService.SKIP_CHECK_JAR;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -141,62 +148,6 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
         Assertions.assertEquals(
                 terminalState,
                 planWithStateMaps.runningJobState.get(vertex.getTaskGroupLocation()));
-    }
-
-    /**
-     * After a master switch the saved state can still be RUNNING although the task already ended.
-     * The new master must use the state from the worker, so a finished task does not run again. An
-     * empty worker state means the worker does not know the task.
-     */
-    @ParameterizedTest
-    @CsvSource({"FINISHED, FINISHED", "RUNNING, RUNNING", "FAILED, FAILING", ", FAILING"})
-    void testRunningTaskUsesWorkerStateAfterMasterSwitch(
-            ExecutionState workerState, ExecutionState expectedState) throws Exception {
-        long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
-        PlanWithStateMaps planWithStateMaps = createPhysicalPlan(jobId);
-        SubPlan subPlan = planWithStateMaps.physicalPlan.getPipelineList().get(0);
-        JobMaster jobMaster = mockJobMaster();
-        when(jobMaster.isFinishedTaskFinal()).thenReturn(true);
-        subPlan.setJobMaster(jobMaster);
-
-        PhysicalVertex vertex = subPlan.getPhysicalVertexList().get(0);
-        TaskGroupLocation location = vertex.getTaskGroupLocation();
-        planWithStateMaps.runningJobState.put(location, ExecutionState.RUNNING);
-
-        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfiles =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
-        Address worker = instance.getCluster().getLocalMember().getAddress();
-        Map<TaskGroupLocation, SlotProfile> slotProfiles = new HashMap<>();
-        slotProfiles.put(location, new SlotProfile(worker, 0, null, "master-switch-test"));
-        ownedSlotProfiles.put(location.getPipelineLocation(), slotProfiles);
-        Map<TaskGroupLocation, TaskGroupContext> workerContexts = getWorkerExecutionContexts();
-        if (workerState != null) {
-            TaskGroupContext context =
-                    new TaskGroupContext(
-                            jobId,
-                            new TaskGroupDefaultImpl(
-                                    location, "master-switch-test", Collections.emptyList()),
-                            new ConcurrentHashMap<>(),
-                            new ConcurrentHashMap<>());
-            context.setEndState(workerState == ExecutionState.RUNNING ? null : workerState);
-            workerContexts.put(location, context);
-        }
-
-        try {
-            vertex.initStateFuture();
-
-            Assertions.assertEquals(expectedState, planWithStateMaps.runningJobState.get(location));
-        } finally {
-            workerContexts.remove(location);
-            ownedSlotProfiles.remove(location.getPipelineLocation());
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private Map<TaskGroupLocation, TaskGroupContext> getWorkerExecutionContexts() {
-        return (Map<TaskGroupLocation, TaskGroupContext>)
-                ReflectionUtils.getField(server.getTaskExecutionService(), "executionContexts")
-                        .get();
     }
 
     @Test
@@ -427,6 +378,8 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
         jobContext.setJobMode(JobMode.BATCH);
         JobConfig config = new JobConfig();
         config.setName("cleanup-test");
+        // Do not wait before a pipeline runs again.
+        config.getEnvOptions().put(EnvCommonOptions.JOB_RETRY_INTERVAL_SECONDS.key(), 0);
         config.setJobContext(jobContext);
         LogicalDag logicalDag = TestUtils.getTestLogicalDag(jobContext, config);
 
@@ -673,5 +626,326 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
         Mockito.when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);
         Mockito.when(jobMaster.getExecutorService()).thenReturn(Executors.newCachedThreadPool());
         return jobMaster;
+    }
+
+    /** The previous master deployed the tasks but was lost before it started all of them. */
+    @Test
+    void testMasterSwitchRestartsPipelineWhenTaskIsNotStarted() throws Exception {
+        try (MasterSwitch master = new MasterSwitch(true)) {
+            master.setWorkerStates(ExecutionState.RUNNING, ExecutionState.CREATED);
+            master.takeOver();
+            master.assertPipelineRunsAgain();
+            // All tasks are still on the worker, so all of them must be stopped first.
+            Assertions.assertEquals(master.allLocations(), master.canceledOnWorker);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"FAILED", "CANCELED"})
+    void testMasterSwitchRestartsPipelineWhenTaskIsFailedOrCanceled(ExecutionState endState)
+            throws Exception {
+        try (MasterSwitch master = new MasterSwitch(true)) {
+            master.setWorkerStates(ExecutionState.RUNNING, endState);
+            master.takeOver();
+            master.assertPipelineRunsAgain();
+            Assertions.assertEquals(master.runningLocations(), master.canceledOnWorker);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    void testMasterSwitchRestartsPipelineWhenTaskIsUnknown(boolean workerIsGone) throws Exception {
+        try (MasterSwitch master = new MasterSwitch(true)) {
+            master.setWorkerStates(ExecutionState.RUNNING, null);
+            if (workerIsGone) {
+                master.moveReaderToLostWorker();
+            }
+            master.takeOver();
+            master.assertPipelineRunsAgain();
+            Assertions.assertEquals(master.runningLocations(), master.canceledOnWorker);
+        }
+    }
+
+    @Test
+    void testMasterSwitchFinishesPipelineWhenAllTasksAreFinished() throws Exception {
+        try (MasterSwitch master = new MasterSwitch(true)) {
+            master.setWorkerStates(ExecutionState.FINISHED, ExecutionState.FINISHED);
+            master.takeOver();
+            master.awaitPipelineState(PipelineStatus.FINISHED);
+            master.assertPipelineDoesNotRunAgain();
+        }
+    }
+
+    @Test
+    void testMasterSwitchWaitsForRunningTasksWhenOthersAreFinished() throws Exception {
+        try (MasterSwitch master = new MasterSwitch(true)) {
+            master.setWorkerStates(ExecutionState.RUNNING, ExecutionState.FINISHED);
+            for (PhysicalVertex reader : master.subPlan.getPhysicalVertexList()) {
+                master.setWorkerState(reader, ExecutionState.FINISHED);
+            }
+            master.takeOver();
+
+            verify(master.checkpointManager).completeFinishedPipeline(1);
+            verify(master.checkpointManager, never())
+                    .reportedPipelineRunning(anyInt(), anyBoolean());
+            Assertions.assertEquals(PipelineStatus.RUNNING, master.subPlan.getPipelineState());
+
+            PhysicalVertex coordinator = master.subPlan.getCoordinatorVertexList().get(0);
+            coordinator.updateStateByExecutionService(
+                    new TaskExecutionState(
+                            coordinator.getTaskGroupLocation(), ExecutionState.FINISHED));
+            master.awaitPipelineState(PipelineStatus.FINISHED);
+            master.assertPipelineDoesNotRunAgain();
+        }
+    }
+
+    @Test
+    void testMasterSwitchKeepsPipelineWhenAllTasksAreRunning() throws Exception {
+        try (MasterSwitch master = new MasterSwitch(true)) {
+            master.setWorkerStates(ExecutionState.RUNNING, ExecutionState.RUNNING);
+            master.takeOver();
+
+            verify(master.checkpointManager).reportedPipelineRunning(1, true);
+            verify(master.checkpointManager, never()).completeFinishedPipeline(anyInt());
+            Assertions.assertEquals(PipelineStatus.RUNNING, master.subPlan.getPipelineState());
+            master.assertPipelineDoesNotRunAgain();
+        }
+    }
+
+    /** The readers are done, but the commit failed, so nothing was published. */
+    @Test
+    void testMasterSwitchRestartsPipelineWhenCoordinatorFailedAfterReadersFinished()
+            throws Exception {
+        try (MasterSwitch master = new MasterSwitch(true)) {
+            for (PhysicalVertex reader : master.subPlan.getPhysicalVertexList()) {
+                master.setWorkerState(reader, ExecutionState.FINISHED);
+            }
+            master.setWorkerState(
+                    master.subPlan.getCoordinatorVertexList().get(0), ExecutionState.FAILED);
+            master.takeOver();
+            verify(master.checkpointManager, never()).completeFinishedPipeline(anyInt());
+            master.assertPipelineRunsAgain();
+        }
+    }
+
+    /** For a streaming job or during a savepoint, a finished task does not end the pipeline. */
+    @Test
+    void testMasterSwitchRestartsPipelineWhenFinishedTaskIsNotFinal() throws Exception {
+        try (MasterSwitch master = new MasterSwitch(false)) {
+            master.setWorkerStates(ExecutionState.FINISHED, ExecutionState.FINISHED);
+            master.takeOver();
+            verify(master.checkpointManager, never()).completeFinishedPipeline(anyInt());
+            master.assertPipelineRunsAgain();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "BATCH, RUNNING, true",
+        "BATCH, DOING_SAVEPOINT, false",
+        "STREAMING, RUNNING, false"
+    })
+    void testFinishedTaskIsOnlyFinalForBatchJobWithoutSavepoint(
+            JobMode jobMode, JobStatus jobStatus, boolean expected) {
+        long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        JobMaster jobMaster =
+                newJobMaster(jobId, nodeEngine.getHazelcastInstance().getMap("unused"), server);
+        JobContext jobContext = new JobContext(jobId);
+        jobContext.setJobMode(jobMode);
+        JobConfig jobConfig = new JobConfig();
+        jobConfig.setJobContext(jobContext);
+        JobImmutableInformation jobImmutableInformation = mock(JobImmutableInformation.class);
+        when(jobImmutableInformation.getJobConfig()).thenReturn(jobConfig);
+        ReflectionUtils.setField(
+                jobMaster, JobMaster.class, "jobImmutableInformation", jobImmutableInformation);
+        nodeEngine
+                .getHazelcastInstance()
+                .getMap("restoreJobMasterState-" + jobId)
+                .put(jobId, jobStatus);
+
+        Assertions.assertEquals(expected, jobMaster.isFinishedTaskFinal());
+    }
+
+    /**
+     * A new master that takes over a pipeline which the previous master saved as RUNNING. The task
+     * states come from the worker of the test server.
+     */
+    private class MasterSwitch implements AutoCloseable {
+        private final SubPlan subPlan;
+        private final PhysicalPlan physicalPlan;
+        private final CheckpointManager checkpointManager;
+        private final JobMaster jobMaster;
+        private final long jobId;
+        private final Address worker = instance.getCluster().getLocalMember().getAddress();
+        private final Map<TaskGroupLocation, SlotProfile> slotProfiles = new HashMap<>();
+        private final Map<TaskGroupLocation, ExecutionState> workerStates = new HashMap<>();
+        private final Set<TaskGroupLocation> canceledOnWorker = ConcurrentHashMap.newKeySet();
+        private final ExecutorService workerExecutor = Executors.newCachedThreadPool();
+        private final Map<TaskGroupLocation, TaskGroupContext> executionContexts =
+                getWorkerField("executionContexts");
+        private final Map<TaskGroupLocation, TaskGroupContext> finishedExecutionContexts =
+                getWorkerField("finishedExecutionContexts");
+        private final Map<TaskGroupContext, CompletableFuture<Void>> cancellationFutures =
+                getWorkerField("cancellationFutures");
+
+        private MasterSwitch(boolean finishedTaskIsFinal) throws Exception {
+            jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+            PlanWithStateMaps previousMaster = createPhysicalPlan(jobId);
+            SubPlan previousSubPlan = previousMaster.physicalPlan.getPipelineList().get(0);
+            previousMaster.runningJobState.put(jobId, JobStatus.RUNNING);
+            previousMaster.runningJobState.put(
+                    previousSubPlan.getPipelineLocation(), PipelineStatus.RUNNING);
+            for (PhysicalVertex vertex : allVertices(previousSubPlan)) {
+                previousMaster.runningJobState.put(
+                        vertex.getTaskGroupLocation(), ExecutionState.RUNNING);
+                slotProfiles.put(
+                        vertex.getTaskGroupLocation(),
+                        new SlotProfile(worker, 0, null, "master-switch-test"));
+            }
+
+            physicalPlan = createPhysicalPlan(jobId).physicalPlan;
+            subPlan = physicalPlan.getPipelineList().get(0);
+
+            jobMaster = mockJobMaster();
+            checkpointManager = jobMaster.getCheckpointManager();
+            // The checkpoint coordinator only completes when the new master completes it.
+            CompletableFuture<CheckpointCoordinatorState> coordinatorFuture =
+                    new CompletableFuture<>();
+            when(checkpointManager.waitCheckpointCoordinatorComplete(anyInt()))
+                    .thenReturn(new PassiveCompletableFuture<>(coordinatorFuture));
+            doAnswer(
+                            invocation ->
+                                    coordinatorFuture.complete(
+                                            new CheckpointCoordinatorState(
+                                                    CheckpointCoordinatorStatus.FINISHED, null)))
+                    .when(checkpointManager)
+                    .completeFinishedPipeline(anyInt());
+            when(checkpointManager.listenPipeline(anyInt(), any()))
+                    .thenReturn(CompletableFuture.completedFuture(null));
+            when(jobMaster.isFinishedTaskFinal()).thenReturn(finishedTaskIsFinal);
+            when(jobMaster.getPhysicalPlan()).thenReturn(physicalPlan);
+            when(jobMaster.getOwnedSlotProfiles(any(TaskGroupLocation.class)))
+                    .thenAnswer(invocation -> slotProfiles.get(invocation.getArgument(0)));
+            // One retry is enough to see that the pipeline runs again.
+            when(jobMaster.isNeedRestore())
+                    .thenAnswer(invocation -> subPlan.getPipelineRestoreNum() == 0);
+            physicalPlan.setJobMaster(jobMaster);
+        }
+
+        /** Sets the state of the first reader, and one state for all other tasks. */
+        private void setWorkerStates(ExecutionState others, ExecutionState firstReader) {
+            allVertices(subPlan).forEach(vertex -> setWorkerState(vertex, others));
+            setWorkerState(subPlan.getPhysicalVertexList().get(0), firstReader);
+        }
+
+        private void setWorkerState(PhysicalVertex vertex, ExecutionState state) {
+            TaskGroupLocation location = vertex.getTaskGroupLocation();
+            removeFromWorker(location);
+            workerStates.put(location, state);
+            if (state == null) {
+                return;
+            }
+            TaskGroupContext context =
+                    new TaskGroupContext(
+                            instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME)
+                                    .newId(),
+                            new TaskGroupDefaultImpl(
+                                    location, "master-switch-test", Collections.emptyList()),
+                            new ConcurrentHashMap<>(),
+                            new ConcurrentHashMap<>());
+            context.setState(state);
+            if (state.isEndState()) {
+                finishedExecutionContexts.put(location, context);
+                return;
+            }
+            // When the worker is told to cancel this task, it reports CANCELED to the master.
+            CompletableFuture<Void> cancellationFuture = new CompletableFuture<>();
+            cancellationFuture.whenCompleteAsync(
+                    (r, e) -> {
+                        canceledOnWorker.add(location);
+                        removeFromWorker(location);
+                        vertex.updateStateByExecutionService(
+                                new TaskExecutionState(location, ExecutionState.CANCELED));
+                    },
+                    workerExecutor);
+            cancellationFutures.put(context, cancellationFuture);
+            executionContexts.put(location, context);
+        }
+
+        private void moveReaderToLostWorker() throws Exception {
+            slotProfiles.put(
+                    subPlan.getPhysicalVertexList().get(0).getTaskGroupLocation(),
+                    new SlotProfile(new Address("127.0.0.1", 1), 0, null, "master-switch-test"));
+        }
+
+        /** Same order as in JobMaster.init and CoordinatorService. */
+        private void takeOver() {
+            ownedSlotProfiles().put(subPlan.getPipelineLocation(), slotProfiles);
+            physicalPlan.initStateFuture();
+            subPlan.restorePipelineState();
+        }
+
+        private void awaitPipelineState(PipelineStatus expected) {
+            await().atMost(Duration.ofSeconds(20))
+                    .untilAsserted(
+                            () -> Assertions.assertEquals(expected, subPlan.getPipelineState()));
+        }
+
+        private void assertPipelineRunsAgain() {
+            await().atMost(Duration.ofSeconds(20))
+                    .untilAsserted(() -> verify(jobMaster).preApplyResources(subPlan));
+            Assertions.assertEquals(1, subPlan.getPipelineRestoreNum());
+        }
+
+        private void assertPipelineDoesNotRunAgain() {
+            verify(jobMaster, never()).preApplyResources(any());
+            Assertions.assertEquals(0, subPlan.getPipelineRestoreNum());
+            Assertions.assertTrue(canceledOnWorker.isEmpty());
+        }
+
+        private Set<TaskGroupLocation> allLocations() {
+            return workerStates.keySet();
+        }
+
+        private Set<TaskGroupLocation> runningLocations() {
+            Set<TaskGroupLocation> locations = ConcurrentHashMap.newKeySet();
+            workerStates.forEach(
+                    (location, state) -> {
+                        if (state == ExecutionState.RUNNING) {
+                            locations.add(location);
+                        }
+                    });
+            return locations;
+        }
+
+        private List<PhysicalVertex> allVertices(SubPlan plan) {
+            List<PhysicalVertex> vertices = new ArrayList<>(plan.getCoordinatorVertexList());
+            vertices.addAll(plan.getPhysicalVertexList());
+            return vertices;
+        }
+
+        private void removeFromWorker(TaskGroupLocation location) {
+            TaskGroupContext context = executionContexts.remove(location);
+            if (context != null) {
+                cancellationFutures.remove(context);
+            }
+            finishedExecutionContexts.remove(location);
+        }
+
+        private IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfiles() {
+            return nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+        }
+
+        @SuppressWarnings("unchecked")
+        private <T> T getWorkerField(String name) {
+            return (T) ReflectionUtils.getField(server.getTaskExecutionService(), name).get();
+        }
+
+        @Override
+        public void close() {
+            workerStates.keySet().forEach(this::removeFromWorker);
+            ownedSlotProfiles().remove(subPlan.getPipelineLocation());
+            workerExecutor.shutdownNow();
+        }
     }
 }
