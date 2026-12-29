@@ -103,6 +103,7 @@ public class AmazondynamodbIT extends TestSuiteBase implements TestResource {
         assertHasData(SOURCE_TABLE);
         assertHasData(SINK_TABLE);
         compareResult();
+        assertSinkNumericValues();
         clearSinkTable();
     }
 
@@ -214,6 +215,21 @@ public class AmazondynamodbIT extends TestSuiteBase implements TestResource {
                         });
     }
 
+    /**
+     * Compares with literals, so a conversion error shared with {@link #randomRow()} still fails.
+     */
+    private void assertSinkNumericValues() {
+        Map<String, AttributeValue> sinkItem =
+                dynamoDbClient
+                        .scan(ScanRequest.builder().tableName(SINK_TABLE).build())
+                        .items()
+                        .get(0);
+        Assertions.assertEquals("3000000000", sinkItem.get("c_bigint").n());
+        Assertions.assertEquals("1.1", sinkItem.get("c_float").n());
+        Assertions.assertEquals("1.1", sinkItem.get("c_double").n());
+        Assertions.assertEquals("1.1", sinkItem.get("c_decimal").n());
+    }
+
     private Map<String, AttributeValue> randomRow() {
         SeaTunnelRowType seatunnelRowType =
                 new SeaTunnelRowType(
@@ -263,7 +279,7 @@ public class AmazondynamodbIT extends TestSuiteBase implements TestResource {
                             Byte.parseByte("1"),
                             Short.parseShort("1"),
                             Integer.parseInt("1"),
-                            Long.parseLong("1"),
+                            Long.parseLong("3000000000"),
                             Float.parseFloat("1.1"),
                             Double.parseDouble("1.1"),
                             BigDecimal.valueOf(11, 1),

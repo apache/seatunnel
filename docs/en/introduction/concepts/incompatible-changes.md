@@ -5,6 +5,12 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### AmazonDynamoDB sink: numeric values are no longer converted to 32-bit integers
+
+- **Behavior change**: The sink now writes `BIGINT`, `FLOAT`, `DOUBLE` and `DECIMAL` values unchanged, including numbers inside `MAP` and `ARRAY` columns. Previously they were converted to a 32-bit integer: `BIGINT` `3000000000` was stored as `-1294967296`, and `DOUBLE` `1.1` as `1`.
+- **Impact**: If a partition key or sort key of the target table is written from one of these types, replaying the same rows can produce different keys. The replay then adds new items instead of overwriting the old ones. Items already stored are not corrected. `NaN`, infinity and `DOUBLE` values outside the range DynamoDB supports are now rejected by DynamoDB; previously they were stored as an integer.
+- **Migration Guide**: Values already lost cannot be recovered from the DynamoDB table. Replay the affected rows from the original source. If a key changes, also find and delete the items stored under the old keys, or write to a new table. Filter out or convert values that DynamoDB cannot store before the sink.
+
 ### Dirty-data collector configuration and extension SPI
 
 These changes apply to the development dirty-data API introduced by #10502.

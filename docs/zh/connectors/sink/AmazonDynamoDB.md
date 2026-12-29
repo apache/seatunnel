@@ -118,6 +118,12 @@ Sink 连接器通用参数，请参考 [Sink 通用选项](../common-options/sin
 | ARRAY              | L                 |
 | NULL               | NULL              |
 
+### 数值写入
+
+写入连接器会原样写入 `BIGINT`、`FLOAT`、`DOUBLE` 和 `DECIMAL` 的值，`MAP` 和 `ARRAY` 列中的数值也是如此。DynamoDB 会拒绝其无法存储的数值，例如 `NaN`、无穷大以及超出其支持范围的 `DOUBLE` 值。
+
+旧版本会将这些值转换为 32 位整数。升级已有作业时，请先阅读[不向前兼容的更新](../../introduction/concepts/incompatible-changes.md)，再重放数据。
+
 ## 任务示例
 
 下面的示例从 `source_table` 读取数据，并写入 `sink_table`。
