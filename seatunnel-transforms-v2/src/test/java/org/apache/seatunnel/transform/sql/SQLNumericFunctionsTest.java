@@ -23,6 +23,7 @@ import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
+import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
@@ -30,6 +31,8 @@ import org.apache.seatunnel.transform.exception.TransformException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.math.BigDecimal;
 import java.util.Collections;
@@ -45,6 +48,151 @@ public class SQLNumericFunctionsTest {
         Assertions.assertNotNull(out);
         Assertions.assertFalse(out.isEmpty());
         return out.get(0);
+    }
+
+    @ParameterizedTest
+    @CsvSource(
+            value = {
+                "CEIL(f) | 2.0 | -1.0",
+                "CEIL(f, 0) | 2.0 | -1.0",
+                "CEIL(f, 1) | 1.3 | -1.2",
+                "CEIL(f, -1) | 10.0 | 0.0",
+                "CEILING(f) | 2.0 | -1.0",
+                "CEILING(f, 0) | 2.0 | -1.0",
+                "CEILING(f, 1) | 1.3 | -1.2",
+                "CEILING(f, -1) | 10.0 | 0.0",
+                "FLOOR(f) | 1.0 | -2.0",
+                "FLOOR(f, 0) | 1.0 | -2.0",
+                "FLOOR(f, 1) | 1.2 | -1.3",
+                "FLOOR(f, -1) | 0.0 | -10.0",
+                "ROUND(f) | 1.0 | -1.0",
+                "ROUND(f, 0) | 1.0 | -1.0",
+                "ROUND(f, 1) | 1.3 | -1.3",
+                "ROUND(f, -1) | 0.0 | 0.0",
+                "TRUNC(f) | 1.0 | -1.0",
+                "TRUNC(f, 0) | 1.0 | -1.0",
+                "TRUNC(f, 1) | 1.2 | -1.2",
+                "TRUNC(f, -1) | 0.0 | 0.0",
+                "TRUNCATE(f) | 1.0 | -1.0",
+                "TRUNCATE(f, 0) | 1.0 | -1.0",
+                "TRUNCATE(f, 1) | 1.2 | -1.2",
+                "TRUNCATE(f, -1) | 0.0 | 0.0"
+            },
+            delimiter = '|')
+    public void testFloatRoundingSchemaAndValues(
+            String expression, Float positiveResult, Float negativeResult) {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"f", "d", "i", "dec"},
+                        new SeaTunnelDataType[] {
+                            BasicType.FLOAT_TYPE,
+                            BasicType.DOUBLE_TYPE,
+                            BasicType.INT_TYPE,
+                            new DecimalType(38, 9)
+                        });
+        CatalogTable table = CatalogTableUtil.getCatalogTable("test", rowType);
+        String query =
+                "SELECT f AS original_f, "
+                        + expression
+                        + " AS rounded_f, "
+                        + "ROUND(d, 1) AS rounded_d, ROUND(i, -1) AS rounded_i, "
+                        + "ROUND(dec, 2) AS rounded_dec FROM test";
+        ReadonlyConfig config = ReadonlyConfig.fromMap(Collections.singletonMap("query", query));
+        for (int attempt = 0; attempt < 2; attempt++) {
+            SQLTransform transform = new SQLTransform(config, table);
+            try {
+                SeaTunnelRowType outputType =
+                        transform
+                                .getProducedCatalogTable()
+                                .getTableSchema()
+                                .toPhysicalRowDataType();
+                Assertions.assertEquals(BasicType.FLOAT_TYPE, outputType.getFieldType(1));
+                Assertions.assertEquals(BasicType.DOUBLE_TYPE, outputType.getFieldType(2));
+                Assertions.assertEquals(BasicType.INT_TYPE, outputType.getFieldType(3));
+                Assertions.assertEquals(new DecimalType(38, 9), outputType.getFieldType(4));
+                Float[] values = {1.25f, null, -1.25f, 1.25f};
+                Float[] expected = {positiveResult, null, negativeResult, positiveResult};
+                RowKind[] kinds = RowKind.values();
+                for (int index = 0; index < values.length; index++) {
+                    SeaTunnelRow input =
+                            new SeaTunnelRow(
+                                    new Object[] {
+                                        values[index],
+                                        1.25d,
+                                        1234,
+                                        new BigDecimal("12345678901234567890.987654321")
+                                    });
+                    input.setRowKind(kinds[index]);
+                    input.setTableId("test");
+                    Object[] originalFields = input.getFields().clone();
+                    SeaTunnelRow output = transform.transformRow(input).get(0);
+                    Assertions.assertEquals(values[index], output.getField(0));
+                    Assertions.assertEquals(expected[index], output.getField(1));
+                    Assertions.assertEquals(1.3d, output.getField(2));
+                    Assertions.assertEquals(1230, output.getField(3));
+                    Assertions.assertEquals(
+                            new BigDecimal("12345678901234567890.99"), output.getField(4));
+                    Assertions.assertEquals(input.getRowKind(), output.getRowKind());
+                    Assertions.assertEquals(input.getTableId(), output.getTableId());
+                    Assertions.assertArrayEquals(originalFields, input.getFields());
+                }
+            } finally {
+                transform.close();
+            }
+        }
+    }
+
+    @Test
+    public void testFloatRoundingAfterInvalidRow() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"f"}, new SeaTunnelDataType[] {BasicType.FLOAT_TYPE});
+        CatalogTable table = CatalogTableUtil.getCatalogTable("test", rowType);
+        ReadonlyConfig config =
+                ReadonlyConfig.fromMap(
+                        Collections.singletonMap(
+                                "query", "SELECT ROUND(f, 1) AS rounded FROM test"));
+        SQLTransform transform = new SQLTransform(config, table);
+        try {
+            Assertions.assertEquals(
+                    1.3f,
+                    transform
+                            .transformRow(new SeaTunnelRow(new Object[] {1.25f}))
+                            .get(0)
+                            .getField(0));
+            Assertions.assertThrows(
+                    TransformException.class,
+                    () -> transform.transformRow(new SeaTunnelRow(new Object[] {Float.NaN})));
+            Assertions.assertEquals(
+                    -1.3f,
+                    transform
+                            .transformRow(new SeaTunnelRow(new Object[] {-1.25f}))
+                            .get(0)
+                            .getField(0));
+        } finally {
+            transform.close();
+        }
+    }
+
+    @Test
+    public void testNestedFloatRoundingAndExplicitDoubleResult() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"f"}, new SeaTunnelDataType[] {BasicType.FLOAT_TYPE});
+        SeaTunnelRow output =
+                runSql(
+                        "SELECT ROUND(f, 1) AS rounded_f, "
+                                + "FLOOR(ROUND(f, 1), 1) AS nested_f, "
+                                + "ROUND(CAST(f AS DOUBLE), 1) AS rounded_d, "
+                                + "FLOOR(ROUND(CAST(f AS DOUBLE), 1), 1) AS nested_d FROM test",
+                        rowType,
+                        1.25f);
+        // A FLOAT intermediate 1.3f is below exact 1.3; keep the existing double calculation.
+        Assertions.assertEquals(1.3f, output.getField(0));
+        Assertions.assertEquals(1.2f, output.getField(1));
+        // Casting the input before rounding requests DOUBLE throughout the nested expression.
+        Assertions.assertEquals(1.3d, output.getField(2));
+        Assertions.assertEquals(1.3d, output.getField(3));
     }
 
     @Test
