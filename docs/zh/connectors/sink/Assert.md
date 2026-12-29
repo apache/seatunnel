@@ -104,6 +104,8 @@ Assert 是一个用于校验任务输出结果的数据接收器。它可以按�
 
 与规则类型相关的值。当`rule_type`为`MIN`、`MAX`、`MIN_LENGTH`、`MAX_LENGTH`、`MIN_ROW`或`MAX_ROW`时，用户需要为`rule_value`分配一个值。
 
+对于 `MIN` 和 `MAX`，边界值为闭区间（包含边界本身），并使用精确数值比较，从而确保 64 位整数（例如超过 `2^53` 的 `bigint` 值）以及小数边界都不会因 `double` 精度丢失而产生误判。
+
 ### equals_to [boolean | numeric | string | ConfigList | ConfigMap]
 
 `equals_to`用于比较字段值是否等于配置的预期值。用户可以将所有类型的值分配给`equals_to`。这些类型在[这里](../../introduction/concepts/schema-feature.md#目前支持哪些类型)有详细说明。
