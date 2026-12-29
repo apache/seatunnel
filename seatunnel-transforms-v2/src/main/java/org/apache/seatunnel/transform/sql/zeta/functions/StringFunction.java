@@ -18,6 +18,7 @@
 package org.apache.seatunnel.transform.sql.zeta.functions;
 
 import org.apache.seatunnel.shade.com.google.common.hash.Hashing;
+import org.apache.seatunnel.shade.com.google.common.primitives.Ints;
 
 import org.apache.seatunnel.common.exception.CommonErrorCode;
 import org.apache.seatunnel.common.utils.DateTimeUtils;
@@ -804,29 +805,29 @@ public class StringFunction {
         }
         String findChars = (String) args.get(1);
         String replaceChars = (String) args.get(2);
-        // if it stays null, then no replacements have been made
+        if (original.isEmpty()
+                || findChars.isEmpty()
+                || replaceChars == null
+                || replaceChars.isEmpty()) {
+            return original;
+        }
+        int[] search = findChars.codePoints().toArray();
+        int[] replacement = replaceChars.codePoints().toArray();
         StringBuilder builder = null;
-        // Empty and null replacement strings leave the input unchanged.
-        int replaceSize = replaceChars == null ? 0 : replaceChars.length();
-        for (int i = 0, size = original.length(); i < size; i++) {
-            char ch = original.charAt(i);
-            int index = findChars.indexOf(ch);
+        for (int offset = 0; offset < original.length(); ) {
+            int codePoint = original.codePointAt(offset);
+            int index = Ints.indexOf(search, codePoint);
             if (index >= 0) {
                 if (builder == null) {
-                    builder = new StringBuilder(size);
-                    if (i > 0) {
-                        builder.append(original, 0, i);
-                    }
+                    builder = new StringBuilder(original.length()).append(original, 0, offset);
                 }
-                if (index < replaceSize) {
-                    ch = replaceChars.charAt(index);
-                } else if (replaceSize > 0) {
-                    continue;
+                if (index < replacement.length) {
+                    builder.appendCodePoint(replacement[index]);
                 }
+            } else if (builder != null) {
+                builder.appendCodePoint(codePoint);
             }
-            if (builder != null) {
-                builder.append(ch);
-            }
+            offset += Character.charCount(codePoint);
         }
         return builder == null ? original : builder.toString();
     }

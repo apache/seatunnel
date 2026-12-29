@@ -446,6 +446,22 @@ public class SQLStringFunctionsTest {
     }
 
     @Test
+    public void testTranslateSupplementaryCodePoints() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"code"}, new SeaTunnelDataType[] {BasicType.STRING_TYPE});
+        SeaTunnelRow row =
+                runSql(
+                        "select TRANSLATE(code, 'P𠀀/', 'Q') as shortened,"
+                                + " TRANSLATE(code, '𠀀P𠀀/', '🌲XY') as replaced from dual",
+                        rowType,
+                        "𠀁P𠀀/𠀁");
+
+        Assertions.assertEquals("𠀁Q𠀁", row.getField(0));
+        Assertions.assertEquals("𠀁X🌲𠀁", row.getField(1));
+    }
+
+    @Test
     public void testTranslateWithEmptyOrNullReplacement() {
         SeaTunnelRowType rowType =
                 new SeaTunnelRowType(
