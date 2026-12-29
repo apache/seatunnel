@@ -52,4 +52,13 @@ public class TestRegexExtractIT extends TestSuiteBase {
                         "/regexextract/regex_extract_transform_table_transform_only.conf");
         Assertions.assertEquals(0, execResult.getExitCode());
     }
+
+    @TestTemplate
+    public void testRegexExtractDuplicateOutputFields(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult execResult =
+                container.executeJob(
+                        "/regexextract/regex_extract_transform_duplicate_output_fields.conf");
+        Assertions.assertNotEquals(0, execResult.getExitCode());
+    }
 }

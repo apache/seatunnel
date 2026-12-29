@@ -98,6 +98,25 @@ class RegexExtractTransformFactoryTest {
     }
 
     @Test
+    void testDuplicateOutputFieldsFails() {
+        Map<String, Object> cfg = validConfig();
+        cfg.put("output_fields", Arrays.asList("part", "part"));
+        OptionValidationException exception =
+                Assertions.assertThrows(OptionValidationException.class, () -> validate(cfg));
+        Assertions.assertTrue(exception.getMessage().contains("duplicate"));
+        Assertions.assertTrue(exception.getMessage().contains("part"));
+    }
+
+    @Test
+    void testOutputFieldCanReuseInputFieldName() {
+        Map<String, Object> cfg = new HashMap<>();
+        cfg.put("source_field", "msg");
+        cfg.put("regex_pattern", "([A-Z]+)-([0-9]+)");
+        cfg.put("output_fields", Arrays.asList("msg", "code"));
+        Assertions.assertDoesNotThrow(() -> validate(cfg));
+    }
+
+    @Test
     void testEmptyOutputFieldsFails() {
         Map<String, Object> cfg = new HashMap<>();
         cfg.put("source_field", "log_line");
@@ -129,6 +148,18 @@ class RegexExtractTransformFactoryTest {
         Map<String, Object> cfg = new HashMap<>();
         cfg.put(TransformCommonOptions.MULTI_TABLES.key(), Collections.singletonList(entry));
         Assertions.assertThrows(OptionValidationException.class, () -> validate(cfg));
+    }
+
+    @Test
+    void testTableTransformEntryDuplicateOutputFieldsFails() {
+        Map<String, Object> entry = tableRule();
+        entry.put("output_fields", Arrays.asList("part", "part"));
+        Map<String, Object> cfg = new HashMap<>();
+        cfg.put(TransformCommonOptions.MULTI_TABLES.key(), Collections.singletonList(entry));
+        OptionValidationException exception =
+                Assertions.assertThrows(OptionValidationException.class, () -> validate(cfg));
+        Assertions.assertTrue(exception.getMessage().contains("duplicate"));
+        Assertions.assertTrue(exception.getMessage().contains("part"));
     }
 
     @Test

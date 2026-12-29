@@ -26,7 +26,7 @@ The RegexExtract transform uses a Java regular expression to extract data from o
 |-------------------|--------------------|----------|---------------|------------------------------------------------------------------------------------------------------|
 | source_field      | String             | yes      | -             | Input field to extract from. It must exist in the input table.                                       |
 | regex_pattern     | String             | yes      | -             | Regular expression with capture groups. The number of capture groups must equal the number of `output_fields`. |
-| output_fields     | Array&lt;String&gt; | yes      | -             | Names of the output fields, in capture group order. The list must not be empty.                      |
+| output_fields     | Array&lt;String&gt; | yes      | -             | Names of the output fields, in capture group order. The list must not be empty and field names must be unique. |
 | default_values    | Array&lt;String&gt; | no       | -             | Default value per output field, used when the pattern does not match or the source value is null. When set, its length must equal the length of `output_fields`. |
 | table_match_regex | String             | no       | `.*`          | Regex of the table paths that the transform level rule applies to.                                   |
 | table_transform   | Array&lt;Map&gt;    | no       | `[]`          | Per-table rules, see [Multi-Table Transform](transform-multi-table.md).                              |
@@ -55,7 +55,7 @@ Because the pattern is written inside a HOCON string, backslashes must be escape
 
 ### output_fields [Array&lt;String&gt;]
 
-The names of the fields produced by the transform, in capture group order: the first output field receives capture group 1, the second receives capture group 2, and so on. The list must not be empty.
+The names of the fields produced by the transform, in capture group order: the first output field receives capture group 1, the second receives capture group 2, and so on. The list must not be empty and each name must be unique.
 
 New output columns are appended after the existing input columns; the input field is not removed. Every column appended this way is a nullable `STRING` column with length 200. If an output field name already exists in the input table, that column is reused and overwritten instead of appended: the extracted value replaces its value, but the column keeps its original schema metadata — in particular, a reused column does not automatically become nullable or change its length. The only metadata that can change is the data type: if it differs from `STRING`, the column is copied with the `STRING` data type while its other metadata is retained.
 

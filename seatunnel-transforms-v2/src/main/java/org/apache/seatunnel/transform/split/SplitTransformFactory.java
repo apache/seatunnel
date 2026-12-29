@@ -17,8 +17,11 @@
 
 package org.apache.seatunnel.transform.split;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.configuration.util.ConditionExtension;
 import org.apache.seatunnel.api.configuration.util.Conditions;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
+import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 import org.apache.seatunnel.api.table.connector.TableTransform;
 import org.apache.seatunnel.api.table.factory.Factory;
 import org.apache.seatunnel.api.table.factory.TableTransformFactory;
@@ -27,6 +30,10 @@ import org.apache.seatunnel.transform.common.TableTransformRuleValidator;
 import org.apache.seatunnel.transform.common.TransformCommonOptions;
 
 import com.google.auto.service.AutoService;
+
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 @AutoService(Factory.class)
 public class SplitTransformFactory implements TableTransformFactory {
@@ -44,7 +51,11 @@ public class SplitTransformFactory implements TableTransformFactory {
                         .required(SplitTransformConfig.KEY_SPLIT_FIELD)
                         .required(
                                 SplitTransformConfig.KEY_OUTPUT_FIELDS,
-                                Conditions.notEmpty(SplitTransformConfig.KEY_OUTPUT_FIELDS))
+                                Conditions.notEmpty(SplitTransformConfig.KEY_OUTPUT_FIELDS)
+                                        .and(
+                                                Conditions.extension(
+                                                        SplitTransformConfig.KEY_OUTPUT_FIELDS,
+                                                        new UniqueOutputFieldsValidator())))
                         .build();
         return OptionRule.builder()
                 .optional(
@@ -69,5 +80,30 @@ public class SplitTransformFactory implements TableTransformFactory {
     public TableTransform createTransform(TableTransformFactoryContext context) {
         return () ->
                 new SplitMultiCatalogTransform(context.getCatalogTables(), context.getOptions());
+    }
+
+    static class UniqueOutputFieldsValidator implements ConditionExtension<List<String>> {
+        @Override
+        public String description() {
+            return "'output_fields' must not contain duplicate field names";
+        }
+
+        @Override
+        public boolean evaluate(ReadonlyConfig config, List<String> value)
+                throws OptionValidationException {
+            if (value == null) {
+                return true;
+            }
+            Set<String> seen = new HashSet<>();
+            for (String field : value) {
+                if (!seen.add(field)) {
+                    throw new OptionValidationException(
+                            String.format(
+                                    "'output_fields' must not contain duplicate field name '%s'",
+                                    field));
+                }
+            }
+            return true;
+        }
     }
 }

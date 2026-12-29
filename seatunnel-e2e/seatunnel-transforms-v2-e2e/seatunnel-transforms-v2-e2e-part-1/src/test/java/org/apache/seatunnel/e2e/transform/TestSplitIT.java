@@ -50,4 +50,13 @@ public class TestSplitIT extends TestSuiteBase {
                 container.executeJob("/split_transform/split_transform_table_transform_only.conf");
         Assertions.assertEquals(0, execResult.getExitCode());
     }
+
+    @TestTemplate
+    public void testSplitDuplicateOutputFields(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult execResult =
+                container.executeJob(
+                        "/split_transform/split_transform_duplicate_output_fields.conf");
+        Assertions.assertNotEquals(0, execResult.getExitCode());
+    }
 }

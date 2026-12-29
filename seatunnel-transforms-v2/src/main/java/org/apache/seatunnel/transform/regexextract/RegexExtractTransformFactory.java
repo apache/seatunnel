@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.ConditionExtension;
 import org.apache.seatunnel.api.configuration.util.Conditions;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
+import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 import org.apache.seatunnel.api.table.connector.TableTransform;
 import org.apache.seatunnel.api.table.factory.Factory;
 import org.apache.seatunnel.api.table.factory.TableTransformFactory;
@@ -30,7 +31,9 @@ import org.apache.seatunnel.transform.common.TransformCommonOptions;
 
 import com.google.auto.service.AutoService;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 @AutoService(Factory.class)
 public class RegexExtractTransformFactory implements TableTransformFactory {
@@ -50,7 +53,12 @@ public class RegexExtractTransformFactory implements TableTransformFactory {
                         .required(RegexExtractTransformConfig.KEY_REGEX_PATTERN)
                         .required(
                                 RegexExtractTransformConfig.KEY_OUTPUT_FIELDS,
-                                Conditions.notEmpty(RegexExtractTransformConfig.KEY_OUTPUT_FIELDS))
+                                Conditions.notEmpty(RegexExtractTransformConfig.KEY_OUTPUT_FIELDS)
+                                        .and(
+                                                Conditions.extension(
+                                                        RegexExtractTransformConfig
+                                                                .KEY_OUTPUT_FIELDS,
+                                                        new UniqueOutputFieldsValidator())))
                         .optional(
                                 RegexExtractTransformConfig.KEY_DEFAULT_VALUES,
                                 Conditions.extension(
@@ -96,6 +104,31 @@ public class RegexExtractTransformFactory implements TableTransformFactory {
             }
             List<String> outputFields = config.get(RegexExtractTransformConfig.KEY_OUTPUT_FIELDS);
             return outputFields == null || value.size() == outputFields.size();
+        }
+    }
+
+    static class UniqueOutputFieldsValidator implements ConditionExtension<List<String>> {
+        @Override
+        public String description() {
+            return "'output_fields' must not contain duplicate field names";
+        }
+
+        @Override
+        public boolean evaluate(ReadonlyConfig config, List<String> value)
+                throws OptionValidationException {
+            if (value == null) {
+                return true;
+            }
+            Set<String> seen = new HashSet<>();
+            for (String field : value) {
+                if (!seen.add(field)) {
+                    throw new OptionValidationException(
+                            String.format(
+                                    "'output_fields' must not contain duplicate field name '%s'",
+                                    field));
+                }
+            }
+            return true;
         }
     }
 }

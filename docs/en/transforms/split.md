@@ -26,7 +26,7 @@ The Split transform splits one input field into several output fields. The input
 |-------------------|--------------------|----------|---------------|------------------------------------------------------------------------------------------------------|
 | separator         | String             | yes      | -             | Java regular expression used to split the field.                                                     |
 | split_field       | String             | yes      | -             | Input field to split. It must exist in the input table.                                              |
-| output_fields     | Array&lt;String&gt; | yes      | -             | Names of the output fields, in order. The list must not be empty.                                    |
+| output_fields     | Array&lt;String&gt; | yes      | -             | Names of the output fields, in order. The list must not be empty and field names must be unique.     |
 | table_match_regex | String             | no       | `.*`          | Regex of the table paths that the transform level rule applies to.                                   |
 | table_transform   | Array&lt;Map&gt;    | no       | `[]`          | Per-table rules, see [Multi-Table Transform](transform-multi-table.md).                              |
 | rule_match_mode   | String             | no       | `FIRST_MATCH` (duplicate `table_path` entries are rejected unless set explicitly) | How multiple `table_transform` entries with the same `table_path` are evaluated.                     |
@@ -64,7 +64,7 @@ The field must exist in the input table. Otherwise the job fails with error code
 
 ### output_fields [Array&lt;String&gt;]
 
-The names of the fields produced by the transform, in order. The list must not be empty.
+The names of the fields produced by the transform, in order. The list must not be empty and each name must be unique.
 
 Every output column is a nullable `STRING` column with length 200. The columns are appended after the existing input columns; the input field is not removed.
 

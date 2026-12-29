@@ -91,6 +91,25 @@ class SplitTransformFactoryTest {
     }
 
     @Test
+    void testDuplicateOutputFieldsFails() {
+        Map<String, Object> cfg = validConfig();
+        cfg.put("output_fields", Arrays.asList("part", "part"));
+        OptionValidationException exception =
+                Assertions.assertThrows(OptionValidationException.class, () -> validate(cfg));
+        Assertions.assertTrue(exception.getMessage().contains("duplicate"));
+        Assertions.assertTrue(exception.getMessage().contains("part"));
+    }
+
+    @Test
+    void testOutputFieldCanReuseInputFieldName() {
+        Map<String, Object> cfg = new HashMap<>();
+        cfg.put("separator", "-");
+        cfg.put("split_field", "msg");
+        cfg.put("output_fields", Arrays.asList("msg", "code"));
+        Assertions.assertDoesNotThrow(() -> validate(cfg));
+    }
+
+    @Test
     void testTableTransformOnlyConfigPasses() {
         Map<String, Object> cfg = new HashMap<>();
         cfg.put(TransformCommonOptions.MULTI_TABLES.key(), Collections.singletonList(tableRule()));
@@ -113,6 +132,18 @@ class SplitTransformFactoryTest {
         Map<String, Object> cfg = new HashMap<>();
         cfg.put(TransformCommonOptions.MULTI_TABLES.key(), Collections.singletonList(entry));
         Assertions.assertThrows(OptionValidationException.class, () -> validate(cfg));
+    }
+
+    @Test
+    void testTableTransformEntryDuplicateOutputFieldsFails() {
+        Map<String, Object> entry = tableRule();
+        entry.put("output_fields", Arrays.asList("part", "part"));
+        Map<String, Object> cfg = new HashMap<>();
+        cfg.put(TransformCommonOptions.MULTI_TABLES.key(), Collections.singletonList(entry));
+        OptionValidationException exception =
+                Assertions.assertThrows(OptionValidationException.class, () -> validate(cfg));
+        Assertions.assertTrue(exception.getMessage().contains("duplicate"));
+        Assertions.assertTrue(exception.getMessage().contains("part"));
     }
 
     @Test
