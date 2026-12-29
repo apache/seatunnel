@@ -337,6 +337,8 @@ Required when `file_format_type` is `json`, `excel`, or `xml`. Optional for `tex
 
 The schema information of upstream data. For more details, please refer to [Schema Feature](../../introduction/concepts/schema-feature.md).
 
+In a CSV `ARRAY` field, empty elements count as `null`, including those at the end. For example, an `ARRAY<INT>` field containing `1` followed by two array separators (each byte `0x02`) reads as `[1, null, null]`.
+
 #### metadata_table_id [string]
 
 The table identifier in the metadata service to fetch table schema. For Gravitino, the format should be `{catalog}.{database}.{table}`, such as `mysql-catalog.test_db.users`.
