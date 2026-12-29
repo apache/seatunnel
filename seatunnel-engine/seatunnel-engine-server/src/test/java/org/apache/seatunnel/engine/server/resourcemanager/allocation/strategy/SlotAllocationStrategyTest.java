@@ -51,6 +51,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 /** Verifies that slot allocation bookkeeping is isolated per job and thread-safe. */
@@ -279,6 +280,43 @@ class SlotAllocationStrategyTest {
                         .calculate(expectedQueue, workerOne, new ConcurrentHashMap<>());
         double actualWeight = strategy.calculateWeight(workerOne, new ConcurrentHashMap<>());
         assertEquals(expectedWeight, actualWeight, 1e-12);
+    }
+
+    @Test
+    void systemLoadScoresTheOriginalWindowWhenSamplesAreEvictedDuringIteration() {
+        SystemLoadStrategy strategy = new SystemLoadStrategy();
+        SystemLoadInfo firstSample = spy(new SystemLoadInfo(0.2, 0.2));
+        strategy.updateWorkerLoad(workerOneAddress, firstSample);
+        for (int i = 1; i < 5; i++) {
+            strategy.updateWorkerLoad(workerOneAddress, new SystemLoadInfo(0.2, 0.2));
+        }
+        double originalWeight = strategy.calculateWeight(workerOne, new ConcurrentHashMap<>());
+
+        // Evict both the sample being scored and the next one before iteration can continue.
+        Runnable evictSamples =
+                () -> {
+                    strategy.updateWorkerLoad(workerOneAddress, new SystemLoadInfo(0.8, 0.8));
+                    strategy.updateWorkerLoad(workerOneAddress, new SystemLoadInfo(0.8, 0.8));
+                };
+        ExecutorService updater = Executors.newSingleThreadExecutor();
+        try {
+            when(firstSample.getCpuPercentage())
+                    .thenAnswer(
+                            invocation -> {
+                                updater.submit(evictSamples).get(10, TimeUnit.SECONDS);
+                                return invocation.callRealMethod();
+                            });
+
+            assertEquals(
+                    originalWeight,
+                    strategy.calculateWeight(workerOne, new ConcurrentHashMap<>()),
+                    1e-12);
+            assertTrue(
+                    strategy.calculateWeight(workerOne, new ConcurrentHashMap<>())
+                            < originalWeight);
+        } finally {
+            updater.shutdownNow();
+        }
     }
 
     @Test
