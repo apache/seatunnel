@@ -29,6 +29,7 @@ import org.apache.rocketmq.common.message.MessageQueue;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
@@ -45,10 +46,85 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 
 class RocketMqSourceSplitEnumeratorTest {
+
+    @Test
+    void boundedEnumerationSignalsIdleAndLateReadersAfterTheirAssignments() throws Exception {
+        ConsumerMetadata metadata = new ConsumerMetadata();
+        metadata.setTopics(Collections.singletonList("topic"));
+        metadata.setStartMode(StartMode.CONSUME_FROM_FIRST_OFFSET);
+        MessageQueue queue = new MessageQueue("topic", "broker", 0);
+
+        SourceSplitEnumerator.Context<RocketMqSourceSplit> context = mockContext();
+        Mockito.when(context.currentParallelism()).thenReturn(2);
+        Mockito.when(context.registeredReaders()).thenReturn(Collections.singleton(1));
+
+        try (MockedStatic<RocketMqAdminUtil> admin = Mockito.mockStatic(RocketMqAdminUtil.class);
+                RocketMqSourceSplitEnumerator enumerator =
+                        new RocketMqSourceSplitEnumerator(
+                                metadata, Collections.emptyMap(), context, -1L, true)) {
+            Map<MessageQueue, TopicOffset> offsets = topicOffsets(queueOffset(queue, 0, 35));
+            admin.when(() -> RocketMqAdminUtil.offsetTopics(any(), eq(metadata.getTopics())))
+                    .thenReturn(Collections.singletonList(offsets));
+            admin.when(() -> RocketMqAdminUtil.flatOffsetTopics(any(), eq(metadata.getTopics())))
+                    .thenReturn(offsets);
+
+            enumerator.run();
+            Mockito.verify(context).signalNoMoreSplits(1);
+            Mockito.verify(context, never()).signalNoMoreSplits(0);
+            Mockito.verify(context, never()).assignSplit(eq(1), anyList());
+            Assertions.assertEquals(1, enumerator.currentUnassignedSplitSize());
+
+            enumerator.registerReader(0);
+            InOrder assignment = Mockito.inOrder(context);
+            assignment.verify(context).assignSplit(eq(0), anyList());
+            assignment.verify(context).signalNoMoreSplits(0);
+            Assertions.assertEquals(0, enumerator.currentUnassignedSplitSize());
+
+            RocketMqSourceSplit split = captureAssignedSplits(context).get("topic");
+            Assertions.assertEquals(0L, split.getStartOffset());
+            Assertions.assertEquals(35L, split.getEndOffset());
+        }
+    }
+
+    @Test
+    void boundedRestoreKeepsCapturedRangesAndDoesNotReassignReaderOwnedSplits() throws Exception {
+        ConsumerMetadata metadata = new ConsumerMetadata();
+        MessageQueue readerOwned = new MessageQueue("assigned", "broker", 0);
+        MessageQueue returned = new MessageQueue("returned", "broker", 0);
+        MessageQueue pending = new MessageQueue("pending", "broker", 0);
+        RocketMqSourceState state =
+                new RocketMqSourceState(
+                        new HashSet<>(
+                                Arrays.asList(
+                                        new RocketMqSourceSplit(readerOwned, 0, 35),
+                                        new RocketMqSourceSplit(returned, 0, 40))),
+                        Collections.singleton(new RocketMqSourceSplit(pending, 0, 10)));
+
+        SourceSplitEnumerator.Context<RocketMqSourceSplit> context = mockContext();
+        Mockito.when(context.registeredReaders()).thenReturn(Collections.singleton(0));
+        try (MockedStatic<RocketMqAdminUtil> admin = Mockito.mockStatic(RocketMqAdminUtil.class);
+                RocketMqSourceSplitEnumerator enumerator =
+                        new RocketMqSourceSplitEnumerator(
+                                metadata, Collections.emptyMap(), context, -1L, state, true)) {
+            enumerator.addSplitsBack(
+                    Collections.singletonList(new RocketMqSourceSplit(returned, 20, 40)), 0);
+            enumerator.run();
+
+            Map<String, RocketMqSourceSplit> splits = captureAssignedSplits(context);
+            Assertions.assertEquals(
+                    new HashSet<>(Arrays.asList("pending", "returned")), splits.keySet());
+            Assertions.assertEquals(20L, splits.get("returned").getStartOffset());
+            Assertions.assertEquals(40L, splits.get("returned").getEndOffset());
+            Assertions.assertEquals(10L, splits.get("pending").getEndOffset());
+            Mockito.verify(context).signalNoMoreSplits(0);
+            admin.verifyNoInteractions();
+        }
+    }
 
     @Test
     void testRun_usesPerTopicTimestampOverrides() throws Exception {

@@ -20,10 +20,10 @@ FakeSource 是一个虚拟数据源，它根据用户定义的 schema 数据结�
 - [x] [流处理](../../introduction/concepts/connector-v2-features.md)
 - [ ] [精确一次](../../introduction/concepts/connector-v2-features.md)
 - [x] [列投影](../../introduction/concepts/connector-v2-features.md)
-- [ ] [并行度](../../introduction/concepts/connector-v2-features.md)
+- [x] [并行度](../../introduction/concepts/connector-v2-features.md)
 - [ ] [支持用户自定义分片](../../introduction/concepts/connector-v2-features.md)
 
-> FakeSource 的 `FakeSourceSplitEnumerator` 枚举器会一次性计算出全部 split，并通过 `assignSplit(splitId % currentParallelism, ...)` 把它们确定性地分配给各个 reader 子任务。在生成行时 reader 之间并不互相协作——虚拟数据生成不需要跨 reader 状态——但 split → reader 的路由是集中在枚举器中完成的，并不是由每个子任务自行枚举的。
+> FakeSource 实现了 `SupportParallelism`。其 `FakeSourceSplitEnumerator` 会按 reader 以行数分块的方式生成分片，分块大小由 `split.num` 推导（每块 `ceil(row.num / split.num)` 行），因此每张表实际的 split 数量受可用行数限制，并不总是正好等于 `numReaders × split.num`（例如 `row.num = 5`、`split.num = 10`、2 个 reader 时总共只会有 10 个 split；`row.num = 0` 时没有 split）。split 通过 `assignSplit(splitId % currentParallelism, ...)` 确定性地分配给各个 reader 子任务，因此多个 reader 可以并行运行。在生成行时 reader 之间并不互相协作——虚拟数据生成不需要跨 reader 状态——split → reader 的路由集中在枚举器中完成。
 
 ## 数据源选项
 
@@ -46,11 +46,11 @@ FakeSource 是一个虚拟数据源，它根据用户定义的 schema 数据结�
 | tinyint.fake.mode         | string   | 否       | range                  | 生成 tinyint 数据的伪数据模式，支持 `range` 和 `template`，默认为 `range`，如果配置为 `template`，用户还需配置 `tinyint.template` 选项                                                               |
 | tinyint.min               | tinyint  | 否       | 0                      | 连接器生成的 tinyint 数据的最小值                                                                                                                                                                 |
 | tinyint.max               | tinyint  | 否       | 127                    | 连接器生成的 tinyint 数据的最大值                                                                                                                                                                 |
-| tinyint.template          | list     | 否       | -                      | 连接器生成的 tinyint 类型的模板列表，如果用户配置了此选项，连接器将从模板列表中随机选择一个项                                                                                                         |
+| tinyint.template          | list     | 否       | -                      | `template` 模式要求列表非空。在默认的 `range` 模式下，空列表表示按配置的范围生成数据。列表非空时，两种模式都会从中随机选取一个值。每个值都必须是非空整数，取值范围为 `-128` 到 `127`（含两端）。如果任一值为空或越界，配置校验会在生成数据前失败。 |
 | smallint.fake.mode        | string   | 否       | range                  | 生成 smallint 数据的伪数据模式，支持 `range` 和 `template`，默认为 `range`，如果配置为 `template`，用户还需配置 `smallint.template` 选项                                                             |
 | smallint.min              | smallint | 否       | 0                      | 连接器生成的 smallint 数据的最小值                                                                                                                                                                |
 | smallint.max              | smallint | 否       | 32767                  | 连接器生成的 smallint 数据的最大值                                                                                                                                                                |
-| smallint.template         | list     | 否       | -                      | 连接器生成的 smallint 类型的模板列表，如果用户配置了此选项，连接器将从模板列表中随机选择一个项                                                                                                       |
+| smallint.template         | list     | 否       | -                      | `template` 模式要求列表非空。在默认的 `range` 模式下，空列表表示按配置的范围生成数据。列表非空时，两种模式都会从中随机选取一个值。每个值都必须是非空整数，取值范围为 `-32768` 到 `32767`（含两端）。如果任一值为空或越界，配置校验会在生成数据前失败。 |
 | int.fake.mode             | string   | 否       | range                  | 生成 int 数据的模式，支持 `range` 和 `template`，默认为 `range`。如果配置为 `template`，还需要配置 `int.template`。 |
 | int.min                   | int      | 否       | 0                      | 连接器生成的 int 数据的最小值 |
 | int.max                   | int      | 否       | 0x7fffffff             | 连接器生成的 int 数据的最大值 |
