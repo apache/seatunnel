@@ -28,6 +28,8 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
   - [x] json
   - [x] excel
   - [x] xml
+  - [x] parquet
+  - [x] orc
   - [x] binary
   - [x] markdown
   - [x] pdf
@@ -86,7 +88,7 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 | user                       | String  | 是    | -                   | 目标sftp用户名是必需的                                                                                                                                                                                                                                      |
 | password                   | String  | 否    | -                   | 目标sftp密码。未配置 `keyfile` 时需要配置。                                                                                                                                                                                                                         |
 | keyfile                    | String  | 否    | -                   | 用于 SFTP 公钥认证的私钥文件路径。                                                                                                                                                                                                                              |
-| path                       | String  | 是    | -                   | 源文件路径。                                                                                                                                                                                                                                             |
+| path                       | String  | 是    | -                   | 源文件或目录路径。请查看下面的 #path。                                                                                                                                                                                                                                             |
 | file_format_type           | String  | 是    | -                   | 请查看下面的#file_format_type                                                                                                                                                                                                                            |
 | file_filter_pattern        | String  | 否    | -                   | 过滤模式，用于过滤文件。                                                                                                                                                                                                                                       |
 | filename_extension         | string  | 否    | -                   | 过滤文件名扩展名，用于过滤具有特定扩展名的文件。例如：`csv` `.txt` `json` `.xml`。                                                                                                                                                                                             |
@@ -100,13 +102,14 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 | read_columns               | list    | 否    | -                   | 数据源的读取列列表，用户可以使用它来实现字段投影。                                                                                                                                                                                                                          |
 | read_partitions | list | 否 | - | 用户希望读取的分区列表，例如 `["year=2024"]`。设置后仅读取这些分区。 |
 | sheet_name                 | String  | 否    | -                   | 读取工作簿的工作表，仅在file_format为excel时使用。                                                                                                                                                                                                                  |
+| excel_use_header_line | boolean | 否 | false | 使用 Excel 第一行作为表头按列名映射字段，仅在 file_format_type 为 excel 时使用。 |
 | excel_engine               | string  | 否    | POI                | 仅在 `file_format` 为 excel 时使用。支持的引擎包括 `POI` 和 `EasyExcel`。                                                                                                                                                                                                |
 | poi_excel_max_file_size    | long    | 否    | 52428800           | 仅在 `file_format` 为 excel 且 `excel_engine` 为 POI 时使用。POI 引擎允许读取的最大 Excel 文件大小（默认 50 MB）。                                                                                                                                                                                                |
-| xml_row_tag                | string  | 否    | -                   | 指定XML文件中数据行的标签名称，仅在file_format为xml时使用。                                                                                                                                                                                                             |
-| xml_use_attr_format        | boolean | 否    | -                   | 指定是否使用标签属性格式处理数据，仅在file_format为xml时使用。                                                                                                                                                                                                             |
+| xml_row_tag | string | 条件必填 | - | 指定XML文件中数据行的标签名称，仅在file_format为xml时使用。读取 `xml` 文件时必填。 |
+| xml_use_attr_format | boolean | 条件必填 | - | 指定是否使用标签属性格式处理数据，仅在file_format为xml时使用。读取 `xml` 文件时必填。 |
 | csv_use_header_line        | boolean | 否    | false               | 是否使用标题行来解析文件，仅在file_format为`csv`且文件包含符合RFC 4180的标题行时使用                                                                                                                                                                                             |
 | schema                     | Config  | 否    | -                   | 请查看下面的#schema                                                                                                                                                                                                                                      |
-| compress_codec             | String  | 否    | None                | 文件的压缩编解码器，支持的详细信息如下所示：<br/> - txt: `lzo` `None` <br/> - json: `lzo` `None` <br/> - csv: `lzo` `None` <br/> - orc: `lzo` `snappy` `lz4` `zlib` `None` <br/> - parquet: `lzo` `snappy` `lz4` `gzip` `brotli` `zstd` `None` <br/> 提示：excel类型不支持任何压缩格式 |
+| compress_codec             | String  | 否    | None                | 文件使用的压缩编解码器。`txt`、`json`、`csv` 支持 `lzo` 和 `none`。`orc` 和 `parquet` 文件的压缩格式在读取时自动识别，无需额外配置。提示：excel类型不支持任何压缩格式 |
 | archive_compress_codec     | string  | 否    | none                | 文件使用的归档压缩编解码器。支持：`none` `zip` `tar` `tar.gz` `gz`。 |
 | encoding                   | string  | 否    | UTF-8               | 文件编码，仅在 `file_format_type` 为 `json`、`text`、`csv` 或 `xml` 时使用。 |
 | null_format                | string  | 否    | -                   | 当 `file_format_type` 为 `text` 或 `csv` 时使用。指定表示 null 的字段值。 对于配置了 `schema.columns[].defaultValue` 的 CSV，如果字段值匹配 `null_format`，或文件表头缺少该列，则使用配置的默认值。空 CSV 字段仍为 null，除非它与 `null_format` 匹配；未配置默认值的列保持原有行为。 CSV 默认值在创建读取器时转换为列类型。无法转换的默认值会导致作业失败，即使没有字段需要使用该默认值。DATE 和 TIMESTAMP 默认值可以使用与文件数据不同的受支持格式。 例如：`\N` |
@@ -126,6 +129,7 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 | backup_path                | string  | 否    | -                   | `post_sync_action=backup` 时的备份目标基础路径，不能与 `path` 重叠。                                                                                                                                                                                   |
 | retention_max_age          | string  | 否    | -                   | `backup_path` 中 SeaTunnel 备份文件的可选保留时长，仅在 `post_sync_action=backup` 时有效。                                                                                                                                                            |
 | retention_check_interval   | string  | 否    | 1H                  | 保留清理扫描间隔，仅在 `post_sync_action=backup` 且配置 `retention_max_age` 时生效。                                                                                                                                                                    |
+| tables_configs | list | 否 | - | 用于定义多表任务，与 `path` 互斥。 |
 | common-options             |         | 否    | -                   | 数据源插件通用参数，请参考[数据源通用选项](../common-options/source-common-options.md)了解详情。                                                                                                                                                                                           |
 | file_filter_modified_start | string  | 否    | -                   | 按照最后修改时间过滤文件。 要过滤的开始时间(包括改时间),时间格式是：`yyyy-MM-dd HH:mm:ss`                                                                                                                                                                                          |
 | file_filter_modified_end   | string  | 否    | -                   | 按照最后修改时间过滤文件。 要过滤的结束时间(不包括改时间),时间格式是：`yyyy-MM-dd HH:mm:ss`                                                                                                                                                                                         |
@@ -134,6 +138,14 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 | metalake_type              | string  | 否    | gravitino          | Metalake 服务类型，目前支持 `gravitino`。                                                                                                                                                                                                                              |
 | recursive_file_scan        | boolean | 否    | true                | 是否递归扫描子目录。 如果设置为 `false`，将忽略子目录，仅扫描指定路径下的文件。                                                                                                                                                                                                       |
 | sort_files_by_modification_time | boolean | 否 | false               | 是否按修改时间降序排序文件。启用此选项后，在读取不断演化的 schema 时可确保 schema 推断使用最新的文件。                                                                                                                      |
+
+### path [string]
+
+源文件或目录路径。
+
+- 如果 `path` 是目录，连接器通过列出该目录来发现文件，因此 SFTP 账号需要对该目录拥有读权限（用于列出目录）和执行权限（用于访问其中的文件）。
+- 如果 `path` 是文件，连接器直接按完整路径打开该文件。账号需要对其上级目录拥有执行权限，并对文件拥有读权限；不需要上级目录的读权限。
+- 如果该文件是符号链接，连接器还会通过列出链接目标所在的上级目录来查找链接目标，因此账号也需要对该目录拥有读权限。
 
 ### file_filter_pattern [string]
 
@@ -332,10 +344,10 @@ PDF 特有的解析行为如下：
 
 | archive_compress_codec | file_format        | archive_compress_suffix |
 |--------------------|--------------------|---------------------|
-| ZIP                | txt,json,excel,xml | .zip                |
-| TAR                | txt,json,excel,xml | .tar                |
-| TAR_GZ             | txt,json,excel,xml | .tar.gz             |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                | txt,json,csv,excel,xml | .zip                |
+| TAR                | txt,json,csv,excel,xml | .tar                |
+| TAR_GZ             | txt,json,csv,excel,xml | .tar.gz             |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 注意：gz压缩的excel文件需要压缩原始文件或指定文件后缀，例如e2e.xls ->e2e_test.xls.gz
@@ -476,6 +488,14 @@ compare_mode = "len_mtime"
 
 更多信息请参考 [元数据 SPI](../../introduction/concepts/metadata-spi.md)。
 
+### quote_char [string]
+
+用于包裹 CSV 字段的单字符，可保证包含逗号、换行符或引号的字段被正确解析。
+
+### escape_char [string]
+
+用于在 CSV 字段内转义引号或其他特殊字符，使其不会结束字段。
+
 ### recursive_file_scan [boolean]
 
 是否递归扫描子目录。
@@ -553,6 +573,94 @@ sink {
   }
 }
 ```
+### 递归扫描文本文件
+
+设置 `recursive_file_scan = true` 以枚举 `path` 子目录中的文件。下面的示例读取嵌套目录下的文本文件，并使用显式 schema，使每一行映射为具有类型的 SeaTunnel 列。
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  SftpFile {
+    host = "sftp"
+    port = 22
+    user = seatunnel
+    password = pass
+    path = "tmp/seatunnel/read/recursive"
+    file_format_type = "text"
+    recursive_file_scan = true
+    plugin_output = "sftp"
+    schema = {
+      fields {
+        c_map = "map<string, string>"
+        c_array = "array<int>"
+        c_string = string
+        c_boolean = boolean
+        c_tinyint = tinyint
+        c_smallint = smallint
+        c_int = int
+        c_bigint = bigint
+        c_float = float
+        c_double = double
+        c_bytes = bytes
+        c_date = date
+        c_decimal = "decimal(38, 18)"
+        c_timestamp = timestamp
+      }
+    }
+  }
+}
+
+sink {
+  Assert {
+    plugin_input = "sftp"
+    rules {
+      row_rules = [
+        { rule_type = MAX_ROW, rule_value = 20 },
+        { rule_type = MIN_ROW, rule_value = 20 }
+      ]
+    }
+  }
+}
+```
+
+### 公钥认证
+
+当 SFTP 服务器配置了 SSH 密钥认证时，请通过 `keyfile` 提供私钥路径并省略 `password`。连接器内部使用 JSCH 库，因此 `keyfile` 需遵循 OpenSSH 私钥格式，并且必须保证引擎进程有权限读取该文件。
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  SftpFile {
+    host = "sftp.example.com"
+    port = 22
+    user = "seatunnel"
+    keyfile = "/opt/seatunnel/keys/sftp_id_rsa"
+    path = "data/incoming/"
+    file_format_type = "csv"
+    plugin_output = "sftp"
+    schema = {
+      fields {
+        id = bigint
+        name = string
+      }
+    }
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+配置后，`password` 和 `keyfile` 都会被加载到 SSH 会话中。连接器内部使用 JSCH 库，其默认认证顺序会先尝试 `publickey`（通过 `keyfile`），再尝试 `password`。为避免认证失败时出现意外情况，建议只配置其中之一。引擎进程必须有权限读取 `keyfile`；不支持设有口令保护的私钥文件，请在作业启动前先解密私钥。
 ### 多表
 
 ```hocon

@@ -28,9 +28,24 @@ import org.junit.jupiter.api.Test;
 
 import java.time.LocalTime;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class CopyManagerBatchStatementExecutorTest {
+
+    @Test
+    public void testCopyChunksPreserveSurrogatePair() throws Exception {
+        char[] chunk = new char[4];
+        try (CopyManagerBatchStatementExecutor.CopyBatchReader reader =
+                new CopyManagerBatchStatementExecutor.CopyBatchReader(
+                        new StringBuilder("ab\uD83D\uDE42z"))) {
+            assertEquals(2, reader.read(chunk, 1, 3));
+            assertEquals("ab", new String(chunk, 1, 2));
+            assertEquals(3, reader.read(chunk, 0, 3));
+            assertEquals("\uD83D\uDE42z", new String(chunk, 0, 3));
+            assertEquals(-1, reader.read(chunk, 0, 3));
+        }
+    }
 
     @Test
     public void testTimeValuePreservesMicroseconds() throws Exception {

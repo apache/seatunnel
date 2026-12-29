@@ -149,36 +149,20 @@ public class ZetaSQLFilter {
         ParenthesedExpressionList<Expression> itemsList =
                 (ParenthesedExpressionList) inExpression.getRightExpression();
         Object leftValue = zetaSQLFunction.computeForValue(leftExpr, inputFields);
+        if (leftValue == null) {
+            return false;
+        }
+        boolean hasNullItem = false;
         for (Expression exprItem : itemsList.getExpressions()) {
             Object rightValue = zetaSQLFunction.computeForValue(exprItem, inputFields);
-            if (leftValue == null && rightValue == null) {
-                return true;
-            }
-            if (leftValue != null) {
-                if (leftValue instanceof Number && rightValue instanceof Number) {
-                    boolean equal =
-                            areExactNumbers(leftValue, rightValue)
-                                    ? compareExactNumbers((Number) leftValue, (Number) rightValue)
-                                            == 0
-                                    : ((Number) leftValue).doubleValue()
-                                            == ((Number) rightValue).doubleValue();
-                    if (equal) {
-                        return !inExpression.isNot();
-                    }
-                } else if (leftValue instanceof OffsetDateTime
-                        && rightValue instanceof OffsetDateTime) {
-                    if (((OffsetDateTime) leftValue).isEqual((OffsetDateTime) rightValue)) {
-                        return !inExpression.isNot();
-                    }
-                } else if (leftValue.equals(rightValue)) {
-                    return !inExpression.isNot();
-                }
-
-            } else {
-                return false;
+            if (rightValue == null) {
+                hasNullItem = true;
+            } else if (equalsToExpr(Pair.of(leftValue, rightValue))) {
+                return !inExpression.isNot();
             }
         }
-        return inExpression.isNot(); // if all not in return true
+        // Without a match, a NULL item makes the result unknown, so the row is dropped.
+        return inExpression.isNot() && !hasNullItem;
     }
 
     /**
@@ -298,8 +282,8 @@ public class ZetaSQLFilter {
     private boolean notEqualsToExpr(Pair<Object, Object> pair) {
         Object leftVal = pair.getLeft();
         Object rightVal = pair.getRight();
-        if (leftVal == null) {
-            return rightVal != null;
+        if (leftVal == null || rightVal == null) {
+            return false;
         }
         if (leftVal instanceof Number && rightVal instanceof Number) {
             return areExactNumbers(leftVal, rightVal)
