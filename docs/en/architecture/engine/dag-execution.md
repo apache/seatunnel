@@ -22,7 +22,7 @@ Distributed data processing requires transforming user intentions into executabl
 SeaTunnel's DAG execution model aims to:
 
 1. **Separate Concerns**: Logical planning (user intent) vs physical execution (runtime details)
-2. **Enable Optimization**: Task fusion, pipeline分割, resource allocation
+2. **Enable Optimization**: Task fusion, pipeline splitting, resource allocation
 3. **Support Complex Topologies**: Multiple sources, sinks, branches, joins
 4. **Facilitate Fault Tolerance**: Clear failure boundaries with independent checkpoints
 5. **Maximize Parallelism**: Efficient parallel execution with minimal coordination

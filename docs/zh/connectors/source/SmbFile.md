@@ -84,6 +84,7 @@ import ChangeLog from '../changelog/connector-file-smb.md';
 | domain                     | String  | 否   | (空)                          | SMB 认证域名（如 WORKGROUP）                                                              |
 | share                      | String  | 是   | -                             | 要连接的 SMB 共享名称                                                                     |
 | path                       | String  | 是   | -                             | 共享内的源文件路径                                                                        |
+| tables_configs             | List    | 否   | -                             | 用于定义多表任务，与 `path` 互斥。其他源端选项也可以在每一项内部按表设置。                                                                                    |
 | file_format_type           | String  | 是   | -                             | 支持的文件类型：`text` `csv` `parquet` `orc` `json` `excel` `xml` `binary` `markdown` `pdf` |
 | file_filter_pattern        | String  | 否   | -                             | 文件过滤模式，用于过滤文件                                                                 |
 | delimiter/field_delimiter  | String  | 否   | text 为 \001，csv 为 ','        | 字段分隔符，用于告诉连接器在读取文本文件时如何分割字段                                         |
@@ -98,8 +99,8 @@ import ChangeLog from '../changelog/connector-file-smb.md';
 | read_partitions | list | 否 | - | 用户希望读取的分区列表，例如 `["year=2024"]`。设置后仅读取这些分区。 |
 | sheet_name                 | String  | 否   | -                             | 读取工作簿中的 sheet，仅在 file_format 为 excel 时使用                                     |
 | excel_use_header_line      | Boolean | 否   | false                         | 使用 Excel 的第一行作为列标题进行基于名称的字段映射。仅在 file_format_type 为 excel 时使用                          |
-| xml_row_tag                | String  | 否   | -                             | 指定 XML 文件中数据行的标签名，仅在 file_format 为 xml 时使用                                  |
-| xml_use_attr_format        | Boolean | 否   | -                             | 指定是否使用标签属性格式处理数据，仅在 file_format 为 xml 时使用                                  |
+| xml_row_tag | String | 条件必填 | - | 指定 XML 文件中数据行的标签名，仅在 file_format 为 xml 时使用。读取 `xml` 文件时必填。 |
+| xml_use_attr_format | Boolean | 条件必填 | - | 指定是否使用标签属性格式处理数据，仅在 file_format 为 xml 时使用。读取 `xml` 文件时必填。 |
 | csv_use_header_line | boolean | 否 | false | 是否使用标题行来解析文件，仅在 file_format 为 `csv` 且文件包含符合 RFC 4180 的标题行时使用 |
 | compress_codec             | String  | 否   | None                          | 文件的压缩编解码器                                                                      |
 | archive_compress_codec     | String  | 否   | none                          | 文件使用的归档压缩编解码器。支持：`none` `zip` `tar` `tar.gz` `gz`。 |
