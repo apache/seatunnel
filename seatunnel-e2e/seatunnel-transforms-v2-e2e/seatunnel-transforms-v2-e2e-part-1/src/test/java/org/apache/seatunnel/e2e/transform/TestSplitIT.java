@@ -58,5 +58,9 @@ public class TestSplitIT extends TestSuiteBase {
                 container.executeJob(
                         "/split_transform/split_transform_duplicate_output_fields.conf");
         Assertions.assertNotEquals(0, execResult.getExitCode());
+        String output = execResult.getStdout() + execResult.getStderr();
+        Assertions.assertTrue(
+                output.contains("'output_fields' must not contain duplicate field name 'part'"),
+                "job output should contain duplicate output_fields error, but was: " + output);
     }
 }

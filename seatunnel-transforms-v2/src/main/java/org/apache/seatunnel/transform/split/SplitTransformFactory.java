@@ -82,6 +82,10 @@ public class SplitTransformFactory implements TableTransformFactory {
                 new SplitMultiCatalogTransform(context.getCatalogTables(), context.getOptions());
     }
 
+    /**
+     * Rejects duplicate names within {@code output_fields}; reusing the source column name once is
+     * still permitted.
+     */
     static class UniqueOutputFieldsValidator implements ConditionExtension<List<String>> {
         @Override
         public String description() {

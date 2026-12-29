@@ -5,6 +5,12 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Split and RegexExtract transforms: duplicate `output_fields` are rejected
+
+- **Affected components**: `Split` and `RegexExtract` transforms (`seatunnel-transforms-v2`).
+- **Behavior change**: Configurations containing duplicate field names in `output_fields` (at top level or inside `table_transform`) now fail option validation instead of silently overwriting earlier columns at runtime. Using a unique output name that intentionally reuses the input column name remains valid.
+- **Migration Guide**: Assign unique names to each entry in `output_fields`, or remove redundant positions and align `RegexExtract` capture groups and `default_values` accordingly. (#14445)
+
 ### Tablestore source completion and recovery
 
 `BATCH` now uses `BaseData` and waits for Tablestore to confirm the full read before finishing.

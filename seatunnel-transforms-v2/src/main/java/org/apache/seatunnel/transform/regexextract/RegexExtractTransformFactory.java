@@ -107,6 +107,10 @@ public class RegexExtractTransformFactory implements TableTransformFactory {
         }
     }
 
+    /**
+     * Rejects duplicate names within {@code output_fields}; reusing the source column name once is
+     * still permitted.
+     */
     static class UniqueOutputFieldsValidator implements ConditionExtension<List<String>> {
         @Override
         public String description() {

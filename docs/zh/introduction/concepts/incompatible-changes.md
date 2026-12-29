@@ -4,6 +4,12 @@
 
 ## dev
 
+### Split 与 RegexExtract 转换：拒绝重复的 `output_fields` 字段名
+
+- **影响组件**：`Split` 与 `RegexExtract` 转换（`seatunnel-transforms-v2`）。
+- **变更说明**：`output_fields`（包含顶层配置和 `table_transform` 内部配置）中出现重复字段名时，现会在配置校验阶段报错，而不再在运行时静默覆盖先前的输出列。单个唯一输出字段名复用输入字段名仍被允许。
+- **迁移指南**：为 `output_fields` 中的每一项配置唯一字段名，或移除多余位置并同步调整 `RegexExtract` 的捕获组和 `default_values`。 (#14445)
+
 ### Tablestore 源的作业结束条件与故障恢复
 
 `BATCH` 现在使用 `BaseData`，并等待 Tablestore 确认全量读取完成后再结束作业。恢复时会重新扫描未读完的表。
