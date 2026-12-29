@@ -89,18 +89,27 @@ public class MetalakeIT extends SeaTunnelContainer {
 
     private static final String DRIVER_CLASS = "com.mysql.cj.jdbc.Driver";
 
+    /** The checksum that Gravitino publishes for this file, the same in both sources. */
+    private static final String GRAVITINO_SHA512 =
+            "9e5668491e2a02cd3e32d05f2057beed345c5c3dc6eca6838db1286edd3dc6de"
+                    + "a3be6c72f8022cb9d434983f774bb2bb6a129a64e4a24c1a212766627b254b81";
+
     /**
-     * Downloads Gravitino from GitHub and uses the Apache archive when that fails. Both hold the
-     * same file, so an interrupted download continues from the other source. A stalled transfer is
-     * stopped after 60 seconds and retried.
+     * Downloads Gravitino from GitHub and uses the Apache archive when the download or the checksum
+     * fails. Each source starts with a new file. A stalled transfer is stopped after 60 seconds and
+     * retried.
      */
     private static final String GRAVITINO_DOWNLOAD_COMMAND =
             "for url in"
                     + " https://github.com/apache/gravitino/releases/download/v0.9.1/gravitino-0.9.1-bin.tar.gz"
                     + " https://archive.apache.org/dist/gravitino/0.9.1/gravitino-0.9.1-bin.tar.gz;"
-                    + " do curl -C - --retry 5 --retry-all-errors --connect-timeout 30"
+                    + " do rm -f gravitino-0.9.1-bin.tar.gz;"
+                    + " curl --retry 5 --retry-all-errors --connect-timeout 30"
                     + " --speed-limit 10240 --speed-time 60"
-                    + " -L -f -k -o gravitino-0.9.1-bin.tar.gz $url && break; done";
+                    + " -L -f -k -o gravitino-0.9.1-bin.tar.gz $url"
+                    + " && echo '"
+                    + GRAVITINO_SHA512
+                    + "  gravitino-0.9.1-bin.tar.gz' | sha512sum -c - && break; done";
 
     private static final List<String> CONFIG_FILE =
             Lists.newArrayList("/mysql_to_mysql_with_metalake.conf");
