@@ -353,6 +353,14 @@ OptionRule rule = OptionRule.builder()
 - **影响**：PostgreSQL JDBC Sink 现在执行的是类似 `ALTER TABLE ... ADD c inv.mood` 的语句，而不是 `ADD c mood`。如果 Sink 此前把不带 schema 的类型名解析为另一个 schema 中的同名类型，现在会在 Sink 端失败。如果无法从源端 `pg_type` 读取列类型名，作业会以 `POSTGRES-05` 失败。
 - **迁移指南**：升级前，请在 Sink 数据库中按源端相同的 schema 创建新增列用到的用户自定义类型。
 
+### 文件 Source：启用文件切分时，不再跳过找不到表头结尾的文件
+
+- **行为变更：`enable_file_split = true` 时，LocalFile、HdfsFile、S3File 和 GcsFile Source 会将这类文件作为一个 split 读取**
+  - **影响范围**：设置了 `enable_file_split = true`，通过 `skip_header_row_number` 或 `csv_use_header_line` 跳过表头，并且文件的表头行在配置的 `encoding` 下不以 `row_delimiter` 结尾的作业。例如 `encoding = "UTF-16"`，或文件的表头行以 `\r` 结尾而 `row_delimiter` 为 `\n`。
+  - **描述**：此前这类文件不会生成 split，或 split 从前几行数据之后开始，作业会丢失部分或全部数据，也不报错。现在每个这类文件作为一个 split 读取，与 `enable_file_split = false` 时相同。
+  - **影响**：这类作业现在可能写入此前缺失的数据。行数少于 `skip_header_row_number` 的 CSV 文件现在会导致作业失败。
+  - **迁移指南**：读取这类文件无需修改配置。如果不想读取这类文件，请使用 `file_filter_pattern` 只选择需要读取的文件。
+
 ### Markdown File Source 的 `child_ids` 数组
 
 Markdown File Source 现在将 `child_ids` 声明为 `ARRAY<STRING>`，每行输出 `String[]`。此前该字段声明为 `STRING`，父元素输出逗号分隔的 ID，叶子元素输出 `null`。请将下游 schema 和消费逻辑改为读取数组；叶子元素现在输出空数组。元素 ID、类型、页码和位置索引保持原有格式。

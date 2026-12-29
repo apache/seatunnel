@@ -400,6 +400,14 @@ protocol still uses `234`; its wrapper scripts continue to translate help to exi
 - **Impact**: A PostgreSQL JDBC sink now runs, for example, `ALTER TABLE ... ADD c inv.mood` instead of `ADD c mood`. A job whose sink resolved the bare name to a same-named type in another schema now fails in the sink. If the column type names cannot be read from the source `pg_type`, the job fails with `POSTGRES-05`.
 - **Migration Guide**: Before upgrading, create each user-defined type used by added columns in the sink database under the same schema as on the source.
 
+### File sources: a file whose header end is not found is no longer skipped when splitting is enabled
+
+- **Behavior change: with `enable_file_split = true`, the LocalFile, HdfsFile, S3File and GcsFile sources read such a file as one split**
+  - **Affected jobs**: Jobs with `enable_file_split = true` that skip a header with `skip_header_row_number` or `csv_use_header_line`, and read files whose header lines do not end with `row_delimiter` in the configured `encoding`. Examples are `encoding = "UTF-16"`, and files whose header line ends with `\r` while `row_delimiter` is `\n`.
+  - **Description**: These files got no split, or their splits started after the first rows, so the job finished without some or all of their rows and without an error. Each of them is now read as one split, the same as with `enable_file_split = false`.
+  - **Impact**: These jobs can now write rows that were missing before. A CSV file with fewer lines than `skip_header_row_number` now fails the job.
+  - **Migration Guide**: No configuration change is needed to read these files. To keep such a file out of a job, use `file_filter_pattern` to select only the files to read.
+
 ### Markdown file source `child_ids` array
 
 The Markdown file source now declares `child_ids` as `ARRAY<STRING>` and emits a `String[]` for every row. Previously, it declared `STRING`, emitted comma-separated IDs for parents, and used `null` for leaves. Update downstream schemas and consumers to read an array; leaves now contain an empty array. The element IDs, types, page numbers, and position indexes retain their existing formats.

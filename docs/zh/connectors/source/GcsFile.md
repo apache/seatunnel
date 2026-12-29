@@ -68,7 +68,7 @@ import ChangeLog from '../changelog/connector-file-gcs.md';
 | filename_extension | string | 否 | - | 文件扩展名过滤，例如 `csv` 或 `.json`。 |
 | compress_codec | string | 否 | `none` | 单个压缩文件的压缩编码。 |
 | archive_compress_codec | string | 否 | `none` | 归档压缩编码。 |
-| enable_file_split | boolean | 否 | `false` | 为未压缩的 text、CSV、JSON 和 Parquet 文件启用逻辑切分。 |
+| enable_file_split | boolean | 否 | `false` | 为未压缩的 text、CSV、JSON 和 Parquet 文件启用逻辑切分。如果表头行在配置的 `encoding` 下不以 `row_delimiter` 结尾，则整个文件作为一个 split 读取。 |
 | file_split_size | long | 条件必填 | `134217728` | `enable_file_split=true` 时的切分大小，单位为字节。 |
 | null_format | string | 否 | - | 表示空值的文本。 |
 | binary_chunk_size | int | 否 | 1024 | 仅在 file_format_type 为 binary 时使用。读取二进制文件的块大小（以字节为单位）。较大的值可能会提高大文件的性能，但会使用更多内存。 |

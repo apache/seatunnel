@@ -31,6 +31,8 @@ import org.apache.seatunnel.connectors.seatunnel.file.config.HadoopConf;
 import org.apache.seatunnel.connectors.seatunnel.file.local.config.LocalFileHadoopConf;
 import org.apache.seatunnel.connectors.seatunnel.file.local.source.split.LocalFileAccordingToSplitSizeSplitStrategy;
 import org.apache.seatunnel.connectors.seatunnel.file.source.reader.CsvReadStrategy;
+import org.apache.seatunnel.connectors.seatunnel.file.source.reader.ReadStrategy;
+import org.apache.seatunnel.connectors.seatunnel.file.source.reader.TextReadStrategy;
 import org.apache.seatunnel.connectors.seatunnel.file.source.split.AccordingToSplitSizeSplitStrategy;
 import org.apache.seatunnel.connectors.seatunnel.file.source.split.FileSourceSplit;
 
@@ -288,6 +290,56 @@ public class SplitFileStrategyTest {
         assertCsvReadAsWholeFile(tempDir, "preamble\nname,id", "UTF-8", 2L);
     }
 
+    /** The readers end the header line before the first row delimiter in these files. */
+    @Test
+    public void testReadWholeFileWhenHeaderHasAnotherLineEnd(@TempDir Path tempDir)
+            throws Exception {
+        for (String encoding : new String[] {"UTF-8", "UTF-16LE"}) {
+            assertCsvReadAsWholeFile(
+                    tempDir, "name,id\rtom,1\rjerry,2\r\n", encoding, 1L, "1:tom", "2:jerry");
+            assertCsvReadAsWholeFile(
+                    tempDir, "name,id\rtom,1\njerry,2\n", encoding, 1L, "1:tom", "2:jerry");
+            assertCsvReadAsWholeFile(
+                    tempDir,
+                    "preamble\nname,id\rtom,1\njerry,2\n",
+                    encoding,
+                    2L,
+                    "1:tom",
+                    "2:jerry");
+        }
+
+        String file =
+                Files.write(
+                                tempDir.resolve("data.csv"),
+                                "name,id\ntom,1\njerry,2\r\n".getBytes("UTF-8"))
+                        .toString();
+        List<FileSourceSplit> splits = split(file, "\r\n", "UTF-8", 1L);
+        Assertions.assertEquals(1, splits.size());
+        Assertions.assertEquals(-1L, splits.get(0).getLength());
+        Assertions.assertEquals(
+                Arrays.asList("1:tom", "2:jerry"), readCsv(file, splits.get(0), "UTF-8", 1L, true));
+    }
+
+    @Test
+    public void testSplitFileWithWindowsLineEnds(@TempDir Path tempDir) throws Exception {
+        for (String encoding : new String[] {"UTF-8", "UTF-16LE"}) {
+            String file =
+                    Files.write(
+                                    tempDir.resolve("data.csv"),
+                                    "id,name\r\n1,tom\r\n2,jerry\r\n".getBytes(encoding))
+                            .toString();
+            for (String rowDelimiter : new String[] {"\n", "\r\n"}) {
+                List<FileSourceSplit> splits = split(file, rowDelimiter, encoding, 1L);
+                Assertions.assertEquals(2, splits.size());
+                List<String> rows = new ArrayList<>();
+                for (FileSourceSplit split : splits) {
+                    rows.addAll(readCsv(file, split, encoding, 1L, true));
+                }
+                Assertions.assertEquals(Arrays.asList("1:tom", "2:jerry"), rows);
+            }
+        }
+    }
+
     @Test
     public void testHeaderOnlyFileWithDelimiterHasNoSplits(@TempDir Path tempDir) throws Exception {
         String file =
@@ -300,6 +352,34 @@ public class SplitFileStrategyTest {
         // The byte order mark, not the configured encoding, tells the byte order
         assertCsvReadAsWholeFile(
                 tempDir, "\uFEFFname,id\nx,1\ny,2\n", "UTF-16LE", "UTF-16", 1L, "1:x", "2:y");
+    }
+
+    @Test
+    public void testReadTextWithCustomDelimiterWhenHeaderEndIsNotFound(@TempDir Path tempDir)
+            throws Exception {
+        // The encoded delimiter starts with a byte order mark, so only the reader can find it
+        assertTextReadAsWholeFile(
+                tempDir, "id,name||1,tom||2,jerry||", "UTF-16", "1:tom", "2:jerry");
+        // The delimiter is not in the file, so the whole file is the header
+        assertTextReadAsWholeFile(tempDir, "id,name\n1,tom\n2,jerry\n", "UTF-8");
+    }
+
+    private static void assertTextReadAsWholeFile(
+            Path tempDir, String content, String encoding, String... expected) throws Exception {
+        String file =
+                Files.write(tempDir.resolve("data.txt"), content.getBytes(encoding)).toString();
+        List<FileSourceSplit> splits = split(file, "||", encoding, 1L);
+        Assertions.assertEquals(1, splits.size());
+        Assertions.assertEquals(-1L, splits.get(0).getLength());
+
+        Map<String, Object> options = new HashMap<>();
+        options.put(FileBaseSourceOptions.ENCODING.key(), encoding);
+        options.put(FileBaseSourceOptions.FIELD_DELIMITER.key(), ",");
+        options.put(FileBaseSourceOptions.ROW_DELIMITER.key(), "||");
+        options.put(FileBaseSourceOptions.SKIP_HEADER_ROW_NUMBER.key(), 1L);
+        Assertions.assertEquals(
+                Arrays.asList(expected),
+                read(new TextReadStrategy(), file, splits.get(0), options));
     }
 
     private static void assertCsvReadAsWholeFile(
@@ -334,9 +414,14 @@ public class SplitFileStrategyTest {
 
     private static List<FileSourceSplit> splitCsv(String file, String encoding, long headerLines)
             throws Exception {
+        return split(file, "\n", encoding, headerLines);
+    }
+
+    private static List<FileSourceSplit> split(
+            String file, String rowDelimiter, String encoding, long headerLines) throws Exception {
         try (AccordingToSplitSizeSplitStrategy strategy =
                 new AccordingToSplitSizeSplitStrategy(
-                        new LocalFileHadoopConf(), "\n", headerLines, encoding, 5L)) {
+                        new LocalFileHadoopConf(), rowDelimiter, headerLines, encoding, 5L)) {
             return strategy.split("test.table", file);
         }
     }
@@ -353,8 +438,14 @@ public class SplitFileStrategyTest {
         options.put(FileBaseSourceOptions.ENABLE_FILE_SPLIT.key(), enableFileSplit);
         options.put(FileBaseSourceOptions.ENCODING.key(), encoding);
         options.put(FileBaseSourceOptions.SKIP_HEADER_ROW_NUMBER.key(), headerLines - 1);
+        return read(new CsvReadStrategy(), file, split, options);
+    }
+
+    private static List<String> read(
+            ReadStrategy strategy, String file, FileSourceSplit split, Map<String, Object> options)
+            throws Exception {
         TestCollector collector = new TestCollector();
-        try (CsvReadStrategy reader = new CsvReadStrategy()) {
+        try (ReadStrategy reader = strategy) {
             reader.init(new LocalConf(FS_DEFAULT_NAME_DEFAULT));
             reader.getFileNamesByPath(file);
             reader.setPluginConfig(ConfigFactory.parseMap(options));

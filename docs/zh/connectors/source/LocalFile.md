@@ -623,7 +623,7 @@ compare_mode = "len_mtime"
 **限制说明**
 - 不支持压缩文件（`compress_codec` != `none`）或归档文件（`archive_compress_codec` != `none`），会自动回退为不拆分。
 - 对于 `text`/`csv`/`json`，实际 split 的大小可能略大于 `file_split_size`（因为需要对齐到下一个 `row_delimiter`）。
-- 如果表头行在配置的 `encoding` 下不以 `row_delimiter` 结尾，则整个文件作为一个 split 读取。例如 `encoding = "UTF-16"`，或文件使用 `\r` 换行而 `row_delimiter` 为 `\n`。
+- 如果表头行在配置的 `encoding` 下不以 `row_delimiter` 结尾，则整个文件作为一个 split 读取。例如 `encoding = "UTF-16"`，或表头行以 `\r` 结尾而 `row_delimiter` 为 `\n`。
 - LocalFile 内部使用 Hadoop LocalFileSystem（`file:///`），通常不需要额外 Hadoop 配置。
 
 ### file_split_size [long]

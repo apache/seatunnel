@@ -59,6 +59,12 @@ public class AccordingToSplitSizeSplitStrategy implements FileSplitStrategy, Clo
     private final long skipHeaderRowNumber;
     private final long splitSize;
     private final byte[] delimiterBytes;
+    /** Whether the readers also end a line at the other line ends, as {@code readLine} does. */
+    private final boolean lineEndDelimiter;
+
+    private final int lineEndLength;
+    private final long carriageReturn;
+    private final long lineFeed;
 
     public AccordingToSplitSizeSplitStrategy(
             HadoopConf hadoopConf,
@@ -80,12 +86,28 @@ public class AccordingToSplitSizeSplitStrategy implements FileSplitStrategy, Clo
         this.hadoopFileSystemProxy = new HadoopFileSystemProxy(hadoopConf);
         this.skipHeaderRowNumber = skipHeaderRowNumber;
         this.splitSize = splitSize;
-        this.delimiterBytes = rowDelimiter.getBytes(Charset.forName(encodingName));
+        Charset charset = Charset.forName(encodingName);
+        this.delimiterBytes = rowDelimiter.getBytes(charset);
         if (delimiterBytes.length == 0) {
             throw new SeaTunnelRuntimeException(
                     FileConnectorErrorCode.FILE_SPLIT_FAIL,
                     "rowDelimiter must not be empty after encoding");
         }
+        this.lineEndDelimiter =
+                "\n".equals(rowDelimiter)
+                        || "\r".equals(rowDelimiter)
+                        || "\r\n".equals(rowDelimiter);
+        this.lineEndLength = "\n".getBytes(charset).length;
+        this.carriageReturn = toLong("\r".getBytes(charset));
+        this.lineFeed = toLong("\n".getBytes(charset));
+    }
+
+    private static long toLong(byte[] bytes) {
+        long value = 0;
+        for (byte b : bytes) {
+            value = value << 8 | b & 0xFF;
+        }
+        return value;
     }
 
     @Override
@@ -199,26 +221,44 @@ public class AccordingToSplitSizeSplitStrategy implements FileSplitStrategy, Clo
     /**
      * Finds the end of the header.
      *
+     * <p>The readers end a line at {@code \n}, {@code \r} and {@code \r\n}, whichever of them is
+     * the row delimiter. If the header has more of these line ends than row delimiters, the
+     * position after the row delimiters is behind the first data rows, so it must not be used.
+     *
      * @return the position after {@code skipLines} row delimiters, or {@link #HEADER_END_NOT_FOUND}
-     *     when the file has fewer of them, for example a UTF-16 file or a file with other line ends
+     *     when the file has fewer of them, for example a UTF-16 file, or when a header line has
+     *     another line end
      */
     private long skipLinesUsingBuffer(FSDataInputStream input, long skipLines) throws IOException {
         input.seek(0);
         byte[] buffer = new byte[BUFFER_SIZE];
         int matched = 0;
         long lines = 0;
+        long lineEnds = 0;
+        long current = 0;
+        boolean afterCarriageReturn = false;
         long pos = 0;
         int n;
         while ((n = input.read(buffer)) != -1) {
             for (int i = 0; i < n; i++) {
                 pos++;
+                current = current << 8 | buffer[i] & 0xFF;
+                if (pos % lineEndLength == 0) {
+                    if (current == carriageReturn || current == lineFeed && !afterCarriageReturn) {
+                        lineEnds++;
+                    }
+                    afterCarriageReturn = current == carriageReturn;
+                    current = 0;
+                }
                 if (buffer[i] == delimiterBytes[matched]) {
                     matched++;
                     if (matched == delimiterBytes.length) {
                         matched = 0;
                         lines++;
                         if (lines >= skipLines) {
-                            return pos;
+                            return lineEndDelimiter && lineEnds > lines
+                                    ? HEADER_END_NOT_FOUND
+                                    : pos;
                         }
                     }
                 } else {
