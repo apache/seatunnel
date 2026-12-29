@@ -185,7 +185,8 @@ public class AccordingToSplitSizeSplitStrategy implements FileSplitStrategy, Clo
                                     fileSize - currentStart));
                     break;
                 }
-                long actualEnd = findNextDelimiterWithSeek(input, tentativeEnd, fileSize);
+                long actualEnd =
+                        findNextDelimiterWithSeek(input, currentStart, tentativeEnd, fileSize);
                 if (actualEnd <= currentStart) {
                     actualEnd = tentativeEnd;
                 }
@@ -307,10 +308,24 @@ public class AccordingToSplitSizeSplitStrategy implements FileSplitStrategy, Clo
         return HEADER_END_NOT_FOUND;
     }
 
-    private long findNextDelimiterWithSeek(FSDataInputStream input, long startPos, long fileSize)
+    /**
+     * Finds the end of the first row delimiter that ends at or after {@code startPos}.
+     *
+     * <p>The scan must not start inside an earlier delimiter whose rest can begin a new match: with
+     * {@code --}, the second hyphen and the minus sign of the next row look like a delimiter. For
+     * such a delimiter the scan starts at the row start {@code splitStart}. For any other delimiter
+     * it is enough to go back to the first unit of a delimiter that ends at {@code startPos}.
+     */
+    private long findNextDelimiterWithSeek(
+            FSDataInputStream input, long splitStart, long startPos, long fileSize)
             throws IOException {
-        long scanStart = Math.max(0, startPos - (delimiter.length * unitLength - 1));
-        scanStart -= scanStart % unitLength;
+        long scanStart = splitStart;
+        if (delimiterPrefix[delimiter.length - 1] == 0) {
+            long lookBack = startPos - (delimiter.length * unitLength - 1);
+            // Round up to a whole unit
+            lookBack += Math.floorMod(-lookBack, (long) unitLength);
+            scanStart = Math.max(splitStart, lookBack);
+        }
         input.seek(scanStart);
         byte[] buffer = new byte[BUFFER_SIZE];
         int matched = 0;

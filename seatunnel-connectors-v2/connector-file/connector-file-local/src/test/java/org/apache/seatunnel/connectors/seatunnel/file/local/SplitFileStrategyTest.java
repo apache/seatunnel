@@ -410,12 +410,40 @@ public class SplitFileStrategyTest {
         }
     }
 
-    /** Reads all splits and checks that they give the same rows as with splitting off. */
+    /** The end of a delimiter and the first char of the next row can look like a delimiter. */
+    @Test
+    public void testSplitTextWhenRowStartsLikeTheDelimiter(@TempDir Path tempDir) throws Exception {
+        for (String encoding : new String[] {"UTF-8", "UTF-16LE", "UTF-16BE"}) {
+            for (long splitSize = 1; splitSize <= 40; splitSize++) {
+                Path path = tempDir.resolve("data.txt");
+                String content = "id,name---1,a--2,b--";
+                String file = Files.write(path, content.getBytes(encoding)).toString();
+                Assertions.assertEquals(
+                        Arrays.asList("-1:a", "2:b"),
+                        readTextSplits(
+                                file, encoding, split(file, "--", encoding, 1L, splitSize), "--"));
+
+                Files.write(path, "id,name--1,a---2,b---3,c--".getBytes(encoding));
+                Assertions.assertEquals(
+                        Arrays.asList("1:a", "-2:b", "-3:c"),
+                        readTextSplits(
+                                file, encoding, split(file, "--", encoding, 1L, splitSize), "--"));
+            }
+        }
+    }
+
     private static List<String> readTextSplits(
             String file, String rowDelimiter, String encoding, int expectedSplits)
             throws Exception {
         List<FileSourceSplit> splits = split(file, rowDelimiter, encoding, 1L);
         Assertions.assertEquals(expectedSplits, splits.size());
+        return readTextSplits(file, encoding, splits, rowDelimiter);
+    }
+
+    /** Reads all splits and checks that they give the same rows as with splitting off. */
+    private static List<String> readTextSplits(
+            String file, String encoding, List<FileSourceSplit> splits, String rowDelimiter)
+            throws Exception {
         Map<String, Object> options = new HashMap<>();
         options.put(FileBaseSourceOptions.ENABLE_FILE_SPLIT.key(), true);
         options.put(FileBaseSourceOptions.ENCODING.key(), encoding);
@@ -492,9 +520,19 @@ public class SplitFileStrategyTest {
 
     private static List<FileSourceSplit> split(
             String file, String rowDelimiter, String encoding, long headerLines) throws Exception {
+        return split(file, rowDelimiter, encoding, headerLines, 5L);
+    }
+
+    private static List<FileSourceSplit> split(
+            String file, String rowDelimiter, String encoding, long headerLines, long splitSize)
+            throws Exception {
         try (AccordingToSplitSizeSplitStrategy strategy =
                 new AccordingToSplitSizeSplitStrategy(
-                        new LocalFileHadoopConf(), rowDelimiter, headerLines, encoding, 5L)) {
+                        new LocalFileHadoopConf(),
+                        rowDelimiter,
+                        headerLines,
+                        encoding,
+                        splitSize)) {
             return strategy.split("test.table", file);
         }
     }
