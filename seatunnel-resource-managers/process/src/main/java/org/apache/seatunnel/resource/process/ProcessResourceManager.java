@@ -30,7 +30,6 @@ import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
-import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceEventHandler;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDriver;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
@@ -43,6 +42,8 @@ import org.apache.seatunnel.resource.process.config.ProcessSpecification;
 import org.apache.seatunnel.resource.process.lease.WorkerOwnership;
 import org.apache.seatunnel.resource.process.worker.TaskIpcAdapter;
 
+import com.hazelcast.spi.impl.NodeEngine;
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.Serializable;
@@ -66,7 +67,7 @@ import java.util.function.Consumer;
  * under the allocation lock. A retiring executor counts until OS exit.
  */
 @Slf4j
-final class ProcessResourceManager extends AbstractResourceManager
+final class ProcessResourceManager
         implements ResourceEventHandler<TaskExecutorProcess>, AutoCloseable {
     /**
      * Reservations keyed by job ID. A retiring generation remains charged until its last slot is
@@ -76,6 +77,8 @@ final class ProcessResourceManager extends AbstractResourceManager
     private final Map<Long, JobAllocation> jobs = new HashMap<>();
 
     private final SeaTunnelServer server;
+    private final NodeEngine nodeEngine;
+    @Getter private final EngineConfig engineConfig;
     private final TaskGroupReports reports;
     private final ResourceManagerDriver<TaskExecutorProcess> driver;
     private final ProcessAdmission admission;
@@ -102,14 +105,14 @@ final class ProcessResourceManager extends AbstractResourceManager
             SeaTunnelServer server,
             ResourceManagerDriver<TaskExecutorProcess> driver,
             Consumer<TaskExecutionState> notifyMaster) {
-        super(server.getNodeEngine(), server.getSeaTunnelConfig().getEngineConfig());
         this.server = server;
+        this.nodeEngine = server.getNodeEngine();
+        this.engineConfig = server.getSeaTunnelConfig().getEngineConfig();
         this.reports = new TaskGroupReports(notifyMaster);
         this.driver = driver;
-        EngineConfig config = getEngineConfig();
-        int limit = config.getJobProcessLimit();
-        String memberId = server.getNodeEngine().getLocalMember().getUuid().toString();
-        this.admission = new ProcessAdmission(config, memberId, this);
+        int limit = engineConfig.getJobProcessLimit();
+        String memberId = nodeEngine.getLocalMember().getUuid().toString();
+        this.admission = new ProcessAdmission(engineConfig, memberId, this);
         this.ownership = new WorkerOwnership(server, admission::slowRenewal);
         this.mainThreadExecutor =
                 Executors.newSingleThreadScheduledExecutor(
@@ -126,7 +129,6 @@ final class ProcessResourceManager extends AbstractResourceManager
      * <p>The coordinator owns member synchronization. Initialization failure closes the driver and
      * both executors before propagating the original error.
      */
-    @Override
     public synchronized void init() {
         if (closed || initialized) {
             throw new IllegalStateException(
@@ -508,15 +510,26 @@ final class ProcessResourceManager extends AbstractResourceManager
         close();
     }
 
+    @Override
+    public synchronized void close() {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        try {
+            closeResourceManager();
+        } catch (Exception failure) {
+            throw new IllegalStateException("Could not close resource manager", failure);
+        }
+    }
+
     /**
      * Cancels unpublished launches, releases known processes and drains the driver's remaining
      * launches before stopping the executors.
      *
      * @throws Exception if cleanup fails, with later failures attached as suppressed exceptions
      */
-    @Override
-    protected void closeResourceManager() throws Exception {
-        closed = true;
+    private void closeResourceManager() throws Exception {
         reports.close();
         Exception failure = null;
         List<CompletableFuture<Void>> releases = new ArrayList<>();
