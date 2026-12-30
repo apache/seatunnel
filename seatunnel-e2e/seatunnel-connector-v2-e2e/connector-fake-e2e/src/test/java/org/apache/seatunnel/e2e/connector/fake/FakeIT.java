@@ -47,6 +47,9 @@ public class FakeIT extends TestSuiteBase {
         Container.ExecResult fakeWithTemplate =
                 container.executeJob("/fake_to_assert_with_template.conf");
         Assertions.assertEquals(0, fakeWithTemplate.getExitCode());
+        Container.ExecResult templateBounds =
+                container.executeJob("/fake_to_assert_with_template_bounds.conf");
+        Assertions.assertEquals(0, templateBounds.getExitCode(), templateBounds.getStderr());
         Container.ExecResult fakeComplex =
                 container.executeJob("/fake_generic_row_type_to_assert.conf");
         Assertions.assertEquals(0, fakeWithTemplate.getExitCode());
@@ -54,5 +57,12 @@ public class FakeIT extends TestSuiteBase {
                 container.executeJob(
                         "/fake_to_assert_with_compatible_source_and_result_table_name.conf");
         Assertions.assertEquals(0, compatibleTableNameCase.getExitCode());
+    }
+
+    @TestTemplate
+    public void testAutoIncrementAcrossDatabases(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult result = container.executeJob("/fake_to_assert_auto_increment.conf");
+        Assertions.assertEquals(0, result.getExitCode(), result.getStdout() + result.getStderr());
     }
 }
