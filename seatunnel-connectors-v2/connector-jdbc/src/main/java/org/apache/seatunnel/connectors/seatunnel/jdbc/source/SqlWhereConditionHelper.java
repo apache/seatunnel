@@ -229,6 +229,17 @@ public class SqlWhereConditionHelper {
         return Character.isWhitespace(c) || c == '(' || c == ';' || c == ')';
     }
 
+    // A keyword ends where an identifier cannot continue: anything other than
+    // a letter, digit, '_' or '$' (for example the '-', '\'' or '*' in
+    // select-1, select'v' and select*) is a token boundary.
+    private static boolean hasTokenBoundaryAfter(String s, int index) {
+        if (index >= s.length()) {
+            return true;
+        }
+        char c = s.charAt(index);
+        return !Character.isLetterOrDigit(c) && c != '_' && c != '$';
+    }
+
     /**
      * Check if SELECT clause has top-level wildcard (* or table.*). Does NOT match wildcards inside
      * expressions like COUNT(*), col*2, SUM(a*b).
@@ -259,13 +270,12 @@ public class SqlWhereConditionHelper {
             if (c == '(') parenCount++;
             else if (c == ')') parenCount--;
             else if (parenCount == 0 && matchesAsciiKeyword(cleaned, i, "SELECT")) {
-                // Check it's a keyword, not part of another word
+                // Check it's a keyword, not part of another word. Any token
+                // boundary after SELECT counts, not only whitespace: select*,
+                // select(1), select-1 and select'v' all start the column list
+                // exactly as their spaced forms do.
                 if (i == 0 || !Character.isLetterOrDigit(cleaned.charAt(i - 1))) {
-                    int nextIdx = i + 6;
-                    if (nextIdx >= cleaned.length()
-                            || Character.isWhitespace(cleaned.charAt(nextIdx))
-                            || cleaned.charAt(nextIdx) == '*'
-                            || cleaned.charAt(nextIdx) == '(') {
+                    if (hasTokenBoundaryAfter(cleaned, i + 6)) {
                         selectIdx = i;
                         break;
                     }
@@ -290,17 +300,15 @@ public class SqlWhereConditionHelper {
 
         // Skip DISTINCT/ALL keywords. The offsets are applied to the same string they were
         // matched against, so an expanding code point cannot shorten the payload.
-        // '*' is also a valid boundary after DISTINCT/ALL (select all* ...),
-        // not only whitespace.
+        // Any token boundary after DISTINCT/ALL counts (select all* ...,
+        // select distinct-1 ...), not only whitespace.
         if (matchesAsciiKeyword(columnList, 0, "DISTINCT")
                 && columnList.length() > 8
-                && (Character.isWhitespace(columnList.charAt(8))
-                        || columnList.charAt(8) == '*')) {
+                && hasTokenBoundaryAfter(columnList, 8)) {
             columnList = columnList.substring(8).trim();
         } else if (matchesAsciiKeyword(columnList, 0, "ALL")
                 && columnList.length() > 3
-                && (Character.isWhitespace(columnList.charAt(3))
-                        || columnList.charAt(3) == '*')) {
+                && hasTokenBoundaryAfter(columnList, 3)) {
             columnList = columnList.substring(3).trim();
         }
 

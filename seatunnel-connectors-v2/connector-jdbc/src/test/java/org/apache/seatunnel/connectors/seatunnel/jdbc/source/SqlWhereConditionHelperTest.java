@@ -1636,7 +1636,10 @@ public class SqlWhereConditionHelperTest {
                     "select all* from(select id,name from t) t",
                     "select distinct* from(select id,name from t) t",
                     "select(1) as extra, t.* from(select id,name from t) t",
-                    "select cafe\u0301.* from(select id,name from t) cafe\u0301"
+                    "select cafe\u0301.* from(select id,name from t) cafe\u0301",
+                    "select-1 as extra, t.* from(select id,name from t) t",
+                    "select'v' as extra, t.* from(select id,name from t) t",
+                    "select distinct-1 as extra, t.* from(select id,name from t) t"
                 }) {
             Assertions.assertTrue(
                     SqlWhereConditionHelper.hasTopLevelSelectWildcard(sql), sql);
@@ -1645,6 +1648,14 @@ public class SqlWhereConditionHelperTest {
                     SqlWhereConditionHelper.applyWhereConditionWithWrap(sql, "name = 'x'", true),
                     sql);
         }
+        // An identifier character right after SELECT means it is not the
+        // keyword at all, so no wildcard is recognized.
+        Assertions.assertFalse(
+                SqlWhereConditionHelper.hasTopLevelSelectWildcard(
+                        "selectx.* from(select id,name from t) t"));
+        Assertions.assertFalse(
+                SqlWhereConditionHelper.hasTopLevelSelectWildcard(
+                        "select_1 as extra, t.* from(select id,name from t) t"));
     }
 
     @Test
