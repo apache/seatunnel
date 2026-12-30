@@ -1109,8 +1109,9 @@ class CursorIT extends TestSuiteBase {
         }
 
         private Container.ExecResult probe(String mode) throws Exception {
-            ContainerUtil.copyAllConnectorJarToContainer(
+            ContainerUtil.copyConnectorJarToContainer(
                     server,
+                    "/cursor.conf",
                     getConnectorModulePath(),
                     getConnectorNamePrefix(),
                     getConnectorType(),
