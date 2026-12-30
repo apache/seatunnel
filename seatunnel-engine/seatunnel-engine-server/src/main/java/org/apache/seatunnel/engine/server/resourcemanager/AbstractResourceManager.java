@@ -476,8 +476,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
     /**
      * Lock that makes fixed-slot selection and reservation atomic across resource handlers.
      *
-     * <p>Hold this lock while choosing a worker and reserving one of its unassigned slots.
-     * Releasing a reservation does not require the lock.
+     * <p>Hold this lock while choosing a worker and reserving one of its unassigned slots. Grant
+     * reconciliation acquires the same lock internally.
      */
     Object fixedSlotReservationLock() {
         return fixedSlotReservations.lock();
@@ -495,8 +495,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
      * Reserves one matching fixed slot on {@code worker}. Caller must hold {@link
      * #fixedSlotReservationLock()}.
      *
-     * @return the reservation (slot + ownership token), or {@code null} when no matching slot is
-     *     free to reserve
+     * @return the reservation, or {@code null} when no matching slot is free to reserve
      */
     FixedSlotReservations.FixedSlotReservation reserveFixedSlot(
             WorkerProfile worker, ResourceProfile required) {
@@ -508,7 +507,12 @@ public abstract class AbstractResourceManager implements ResourceManager {
      * or duplicate callback: a replacement lease at the same key is left untouched.
      */
     void releaseFixedSlotReservation(FixedSlotReservations.FixedSlotReservation reservation) {
-        fixedSlotReservations.release(reservation);
+        releaseFixedSlotReservation(reservation, null);
+    }
+
+    void releaseFixedSlotReservation(
+            FixedSlotReservations.FixedSlotReservation reservation, SlotProfile granted) {
+        fixedSlotReservations.release(reservation, granted);
     }
 
     boolean isFixedSlotReserved(Address worker, int slotId) {

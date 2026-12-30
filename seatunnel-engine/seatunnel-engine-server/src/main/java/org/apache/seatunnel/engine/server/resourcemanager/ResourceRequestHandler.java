@@ -342,20 +342,13 @@ public class ResourceRequestHandler {
             WorkerProfile workerProfile,
             FixedSlotReservations.FixedSlotReservation reservation) {
         long invocationStartNanos = System.nanoTime();
-        AtomicBoolean reservationReleased = new AtomicBoolean(false);
-        Runnable releaseReservation =
-                () -> {
-                    if (reservationReleased.compareAndSet(false, true)) {
-                        resourceManager.releaseFixedSlotReservation(reservation);
-                    }
-                };
         final CompletableFuture<SlotAndWorkerProfile> future;
         try {
             future =
                     resourceManager.sendToMember(
                             new RequestSlotOperation(jobId, r), workerProfile.getAddress());
         } catch (Throwable sendError) {
-            releaseReservation.run();
+            resourceManager.releaseFixedSlotReservation(reservation);
             rethrow(sendError);
             throw new IllegalStateException(sendError);
         }
@@ -384,14 +377,18 @@ public class ResourceRequestHandler {
                                                 slotAndWorkerProfile.getWorkerProfile());
                                     }
                                 } finally {
-                                    releaseReservation.run();
+                                    resourceManager.releaseFixedSlotReservation(
+                                            reservation,
+                                            slotAndWorkerProfile == null
+                                                    ? null
+                                                    : slotAndWorkerProfile.getSlotProfile());
                                 }
                                 if (error == null) {
                                     addSlotToCacheMap(i, slotAndWorkerProfile.getSlotProfile());
                                 }
                             }));
         } catch (Throwable callbackError) {
-            releaseReservation.run();
+            resourceManager.releaseFixedSlotReservation(reservation);
             rethrow(callbackError);
             throw new IllegalStateException(callbackError);
         }

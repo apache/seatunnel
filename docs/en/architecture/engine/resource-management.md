@@ -269,6 +269,8 @@ The engine matches `env.tag_filter` against worker `attributes` (key/value full 
 
 ### 6.1 Normal Allocation
 
+For fixed slots, the master reserves capacity before sending each request. The worker chooses the actual slot. If two requests arrive in reverse order and the second receives the first request's slot, the master keeps the remaining slot reserved for the first request.
+
 ```mermaid
 sequenceDiagram
     participant JM as JobMaster

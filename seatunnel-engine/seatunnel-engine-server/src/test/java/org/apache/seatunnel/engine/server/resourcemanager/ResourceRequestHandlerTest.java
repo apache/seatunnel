@@ -281,6 +281,100 @@ class ResourceRequestHandlerTest {
     }
 
     @Test
+    void secondRequestGrantedFirstKeepsCapacityReservedForFirstRequest() throws Exception {
+        Address address = new Address("localhost", 5801);
+        SlotProfile slot0 = slot(address, 0);
+        SlotProfile slot1 = slot(address, 1);
+        List<CompletableFuture<SlotAndWorkerProfile>> requests = new ArrayList<>();
+        AbstractResourceManager manager =
+                new AbstractResourceManager(null, new EngineConfig()) {
+                    @Override
+                    protected <E> CompletableFuture<E> sendToMember(
+                            Operation operation, Address worker) {
+                        assertTrue(operation instanceof RequestSlotOperation);
+                        CompletableFuture<SlotAndWorkerProfile> reply = new CompletableFuture<>();
+                        requests.add(reply);
+                        return completedGate(reply);
+                    }
+                };
+        manager.getRegisterWorker().putAll(workers(address, slot0, slot1));
+
+        CompletableFuture<SlotProfile> first =
+                manager.applyResource(1L, new ResourceProfile(), null);
+        CompletableFuture<SlotProfile> second =
+                manager.applyResource(2L, new ResourceProfile(), null);
+        assertEquals(2, requests.size());
+        assertTrue(manager.isFixedSlotReserved(address, 0));
+        assertTrue(manager.isFixedSlotReserved(address, 1));
+
+        // The worker receives no preferred slot id. The second operation runs first and gets #0.
+        SlotProfile granted = new SlotProfile(address, 0, new ResourceProfile(), "grant-2");
+        granted.assign(2L);
+        WorkerProfile live = workerProfile(address, Collections.singletonList(slot1), granted);
+        requests.get(1).complete(new SlotAndWorkerProfile(live, granted));
+        assertEquals(granted, second.get(10, TimeUnit.SECONDS));
+        assertFalse(first.isDone());
+
+        CompletableFuture<SlotProfile> third =
+                manager.applyResource(3L, new ResourceProfile(), null);
+        assertEquals(2, requests.size(), "The remaining slot is needed by the first request");
+        assertThrows(ExecutionException.class, () -> third.get(10, TimeUnit.SECONDS));
+
+        SlotProfile remaining = new SlotProfile(address, 1, new ResourceProfile(), "grant-1");
+        remaining.assign(1L);
+        WorkerProfile full = workerProfile(address, Collections.emptyList(), remaining);
+        full.setAssignedSlots(new SlotProfile[] {granted, remaining});
+        requests.get(0).complete(new SlotAndWorkerProfile(full, remaining));
+        assertEquals(remaining, first.get(10, TimeUnit.SECONDS));
+        assertEquals(0, manager.fixedSlotReservationCount());
+    }
+
+    @Test
+    void displacedReservationFollowsTwoGrantsAndReleasesOnFailure() throws Exception {
+        Address address = new Address("localhost", 5801);
+        WorkerProfile worker =
+                workers(address, slot(address, 0), slot(address, 1), slot(address, 2)).get(address);
+        AbstractResourceManager manager = new AbstractResourceManager(null, new EngineConfig()) {};
+        FixedSlotReservations.FixedSlotReservation first;
+        FixedSlotReservations.FixedSlotReservation second;
+        FixedSlotReservations.FixedSlotReservation third;
+        synchronized (manager.fixedSlotReservationLock()) {
+            first = manager.reserveFixedSlot(worker, new ResourceProfile());
+            second = manager.reserveFixedSlot(worker, new ResourceProfile());
+            third = manager.reserveFixedSlot(worker, new ResourceProfile());
+        }
+
+        manager.releaseFixedSlotReservation(second, slot(address, 0));
+        manager.releaseFixedSlotReservation(third, slot(address, 1));
+        assertEquals(1, manager.fixedSlotReservationCount());
+        assertTrue(manager.isFixedSlotReserved(address, 2));
+
+        // A failed request has no grant to pass back to the master.
+        manager.releaseFixedSlotReservation(first);
+        assertEquals(0, manager.fixedSlotReservationCount());
+    }
+
+    @Test
+    void lateGrantAfterExpiryCannotMoveANewerReservation() throws Exception {
+        Address address = new Address("localhost", 5801);
+        AbstractResourceManager manager = new AbstractResourceManager(null, new EngineConfig()) {};
+        FixedSlotReservations.FixedSlotReservation expired =
+                manager.reserveFixedSlotUntil(address, 0, System.nanoTime() - 1);
+        FixedSlotReservations.FixedSlotReservation replacement =
+                manager.reserveFixedSlotUntil(address, 0, Long.MAX_VALUE);
+        FixedSlotReservations.FixedSlotReservation other =
+                manager.reserveFixedSlotUntil(address, 1, Long.MAX_VALUE);
+
+        manager.releaseFixedSlotReservation(expired, slot(address, 1));
+        assertEquals(2, manager.fixedSlotReservationCount());
+        manager.releaseFixedSlotReservation(other);
+        assertTrue(manager.isFixedSlotReserved(address, 0));
+        assertFalse(manager.isFixedSlotReserved(address, 1));
+        manager.releaseFixedSlotReservation(replacement);
+        assertEquals(0, manager.fixedSlotReservationCount());
+    }
+
+    @Test
     void nullSlotResponseReleasesReservationSoRetryCanSendAgain() throws Exception {
         Address workerAddress = new Address("localhost", 5801);
         AtomicInteger sends = new AtomicInteger();
@@ -537,6 +631,10 @@ class ResourceRequestHandlerTest {
         assertFalse(resourceManager.isFixedSlotReserved(workerAddress, onlySlot.getSlotID()));
         assertEquals(0, resourceManager.fixedSlotReservationCount());
 
+        // A replacement worker can reuse the address and slot ID before the old reply arrives.
+        FixedSlotReservations.FixedSlotReservation replacement =
+                resourceManager.reserveFixedSlotUntil(
+                        workerAddress, onlySlot.getSlotID(), Long.MAX_VALUE);
         WorkerProfile assigned =
                 new WorkerProfile(
                         workerAddress,
@@ -549,6 +647,8 @@ class ResourceRequestHandlerTest {
         gates.get(0).complete(new SlotAndWorkerProfile(assigned, onlySlot));
 
         assertEquals(Collections.singletonList(onlySlot), request.get(10, TimeUnit.SECONDS));
+        assertTrue(resourceManager.isFixedSlotReserved(workerAddress, onlySlot.getSlotID()));
+        resourceManager.releaseFixedSlotReservation(replacement);
         assertEquals(0, resourceManager.fixedSlotReservationCount());
         assertFalse(resourceManager.isFixedSlotReserved(workerAddress, onlySlot.getSlotID()));
     }
