@@ -268,13 +268,12 @@ class LiteNodeDropOutTcpIpJoinerTest {
     void rejectedMemberShouldStopAtTheJoinTimeout() throws Exception {
         try (RejectingPeer peer = new RejectingPeer("rejectedTimeout")) {
             Config config = peer.newMemberConfig(5);
-            CountDownLatch rejected = new CountDownLatch(1);
             AtomicLong joinMillis = new AtomicLong();
             Assertions.assertThrows(
                     IllegalStateException.class,
-                    () -> startRejectedMember(config, rejected, joinMillis));
+                    () -> startRejectedMember(config, new AtomicReference<>(), joinMillis));
 
-            Assertions.assertEquals(0, rejected.getCount(), "the claim must have been rejected");
+            Assertions.assertEquals(0, peer.rejectedClaim.getCount(), "no claim was rejected");
             Assertions.assertTrue(joinMillis.get() >= 4_000, "gave up after " + joinMillis);
             Assertions.assertTrue(joinMillis.get() < 10_000, "gave up after " + joinMillis);
         }
@@ -285,13 +284,13 @@ class LiteNodeDropOutTcpIpJoinerTest {
     void interruptedMemberShouldStopWaitingAfterARejectedClaim() throws Exception {
         try (RejectingPeer peer = new RejectingPeer("rejectedInterrupt")) {
             Config config = peer.newMemberConfig(60);
-            CountDownLatch rejected = new CountDownLatch(1);
+            AtomicReference<LiteNodeDropOutTcpIpJoiner> joiner = new AtomicReference<>();
             AtomicReference<Throwable> error = new AtomicReference<>();
             Thread member =
                     new Thread(
                             () -> {
                                 try {
-                                    startRejectedMember(config, rejected, new AtomicLong());
+                                    startRejectedMember(config, joiner, new AtomicLong());
                                 } catch (Throwable t) {
                                     error.set(t);
                                 }
@@ -299,7 +298,11 @@ class LiteNodeDropOutTcpIpJoinerTest {
                             "test-interrupt-rejected-claim");
             member.start();
             try {
-                Assertions.assertTrue(rejected.await(30, SECONDS));
+                Assertions.assertTrue(peer.rejectedClaim.await(30, SECONDS));
+                // The member clears this flag right before it waits.
+                await().pollInterval(1, MILLISECONDS)
+                        .atMost(30, SECONDS)
+                        .until(() -> !joiner.get().isClaimingMastership());
             } finally {
                 member.interrupt();
             }
@@ -339,37 +342,25 @@ class LiteNodeDropOutTcpIpJoinerTest {
                         });
     }
 
-    /** Starts a member and reports when its first rejected claim is over. */
+    /** Starts a member that cannot join and measures how long it tries. */
     private static void startRejectedMember(
-            Config config, CountDownLatch rejected, AtomicLong joinMillis) {
+            Config config,
+            AtomicReference<LiteNodeDropOutTcpIpJoiner> joiner,
+            AtomicLong joinMillis) {
         startWithJoiner(
                 config,
-                node ->
-                        new LiteNodeDropOutTcpIpJoiner(node) {
-                            @Override
-                            public void doJoin() {
-                                Thread watcher = new Thread(this::awaitRejectedClaim);
-                                watcher.setDaemon(true);
-                                watcher.start();
-                                long start = System.nanoTime();
-                                super.doJoin();
-                                joinMillis.set(NANOSECONDS.toMillis(System.nanoTime() - start));
-                                watcher.interrupt();
-                            }
-
-                            private void awaitRejectedClaim() {
-                                boolean claimed = false;
-                                while (!Thread.currentThread().isInterrupted()) {
-                                    boolean claiming = isClaimingMastership();
-                                    if (claimed && !claiming) {
-                                        rejected.countDown();
-                                        return;
-                                    }
-                                    claimed |= claiming;
-                                    LockSupport.parkNanos(MILLISECONDS.toNanos(1));
+                node -> {
+                    joiner.set(
+                            new LiteNodeDropOutTcpIpJoiner(node) {
+                                @Override
+                                public void doJoin() {
+                                    long start = System.nanoTime();
+                                    super.doJoin();
+                                    joinMillis.set(NANOSECONDS.toMillis(System.nanoTime() - start));
                                 }
-                            }
-                        });
+                            });
+                    return joiner.get();
+                });
     }
 
     private static HazelcastInstanceImpl startWithJoiner(
@@ -611,6 +602,7 @@ class LiteNodeDropOutTcpIpJoinerTest {
 
         private final String clusterName;
         private final int[] ports = distinctPorts(2);
+        private final CountDownLatch rejectedClaim = new CountDownLatch(1);
         private final CountDownLatch closed = new CountDownLatch(1);
         private final Thread thread;
 
@@ -653,6 +645,8 @@ class LiteNodeDropOutTcpIpJoinerTest {
 
                 @Override
                 public boolean isClaimingMastership() {
+                    // Only called for the claim of another member.
+                    rejectedClaim.countDown();
                     return true;
                 }
             };
