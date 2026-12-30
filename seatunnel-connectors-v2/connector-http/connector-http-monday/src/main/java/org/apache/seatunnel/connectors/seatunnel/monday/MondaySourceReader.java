@@ -22,7 +22,6 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.Deserialization
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
-import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
@@ -236,7 +235,7 @@ public class MondaySourceReader extends HttpSourceReader {
             throw failure("invalid item page");
         }
         if (cursor.isTextual()
-                && (StringUtils.isBlank(cursor.textValue()) || !cursors.add(cursor.textValue()))) {
+                && (MondaySource.isBlank(cursor.textValue()) || !cursors.add(cursor.textValue()))) {
             throw failure("empty or repeated cursor");
         }
         // Each non-final page contributes exactly one distinct cursor, including empty pages.
@@ -269,14 +268,14 @@ public class MondaySourceReader extends HttpSourceReader {
     private SeaTunnelRow toRow(JsonNode item) {
         JsonNode updated = item.path("updated_at");
         JsonNode columns = item.path("column_values");
-        if (StringUtils.isBlank(item.path("id").textValue())
+        if (MondaySource.isBlank(item.path("id").textValue())
                 || !item.path("name").isTextual()
                 || !columns.isArray()
                 || !(updated.isNull() || updated.isTextual())) {
             throw failure("invalid board item");
         }
         for (JsonNode column : columns) {
-            if (StringUtils.isBlank(column.path("id").textValue())
+            if (MondaySource.isBlank(column.path("id").textValue())
                     || !column.has("value")
                     || !(column.path("text").isNull() || column.path("text").isTextual())) {
                 throw failure("invalid column value");

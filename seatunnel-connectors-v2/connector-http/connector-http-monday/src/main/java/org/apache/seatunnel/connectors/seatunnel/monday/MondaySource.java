@@ -59,10 +59,7 @@ public class MondaySource extends AbstractSingleSplitSource<SeaTunnelRow> {
         token = config.get(MondaySourceOptions.TOKEN);
         boardId = config.get(MondaySourceOptions.BOARD_ID);
         pageSize = config.get(MondaySourceOptions.PAGE_SIZE);
-        if (token == null
-                || token.chars()
-                        .allMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c))
-                || token.chars().anyMatch(Character::isISOControl)) {
+        if (isBlank(token) || token.chars().anyMatch(Character::isISOControl)) {
             throw new HttpConnectorException(
                     HttpConnectorErrorCode.CONFIG_VALIDATION_FAILED,
                     "Monday token must be non-blank and contain no control characters");
@@ -77,6 +74,12 @@ public class MondaySource extends AbstractSingleSplitSource<SeaTunnelRow> {
                     HttpConnectorErrorCode.CONFIG_VALIDATION_FAILED,
                     "Monday page_size must be between 1 and 500");
         }
+    }
+
+    static boolean isBlank(String value) {
+        return value == null
+                || value.chars()
+                        .allMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c));
     }
 
     @Override

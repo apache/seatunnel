@@ -446,10 +446,15 @@ class MondaySourceReaderTest {
             enqueue(broken);
             Assertions.assertThrows(HttpConnectorException.class, this::read);
         }
-        for (String blank : new String[] {" ", "\u3000"}) {
-            enqueue(page(blank, "1"));
-            Assertions.assertThrows(HttpConnectorException.class, this::read);
-        }
+        Assertions.assertTrue(rows.isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {" ", "\u3000", "\u00A0", "\u2003\u202F "})
+    void blankCursorRejectsWholePage(String blank) {
+        enqueue(page(blank, "1", "2"));
+        Assertions.assertThrows(HttpConnectorException.class, this::read);
+        Assertions.assertEquals(1, server.getRequestCount());
         Assertions.assertTrue(rows.isEmpty());
     }
 
@@ -485,21 +490,23 @@ class MondaySourceReaderTest {
         Assertions.assertTrue(rows.isEmpty());
     }
 
-    @Test
-    void blankItemIdRejectsWholePage() {
-        enqueue(page(null, "1", "  "));
+    @ParameterizedTest
+    @ValueSource(strings = {"  ", "\u00A0", "\u2003\u2007 "})
+    void blankItemIdRejectsWholePage(String blank) {
+        enqueue(page(null, "1", blank));
         Assertions.assertThrows(HttpConnectorException.class, this::read);
         Assertions.assertTrue(rows.isEmpty());
         Mockito.verify(context, Mockito.never()).signalNoMoreElement();
     }
 
-    @Test
-    void blankColumnIdRejectsWholePage() {
+    @ParameterizedTest
+    @ValueSource(strings = {"", "\u00A0", "\u2003\u2007 "})
+    void blankColumnIdRejectsWholePage(String blank) {
         ObjectNode response = page(null, "1", "2");
         ((ObjectNode) response.at("/data/boards/0/items_page/items/1"))
                 .withArray("column_values")
                 .addObject()
-                .put("id", "")
+                .put("id", blank)
                 .putNull("text")
                 .putNull("value");
         enqueue(response);
