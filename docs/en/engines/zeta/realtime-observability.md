@@ -491,6 +491,12 @@ Maintains a `JobStore` for each jobId:
 
 `queueFillRatio = queueSizeSum / queueCapacitySum`
 
+5. **Per-subtask vertex baselines & `executionId` reset**:
+
+- Vertex cumulative counters (such as `sourceReadNs`, `transformRecordsIn/Out`, `sinkRecordsIn`, and timing counters) are baselined per reporting subtask identity `(member, taskGroupLocation, taskID)` together with its attempt tag `executionId` (`MetricTags.EXECUTION_ID`, emitted by `TaskExecutionService.provideDynamicMetrics()`).
+- The first poll for any `(member, taskGroupLocation, taskID)`—or any transition to a new `executionId` on replacement/restore—establishes a fresh baseline and contributes `0` delta rather than inheriting the previous execution's counter.
+- **Mixed-version upgrade fallback**: If an upgraded master polls older workers that report `(member, taskGroupLocation, taskID)` without `executionId`, the collector falls back to a shared legacy execution marker per subtask so metrics continue aggregating during rolling upgrades; however, resetting baselines on same-slot task replacement with a higher initial counter requires upgraded workers emitting `executionId`.
+
 ---
 
 ## 9. REST API (Current Implementation)
@@ -612,6 +618,7 @@ In Job Detail's DAG view:
 3. **capacity Expressed Using Counter**: Current implementation uses counter fixed at capacity value, avoiding introducing new Gauge type; UI side needs to understand this metric as "constant".
 4. **bpRatio is Estimated**: Denominator uses measurement count as approximation of subtask count, will fluctuate during restart/scale up/down.
 5. **Only Master Side Aggregation Provides REST**: Worker nodes don't maintain time series store; non-master node access returns 404/unavailable.
+6. **Vertex Subtask Reset Across Same-Slot Replacements**: Requires workers to emit `executionId` (`MetricTags.EXECUTION_ID`); mixed-version legacy workers fall back to `(member, taskGroupLocation, taskID)` tracking until upgraded.
 
 ---
 
