@@ -78,13 +78,12 @@ import java.util.concurrent.TimeUnit;
  * CANCELED}, release the pipeline's fixed slots and leave the sink without further snapshot
  * requests once the terminal state has settled.
  *
- * <p>Why this boundary has real regression risk: the single-flight decision is one {@code
- * pendingCounter > 0} branch in {@code CheckpointCoordinator#tryTriggerPendingCheckpoint}. If it
- * regresses, two barriers are injected into the same pipeline and two snapshots run concurrently,
- * doubling snapshot load and allowing a checkpoint to be completed from a mix of states. If the
- * skipped trigger is not re-armed, checkpointing stops forever with no task error and no failed
- * job, so only the checkpoint overview and the sink-side snapshot record can show it. Existing
- * coverage does not reach it: {@code CheckpointEnableIT} only checks savepoint/restore, {@code
+ * <p>If the scheduler admits a new checkpoint while the previous one is still pending, two barriers
+ * are injected into the same pipeline and two snapshots run concurrently, doubling snapshot load
+ * and allowing a checkpoint to be completed from a mix of states. If the skipped trigger is not
+ * re-armed, checkpointing stops forever with no task error and no failed job, so only the
+ * checkpoint overview and the sink-side snapshot record can show it. Existing coverage does not
+ * reach it: {@code CheckpointEnableIT} only checks savepoint/restore, {@code
  * CheckpointCoordinatorFailoverIT} switches the master between checkpoints, and every other
  * streaming test lets each snapshot answer immediately, so no test holds one checkpoint across
  * several trigger intervals.

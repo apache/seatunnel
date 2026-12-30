@@ -426,9 +426,11 @@ public class CheckpointCoordinatorTest
                             new HashMap<>(),
                             new HashMap<>());
             before.reserve();
+            Assertions.assertTrue(coordinator.hasPendingCheckpoint());
             before.register(pending);
             coordinator.cancelCheckpoint();
             coordinator.restoreCoordinator(false);
+            Assertions.assertFalse(coordinator.hasPendingCheckpoint());
             CheckpointAttempt replacement = coordinator.getCurrentAttempt();
             PendingCheckpoint successor =
                     new PendingCheckpoint(
@@ -445,6 +447,7 @@ public class CheckpointCoordinatorTest
             Assertions.assertFalse(coordinator.notifyCompleted(before, completed));
             coordinator.completePendingCheckpoint(before, pending, completed);
             Assertions.assertSame(successor, replacement.pending(1L));
+            Assertions.assertTrue(coordinator.hasPendingCheckpoint());
             Assertions.assertFalse(successor.getCompletableFuture().isDone());
             Mockito.verify(coordinator, Mockito.never()).notifyCheckpointCompleted(Mockito.any());
             Assertions.assertFalse(coordinator.waitCheckpointCoordinatorComplete().isDone());

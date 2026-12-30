@@ -18,6 +18,7 @@
 package org.apache.seatunnel.benchmark;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.openjdk.jmh.annotations.BenchmarkMode;
 import org.openjdk.jmh.annotations.Mode;
 import org.openjdk.jmh.annotations.OutputTimeUnit;
@@ -27,12 +28,36 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CheckpointingTimeBenchmarkTest {
+
+    @Test
+    @Timeout(value = 3, unit = TimeUnit.MINUTES)
+    void shouldCompleteConsecutiveCheckpointsOnTheSamePipeline() throws Exception {
+        SeaTunnelCheckpointEnvironmentContext environment =
+                new SeaTunnelCheckpointEnvironmentContext();
+        environment.setUp();
+        try {
+            CheckpointingTimeBenchmarkPipeline pipeline = new CheckpointingTimeBenchmarkPipeline();
+            pipeline.recordSize = "1b";
+            pipeline.setUp(environment);
+            try {
+                pipeline.triggerCheckpoint();
+                assertDoesNotThrow(
+                        pipeline::triggerCheckpoint,
+                        "the first checkpoint must release its reservation before the next sample");
+            } finally {
+                pipeline.tearDown();
+            }
+        } finally {
+            environment.tearDown();
+        }
+    }
 
     @Test
     void shouldUseCheckpointRecordSizesAndSeconds() {

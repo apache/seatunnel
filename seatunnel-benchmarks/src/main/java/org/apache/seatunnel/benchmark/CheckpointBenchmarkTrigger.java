@@ -26,7 +26,6 @@ import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
 import org.apache.seatunnel.engine.server.checkpoint.PendingCheckpoint;
 
 import java.time.Instant;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.apache.seatunnel.engine.core.checkpoint.CheckpointType.CHECKPOINT_TYPE;
 
@@ -38,32 +37,15 @@ final class CheckpointBenchmarkTrigger {
     @SuppressWarnings("unchecked")
     static PassiveCompletableFuture<CompletedCheckpoint> trigger(
             CheckpointCoordinator coordinator) {
-        // This bridge bypasses the coordinator trigger lock, so callers must keep periodic
-        // checkpoints effectively disabled and use a single JMH thread to prevent concurrent
-        // checkpoint triggers.
+        // Use the same reservation and dispatch as the scheduler. The benchmark controls the
+        // interval itself and waits for completion before the next invocation.
         CompletableFuture<PendingCheckpoint> pendingCheckpoint =
                 (CompletableFuture<PendingCheckpoint>)
                         ReflectionUtils.invoke(
                                 coordinator,
-                                "createPendingCheckpoint",
+                                "startPendingCheckpoint",
                                 new Class<?>[] {long.class, CheckpointType.class},
                                 new Object[] {Instant.now().toEpochMilli(), CHECKPOINT_TYPE});
-        ReflectionUtils.invoke(
-                coordinator,
-                "startTriggerPendingCheckpoint",
-                new Class<?>[] {CompletableFuture.class},
-                new Object[] {pendingCheckpoint});
         return pendingCheckpoint.join().getCompletableFuture();
-    }
-
-    static boolean hasPendingCheckpoint(CheckpointCoordinator coordinator) {
-        AtomicInteger pendingCounter =
-                (AtomicInteger)
-                        ReflectionUtils.getField(coordinator, "pendingCounter")
-                                .orElseThrow(
-                                        () ->
-                                                new IllegalStateException(
-                                                        "Checkpoint pending counter is unavailable"));
-        return pendingCounter.get() > 0;
     }
 }

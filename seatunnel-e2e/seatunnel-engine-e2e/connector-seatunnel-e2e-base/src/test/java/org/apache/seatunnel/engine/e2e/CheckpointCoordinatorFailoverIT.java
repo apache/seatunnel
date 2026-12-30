@@ -822,9 +822,8 @@ public class CheckpointCoordinatorFailoverIT {
      * <p>After a healthy checkpoint, remove this pipeline's real slot-profile bookkeeping so the
      * next dispatch fails in {@code JobMaster#queryTaskGroupAddress}. Completion notifications use
      * the same address lookup, so an allocated checkpoint ID alone is not a safe injection point.
-     * Wait for {@code pendingCounter == 0}, which is reached after completion notifications, and
-     * remove the entry while holding the coordinator's trigger lock. This excludes a new trigger
-     * between the idle check and removal without changing the production error-handling path.
+     * Wait for completion notifications to finish and remove the entry under the trigger lock so
+     * the scheduler cannot start another checkpoint between the idle check and the removal.
      */
     @Test
     public void testStreamJobFailsAfterCheckpointTriggerDispatchFailure() throws Exception {
@@ -877,19 +876,10 @@ public class CheckpointCoordinatorFailoverIT {
                     getJobMaster(node, jobId)
                             .getCheckpointManager()
                             .getCheckpointCoordinator(pipelineId);
-            // Reflectively access the private lock and pendingCounter to time fault injection.
-            // Keep these field lookups in sync when refactoring CheckpointCoordinator.
             Object triggerLock =
                     ReflectionUtils.getField(coordinator, "lock")
                             .orElseThrow(
                                     () -> new IllegalStateException("Missing checkpoint lock"));
-            AtomicInteger pendingCounter =
-                    (AtomicInteger)
-                            ReflectionUtils.getField(coordinator, "pendingCounter")
-                                    .orElseThrow(
-                                            () ->
-                                                    new IllegalStateException(
-                                                            "Missing pending checkpoint counter"));
             CounterStateStore<String> checkpointCounterStore = checkpointCounterStore(node);
             String checkpointIdKey =
                     StateStoreCheckpointIDCounter.convertLongIntToBase64(jobId, pipelineId);
@@ -903,8 +893,6 @@ public class CheckpointCoordinatorFailoverIT {
                             () -> {
                                 Assertions.assertEquals(
                                         JobStatus.RUNNING, clientJobProxy.getJobStatus());
-                                // Trigger creation and pendingCounter increment hold this lock.
-                                // Completion only decrements pendingCounter after notify succeeds.
                                 synchronized (triggerLock) {
                                     Long currentId = checkpointCounterStore.get(checkpointIdKey);
                                     Assertions.assertNotNull(
@@ -913,9 +901,8 @@ public class CheckpointCoordinatorFailoverIT {
                                     Assertions.assertTrue(
                                             currentId >= 2,
                                             "waiting for at least one checkpoint to be triggered");
-                                    Assertions.assertEquals(
-                                            0,
-                                            pendingCounter.get(),
+                                    Assertions.assertFalse(
+                                            coordinator.hasPendingCheckpoint(),
                                             "waiting for checkpoint completion notifications"
                                                     + " before injecting the dispatch failure");
                                     Map<TaskGroupLocation, SlotProfile> removedSlotProfiles =

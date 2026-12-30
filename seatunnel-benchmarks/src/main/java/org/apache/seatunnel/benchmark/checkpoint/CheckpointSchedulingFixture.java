@@ -31,7 +31,6 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
 
-import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -54,11 +53,10 @@ import java.util.stream.Collectors;
  * FakeTaskCheckpointManager}. Whichever checkpoint scheduler the engine on the classpath uses is
  * the one being measured, so the same fixture runs unchanged on every revision being compared.
  *
- * <p>A trigger is observed through the coordinator's {@code pendingCounter}, which goes from 0 to 1
- * when the trigger body creates a pending checkpoint. The time a trigger is due is derived from the
- * previous observation plus one interval, since the coordinator re-arms itself with that delay. A
- * coordinator whose previous trigger was not observed has no known phase: it is taken out of the
- * rotation, counted as a skip, and resynchronised later.
+ * <p>A trigger is observed when the coordinator reserves its next checkpoint, before the
+ * asynchronous ID lookup. The next trigger is due one interval after that observation because the
+ * coordinator re-arms itself with that delay. A coordinator whose previous trigger was not observed
+ * has no known phase. It is skipped until the next resynchronisation.
  *
  * <p>Only every {@code probeStride}-th coordinator is measured; the rest are load. The probes start
  * at least {@link #MIN_PROBE_SPACING_NANOS} apart, which keeps two probes from coming due within
@@ -73,15 +71,6 @@ public final class CheckpointSchedulingFixture {
 
     /** Covers the per-pipeline pools and the member-wide scheduler threads alike. */
     static final String SCHEDULER_THREAD_NAME_PREFIX = "checkpoint-";
-
-    /**
-     * The coordinator has no getter for its count of in-flight checkpoints. It is read, never
-     * written, to see when a trigger has created a pending checkpoint. The trigger body increments
-     * it just before re-arming the next trigger, which is what makes "observed + interval" the next
-     * due time. If the field is renamed or removed, loading this class fails naming it.
-     */
-    private static final Field PENDING_COUNTER_FIELD =
-            BenchmarkReflection.requireField(CheckpointCoordinator.class, "pendingCounter");
 
     /** Lowest interval {@code CheckpointConfig} accepts. */
     static final long MIN_CHECKPOINT_INTERVAL_MILLIS = CheckpointConfig.MINIMAL_CHECKPOINT_TIME;
@@ -144,7 +133,7 @@ public final class CheckpointSchedulingFixture {
 
     private SeaTunnelStorageEnvironmentContext environment;
     private ThreadPoolExecutor coordinatorExecutor;
-    private AtomicInteger[] pendingCounters;
+    private CheckpointCoordinator[] coordinators;
     private long[] lastTriggerNanos;
 
     private long spinWindowNanos = MIN_SPIN_WINDOW_NANOS;
@@ -266,9 +255,8 @@ public final class CheckpointSchedulingFixture {
                 parkUntil(parkTarget);
                 widenSpinWindow(System.nanoTime() - parkTarget);
             }
-            // Counter first, then the clock: if the clock is still before the due time, the
-            // counter was read before the trigger could have run.
-            boolean pending = pendingCounters[next].get() != 0;
+            // Read the reservation before checking whether the trigger is due.
+            boolean pending = coordinators[next].hasPendingCheckpoint();
             if (System.nanoTime() >= expected) {
                 // Parking overshot the due time; the trigger may have run unobserved.
                 skipOverrun(next);
@@ -285,9 +273,8 @@ public final class CheckpointSchedulingFixture {
             while (System.nanoTime() < expected) {
                 // Spin through the last stretch so the measured window starts on time.
             }
-            if (pendingCounters[next].get() != 0) {
-                // The counter read 0 before the due time and only a trigger raises it, so the
-                // trigger ran no later than its estimated due time: the estimate was late.
+            if (coordinators[next].hasPendingCheckpoint()) {
+                // The coordinator was idle before the spin. This trigger has already run.
                 skipEarly(next);
                 continue;
             }
@@ -297,22 +284,21 @@ public final class CheckpointSchedulingFixture {
     }
 
     /**
-     * Spins until the due coordinator's trigger has created its pending checkpoint. This is the
-     * measured part: it starts when the trigger is due and ends when the trigger has run.
+     * Spins from the time the trigger is due until the coordinator reserves the checkpoint.
      *
      * @return the time the trigger was observed
      */
     public long awaitTrigger() {
-        AtomicInteger pendingCounter = pendingCounters[current];
+        CheckpointCoordinator coordinator = coordinators[current];
         long deadline = System.nanoTime() + intervalNanos;
         // The window starts slightly before the real deadline, and that is intended. The trigger
-        // body increments pendingCounter just before it re-arms the next trigger with
+        // body reserves the checkpoint just before it re-arms the next trigger with
         // schedule(..., interval), so "observed + interval" is a few microseconds early and each
         // sample also includes the tail of the previous trigger body. That code is identical on
         // every scheduler being compared, so the offset is equal on both sides and cancels in a
         // comparison. Do not "fix" it by moving the start later: there is no observable point
         // closer to the real deadline without changing engine code.
-        while (pendingCounter.get() == 0) {
+        while (!coordinator.hasPendingCheckpoint()) {
             if (System.nanoTime() > deadline) {
                 throw new IllegalStateException(
                         "Checkpoint trigger of job "
@@ -435,7 +421,7 @@ public final class CheckpointSchedulingFixture {
         jobConfig.setCheckpointInterval(intervalMillis);
         jobConfig.setStorage(memberConfig.getStorage());
 
-        pendingCounters = new AtomicInteger[pipelineNum];
+        coordinators = new CheckpointCoordinator[pipelineNum];
         lastTriggerNanos = new long[pipelineNum];
         for (int i = 0; i < pipelineNum; i++) {
             long jobId = FIRST_JOB_ID + i;
@@ -453,7 +439,7 @@ public final class CheckpointSchedulingFixture {
                             failure,
                             triggeredCheckpoints);
             managers.add(manager);
-            pendingCounters[i] = readPendingCounter(manager.getCheckpointCoordinator(PIPELINE_ID));
+            coordinators[i] = manager.getCheckpointCoordinator(PIPELINE_ID);
             lastTriggerNanos[i] = NOT_SYNCED;
         }
     }
@@ -491,7 +477,7 @@ public final class CheckpointSchedulingFixture {
                                 + " intervals plus one pending re-arm");
             }
             for (int i = 0; i < pipelineNum; i += stride) {
-                if (pendingCounters[i].get() == 0) {
+                if (!coordinators[i].hasPendingCheckpoint()) {
                     seenIdle[i] = true;
                 } else if (seenIdle[i]) {
                     if (lastTriggerNanos[i] == NOT_SYNCED) {
@@ -624,14 +610,6 @@ public final class CheckpointSchedulingFixture {
                             "benchmark-coordinator-service-" + threadIndex.getAndIncrement());
                     return thread;
                 });
-    }
-
-    private static AtomicInteger readPendingCounter(CheckpointCoordinator coordinator) {
-        try {
-            return (AtomicInteger) PENDING_COUNTER_FIELD.get(coordinator);
-        } catch (IllegalAccessException e) {
-            throw new IllegalStateException("Cannot read the pending checkpoint counter", e);
-        }
     }
 
     /**

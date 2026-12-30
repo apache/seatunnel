@@ -51,7 +51,7 @@ final class CheckpointAttempt {
     @Getter private volatile boolean closed;
     @Getter private volatile PendingCheckpoint savepoint;
     private volatile PendingCheckpoint pending;
-    private boolean inFlight;
+    private volatile boolean inFlight;
 
     /** Callers can observe the outcome but cannot complete or cancel another attempt. */
     PassiveCompletableFuture<CheckpointCoordinatorState> completion() {
@@ -82,7 +82,7 @@ final class CheckpointAttempt {
         return !closed;
     }
 
-    /** Called under the scheduling lock before admitting a checkpoint or savepoint. */
+    /** Readers can observe the reservation without contending with the scheduler. */
     boolean hasPending() {
         return inFlight;
     }

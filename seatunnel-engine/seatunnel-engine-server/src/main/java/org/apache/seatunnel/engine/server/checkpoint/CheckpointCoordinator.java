@@ -921,15 +921,13 @@ public class CheckpointCoordinator {
                 return;
             }
 
-            if (currentAttempt.hasPending()) {
+            if (hasPendingCheckpoint()) {
                 scheduleTriggerPendingCheckpoint(checkpointType, 500L);
                 LOG.debug("skip trigger checkpoint because there is already a pending checkpoint.");
                 return;
             }
 
-            CompletableFuture<PendingCheckpoint> pendingCheckpoint =
-                    createPendingCheckpoint(currentTimestamp, checkpointType);
-            currentAttempt.trigger(pendingCheckpoint, this);
+            startPendingCheckpoint(currentTimestamp, checkpointType);
             // if checkpoint type are final type, we don't need to trigger next checkpoint
             if (checkpointType.notFinalCheckpoint() && checkpointType.notSchemaChangeCheckpoint()) {
                 scheduleTriggerPendingCheckpoint(coordinatorConfig.getCheckpointInterval());
@@ -1007,8 +1005,7 @@ public class CheckpointCoordinator {
                 return completableFutureWithError(
                         CheckpointCloseReason.CHECKPOINT_COORDINATOR_SHUTDOWN);
             }
-            savepoint = createPendingCheckpoint(Instant.now().toEpochMilli(), SAVEPOINT_TYPE);
-            attempt.trigger(savepoint, this);
+            savepoint = startPendingCheckpoint(Instant.now().toEpochMilli(), SAVEPOINT_TYPE);
         }
         PendingCheckpoint created = savepoint.join();
         LOG.info(
@@ -1073,10 +1070,12 @@ public class CheckpointCoordinator {
                         new HashSet<>(closedIdleTask)));
     }
 
-    private CompletableFuture<PendingCheckpoint> createPendingCheckpoint(
+    /** Bind creation and barrier dispatch to the same attempt before releasing the trigger lock. */
+    private CompletableFuture<PendingCheckpoint> startPendingCheckpoint(
             long triggerTimestamp, CheckpointType checkpointType) {
         synchronized (lock) {
-            currentAttempt.reserve();
+            CheckpointAttempt attempt = currentAttempt;
+            attempt.reserve();
             CompletableFuture<Long> idFuture;
             if (checkpointType.notCompletedCheckpoint()) {
                 idFuture =
@@ -1098,11 +1097,15 @@ public class CheckpointCoordinator {
                         CompletableFuture.supplyAsync(
                                 () -> Barrier.PREPARE_CLOSE_BARRIER_ID, executorService);
             }
-            return triggerPendingCheckpoint(triggerTimestamp, idFuture, checkpointType);
+            CompletableFuture<PendingCheckpoint> creation =
+                    createPendingCheckpoint(attempt, triggerTimestamp, idFuture, checkpointType);
+            attempt.trigger(creation, this);
+            return creation;
         }
     }
 
-    private CompletableFuture<PendingCheckpoint> triggerPendingCheckpoint(
+    private CompletableFuture<PendingCheckpoint> createPendingCheckpoint(
+            CheckpointAttempt attempt,
             long triggerTimestamp,
             CompletableFuture<Long> idFuture,
             CheckpointType checkpointType) {
@@ -1114,7 +1117,6 @@ public class CheckpointCoordinator {
         }
 
         latestTriggerTimestamp.set(triggerTimestamp);
-        CheckpointAttempt attempt = currentAttempt;
         FinalCheckpointRecord owner = finalCheckpoint.ownerFor(checkpointType);
         return idFuture.thenApplyAsync(
                         checkpointId -> {
@@ -1523,6 +1525,15 @@ public class CheckpointCoordinator {
                     .toArray(InvocationFuture[]::new);
         }
         return new InvocationFuture[0];
+    }
+
+    /**
+     * Returns whether the current execution has a checkpoint in flight, from reservation before ID
+     * allocation through completion notifications or cleanup. Admission decisions still require the
+     * trigger lock.
+     */
+    public boolean hasPendingCheckpoint() {
+        return currentAttempt.hasPending();
     }
 
     public boolean isCompleted() {
