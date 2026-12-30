@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.cluster.Member;
 import com.hazelcast.config.Config;
 import com.hazelcast.config.TcpIpConfig;
 import com.hazelcast.instance.impl.DefaultNodeContext;
@@ -31,20 +32,28 @@ import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.instance.impl.HazelcastInstanceProxy;
 import com.hazelcast.instance.impl.Node;
 import com.hazelcast.internal.cluster.Joiner;
+import com.hazelcast.internal.cluster.impl.ClusterServiceImpl;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.awaitility.Awaitility.await;
 
 /**
  * Verifies the lite-member (worker) join behavior of {@link LiteNodeDropOutTcpIpJoiner}.
@@ -208,41 +217,163 @@ class LiteNodeDropOutTcpIpJoinerTest {
     /**
      * Members that start together claim mastership at the same time and reject each other. They
      * must not repeat this in step until the join timeout. The joiner of this test answers a claim
-     * with a small delay, like a network, so that the first claims always overlap.
+     * with a small delay, like a network, so that the first claims always overlap. A worker that
+     * started first and a member that starts later must join the same cluster.
      */
     @Test
     void membersStartedTogetherShouldFormOneCluster() throws Exception {
         String clusterName = TestUtils.getClusterName("LiteNodeDropOutTcpIpJoinerTest_together");
-        int firstPort = TestUtils.getAvailablePort();
-        int secondPort = TestUtils.getAvailablePort();
-        while (secondPort == firstPort) {
-            secondPort = TestUtils.getAvailablePort();
-        }
-        String[] members = {HOST + ":" + firstPort, HOST + ":" + secondPort};
+        int[] ports = distinctPorts(4);
+        String[] members = {HOST + ":" + ports[0], HOST + ":" + ports[1]};
+        CountDownLatch workerIsWaiting = new CountDownLatch(1);
         CyclicBarrier joinTogether = new CyclicBarrier(2);
 
-        ExecutorService executor = Executors.newFixedThreadPool(2);
+        ExecutorService executor = Executors.newFixedThreadPool(3);
         try {
+            Config workerConfig = newConfig(clusterName, ports[2], members);
+            workerConfig.setLiteMember(true);
+            workerConfig.setProperty("hazelcast.max.join.seconds", "60");
+            Future<HazelcastInstanceImpl> workerStart =
+                    executor.submit(() -> startNode(workerConfig, workerIsWaiting));
+            Assertions.assertTrue(workerIsWaiting.await(30, SECONDS));
+
             List<Future<HazelcastInstanceImpl>> starts = new ArrayList<>();
-            for (int port : new int[] {firstPort, secondPort}) {
-                Config config = newConfig(clusterName, port, members);
+            for (int i = 0; i < 2; i++) {
+                Config config = newConfig(clusterName, ports[i], members);
                 config.setProperty("hazelcast.max.join.seconds", "30");
                 config.setProperty("hazelcast.wait.seconds.before.join", "0");
                 starts.add(executor.submit(() -> startTogether(config, joinTogether)));
             }
 
-            HazelcastInstanceImpl first = starts.get(0).get(60, SECONDS);
-            HazelcastInstanceImpl second = starts.get(1).get(60, SECONDS);
-            Assertions.assertEquals(2, first.node.getClusterService().getMembers().size());
-            Assertions.assertEquals(2, second.node.getClusterService().getMembers().size());
-            Assertions.assertNotEquals(first.node.isMaster(), second.node.isMaster());
+            List<HazelcastInstanceImpl> nodes = new ArrayList<>();
+            nodes.add(starts.get(0).get(60, SECONDS));
+            nodes.add(starts.get(1).get(60, SECONDS));
+            nodes.add(workerStart.get(60, SECONDS));
+            assertOneCluster(nodes);
+            Address master = nodes.get(0).node.getClusterService().getMasterAddress();
+            Assertions.assertNotEquals(ports[2], master.getPort(), "a worker is never the master");
+
+            nodes.add(startNode(newConfig(clusterName, ports[3], members), null));
+            assertOneCluster(nodes);
+            Assertions.assertEquals(
+                    master, nodes.get(3).node.getClusterService().getMasterAddress());
         } finally {
             executor.shutdownNow();
             HazelcastInstanceFactory.shutdownAll();
         }
     }
 
-    private static HazelcastInstanceImpl startTogether(Config config, CyclicBarrier joinTogether) {
+    /** A member whose claims are always rejected must give up when the join timeout ends. */
+    @Test
+    void rejectedMemberShouldStopAtTheJoinTimeout() throws Exception {
+        try (RejectingPeer peer = new RejectingPeer("rejectedTimeout")) {
+            Config config = peer.newMemberConfig(5);
+            CountDownLatch rejected = new CountDownLatch(1);
+            AtomicLong joinMillis = new AtomicLong();
+            Assertions.assertThrows(
+                    IllegalStateException.class,
+                    () -> startRejectedMember(config, rejected, joinMillis));
+
+            Assertions.assertEquals(0, rejected.getCount(), "the claim must have been rejected");
+            Assertions.assertTrue(joinMillis.get() >= 4_000, "gave up after " + joinMillis);
+            Assertions.assertTrue(joinMillis.get() < 10_000, "gave up after " + joinMillis);
+        }
+    }
+
+    /** Interrupting a member that waits after a rejected claim must stop its join. */
+    @Test
+    void interruptedMemberShouldStopWaitingAfterARejectedClaim() throws Exception {
+        try (RejectingPeer peer = new RejectingPeer("rejectedInterrupt")) {
+            Config config = peer.newMemberConfig(60);
+            CountDownLatch rejected = new CountDownLatch(1);
+            AtomicReference<Throwable> error = new AtomicReference<>();
+            Thread member =
+                    new Thread(
+                            () -> {
+                                try {
+                                    startRejectedMember(config, rejected, new AtomicLong());
+                                } catch (Throwable t) {
+                                    error.set(t);
+                                }
+                            },
+                            "test-interrupt-rejected-claim");
+            member.start();
+            try {
+                Assertions.assertTrue(rejected.await(30, SECONDS));
+            } finally {
+                member.interrupt();
+            }
+            member.join(SECONDS.toMillis(10));
+            Assertions.assertFalse(member.isAlive(), "the member must stop after an interrupt");
+            Assertions.assertInstanceOf(IllegalStateException.class, error.get());
+        }
+    }
+
+    private static int[] distinctPorts(int count) {
+        Set<Integer> ports = new LinkedHashSet<>();
+        while (ports.size() < count) {
+            ports.add(TestUtils.getAvailablePort());
+        }
+        return ports.stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    /** All nodes must agree on the master and on the members. */
+    private static void assertOneCluster(List<HazelcastInstanceImpl> nodes) {
+        Set<Address> addresses =
+                nodes.stream().map(n -> n.node.getThisAddress()).collect(Collectors.toSet());
+        await().atMost(30, SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Address master =
+                                    nodes.get(0).node.getClusterService().getMasterAddress();
+                            Assertions.assertTrue(addresses.contains(master));
+                            for (HazelcastInstanceImpl node : nodes) {
+                                ClusterServiceImpl service = node.node.getClusterService();
+                                Assertions.assertEquals(master, service.getMasterAddress());
+                                Assertions.assertEquals(
+                                        addresses,
+                                        service.getMembers().stream()
+                                                .map(Member::getAddress)
+                                                .collect(Collectors.toSet()));
+                            }
+                        });
+    }
+
+    /** Starts a member and reports when its first rejected claim is over. */
+    private static void startRejectedMember(
+            Config config, CountDownLatch rejected, AtomicLong joinMillis) {
+        startWithJoiner(
+                config,
+                node ->
+                        new LiteNodeDropOutTcpIpJoiner(node) {
+                            @Override
+                            public void doJoin() {
+                                Thread watcher = new Thread(this::awaitRejectedClaim);
+                                watcher.setDaemon(true);
+                                watcher.start();
+                                long start = System.nanoTime();
+                                super.doJoin();
+                                joinMillis.set(NANOSECONDS.toMillis(System.nanoTime() - start));
+                                watcher.interrupt();
+                            }
+
+                            private void awaitRejectedClaim() {
+                                boolean claimed = false;
+                                while (!Thread.currentThread().isInterrupted()) {
+                                    boolean claiming = isClaimingMastership();
+                                    if (claimed && !claiming) {
+                                        rejected.countDown();
+                                        return;
+                                    }
+                                    claimed |= claiming;
+                                    LockSupport.parkNanos(MILLISECONDS.toNanos(1));
+                                }
+                            }
+                        });
+    }
+
+    private static HazelcastInstanceImpl startWithJoiner(
+            Config config, Function<Node, Joiner> joiner) {
         HazelcastInstanceProxy proxy =
                 (HazelcastInstanceProxy)
                         HazelcastInstanceFactory.newHazelcastInstance(
@@ -251,10 +382,14 @@ class LiteNodeDropOutTcpIpJoinerTest {
                                 new DefaultNodeContext() {
                                     @Override
                                     public Joiner createJoiner(Node node) {
-                                        return new DelayedAnswerJoiner(node, joinTogether);
+                                        return joiner.apply(node);
                                     }
                                 });
         return proxy.getOriginal();
+    }
+
+    private static HazelcastInstanceImpl startTogether(Config config, CyclicBarrier joinTogether) {
+        return startWithJoiner(config, node -> new DelayedAnswerJoiner(node, joinTogether));
     }
 
     /** A reachable master must stay excluded when its address is permanently blacklisted. */
@@ -468,6 +603,66 @@ class LiteNodeDropOutTcpIpJoinerTest {
             boolean claiming = super.isClaimingMastership();
             LockSupport.parkNanos(MILLISECONDS.toNanos(NETWORK_DELAY_MILLIS));
             return claiming;
+        }
+    }
+
+    /** A member that never joins and rejects every claim, as if it always claims mastership. */
+    private static class RejectingPeer implements AutoCloseable {
+
+        private final String clusterName;
+        private final int[] ports = distinctPorts(2);
+        private final CountDownLatch closed = new CountDownLatch(1);
+        private final Thread thread;
+
+        private RejectingPeer(String name) throws InterruptedException {
+            clusterName = TestUtils.getClusterName("LiteNodeDropOutTcpIpJoinerTest_" + name);
+            CountDownLatch ready = new CountDownLatch(1);
+            Config config = newConfig(clusterName, ports[0], HOST + ":" + ports[1]);
+            thread =
+                    new Thread(
+                            () -> {
+                                try {
+                                    startWithJoiner(config, node -> rejectingJoiner(node, ready));
+                                } catch (IllegalStateException expected) {
+                                    // This member never joins.
+                                }
+                            },
+                            "test-rejecting-peer");
+            thread.start();
+            Assertions.assertTrue(ready.await(30, SECONDS), "the peer must be started");
+        }
+
+        private Config newMemberConfig(int maxJoinSeconds) {
+            Config config = newConfig(clusterName, ports[1], HOST + ":" + ports[0]);
+            config.setProperty("hazelcast.max.join.seconds", String.valueOf(maxJoinSeconds));
+            config.setProperty("hazelcast.wait.seconds.before.join", "0");
+            return config;
+        }
+
+        private Joiner rejectingJoiner(Node node, CountDownLatch ready) {
+            return new LiteNodeDropOutTcpIpJoiner(node) {
+                @Override
+                public void doJoin() {
+                    ready.countDown();
+                    try {
+                        closed.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+
+                @Override
+                public boolean isClaimingMastership() {
+                    return true;
+                }
+            };
+        }
+
+        @Override
+        public void close() throws InterruptedException {
+            closed.countDown();
+            thread.join(SECONDS.toMillis(30));
+            HazelcastInstanceFactory.shutdownAll();
         }
     }
 }
