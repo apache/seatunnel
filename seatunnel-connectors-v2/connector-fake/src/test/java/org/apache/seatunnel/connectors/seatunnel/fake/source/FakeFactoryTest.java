@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.fake.source;
 
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 
+import org.apache.seatunnel.api.common.SeaTunnelAPIErrorCode;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.configuration.util.OptionValidationException;
@@ -316,11 +317,16 @@ public class FakeFactoryTest {
         Assertions.assertThrows(OptionValidationException.class, () -> validate(map));
     }
 
-    @Test
-    void templateModeWithoutTemplateIsRejected() {
+    @ParameterizedTest
+    @ValueSource(strings = {"string", "tinyint", "smallint"})
+    void templateMode_missingTemplate_rejectedByFactory(String type) {
         Map<String, Object> map = validBaseConfig();
-        map.put("string.fake.mode", "TEMPLATE");
-        Assertions.assertThrows(OptionValidationException.class, () -> validate(map));
+        map.put(type + ".fake.mode", "TEMPLATE");
+        OptionValidationException error =
+                Assertions.assertThrows(OptionValidationException.class, () -> validate(map));
+        Assertions.assertSame(
+                SeaTunnelAPIErrorCode.OPTION_VALIDATION_FAILED, error.getSeaTunnelErrorCode());
+        Assertions.assertTrue(error.getMessage().contains(type + ".template"), error::getMessage);
     }
 
     @Test
