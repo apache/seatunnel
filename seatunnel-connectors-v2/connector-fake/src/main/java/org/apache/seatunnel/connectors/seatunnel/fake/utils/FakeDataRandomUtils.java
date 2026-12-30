@@ -98,11 +98,19 @@ public class FakeDataRandomUtils {
     public Integer randomInt(Column column) {
         if (fakeConfig.getAutoIncrementEnabled()
                 && IdGeneratorUtils.isPrimaryColumn(fakeConfig, column.getName())) {
-            if (fakeConfig.getAutoIncrementStart()
-                            + ((long) fakeConfig.getParallelism() * fakeConfig.getRowNum())
-                    > Integer.MAX_VALUE) {
+            long start = fakeConfig.getAutoIncrementStart();
+            if (start < Integer.MIN_VALUE || start > Integer.MAX_VALUE) {
                 throw new IllegalArgumentException(
-                        "The auto increment start value is too large, please check your configuration.");
+                        String.format(
+                                "Auto increment start value %d for INT column '%s' is outside the valid range [%d, %d].",
+                                start, column.getName(), Integer.MIN_VALUE, Integer.MAX_VALUE));
+            }
+            long totalRows = (long) fakeConfig.getParallelism() * fakeConfig.getRowNum();
+            if (totalRows > 0 && totalRows - 1 > (long) Integer.MAX_VALUE - start) {
+                throw new IllegalArgumentException(
+                        String.format(
+                                "Auto increment range for INT column '%s' starting at %d exceeds the valid maximum %d for %d requested rows.",
+                                column.getName(), start, Integer.MAX_VALUE, totalRows));
             }
             return IdGeneratorUtils.getIdGenerator(jobId, fakeConfig, column.getName())
                     .orElseThrow(

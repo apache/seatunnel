@@ -470,6 +470,106 @@ public class FakeDataGeneratorTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"-2147483648, -2147483648", "2147483647, 2147483647"})
+    public void testAutoIncrementIntSingleRowAtBounds(long start, int expected) {
+        FakeDataGenerator generator =
+                autoIncrementGenerator(
+                        UUID.randomUUID().toString(), "boundary", "id", start, "int", 1, 1);
+
+        assertIds(generator, expected);
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {-2147483649L, 2147483648L, 9223372036854775807L})
+    public void testAutoIncrementIntRejectsInvalidStart(long start) {
+        String columnName = "id";
+        FakeDataGenerator generator =
+                autoIncrementGenerator(
+                        UUID.randomUUID().toString(), "invalid", columnName, start, "int", 1, 1);
+
+        IllegalArgumentException exception =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class, () -> generator.generateFakedRows(1));
+        Assertions.assertTrue(exception.getMessage().contains(columnName));
+        Assertions.assertTrue(exception.getMessage().contains(String.valueOf(start)));
+    }
+
+    @Test
+    public void testAutoIncrementIntTwoRowsAtUpperBound() {
+        FakeDataGenerator validGenerator =
+                autoIncrementGenerator(
+                        UUID.randomUUID().toString(), "two_rows", "id", 2147483646L, "int", 2, 1);
+        assertIds(validGenerator, 2147483646, 2147483647);
+
+        FakeDataGenerator invalidGenerator =
+                autoIncrementGenerator(
+                        UUID.randomUUID().toString(),
+                        "two_rows_invalid",
+                        "id",
+                        2147483647L,
+                        "int",
+                        2,
+                        1);
+        Assertions.assertThrows(
+                IllegalArgumentException.class, () -> invalidGenerator.generateFakedRows(2));
+    }
+
+    @Test
+    public void testAutoIncrementIntZeroRowsAtUpperBound() {
+        FakeDataGenerator generator =
+                autoIncrementGenerator(
+                        UUID.randomUUID().toString(), "zero_rows", "id", 2147483647L, "int", 0, 1);
+
+        Assertions.assertEquals(0, generator.generateFakedRows(0).size());
+    }
+
+    @Test
+    public void testAutoIncrementIntUsesConfiguredParallelismForRangeValidation() {
+        String jobId = UUID.randomUUID().toString();
+        FakeDataGenerator first =
+                autoIncrementGenerator(jobId, "parallel", "id", 2147483644L, "int", 2, 2);
+        FakeDataGenerator second =
+                autoIncrementGenerator(jobId, "parallel", "id", 2147483644L, "int", 2, 2);
+
+        List<Integer> ids = new ArrayList<>();
+        ids.addAll(
+                first.generateFakedRows(2).stream()
+                        .map(row -> (Integer) row.getField(0))
+                        .collect(Collectors.toList()));
+        ids.addAll(
+                second.generateFakedRows(2).stream()
+                        .map(row -> (Integer) row.getField(0))
+                        .collect(Collectors.toList()));
+        Assertions.assertEquals(Arrays.asList(2147483644, 2147483645, 2147483646, 2147483647), ids);
+
+        FakeDataGenerator invalidGenerator =
+                autoIncrementGenerator(
+                        UUID.randomUUID().toString(),
+                        "parallel_invalid",
+                        "id",
+                        2147483645L,
+                        "int",
+                        2,
+                        2);
+        IllegalArgumentException exception =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class,
+                        () -> invalidGenerator.generateFakedRows(2));
+        Assertions.assertTrue(exception.getMessage().contains("id"));
+        Assertions.assertTrue(exception.getMessage().contains("2147483645"));
+    }
+
+    @Test
+    public void testAutoIncrementBigintAllowsValuesAboveIntMaximum() {
+        FakeDataGenerator generator =
+                autoIncrementGenerator(
+                        UUID.randomUUID().toString(), "bigint", "id", 2147483648L, "bigint", 1, 1);
+
+        List<SeaTunnelRow> rows = generator.generateFakedRows(1);
+        Assertions.assertEquals(2147483648L, rows.get(0).getField(0));
+    }
+
+    @ParameterizedTest
     @CsvSource({
         "sales.orders, id, 100, audit.orders, id, 900",
         "audit.orders, id, 900, sales.orders, id, 100",
@@ -548,14 +648,27 @@ public class FakeDataGeneratorTest {
 
     private FakeDataGenerator autoIncrementGenerator(
             String jobId, String table, String column, int start) {
+        return autoIncrementGenerator(jobId, table, column, start, "int", 2, 1);
+    }
+
+    private FakeDataGenerator autoIncrementGenerator(
+            String jobId,
+            String table,
+            String column,
+            long start,
+            String type,
+            int rowNum,
+            int parallelism) {
         Config config =
                 ConfigFactory.parseString(
                         String.format(
-                                "auto.increment.enabled = true\n"
+                                "parallelism = %d\n"
+                                        + "row.num = %d\n"
+                                        + "auto.increment.enabled = true\n"
                                         + "auto.increment.start = %d\n"
-                                        + "schema { table = \"%s\", fields { %s = int }, "
+                                        + "schema { table = \"%s\", fields { %s = %s }, "
                                         + "primaryKey { name = pk, columnNames = [%s] } }",
-                                start, table, column, column));
+                                parallelism, rowNum, start, table, column, type, column));
         return new FakeDataGenerator(
                 FakeConfig.buildWithConfig(ReadonlyConfig.fromConfig(config)), jobId);
     }
