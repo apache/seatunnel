@@ -37,14 +37,21 @@ import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
+import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskDeployState;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
+import org.apache.seatunnel.engine.server.task.operation.DeployTaskOperation;
+import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import org.awaitility.Awaitility;
 import org.jetbrains.annotations.NotNull;
@@ -55,7 +62,9 @@ import org.testcontainers.shaded.org.apache.commons.lang3.tuple.ImmutablePair;
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
+import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.map.IMap;
+import com.hazelcast.spi.impl.NodeEngine;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
@@ -67,6 +76,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -305,7 +315,7 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
     }
 
     @Test
-    public void testPendingJobScheduledAfterRunningJobCanceled() {
+    public void testPendingJobScheduledAfterRunningJobCanceled() throws Exception {
         String testClusterName =
                 "SplitClusterPendingJobLifecycleFailoverIT_testPendingJobScheduledAfterRunningJobCanceled";
         HazelcastInstanceImpl masterNode = null;
@@ -357,11 +367,54 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
             assertJobStatusWithTimeout(pendingJob, JobStatus.PENDING, 120);
             assertPendingQueueState(activeMaster, pendingJobId, 1);
 
+            // Retry one deployment while its allocation is current, then replay it after handoff.
+            assertRunningJobGraphWithTimeout(activeMaster, holderJob.getJobId(), 120);
+            JobMaster holder = getJobMaster(activeMaster, holderJob.getJobId());
+            SubPlan pipeline = holder.getPhysicalPlan().getPipelineList().get(0);
+            PhysicalVertex vertex = pipeline.getPhysicalVertexList().get(0);
+            TaskGroupLocation location = vertex.getTaskGroupLocation();
+            SlotProfile slot = holder.getOwnedSlotProfiles(location);
+            NodeEngine master = activeMaster.node.getNodeEngine();
+            Data deployment =
+                    master.getSerializationService()
+                            .toData(vertex.getTaskGroupImmutableInformation());
+            Callable<TaskDeployState> retry =
+                    () ->
+                            NodeEngineUtil.<TaskDeployState>sendOperationToMemberNode(
+                                            master,
+                                            new DeployTaskOperation(slot, deployment),
+                                            slot.getWorker())
+                                    .get(30, TimeUnit.SECONDS);
+            SeaTunnelServer worker =
+                    workerNode.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            TaskExecutionService tasks = worker.getTaskExecutionService();
+            TaskGroupContext original = tasks.getActiveExecutionContext(location);
+            Assertions.assertTrue(retry.call().isSuccess());
+            Assertions.assertSame(original, tasks.getActiveExecutionContext(location));
+
             holderJob.cancelJob();
             assertEventuallyCanceled(holderJob);
 
             assertJobStatusWithTimeout(pendingJob, JobStatus.RUNNING, 180);
             assertPendingQueueNotContainsJob(activeMaster, pendingJobId);
+            assertRunningJobGraphWithTimeout(activeMaster, pendingJobId, 120);
+            SlotProfile replacement =
+                    Arrays.stream(worker.getSlotService().getWorkerProfile().getAssignedSlots())
+                            .filter(current -> current.getSlotID() == slot.getSlotID())
+                            .findFirst()
+                            .orElseThrow(() -> new AssertionError("Expected slot to be reused"));
+            Assertions.assertEquals(pendingJobId, replacement.getOwnerJobID());
+            Assertions.assertNotEquals(slot.getSequence(), replacement.getSequence());
+            Assertions.assertThrows(
+                    TaskGroupContextNotFoundException.class,
+                    () -> tasks.getActiveExecutionContext(location));
+
+            ExecutionException rejection =
+                    Assertions.assertThrows(ExecutionException.class, retry::call);
+            Assertions.assertInstanceOf(WrongTargetSlotException.class, rejection.getCause());
+            Assertions.assertThrows(
+                    TaskGroupContextNotFoundException.class,
+                    () -> tasks.getActiveExecutionContext(location));
 
             pendingJob.cancelJob();
             assertEventuallyCanceled(pendingJob);

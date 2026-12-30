@@ -181,9 +181,9 @@ public class DefaultSlotService implements SlotService {
                     profile.getResourceProfile(), ResourceProfile::subtract);
             unassignedSlots.remove(profile.getSlotID());
             assignedSlots.put(profile.getSlotID(), profile);
-            contexts.computeIfAbsent(
+            contexts.put(
                     profile.getSlotID(),
-                    p -> new SlotContext(profile.getSlotID(), taskExecutionService));
+                    new SlotContext(profile.getSlotID(), taskExecutionService, jobId));
         }
         LOGGER.fine(
                 String.format(
@@ -193,12 +193,18 @@ public class DefaultSlotService implements SlotService {
     }
 
     @Override
-    public SlotContext getSlotContext(SlotProfile slotProfile) {
-        if (!contexts.containsKey(slotProfile.getSlotID())) {
+    public synchronized SlotContext getSlotContext(SlotProfile slotProfile) {
+        SlotProfile assigned = assignedSlots.get(slotProfile.getSlotID());
+        SlotContext context = contexts.get(slotProfile.getSlotID());
+        // SlotProfile equality covers the worker, slot ID and allocation sequence, but not the job.
+        if (context == null
+                || assigned == null
+                || !assigned.equals(slotProfile)
+                || assigned.getOwnerJobID() != slotProfile.getOwnerJobID()) {
             throw new WrongTargetSlotException(
-                    "Unknown slot in slot service, slot profile: " + slotProfile);
+                    "No matching active slot allocation for deployment: " + slotProfile);
         }
-        return contexts.get(slotProfile.getSlotID());
+        return context;
     }
 
     @Override
@@ -222,20 +228,35 @@ public class DefaultSlotService implements SlotService {
                     String.format("The profile %s not belong with job %d", assignedSlot, jobId));
         }
 
+        SlotContext context = contexts.remove(assignedSlot.getSlotID());
+        if (context != null) {
+            context.release();
+        }
         assignedResource.accumulateAndGet(
                 assignedSlot.getResourceProfile(), ResourceProfile::subtract);
         unassignedResource.accumulateAndGet(
                 assignedSlot.getResourceProfile(), ResourceProfile::merge);
         assignedSlot.unassigned();
         if (!config.isDynamicSlot()) {
-            unassignedSlots.put(assignedSlot.getSlotID(), assignedSlot);
+            // A local deployment may still hold the old profile. Reassigning that object would
+            // silently give the delayed request the next allocation's owner and sequence.
+            unassignedSlots.put(
+                    assignedSlot.getSlotID(),
+                    new SlotProfile(
+                            assignedSlot.getWorker(),
+                            assignedSlot.getSlotID(),
+                            assignedSlot.getResourceProfile(),
+                            slotServiceSequence));
         }
         assignedSlots.remove(assignedSlot.getSlotID());
-        contexts.remove(assignedSlot.getSlotID());
     }
 
     @Override
-    public void close() {
+    public synchronized void close() {
+        if (contexts != null) {
+            contexts.values().forEach(SlotContext::release);
+            contexts.clear();
+        }
         if (scheduledExecutorService != null) {
             scheduledExecutorService.shutdownNow();
         }
