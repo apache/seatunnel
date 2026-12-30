@@ -5,6 +5,19 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Debezium JSON timestamp units and precision
+
+Replaying the same messages can produce different `TIMESTAMP` values. SeaTunnel now uses the
+field's logical type to interpret numeric timestamps and preserves microseconds and nanoseconds.
+For example, `1000000` in a `MicroTimestamp` field now decodes to `1970-01-01 00:00:01` UTC.
+Previously, the reader inferred seconds and returned `1970-01-12 13:46:40` UTC.
+
+For values near the Unix epoch, include the logical type in the message schema and set
+`debezium_record_include_schema = true`. If the logical type is missing or unknown, the reader
+still infers the unit from the length of the number. Before replaying historical data, check
+sink precision, timestamp-based keys and watermarks. If a downstream key requires millisecond
+precision, truncate the timestamp explicitly before computing the key.
+
 ### Dirty-data collector configuration and extension SPI
 
 These changes apply to the development dirty-data API introduced by #10502.

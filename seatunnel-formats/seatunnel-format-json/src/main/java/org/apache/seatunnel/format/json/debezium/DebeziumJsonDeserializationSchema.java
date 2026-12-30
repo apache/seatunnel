@@ -37,8 +37,10 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.api.table.type.SqlType;
 import org.apache.seatunnel.common.exception.CommonError;
 import org.apache.seatunnel.format.json.JsonDeserializationSchema;
+import org.apache.seatunnel.format.json.debezium.DebeziumRowConverter.TimestampSchema;
 
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.Optional;
 
 import static java.lang.String.format;
@@ -73,7 +75,13 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
 
     private final boolean debeziumEnabledSchema;
 
+    /** Projections without timestamps can skip the entire schema, including cache lookups. */
     private final boolean skipSchema;
+
+    /** Keep the two most recent schemas so interleaved versions can reuse their timestamp units. */
+    private transient CachedSchema lastSchema;
+
+    private transient CachedSchema previousSchema;
 
     private final TablePath tablePath;
 
@@ -144,7 +152,11 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
 
     void parsePayload(Collector<SeaTunnelRow> out, JsonNode payload, JsonNode schema)
             throws IOException {
-        parsePayload(out, tablePath, payload, skipSchema ? null : schema);
+        parsePayload(
+                out,
+                tablePath,
+                payload,
+                skipSchema ? TimestampSchema.EMPTY : TimestampSchema.from(schema));
     }
 
     @Override
@@ -153,7 +165,10 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
     }
 
     private void parsePayload(
-            Collector<SeaTunnelRow> out, TablePath tablePath, JsonNode payload, JsonNode schema)
+            Collector<SeaTunnelRow> out,
+            TablePath tablePath,
+            JsonNode payload,
+            TimestampSchema schema)
             throws IOException {
         String op = payload.get(OP_KEY).asText();
         JsonNode tsNode = payload.get(DATA_TS);
@@ -231,7 +246,7 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
     private void readDebeziumMessage(
             byte[] message, Collector<SeaTunnelRow> out, TablePath tablePath) throws IOException {
         ObjectMapper objectMapper = jsonDeserializer.getObjectMapper();
-        JsonNode schema = null;
+        TimestampSchema schema = TimestampSchema.EMPTY;
         JsonNode payload = null;
         try (JsonParser parser = objectMapper.getFactory().createParser(message)) {
             if (parser.nextToken() != JsonToken.START_OBJECT) {
@@ -244,7 +259,7 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
                     if (DATA_PAYLOAD.equals(fieldName)) {
                         payload = readPayloadFields(objectMapper, parser);
                     } else if (!skipSchema && "schema".equals(fieldName)) {
-                        schema = objectMapper.readTree(parser);
+                        schema = readTimestampSchema(message, parser, objectMapper);
                     } else {
                         parser.skipChildren();
                     }
@@ -257,6 +272,55 @@ public class DebeziumJsonDeserializationSchema implements DeserializationSchema<
             }
         }
         parsePayload(out, tablePath, payload, schema);
+    }
+
+    /**
+     * Compare the complete schema object before building a tree. Its closing brace makes the cached
+     * byte sequence self-delimiting, regardless of the payload's order or length.
+     */
+    private TimestampSchema readTimestampSchema(
+            byte[] message, JsonParser parser, ObjectMapper mapper) throws IOException {
+        if (parser.currentToken() != JsonToken.START_OBJECT) {
+            parser.skipChildren();
+            return TimestampSchema.EMPTY;
+        }
+        int start = (int) parser.currentTokenLocation().getByteOffset();
+        // Character-based parsers (e.g. UTF-16) do not expose byte offsets.
+        if (start < 0 || message[start] != '{') {
+            return TimestampSchema.from(mapper.readTree(parser));
+        }
+        CachedSchema cached = lastSchema;
+        if (cached != null && cached.matches(message, start)) {
+            parser.skipChildren();
+            return cached.timestamps;
+        }
+        CachedSchema next = previousSchema;
+        if (next != null && next.matches(message, start)) {
+            parser.skipChildren();
+        } else {
+            TimestampSchema timestamps = TimestampSchema.from(mapper.readTree(parser));
+            int end = (int) parser.currentLocation().getByteOffset();
+            next = new CachedSchema(Arrays.copyOfRange(message, start, end), timestamps);
+        }
+        previousSchema = cached;
+        lastSchema = next;
+        return next.timestamps;
+    }
+
+    /** Keep timestamp metadata and its exact schema bytes independent of the input buffer. */
+    private static final class CachedSchema {
+        private final byte[] bytes;
+        private final TimestampSchema timestamps;
+
+        private CachedSchema(byte[] bytes, TimestampSchema timestamps) {
+            this.bytes = bytes;
+            this.timestamps = timestamps;
+        }
+
+        private boolean matches(byte[] message, int start) {
+            return bytes.length <= message.length - start
+                    && Arrays.equals(bytes, 0, bytes.length, message, start, start + bytes.length);
+        }
     }
 
     /**

@@ -70,47 +70,83 @@ public class DebeziumRowConverter implements Serializable {
     }
 
     public SeaTunnelRow parse(JsonNode node) throws IOException {
-        return (SeaTunnelRow) getValue(null, rowType, node, null);
+        return (SeaTunnelRow) getValue(null, rowType, node, TimestampSchema.EMPTY);
     }
 
-    /** Resolve the schema of this row image independently of the order of the envelope fields. */
-    SeaTunnelRow parse(JsonNode payload, JsonNode schema, String image) throws IOException {
-        JsonNode node = payload.get(image);
-        if (schema != null) {
-            for (JsonNode field : schema.path("fields")) {
-                if (image.equals(field.path("field").textValue())) {
-                    return (SeaTunnelRow) getValue(null, rowType, node, field);
-                }
+    SeaTunnelRow parse(JsonNode payload, TimestampSchema schema, String image) throws IOException {
+        return (SeaTunnelRow) getValue(null, rowType, payload.get(image), schema.field(image));
+    }
+
+    /** Index only paths to known timestamp units, keeping each image and nested struct separate. */
+    static final class TimestampSchema {
+        static final TimestampSchema EMPTY = new TimestampSchema(null);
+        private static final TimestampSchema MILLIS = new TimestampSchema(ChronoUnit.MILLIS);
+        private static final TimestampSchema MICROS = new TimestampSchema(ChronoUnit.MICROS);
+        private static final TimestampSchema NANOS = new TimestampSchema(ChronoUnit.NANOS);
+
+        private final ChronoUnit unit;
+        private final Map<String, TimestampSchema> fields;
+        private final TimestampSchema element;
+
+        private TimestampSchema(ChronoUnit unit) {
+            this(unit, Collections.emptyMap(), null);
+        }
+
+        private TimestampSchema(
+                ChronoUnit unit, Map<String, TimestampSchema> fields, TimestampSchema element) {
+            this.unit = unit;
+            this.fields = fields;
+            this.element = element;
+        }
+
+        private TimestampSchema field(String name) {
+            return fields.getOrDefault(name, EMPTY);
+        }
+
+        private TimestampSchema element() {
+            return element == null ? EMPTY : element;
+        }
+
+        static TimestampSchema from(JsonNode schema) {
+            if (schema == null) {
+                return EMPTY;
             }
-        }
-        return parse(node);
-    }
-
-    /** A projection can reorder or omit fields, so match each struct's children by name. */
-    private static Map<String, JsonNode> fieldSchemas(JsonNode schema) {
-        if (schema == null || !schema.has("fields")) {
-            return Collections.emptyMap();
-        }
-        Map<String, JsonNode> fields = new HashMap<>();
-        for (JsonNode field : schema.get("fields")) {
-            fields.put(field.path("field").textValue(), field);
-        }
-        return fields;
-    }
-
-    private static ChronoUnit timestampUnit(JsonNode schema, JsonNode value) {
-        if (schema != null) {
+            if (schema.has("fields")) {
+                Map<String, TimestampSchema> fields = new HashMap<>();
+                for (JsonNode field : schema.get("fields")) {
+                    TimestampSchema child = from(field);
+                    if (child != EMPTY) {
+                        fields.put(field.path("field").textValue(), child);
+                    }
+                }
+                return fields.isEmpty() ? EMPTY : new TimestampSchema(null, fields, null);
+            }
+            if (schema.has("items") || schema.has("values")) {
+                TimestampSchema element =
+                        from(schema.get(schema.has("items") ? "items" : "values"));
+                return element == EMPTY
+                        ? EMPTY
+                        : new TimestampSchema(null, Collections.emptyMap(), element);
+            }
             switch (schema.path("name").asText()) {
                 case "io.debezium.time.Timestamp":
                 case "org.apache.kafka.connect.data.Timestamp":
-                    return ChronoUnit.MILLIS;
+                    return MILLIS;
                 case "io.debezium.time.MicroTimestamp":
-                    return ChronoUnit.MICROS;
+                    return MICROS;
                 case "io.debezium.time.NanoTimestamp":
-                    return ChronoUnit.NANOS;
+                    return NANOS;
+                default:
+                    return EMPTY;
             }
         }
-        // Preserve the existing length thresholds for records without a known logical type.
+    }
+
+    /** Use the logical unit when known, otherwise preserve the signed-length heuristic. */
+    private static ChronoUnit timestampUnit(TimestampSchema schema, JsonNode value) {
+        if (schema.unit != null) {
+            return schema.unit;
+        }
         int length = value.asText().length();
         if (length > 16) {
             return ChronoUnit.NANOS;
@@ -122,7 +158,7 @@ public class DebeziumRowConverter implements Serializable {
     }
 
     private Object getValue(
-            String fieldName, SeaTunnelDataType<?> dataType, JsonNode value, JsonNode schema)
+            String fieldName, SeaTunnelDataType<?> dataType, JsonNode value, TimestampSchema schema)
             throws IOException {
         SqlType sqlType = dataType.getSqlType();
         if (value == null || value.isNull()) {
@@ -244,7 +280,7 @@ public class DebeziumRowConverter implements Serializable {
                 {
                     List<Object> arrayValue = new ArrayList<>(value.size());
                     SeaTunnelDataType<?> elementType = ((ArrayType) dataType).getElementType();
-                    JsonNode itemSchema = schema == null ? null : schema.get("items");
+                    TimestampSchema itemSchema = schema.element();
                     for (JsonNode o : value) {
                         arrayValue.add(getValue(fieldName, elementType, o, itemSchema));
                     }
@@ -253,7 +289,7 @@ public class DebeziumRowConverter implements Serializable {
             case MAP:
                 Map<Object, Object> mapValue = new LinkedHashMap<>();
                 SeaTunnelDataType<?> mapValueType = ((MapType) dataType).getValueType();
-                JsonNode valueSchema = schema == null ? null : schema.get("values");
+                TimestampSchema valueSchema = schema.element();
                 for (Iterator<Map.Entry<String, JsonNode>> it = value.fields(); it.hasNext(); ) {
                     Map.Entry<String, JsonNode> entry = it.next();
                     mapValue.put(
@@ -274,11 +310,10 @@ public class DebeziumRowConverter implements Serializable {
                                     : nestedRowType.getFieldTypes();
                     int arity = fieldNames.length;
                     Object[] fields = new Object[arity];
-                    Map<String, JsonNode> schemas = fieldSchemas(schema);
                     for (int i = 0; i < arity; i++) {
                         String name = fieldNames[i];
                         fields[i] =
-                                getValue(name, fieldTypes[i], value.get(name), schemas.get(name));
+                                getValue(name, fieldTypes[i], value.get(name), schema.field(name));
                     }
                     return new SeaTunnelRow(fields);
                 }
