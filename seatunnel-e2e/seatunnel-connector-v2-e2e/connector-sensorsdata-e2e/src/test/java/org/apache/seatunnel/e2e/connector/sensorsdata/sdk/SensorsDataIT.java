@@ -22,6 +22,7 @@ import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
+import org.apache.seatunnel.e2e.common.util.ContainerUtil;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
@@ -76,5 +77,29 @@ public class SensorsDataIT extends TestSuiteBase implements TestResource {
         String jobConfig = "/fake_to_sensorsdata_details.conf";
         Container.ExecResult execResult = container.executeJob(jobConfig);
         Assertions.assertEquals(0, execResult.getExitCode());
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.FLINK, EngineType.SPARK},
+            disabledReason = "The configuration-only --check command is provided by Zeta")
+    public void testConfigCheckAcceptsDocumentedOptions(TestContainer container) throws Exception {
+        String jobConfig = "/fake_to_sensorsdata_users_check.conf";
+        container.executeExtraCommands(
+                engineContainer ->
+                        ContainerUtil.copyConnectorJarToContainer(
+                                engineContainer,
+                                jobConfig,
+                                "seatunnel-connectors-v2",
+                                "connector-",
+                                "seatunnel",
+                                "/tmp/seatunnel"));
+        String configPath = "/tmp/seatunnel/config" + jobConfig;
+        container.copyFileToContainer(jobConfig, configPath);
+        Container.ExecResult execResult =
+                container.executeBaseCommand(new String[] {"--config", configPath, "--check"});
+        Assertions.assertEquals(
+                0, execResult.getExitCode(), execResult.getStdout() + execResult.getStderr());
     }
 }

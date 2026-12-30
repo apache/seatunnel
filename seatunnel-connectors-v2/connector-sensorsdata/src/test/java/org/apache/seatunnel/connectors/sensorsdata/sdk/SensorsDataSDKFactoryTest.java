@@ -82,6 +82,27 @@ class SensorsDataSDKFactoryTest {
         Assertions.assertEquals("batch", config.get(SensorsDataSDKSinkOptions.CONSUMER));
     }
 
+    @Test
+    void testDocumentedOptionsPassUnknownKeyCheck() {
+        Map<String, Object> config = validConfig();
+        config.put(SensorsDataOptions.DISTINCT_ID_BY_IDENTITIES.key(), true);
+        config.put(SensorsDataOptions.NULL_AS_PROFILE_UNSET.key(), true);
+        Assertions.assertDoesNotThrow(() -> validateUnknownKeys(config));
+
+        config.put("null_as_profile_unsets", true);
+        OptionValidationException exception =
+                Assertions.assertThrows(
+                        OptionValidationException.class, () -> validateUnknownKeys(config));
+        Assertions.assertTrue(
+                exception.getMessage().contains("unknown option keys: [null_as_profile_unsets]"),
+                exception.getMessage());
+    }
+
+    private void validateUnknownKeys(Map<String, Object> config) {
+        ConfigValidator.validateUnknownKeys(
+                ReadonlyConfig.fromMap(config), OPTION_RULE, "SensorsData");
+    }
+
     private ReadonlyConfig validate(Map<String, Object> config) {
         ReadonlyConfig readonlyConfig = ReadonlyConfig.fromMap(config);
         ConfigValidator.of(readonlyConfig).validate(OPTION_RULE);
