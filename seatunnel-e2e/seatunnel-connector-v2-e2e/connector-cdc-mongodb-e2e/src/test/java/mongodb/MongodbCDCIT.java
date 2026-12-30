@@ -22,6 +22,7 @@ import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.common.utils.FileUtils;
 import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
@@ -47,6 +48,7 @@ import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
 import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
 
 import org.bson.BsonDocument;
+import org.bson.BsonDouble;
 import org.bson.Document;
 import org.bson.types.Decimal128;
 import org.bson.types.ObjectId;
@@ -219,6 +221,40 @@ public class MongodbCDCIT extends TestSuiteBase implements TestResource {
                 Assertions.assertThrows(
                         MongodbConnectorException.class, () -> converter.convert(document));
         Assertions.assertTrue(error.getMessage().contains("DECIMAL(5,2)"));
+    }
+
+    @Test
+    public void testRejectDoubleAtBigintUpperBound() {
+        String name = "invalid_bigint";
+        MongoCollection<BsonDocument> collection =
+                client.getDatabase(MONGODB_DATABASE).getCollection(name, BsonDocument.class);
+        try {
+            collection.insertOne(new BsonDocument("quantity", new BsonDouble(0x1p63)));
+            BsonDocument document = collection.find().first();
+            Assertions.assertNotNull(document);
+            TableSchema schema =
+                    TableSchema.builder()
+                            .column(
+                                    PhysicalColumn.of(
+                                            "quantity", BasicType.LONG_TYPE, 1L, true, null, ""))
+                            .build();
+            CatalogTable table =
+                    CatalogTable.of(
+                            TableIdentifier.of("mongodb", MONGODB_DATABASE, name),
+                            schema,
+                            Collections.emptyMap(),
+                            Collections.emptyList(),
+                            "");
+            List<CatalogTable> tables = Collections.singletonList(table);
+            MongoDBConnectorDeserializationSchema reader =
+                    new MongoDBConnectorDeserializationSchema(tables);
+            MongoDBConnectorDeserializationSchema.DeserializationRuntimeConverter converter =
+                    reader.createConverter(tables).get(table.getTablePath().toString());
+            Assertions.assertThrows(
+                    MongodbConnectorException.class, () -> converter.convert(document));
+        } finally {
+            collection.drop();
+        }
     }
 
     @TestTemplate

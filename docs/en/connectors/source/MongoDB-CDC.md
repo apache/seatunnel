@@ -97,6 +97,8 @@ The following table lists the field data type mapping from MongoDB BSON type to 
 | Object            | ROW                 |
 | Array             | ARRAY               |
 
+When the schema maps a BSON `Double` to `INT` or `BIGINT`, the source truncates fractions toward zero. The read fails for `NaN`, infinity, or a truncated value outside the target range. For `BIGINT`, `-2^63` is valid and `2^63` is out of range.
+
 For specific types in MongoDB, we use Extended JSON format to map them to Seatunnel STRING type.
 
 | MongoDB BSON type |                                       SeaTunnel STRING                                       |
