@@ -25,8 +25,8 @@ import org.apache.seatunnel.engine.server.execution.SlotAdmission;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.process.ProcessBackend;
-import org.apache.seatunnel.engine.server.process.WorkerLoadProtection;
-import org.apache.seatunnel.engine.server.process.jvm.JobProcessCgroup;
+import org.apache.seatunnel.engine.server.process.resource.JobProcessCgroup;
+import org.apache.seatunnel.engine.server.process.resource.WorkerLoadProtection;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 
 import com.hazelcast.internal.metrics.DynamicMetricsProvider;

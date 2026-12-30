@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server.process.jvm;
+package org.apache.seatunnel.engine.server.process.child;
 
 import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
@@ -191,7 +191,7 @@ class JobProcessRunnerTest extends AbstractSeaTunnelServerTest {
             var childCommands = new TaskIpc(child);
             var workerCommands = new TaskIpc(worker);
             task.setTaskExecutionContext(
-                    new ProcessTaskExecutionContext(
+                    new ChildTaskContext(
                             task, tasks, childCommands, TaskExecutionLease.UNRESTRICTED));
             task.init();
             Mockito.doReturn(task).when(tasks).getTask(enumerator);
@@ -318,7 +318,7 @@ class JobProcessRunnerTest extends AbstractSeaTunnelServerTest {
                             new TaskLocation(new TaskGroupLocation(75001L, 1, 1L), 1L, 0),
                             null);
             enumerator.setTaskExecutionContext(
-                    new ProcessTaskExecutionContext(
+                    new ChildTaskContext(
                             enumerator, childService, commands, TaskExecutionLease.UNRESTRICTED));
             Map<TaskLocation, Address> readers = new LinkedHashMap<>();
             for (int i = 0; i < 33; i++) {
@@ -358,7 +358,7 @@ class JobProcessRunnerTest extends AbstractSeaTunnelServerTest {
                             new TaskLocation(new TaskGroupLocation(75001L, 2, 1L), 1L, 0),
                             null);
             sibling.setTaskExecutionContext(
-                    new ProcessTaskExecutionContext(
+                    new ChildTaskContext(
                             sibling, childService, commands, TaskExecutionLease.UNRESTRICTED));
             ReflectionUtils.setField(
                     sibling, SourceSplitEnumeratorTask.class, "taskMemberMapping", readers);
@@ -439,7 +439,7 @@ class JobProcessRunnerTest extends AbstractSeaTunnelServerTest {
                             new TaskLocation(new TaskGroupLocation(75002L, 1, 1L), 1L, 0),
                             null);
             enumerator.setTaskExecutionContext(
-                    new ProcessTaskExecutionContext(
+                    new ChildTaskContext(
                             enumerator, childService, commands, TaskExecutionLease.UNRESTRICTED));
             ReflectionUtils.setField(
                     enumerator,

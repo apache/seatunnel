@@ -77,7 +77,8 @@ import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel;
-import org.apache.seatunnel.engine.server.process.jvm.JobProcessCgroup;
+import org.apache.seatunnel.engine.server.process.resource.JobProcessCgroup;
+import org.apache.seatunnel.engine.server.process.resource.WorkerLoadProtection;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
@@ -545,17 +546,17 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                         new GetTaskGroupAddressOperation(loc),
                         new CloseIdleReaderOperation(job, loc),
                         new LastCheckpointNotifyOperation(job, loc))) {
-            assertTrue(ProcessBackend.permitsMasterOperation(request, job));
-            assertFalse(ProcessBackend.permitsMasterOperation(request, job + 1));
+            assertTrue(ProcessEndpoint.permitsMasterOperation(request, job));
+            assertFalse(ProcessEndpoint.permitsMasterOperation(request, job + 1));
         }
         assertFalse(
-                ProcessBackend.permitsMasterOperation(
+                ProcessEndpoint.permitsMasterOperation(
                         new CloseIdleReaderOperation(job + 1, loc), job));
         assertFalse(
-                ProcessBackend.permitsMasterOperation(
+                ProcessEndpoint.permitsMasterOperation(
                         new LastCheckpointNotifyOperation(job + 1, loc), job));
         assertFalse(
-                ProcessBackend.permitsMasterOperation(
+                ProcessEndpoint.permitsMasterOperation(
                         new CheckpointFinishedOperation(loc, 1L, true), job));
     }
 
@@ -1420,7 +1421,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         admission.reserve(1L, a, "one");
         assertEquals(1, admission.slotCount(1L));
         assertFalse(admission.owns(1L, b, "one"));
-        ProcessBackend.Generation previous = admission.beginLaunch(1L);
+        ProcessGeneration previous = admission.beginLaunch(1L);
         previous.verifyRegistration(first);
         assertThrows(IllegalStateException.class, () -> previous.verifyRegistration(null));
         assertThrows(IllegalStateException.class, () -> previous.verifyRegistration(second));
@@ -1438,7 +1439,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         admission.cleaned(1L, leaf);
         assertTrue(admission.canJoin(1L, b));
         admission.reserve(1L, b, "two");
-        ProcessBackend.Generation current = admission.beginLaunch(1L);
+        ProcessGeneration current = admission.beginLaunch(1L);
         assertFalse(admission.retired(previous));
         assertEquals(current, admission.generation(1L));
         assertTrue(admission.owns(1L, b, "two"));
@@ -2723,7 +2724,10 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
     // Inject a periodic frame with more active executions than sampled groups. The PID probes
     // used to exercise real JVM teardown do not produce counters themselves.
     private static void reportPeriodic(
-            Object child, Map<TaskGroupLocation, Long> executions, TaskLocation... samples)
+            ProcessBackend backend,
+            Object child,
+            Map<TaskGroupLocation, Long> executions,
+            TaskLocation... samples)
             throws IOException {
         Map<TaskLocation, SeaTunnelMetricsContext> snapshot = new HashMap<>();
         Map<TaskLocation, String> names = new HashMap<>();
@@ -2733,11 +2737,13 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         }
         ObjectDataInput input = Mockito.mock(ObjectDataInput.class);
         Mockito.doReturn(snapshot, names, executions).when(input).readObject();
-        ReflectionUtils.invoke(
-                child,
-                "handle",
-                new Class<?>[] {String.class, ObjectDataInput.class},
-                new Object[] {"report", input});
+        try {
+            ProcessEndpoint endpoint =
+                    (ProcessEndpoint) ReflectionUtils.getField(backend, "endpoint").get();
+            endpoint.handle((JobProcess) child, "report", input);
+        } catch (Exception failure) {
+            throw new IOException("Unable to inject metrics report", failure);
+        }
     }
 
     private static void runMetricsBatch(
@@ -2746,8 +2752,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             CompletableFuture<Void> reply,
             JobProcessMetrics.Backup expireDuringPreparation) {
         InvocationBuilder request = metricsRequest(reply);
-        try (MockedStatic<ProcessBackend> worker = Mockito.mockStatic(ProcessBackend.class)) {
-            worker.when(() -> ProcessBackend.prepareMetrics(Mockito.any(), Mockito.anyMap()))
+        try (MockedStatic<ProcessReports> worker = Mockito.mockStatic(ProcessReports.class)) {
+            worker.when(() -> ProcessReports.prepareMetrics(Mockito.any(), Mockito.anyMap()))
                     .thenAnswer(
                             call -> {
                                 Map<TaskLocation, SeaTunnelMetricsContext> batch =
@@ -2759,7 +2765,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                                 return request;
                             });
             queued.run();
-            worker.verify(() -> ProcessBackend.prepareMetrics(Mockito.any(), Mockito.anyMap()));
+            worker.verify(() -> ProcessReports.prepareMetrics(Mockito.any(), Mockito.anyMap()));
             Mockito.verify(request, Mockito.times(expireDuringPreparation == null ? 1 : 0))
                     .invoke();
         }
@@ -2851,7 +2857,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             capture.set(true);
             // An earlier write for 5 times out locally. Its late success releases only the
             // transport slot. Neither the next unsent batch nor a successful one may include 5.
-            reportPeriodic(child, executions, fifth);
+            reportPeriodic(manager, child, executions, fifth);
             JobProcessMetrics.Live live =
                     (JobProcessMetrics.Live) ReflectionUtils.getField(child, "liveMetrics").get();
             JobProcessMetrics.Backup initial =
@@ -2860,17 +2866,17 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             runMetricsBatch(queued.remove(0), Set.of(fifth), late, null);
             expireBackup(initial);
             assertFalse(late.isDone());
-            reportPeriodic(child, executions, first);
+            reportPeriodic(manager, child, executions, first);
             assertTrue(queued.isEmpty());
             late.complete(null);
             assertTrue(initial.uncertain());
 
-            reportPeriodic(child, executions, first, fifth);
+            reportPeriodic(manager, child, executions, first, fifth);
             JobProcessMetrics.Backup expired =
                     (JobProcessMetrics.Backup) ReflectionUtils.getField(live, "periodic").get();
             runMetricsBatch(queued.remove(0), Set.of(first), remote, expired);
             assertFalse(expired.uncertain());
-            reportPeriodic(child, executions, first, second, third, fifth);
+            reportPeriodic(manager, child, executions, first, second, third, fifth);
             capture.set(false);
             assertEquals(1, queued.size());
 
@@ -2890,7 +2896,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             runMetricsBatch(queued.remove(0), Set.of(first, second), remote, null);
             // A coalesced local tick must not make execution 4 depend on the outstanding RPC.
             capture.set(true);
-            reportPeriodic(child, executions, new TaskLocation(groups.get(3), 4L, 0));
+            reportPeriodic(manager, child, executions, new TaskLocation(groups.get(3), 4L, 0));
             capture.set(false);
             assertTrue(queued.isEmpty());
             groups.subList(0, 8).forEach(manager::cancel);

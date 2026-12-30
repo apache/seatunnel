@@ -48,7 +48,7 @@ import org.apache.seatunnel.engine.core.dag.logical.LogicalEdge;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalVertex;
 import org.apache.seatunnel.engine.core.parse.MultipleTableJobConfigParser;
 import org.apache.seatunnel.engine.server.process.ProcessBackend;
-import org.apache.seatunnel.engine.server.process.jvm.JobProcessReplies;
+import org.apache.seatunnel.engine.server.process.launcher.ProcessLauncher;
 
 import java.io.File;
 import java.io.IOException;
@@ -91,9 +91,7 @@ public class TestUtils {
 
     /** Use the same long-classpath handling as a job JVM, preserving the worker trace file. */
     public static Process startWorker(ProcessBuilder builder) throws IOException {
-        return File.separatorChar == '\\'
-                ? JobProcessReplies.startWindows(builder)
-                : builder.start();
+        return File.separatorChar == '\\' ? ProcessLauncher.startWindows(builder) : builder.start();
     }
 
     public static String getResource(String confFile) {

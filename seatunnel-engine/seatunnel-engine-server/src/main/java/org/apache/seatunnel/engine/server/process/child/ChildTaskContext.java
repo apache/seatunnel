@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server.process.jvm;
+package org.apache.seatunnel.engine.server.process.child;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
@@ -38,11 +38,11 @@ import java.util.concurrent.CompletionStage;
  * {@link TaskExecutionContext} used inside an isolated job JVM, routing cluster RPCs, metrics
  * restoration, and error counters through the owning worker's {@link JobProcessChannel}.
  */
-public final class ProcessTaskExecutionContext extends TaskExecutionContext {
+final class ChildTaskContext extends TaskExecutionContext {
     private final TaskIpc commands;
     private final TaskExecutionLease lease;
 
-    ProcessTaskExecutionContext(
+    ChildTaskContext(
             Task task,
             TaskExecutionService taskExecutionService,
             TaskIpc commands,

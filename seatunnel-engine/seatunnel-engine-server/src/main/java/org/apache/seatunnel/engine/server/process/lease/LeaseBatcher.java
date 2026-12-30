@@ -49,7 +49,7 @@ import java.util.function.Function;
  *       success can never complete an already-timed-out or canceled caller.
  * </ul>
  */
-public final class JobProcessOwnershipBatcher {
+public final class LeaseBatcher {
     private static final class Waiter {
         private final Set<OwnershipClaim> requested;
         private final CompletableFuture<Map<OwnershipClaim, Byte>> future =
@@ -71,7 +71,7 @@ public final class JobProcessOwnershipBatcher {
      */
     private boolean inFlight;
 
-    public JobProcessOwnershipBatcher(
+    public LeaseBatcher(
             Function<List<OwnershipClaim>, CompletionStage<byte[]>> sender, long batchTimeoutMs) {
         this.sender = sender;
         this.batchTimeoutMs = batchTimeoutMs;

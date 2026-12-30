@@ -425,11 +425,14 @@ public class DynamicSlotMasterFailoverIT {
         synchronized (backend) {
             child = lookup.invoke(backend, jobId);
         }
-        Field field = child.getClass().getDeclaredField("ownershipBatcher");
+        Field ownershipField = child.getClass().getDeclaredField("ownership");
+        ownershipField.setAccessible(true);
+        Object ownership = ownershipField.get(child);
+        Field field = ownership.getClass().getDeclaredField("ownershipBatcher");
         field.setAccessible(true);
         Object batcher;
-        synchronized (child) {
-            batcher = field.get(child);
+        synchronized (ownership) {
+            batcher = field.get(ownership);
         }
         Field sender = batcher.getClass().getDeclaredField("sender");
         sender.setAccessible(true);

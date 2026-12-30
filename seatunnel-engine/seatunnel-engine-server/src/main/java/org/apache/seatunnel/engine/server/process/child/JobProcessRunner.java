@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server.process.jvm;
+package org.apache.seatunnel.engine.server.process.child;
 
 import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
@@ -34,9 +34,11 @@ import org.apache.seatunnel.engine.server.execution.TaskServices;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.process.ipc.IpcBudget;
 import org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel;
+import org.apache.seatunnel.engine.server.process.ipc.ReplyChannel;
 import org.apache.seatunnel.engine.server.process.ipc.TaskIpc;
 import org.apache.seatunnel.engine.server.process.lease.ExecutionLeases;
 import org.apache.seatunnel.engine.server.process.lease.JobProcessLease;
+import org.apache.seatunnel.engine.server.process.resource.JobProcessCgroup;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 
@@ -46,7 +48,6 @@ import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.spi.impl.operationservice.OperationAccessor;
 
 import java.io.DataInputStream;
-import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -93,7 +94,7 @@ public final class JobProcessRunner implements CounterStateStore<String>, TaskRu
             TaskExecutionService taskExecutionService,
             TaskGroupLocation group,
             long executionId) {
-        return new ProcessTaskExecutionContext(
+        return new ChildTaskContext(
                 task, taskExecutionService, commands, executions.begin(group, executionId));
     }
 
@@ -177,26 +178,6 @@ public final class JobProcessRunner implements CounterStateStore<String>, TaskRu
         channel.close();
     }
 
-    /**
-     * Send only settings used by task execution. Keep credentials and cluster config out of IPC.
-     */
-    static void writeSettings(EngineConfig config, Path leaf, String session, OutputStream stream)
-            throws IOException {
-        DataOutputStream out = new DataOutputStream(stream);
-        out.writeUTF(leaf == null ? "" : leaf.toString());
-        out.writeUTF(session);
-        out.writeUTF(config.getTaskExecutionThreadShareMode().name());
-        out.writeInt(config.getTimerFlushPoolSize());
-        out.writeInt(config.getJobMetricsBackupInterval());
-        out.writeBoolean(config.isClassloaderCacheMode());
-        out.writeBoolean(config.isStainTraceEnabled());
-        out.writeInt(config.getStainTraceSampleRate());
-        out.writeInt(config.getStainTraceMaxTracesPerSecondPerWorker());
-        out.writeInt(config.getStainTraceMaxEntriesPerTrace());
-        out.writeBoolean(config.isStainTracePropagateToAllSplits());
-        out.flush();
-    }
-
     private static SeaTunnelConfig readSettings(DataInputStream in) throws IOException {
         SeaTunnelConfig settings = new SeaTunnelConfig();
         EngineConfig config = settings.getEngineConfig();
@@ -270,7 +251,7 @@ public final class JobProcessRunner implements CounterStateStore<String>, TaskRu
         System.setOut(System.err);
         InternalSerializationService serializer =
                 (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
-        OutputStream replies = JobProcessReplies.child();
+        OutputStream replies = ReplyChannel.child();
         JobProcessRunner runtime =
                 new JobProcessRunner(
                         Long.parseLong(args[0]), serializer, replies, Long.parseLong(args[1]));

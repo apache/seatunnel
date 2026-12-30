@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server.process;
+package org.apache.seatunnel.engine.server.process.resource;
 
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
@@ -43,7 +43,7 @@ import java.util.concurrent.TimeUnit;
  */
 @Slf4j
 public final class WorkerLoadProtection {
-    enum Trigger {
+    public enum Trigger {
         HEARTBEAT,
         LAUNCH,
         EXIT
@@ -68,11 +68,11 @@ public final class WorkerLoadProtection {
     private boolean sampleFailed;
     private Map<Path, CpuSample> previousCpu = Map.of();
 
-    WorkerLoadProtection(EngineConfig config) {
+    public WorkerLoadProtection(EngineConfig config) {
         this(config, new Object());
     }
 
-    WorkerLoadProtection(EngineConfig config, Object publicationLock) {
+    public WorkerLoadProtection(EngineConfig config, Object publicationLock) {
         this.publicationLock = publicationLock;
         this.config = config;
         this.memory =
@@ -134,7 +134,7 @@ public final class WorkerLoadProtection {
      * Account for each existing leaf by its unique path. A replacement at the same job ID must not
      * receive credit for memory already used by the old generation.
      */
-    synchronized void sample(Map<Long, Path> leaves, Trigger trigger) {
+    public synchronized void sample(Map<Long, Path> leaves, Trigger trigger) {
         try {
             long startedAt = System.nanoTime();
             long total = memory.getTotal();
@@ -343,12 +343,12 @@ public final class WorkerLoadProtection {
 
     // A sample started before the deployment acknowledgement can still contain pre-launch
     // free memory, even if it was published after the acknowledgement.
-    boolean observed(long readyAt) {
+    public boolean observed(long readyAt) {
         Sample view = latest;
         return view != null && view.timestamp - readyAt >= 0;
     }
 
-    long sampleAgeMillis() {
+    public long sampleAgeMillis() {
         Sample view = latest;
         return view == null
                 ? -1
@@ -363,7 +363,7 @@ public final class WorkerLoadProtection {
      * Memory exhaustion is immediate. Three hot CPU/heap samples pause admission and six healthy
      * samples below the lower thresholds restore it. GC time is per sample interval.
      */
-    void update(
+    public void update(
             double cpu,
             double heap,
             double used,
@@ -436,14 +436,14 @@ public final class WorkerLoadProtection {
         return Math.max(threshold / 2, threshold - margin);
     }
 
-    SystemLoadInfo systemLoad() {
+    public SystemLoadInfo systemLoad() {
         Sample view = latest;
         return view == null || System.nanoTime() - view.timestamp > MAX_AGE
                 ? null
                 : new SystemLoadInfo(view.used, view.cpu);
     }
 
-    String busy() {
+    public String busy() {
         if (!config.isWorkerLoadEnabled()) {
             return null;
         }
@@ -458,7 +458,7 @@ public final class WorkerLoadProtection {
      * In soft mode heap is only a lower bound for a new JVM. In hard mode charge the unused portion
      * of all outstanding budgets against actual free memory, including pending launches.
      */
-    long remaining(int jobs, int unsampled, long credit) {
+    public long remaining(int jobs, int unsampled, long credit) {
         if (!config.isWorkerLoadEnabled()) {
             return Integer.MAX_VALUE;
         }
@@ -473,12 +473,12 @@ public final class WorkerLoadProtection {
         return (view.available + credit) / perProcess - count;
     }
 
-    long usage(Path leaf) {
+    public long usage(Path leaf) {
         Sample view = latest;
         return view == null || leaf == null ? 0 : view.usage.getOrDefault(leaf, 0L);
     }
 
-    boolean full(Path leaf) {
+    public boolean full(Path leaf) {
         return usage(leaf) > perProcess * config.getWorkerLoadMaxSystemMemoryUsage();
     }
 

@@ -21,7 +21,7 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.JobRunIdentity;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
-import org.apache.seatunnel.engine.server.process.lease.JobProcessOwnershipBatcher;
+import org.apache.seatunnel.engine.server.process.lease.LeaseBatcher;
 import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupOwnershipOperation;
 import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupOwnershipOperation.OwnershipClaim;
 
@@ -190,8 +190,8 @@ class CheckTaskGroupOwnershipOperationTest {
 
         List<List<OwnershipClaim>> sent = new ArrayList<>();
         List<CompletableFuture<byte[]>> replies = new ArrayList<>();
-        JobProcessOwnershipBatcher batcher =
-                new JobProcessOwnershipBatcher(
+        LeaseBatcher batcher =
+                new LeaseBatcher(
                         groups -> {
                             sent.add(groups);
                             CompletableFuture<byte[]> future = new CompletableFuture<>();
@@ -238,8 +238,8 @@ class CheckTaskGroupOwnershipOperationTest {
         AtomicInteger maxConcurrent = new AtomicInteger();
         CompletableFuture<byte[]> stalledTransport = new CompletableFuture<>();
 
-        JobProcessOwnershipBatcher batcher =
-                new JobProcessOwnershipBatcher(
+        LeaseBatcher batcher =
+                new LeaseBatcher(
                         groups -> {
                             int n = calls.incrementAndGet();
                             int current = inFlightNow.incrementAndGet();
@@ -339,8 +339,8 @@ class CheckTaskGroupOwnershipOperationTest {
         OwnershipClaim g = claim(1L, 1, 1L);
         CompletableFuture<byte[]> first = new CompletableFuture<>();
         AtomicInteger calls = new AtomicInteger();
-        JobProcessOwnershipBatcher batcher =
-                new JobProcessOwnershipBatcher(
+        LeaseBatcher batcher =
+                new LeaseBatcher(
                         groups -> {
                             if (calls.incrementAndGet() == 1) {
                                 return first;
@@ -358,9 +358,9 @@ class CheckTaskGroupOwnershipOperationTest {
 
         // Trigger a synchronous chain of 5000 already-failed futures via re-entrant check().
         AtomicInteger stormCalls = new AtomicInteger();
-        AtomicReference<JobProcessOwnershipBatcher> ref = new AtomicReference<>();
-        JobProcessOwnershipBatcher storm =
-                new JobProcessOwnershipBatcher(
+        AtomicReference<LeaseBatcher> ref = new AtomicReference<>();
+        LeaseBatcher storm =
+                new LeaseBatcher(
                         groups -> {
                             int n = stormCalls.incrementAndGet();
                             if (n < 5000) {

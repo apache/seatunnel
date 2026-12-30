@@ -15,16 +15,17 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server.process.jvm;
+package org.apache.seatunnel.engine.server.process.launcher;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.process.resource.JobProcessCgroup;
 
 import java.nio.file.Path;
 import java.util.concurrent.CompletionStage;
 
 /** Observes one process, never the current process for a job ID. */
-final class ProcessWatch {
-    private ProcessWatch() {}
+final class ProcessMonitor {
+    private ProcessMonitor() {}
 
     /** Register before bootstrap I/O. A fallback observer still requires abandoning the launch. */
     static CompletionStage<Boolean> observe(Process process, Path leaf) {

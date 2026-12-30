@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server.process.jvm;
+package org.apache.seatunnel.engine.server.process.resource;
 
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 
@@ -118,7 +118,7 @@ public final class JobProcessCgroup {
     }
 
     /** Configure the leaf before starting the launcher so JVM initialization is also charged. */
-    Path prepare(long jobId, Consumer<Path> cleanupFailed) throws IOException {
+    public Path prepare(long jobId, Consumer<Path> cleanupFailed) throws IOException {
         Path leaf =
                 Files.createDirectory(root.resolve("seatunnel-" + jobId + "-" + UUID.randomUUID()));
         try {
@@ -156,7 +156,7 @@ public final class JobProcessCgroup {
     }
 
     /** The worker supplied this generation's path over stdin before starting any connector. */
-    static void killOwnGroup(Path leaf, long jobId) {
+    public static void killOwnGroup(Path leaf, long jobId) {
         try {
             String pid = Long.toString(ProcessHandle.current().pid());
             if (leaf.getFileName().toString().startsWith("seatunnel-" + jobId + "-")
@@ -169,7 +169,7 @@ public final class JobProcessCgroup {
     }
 
     /** A connector may have forked descendants. Only kill processes in this unique generation. */
-    static boolean remove(Path leaf) {
+    public static boolean remove(Path leaf) {
         try {
             String events = read(leaf, "memory.events");
             if (!events.lines().anyMatch("oom_kill 0"::equals)) {

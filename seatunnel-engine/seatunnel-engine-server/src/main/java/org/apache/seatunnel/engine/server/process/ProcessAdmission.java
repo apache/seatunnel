@@ -18,7 +18,6 @@
 package org.apache.seatunnel.engine.server.process;
 
 import org.apache.seatunnel.engine.core.job.JobRunIdentity;
-import org.apache.seatunnel.engine.server.process.ProcessBackend.Generation;
 import org.apache.seatunnel.engine.server.process.ipc.IpcBudget;
 
 import java.nio.file.Path;
@@ -60,7 +59,7 @@ final class ProcessAdmission {
     }
 
     /** Publish only the negotiated reduction of the current generation's existing charge. */
-    void confirm(Generation generation, int accepted) {
+    void confirm(ProcessGeneration generation, int accepted) {
         JobAllocation job = jobs.get(generation.jobId);
         if (job == null || job.generation != generation || accepted > job.budget.frame) {
             throw new IllegalStateException("Unexpected IPC budget for job " + generation.jobId);
@@ -71,7 +70,7 @@ final class ProcessAdmission {
     static final class JobAllocation {
         private final JobRunIdentity owner;
         private final Set<String> sequences = new HashSet<>();
-        private Generation generation;
+        private ProcessGeneration generation;
         private Path cleanup;
 
         private IpcBudget budget;
@@ -126,12 +125,12 @@ final class ProcessAdmission {
         }
     }
 
-    Generation generation(long id) {
+    ProcessGeneration generation(long id) {
         JobAllocation job = jobs.get(id);
         return job == null ? null : job.generation;
     }
 
-    Iterable<Generation> generations() {
+    Iterable<ProcessGeneration> generations() {
         return () ->
                 jobs.values().stream()
                         .map(job -> job.generation)
@@ -139,17 +138,17 @@ final class ProcessAdmission {
                         .iterator();
     }
 
-    Generation beginLaunch(long id) {
+    ProcessGeneration beginLaunch(long id) {
         // Direct execution has no slot or run envelope.
         JobAllocation job = jobs.computeIfAbsent(id, ignored -> allocate(null));
         if (job.generation != null || job.cleanup != null) {
             throw new IllegalStateException("Previous generation still owns job " + id);
         }
-        job.generation = new Generation(id, job.owner, job.budget.frame);
+        job.generation = new ProcessGeneration(id, job.owner, job.budget.frame);
         return job.generation;
     }
 
-    boolean retired(Generation expected) {
+    boolean retired(ProcessGeneration expected) {
         JobAllocation job = jobs.get(expected.jobId);
         if (job == null || job.generation != expected) {
             return false;
@@ -161,7 +160,7 @@ final class ProcessAdmission {
         return true;
     }
 
-    void retainCleanup(Generation expected, Path leaf) {
+    void retainCleanup(ProcessGeneration expected, Path leaf) {
         JobAllocation job = jobs.get(expected.jobId);
         if (job != null && job.generation == expected) {
             job.cleanup = leaf;

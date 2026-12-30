@@ -58,10 +58,11 @@ import org.apache.seatunnel.engine.server.execution.TestTask;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.process.ProcessBackend;
+import org.apache.seatunnel.engine.server.process.child.JobProcessRunner;
 import org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel;
-import org.apache.seatunnel.engine.server.process.jvm.JobProcessCgroup;
-import org.apache.seatunnel.engine.server.process.jvm.JobProcessReplies;
-import org.apache.seatunnel.engine.server.process.jvm.JobProcessRunner;
+import org.apache.seatunnel.engine.server.process.ipc.ReplyChannel;
+import org.apache.seatunnel.engine.server.process.launcher.ProcessLauncher;
+import org.apache.seatunnel.engine.server.process.resource.JobProcessCgroup;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
@@ -412,7 +413,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     public static final class ClassPathProbe {
         public static void main(String[] args) throws IOException {
             Files.writeString(Path.of(args[0]), System.getProperty("java.class.path"));
-            try (OutputStream reply = JobProcessReplies.connect(System.in)) {
+            try (OutputStream reply = ReplyChannel.connect(System.in)) {
                 System.in.read();
             }
         }
@@ -440,11 +441,11 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                                 observed.toString())
                         .redirectError(ProcessBuilder.Redirect.INHERIT);
         if (failToStart) {
-            assertThrows(IOException.class, () -> JobProcessReplies.startWindows(builder));
+            assertThrows(IOException.class, () -> ProcessLauncher.startWindows(builder));
         } else {
-            Process probe = JobProcessReplies.startWindows(builder);
+            Process probe = ProcessLauncher.startWindows(builder);
             try {
-                try (InputStream reply = JobProcessReplies.listen(probe).get()) {
+                try (InputStream reply = ProcessLauncher.listenForWindowsReply(probe).get()) {
                     assertTrue(probe.isAlive());
                     Assertions.assertFalse(
                             Files.exists(Path.of(builder.command().get(2).substring(1))));
@@ -473,7 +474,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         Mockito.when(process.onExit()).thenReturn(exit);
         Mockito.when(process.isAlive()).thenReturn(true);
         try {
-            var replies = JobProcessReplies.listen(process);
+            var replies = ReplyChannel.listen(process);
             byte[] bootstrap = settings.toByteArray();
             var accepted =
                     CompletableFuture.supplyAsync(
@@ -487,16 +488,14 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             if (wrongToken) {
                 byte[] bad = bootstrap.clone();
                 bad[bad.length - 1] ^= 1;
-                try (OutputStream rogue =
-                        JobProcessReplies.connect(new ByteArrayInputStream(bad))) {
+                try (OutputStream rogue = ReplyChannel.connect(new ByteArrayInputStream(bad))) {
                     rogue.write(99);
                     rogue.flush();
                 }
                 Thread.sleep(50);
                 Assertions.assertFalse(accepted.isDone());
             }
-            try (OutputStream child =
-                    JobProcessReplies.connect(new ByteArrayInputStream(bootstrap))) {
+            try (OutputStream child = ReplyChannel.connect(new ByteArrayInputStream(bootstrap))) {
                 child.write(42);
                 child.flush();
                 try (InputStream worker = accepted.get(5, TimeUnit.SECONDS)) {
@@ -517,10 +516,10 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         Mockito.when(process.onExit()).thenReturn(exit);
         Mockito.when(process.isAlive()).thenReturn(false);
         try {
-            var replies = JobProcessReplies.listen(process);
+            var replies = ReplyChannel.listen(process);
             byte[] bad = settings.toByteArray();
             bad[bad.length - 1] ^= 1;
-            try (OutputStream rogue = JobProcessReplies.connect(new ByteArrayInputStream(bad))) {
+            try (OutputStream rogue = ReplyChannel.connect(new ByteArrayInputStream(bad))) {
                 assertThrows(IOException.class, replies::get);
             }
         } finally {

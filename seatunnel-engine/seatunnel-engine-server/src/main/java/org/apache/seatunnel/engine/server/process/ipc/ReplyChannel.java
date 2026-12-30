@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server.process.jvm;
+package org.apache.seatunnel.engine.server.process.ipc;
 
 import org.apache.seatunnel.common.utils.function.SupplierWithException;
 
@@ -34,110 +34,25 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
-import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
-import java.util.List;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** Keep JVM startup logs, native stdout and thread dumps out of the binary reply stream. */
 @Slf4j
-public final class JobProcessReplies {
+public final class ReplyChannel {
     private static final boolean WINDOWS = File.separatorChar == '\\';
     // The parent and child can have different java.net.preferIPv6Addresses settings.
     private static final String LOOPBACK = "127.0.0.1";
     private static final int TIMEOUT_MS = 60_000;
     private static final int TOKEN_BYTES = 32;
 
-    // Only remember files created by this launcher. A job JVM can outlive the worker, so
-    // remove its classpath as soon as it reaches main(), keeping onExit as a startup fallback.
-    private static final Map<Process, Path> ARGUMENT_FILES = new ConcurrentHashMap<>();
+    private ReplyChannel() {}
 
-    private JobProcessReplies() {}
-
-    static Process start(ProcessBuilder builder, Path leaf) throws IOException {
-        if (WINDOWS) {
-            builder.redirectOutput(ProcessBuilder.Redirect.INHERIT);
-            return startWindows(builder);
-        }
-        // Pass paths positionally. Move into the cgroup before exec, and preserve the PID and
-        // inherited stdout pipe on fd 3 before the JVM can write even its first byte.
-        builder.command()
-                .addAll(
-                        0,
-                        List.of(
-                                "/bin/sh",
-                                "-ec",
-                                "if [ -n \"$1\" ]; then echo $$ > \"$1/cgroup.procs\" || exit 125; fi; "
-                                        + "shift; exec \"$@\" 3>&1 1>&2",
-                                "seatunnel-job",
-                                leaf == null ? "" : leaf.toString()));
-        return builder.start();
-    }
-
-    /** Keep a long expanded driver/connector class path below the Windows command line limit. */
-    public static Process startWindows(ProcessBuilder builder) throws IOException {
-        List<String> command = builder.command();
-        if (String.join(" ", command).length() < 30_000) {
-            return builder.start();
-        }
-        int index = command.indexOf("-cp") + 1;
-        if (index == 0 || index >= command.size()) {
-            throw new IOException("Missing job JVM class path");
-        }
-        Path args = Files.createTempFile("seatunnel-job-classpath-", ".args");
-        try {
-            // The native launcher, not the JVM's file.encoding, reads this single quoted value.
-            Charset encoding =
-                    Charset.forName(
-                            System.getProperty(
-                                    "native.encoding",
-                                    System.getProperty(
-                                            "sun.jnu.encoding", Charset.defaultCharset().name())));
-            String classPath =
-                    command.get(index)
-                            .replace("\\", "\\\\")
-                            .replace("\"", "\\\"")
-                            .replace("\r", "\\r")
-                            .replace("\n", "\\n");
-            Files.writeString(args, "\"" + classPath + "\"", encoding);
-            command.set(index, "@" + args);
-            Process process = builder.start();
-            ARGUMENT_FILES.put(process, args);
-            process.onExit().thenRun(() -> removeArgs(process));
-            return process;
-        } catch (IOException | RuntimeException error) {
-            removeArgs(args);
-            throw error;
-        }
-    }
-
-    private static void removeArgs(Process process) {
-        Path args = ARGUMENT_FILES.remove(process);
-        if (args != null) {
-            removeArgs(args);
-        }
-    }
-
-    private static void removeArgs(Path args) {
-        try {
-            Files.deleteIfExists(args);
-        } catch (IOException e) {
-            log.warn("Cannot remove job class path file {}", args, e);
-        }
-    }
-
-    static SupplierWithException<InputStream, IOException> worker(Process process)
-            throws IOException {
-        return WINDOWS ? listen(process) : process::getInputStream;
-    }
-
-    static OutputStream child() throws IOException {
+    public static OutputStream child() throws IOException {
         if (WINDOWS) {
             return connect(System.in);
         }
@@ -151,6 +66,11 @@ public final class JobProcessReplies {
      */
     public static SupplierWithException<InputStream, IOException> listen(Process process)
             throws IOException {
+        return listen(process, () -> {});
+    }
+
+    public static SupplierWithException<InputStream, IOException> listen(
+            Process process, Runnable connected) throws IOException {
         byte[] token = new byte[TOKEN_BYTES];
         new SecureRandom().nextBytes(token);
         ServerSocket listener = new ServerSocket(0, 1, InetAddress.getByName(LOOPBACK));
@@ -193,7 +113,7 @@ public final class JobProcessReplies {
                         if (!MessageDigest.isEqual(token, input.readNBytes(TOKEN_BYTES))) {
                             throw new IOException("Unexpected job reply peer");
                         }
-                        removeArgs(process);
+                        connected.run();
                         peer.setSoTimeout(0);
                         return input;
                     } catch (IOException e) {

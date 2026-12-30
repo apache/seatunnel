@@ -15,27 +15,140 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server.process.jvm;
+package org.apache.seatunnel.engine.server.process.launcher;
 
 import org.apache.seatunnel.common.utils.function.SupplierWithException;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.process.child.JobProcessRunner;
 import org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel;
+import org.apache.seatunnel.engine.server.process.ipc.ReplyChannel;
+import org.apache.seatunnel.engine.server.process.resource.JobProcessCgroup;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.DataOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.Charset;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /** Owns startup and termination of one local JVM. It never decides which tasks may run. */
 @Slf4j
-public final class ProcessDriver {
+public final class ProcessLauncher {
+    private static final boolean WINDOWS = File.separatorChar == '\\';
+    // Only remember files created by this launcher. A job JVM can outlive the worker, so
+    // remove its classpath as soon as it reaches main(), keeping onExit as a startup fallback.
+    private static final Map<Process, Path> ARGUMENT_FILES = new ConcurrentHashMap<>();
+
+    static Process start(ProcessBuilder builder, Path leaf) throws IOException {
+        if (WINDOWS) {
+            builder.redirectOutput(ProcessBuilder.Redirect.INHERIT);
+            return startWindows(builder);
+        }
+        // Pass paths positionally. Move into the cgroup before exec, and preserve the PID and
+        // inherited stdout pipe on fd 3 before the JVM can write even its first byte.
+        builder.command()
+                .addAll(
+                        0,
+                        List.of(
+                                "/bin/sh",
+                                "-ec",
+                                "if [ -n \"$1\" ]; then echo $$ > \"$1/cgroup.procs\" || exit 125; fi; "
+                                        + "shift; exec \"$@\" 3>&1 1>&2",
+                                "seatunnel-job",
+                                leaf == null ? "" : leaf.toString()));
+        return builder.start();
+    }
+
+    /** Keep a long expanded driver/connector class path below the Windows command line limit. */
+    public static Process startWindows(ProcessBuilder builder) throws IOException {
+        List<String> command = builder.command();
+        if (String.join(" ", command).length() < 30_000) {
+            return builder.start();
+        }
+        int index = command.indexOf("-cp") + 1;
+        if (index == 0 || index >= command.size()) {
+            throw new IOException("Missing job JVM class path");
+        }
+        Path args = Files.createTempFile("seatunnel-job-classpath-", ".args");
+        try {
+            // The native launcher, not the JVM's file.encoding, reads this single quoted value.
+            Charset encoding =
+                    Charset.forName(
+                            System.getProperty(
+                                    "native.encoding",
+                                    System.getProperty(
+                                            "sun.jnu.encoding", Charset.defaultCharset().name())));
+            String classPath =
+                    command.get(index)
+                            .replace("\\", "\\\\")
+                            .replace("\"", "\\\"")
+                            .replace("\r", "\\r")
+                            .replace("\n", "\\n");
+            Files.writeString(args, "\"" + classPath + "\"", encoding);
+            command.set(index, "@" + args);
+            Process process = builder.start();
+            ARGUMENT_FILES.put(process, args);
+            process.onExit().thenRun(() -> removeArgs(process));
+            return process;
+        } catch (IOException | RuntimeException error) {
+            removeArgs(args);
+            throw error;
+        }
+    }
+
+    public static SupplierWithException<InputStream, IOException> listenForWindowsReply(
+            Process process) throws IOException {
+        return ReplyChannel.listen(process, () -> removeArgs(process));
+    }
+
+    private static void removeArgs(Process process) {
+        Path args = ARGUMENT_FILES.remove(process);
+        if (args != null) {
+            removeArgs(args);
+        }
+    }
+
+    private static void removeArgs(Path args) {
+        try {
+            Files.deleteIfExists(args);
+        } catch (IOException e) {
+            log.warn("Cannot remove job class path file {}", args, e);
+        }
+    }
+
+    /**
+     * Send only settings used by task execution. Keep credentials and cluster config out of IPC.
+     */
+    private static void writeSettings(
+            EngineConfig config, Path leaf, String session, OutputStream stream)
+            throws IOException {
+        DataOutputStream out = new DataOutputStream(stream);
+        out.writeUTF(leaf == null ? "" : leaf.toString());
+        out.writeUTF(session);
+        out.writeUTF(config.getTaskExecutionThreadShareMode().name());
+        out.writeInt(config.getTimerFlushPoolSize());
+        out.writeInt(config.getJobMetricsBackupInterval());
+        out.writeBoolean(config.isClassloaderCacheMode());
+        out.writeBoolean(config.isStainTraceEnabled());
+        out.writeInt(config.getStainTraceSampleRate());
+        out.writeInt(config.getStainTraceMaxTracesPerSecondPerWorker());
+        out.writeInt(config.getStainTraceMaxEntriesPerTrace());
+        out.writeBoolean(config.isStainTracePropagateToAllSplits());
+        out.flush();
+    }
+
     private final long jobId;
     private final String session;
     private Path leaf;
@@ -44,7 +157,7 @@ public final class ProcessDriver {
     // No OS resources have been allocated yet. Once forked, this also waits for OS exit.
     private CompletionStage<Boolean> cleanup = CompletableFuture.completedFuture(true);
 
-    public ProcessDriver(long jobId, String session) {
+    public ProcessLauncher(long jobId, String session) {
         this.session = session;
         this.jobId = jobId;
     }
@@ -69,7 +182,7 @@ public final class ProcessDriver {
         }
         try {
             check.verify();
-            process = JobProcessReplies.start(builder, leaf);
+            process = start(builder, leaf);
         } catch (IOException | RuntimeException | Error error) {
             cleanup =
                     CompletableFuture.completedFuture(
@@ -79,17 +192,18 @@ public final class ProcessDriver {
         // If neither observer can be installed, retain the charge until OS death is verified.
         cleanup = CompletableFuture.completedFuture(false);
         try {
-            cleanup = ProcessWatch.observe(process, leaf);
+            cleanup = ProcessMonitor.observe(process, leaf);
         } catch (RuntimeException | Error failure) {
             try {
-                cleanup = ProcessWatch.observeHandle(process, leaf);
+                cleanup = ProcessMonitor.observeHandle(process, leaf);
             } catch (RuntimeException | Error fallbackFailure) {
                 failure.addSuppressed(fallbackFailure);
             }
             throw failure;
         }
-        SupplierWithException<InputStream, IOException> replies = JobProcessReplies.worker(process);
-        JobProcessRunner.writeSettings(config, leaf, session, process.getOutputStream());
+        SupplierWithException<InputStream, IOException> replies =
+                WINDOWS ? listenForWindowsReply(process) : process::getInputStream;
+        writeSettings(config, leaf, session, process.getOutputStream());
         return replies;
     }
 
