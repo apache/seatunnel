@@ -32,6 +32,7 @@ import org.apache.paimon.catalog.Catalog;
 import org.apache.paimon.catalog.CatalogContext;
 import org.apache.paimon.catalog.CatalogFactory;
 import org.apache.paimon.catalog.Identifier;
+import org.apache.paimon.data.BinaryString;
 import org.apache.paimon.data.GenericRow;
 import org.apache.paimon.options.Options;
 import org.apache.paimon.predicate.Predicate;
@@ -46,6 +47,8 @@ import org.apache.paimon.types.RowType;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -69,25 +72,39 @@ public class PaimonDynamicOptionsTest {
     @Test
     public void testNotBetweenReadsExactRowsThroughSource(@TempDir Path directory)
             throws Exception {
+        assertEquals(
+                Arrays.asList("[0]", "[4]"),
+                readThroughSource(
+                        directory,
+                        appendTable("avro").column("v", DataTypes.INT()).build(),
+                        "SELECT v FROM test_table WHERE v NOT BETWEEN 1 AND 3",
+                        GenericRow.of(0),
+                        GenericRow.of(1),
+                        GenericRow.of(2),
+                        GenericRow.of(3),
+                        GenericRow.of(4),
+                        GenericRow.of((Object) null)));
+    }
+
+    private static Schema.Builder appendTable(String format) {
+        return Schema.newBuilder().option("bucket", "-1").option("file.format", format);
+    }
+
+    /** Writes the rows to a real local table and returns the rows the source emits, sorted. */
+    private static List<String> readThroughSource(
+            Path directory, Schema schema, String query, GenericRow... rows) throws Exception {
         Options options = new Options();
         options.set("warehouse", directory.toUri().toString());
         try (Catalog catalog = CatalogFactory.createCatalog(CatalogContext.create(options))) {
             catalog.createDatabase("test_db", false);
             Identifier id = Identifier.create("test_db", "test_table");
-            catalog.createTable(
-                    id,
-                    Schema.newBuilder()
-                            .column("v", DataTypes.INT())
-                            .option("bucket", "-1")
-                            .option("file.format", "avro")
-                            .build(),
-                    false);
+            catalog.createTable(id, schema, false);
             Table table = catalog.getTable(id);
             BatchWriteBuilder writeBuilder = table.newBatchWriteBuilder();
             try (BatchTableWrite writer = writeBuilder.newWrite();
                     BatchTableCommit commit = writeBuilder.newCommit()) {
-                for (Integer value : new Integer[] {0, 1, 2, 3, 4, null}) {
-                    writer.write(GenericRow.of(value));
+                for (GenericRow row : rows) {
+                    writer.write(row);
                 }
                 commit.commit(writer.prepareCommit());
             }
@@ -95,7 +112,7 @@ public class PaimonDynamicOptionsTest {
             config.put("warehouse", directory.toUri().toString());
             config.put("database", "test_db");
             config.put("table", "test_table");
-            config.put("query", "SELECT v FROM test_table WHERE v NOT BETWEEN 1 AND 3");
+            config.put("query", query);
             ReadonlyConfig readonlyConfig = ReadonlyConfig.fromMap(config);
             try (PaimonCatalog sourceCatalog = new PaimonCatalog("paimon", readonlyConfig)) {
                 sourceCatalog.open();
@@ -127,13 +144,13 @@ public class PaimonDynamicOptionsTest {
                     reader.open();
                     reader.addSplits(splits);
                     reader.handleNoMoreSplits();
-                    List<Integer> actual = new ArrayList<>();
+                    List<String> actual = new ArrayList<>();
                     Collector<SeaTunnelRow> collector = mock(Collector.class);
                     when(collector.getCheckpointLock()).thenReturn(new Object());
                     doAnswer(
                                     call -> {
                                         SeaTunnelRow row = call.getArgument(0);
-                                        actual.add((Integer) row.getField(0));
+                                        actual.add(Arrays.toString(row.getFields()));
                                         return null;
                                     })
                             .when(collector)
@@ -142,12 +159,45 @@ public class PaimonDynamicOptionsTest {
                         reader.pollNext(collector);
                     }
                     Collections.sort(actual);
-                    assertEquals(Arrays.asList(0, 4), actual);
+                    return actual;
                 } finally {
                     reader.close();
                     enumerator.close();
                 }
             }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"avro", "orc", "parquet"})
+    public void testFilterOnColumnsThatAreNotSelected(String format, @TempDir Path directory)
+            throws Exception {
+        String[][] cases = {
+            {"SELECT id FROM test_table WHERE v = 'b'", "[[2]]"},
+            {"SELECT id FROM test_table WHERE v IN ('a', 'c')", "[[1], [3]]"},
+            {"SELECT id FROM test_table WHERE v IS NULL", "[[4]]"},
+            {"SELECT id FROM test_table WHERE v = 'b' OR id = 3", "[[2], [3]]"},
+            {"SELECT id FROM test_table WHERE n > 10 AND v <> 'b'", "[[3]]"},
+            {"SELECT n, id FROM test_table WHERE v = 'b'", "[[20, 2]]"},
+            {"SELECT v FROM test_table WHERE v = 'b'", "[[b]]"},
+            {"SELECT * FROM test_table WHERE v = 'b'", "[[2, b, 20]]"},
+            {"SELECT id FROM test_table", "[[1], [2], [3], [4]]"}
+        };
+        for (int i = 0; i < cases.length; i++) {
+            List<String> actual =
+                    readThroughSource(
+                            directory.resolve(String.valueOf(i)),
+                            appendTable(format)
+                                    .column("id", DataTypes.INT())
+                                    .column("v", DataTypes.STRING())
+                                    .column("n", DataTypes.INT())
+                                    .build(),
+                            cases[i][0],
+                            GenericRow.of(1, BinaryString.fromString("a"), 10),
+                            GenericRow.of(2, BinaryString.fromString("b"), 20),
+                            GenericRow.of(3, BinaryString.fromString("c"), 30),
+                            GenericRow.of(4, null, 40));
+            assertEquals(cases[i][1], actual.toString(), cases[i][0]);
         }
     }
 

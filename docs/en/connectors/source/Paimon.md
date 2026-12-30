@@ -133,7 +133,7 @@ The file path of `hdfs-site.xml`. This option is deprecated; prefer `paimon.hado
 The filter condition of the table read. For example: `select * from st_test where id > 100`. If not specified, all rows are read.
 Currently, where conditions only support <, <=, >, >=, =, !=, or, and,is null, is not null, between...and, in, not in, like, and others are not supported.
 The Having, Group By, Order By clauses are currently unsupported, because these clauses are not supported by Paimon.
-you can also project specific columns, for example: select id, name from st_test where id > 100.
+you can also project specific columns, for example: select id, name from st_test where id > 100. The filter can also use columns that are not selected.
 
 Supports dynamic options settings:
 ```sql
