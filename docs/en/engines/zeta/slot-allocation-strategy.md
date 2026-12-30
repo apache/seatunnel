@@ -108,6 +108,6 @@ $$
 
 `SLOT_RATIO` selects the worker with the lowest fraction of occupied slots.
 
-For each fixed-slot request, the scheduler uses the latest worker report to count slots held by other jobs. It also counts slots reserved for the current job, including requests still in flight. Once the worker reports a reservation, it counts only once.
+For each fixed-slot request, the scheduler uses the latest worker report to count slots held by other jobs. It counts those slots even when only one worker is eligible for the first request. It also counts slots reserved for the current job, including requests still in flight. Once the worker reports a reservation, it counts only once.
 
 For example, suppose two workers have ten slots each. Job A reserves one slot on the first worker. If job B then takes three slots on the second worker, job A's next request goes to the first worker (1/10 versus 3/10).
