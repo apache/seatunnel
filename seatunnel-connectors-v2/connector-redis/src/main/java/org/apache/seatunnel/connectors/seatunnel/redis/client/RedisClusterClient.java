@@ -182,7 +182,6 @@ public class RedisClusterClient extends RedisClient {
         // the format is "Node Index:Node cursor"
         int nodeIndex = 0;
         String nodeCursor = cursor;
-        boolean isFirstScan = !cursor.contains(":");
 
         if (!ScanParams.SCAN_POINTER_START.equals(cursor) && cursor.contains(":")) {
             String[] parts = cursor.split(":", 2);
@@ -214,7 +213,7 @@ public class RedisClusterClient extends RedisClient {
         resultKeys = new ArrayList<>(scanResult.getResult());
 
         // Generate the next cursor
-        if (!isFirstScan && ScanParams.SCAN_POINTER_START.equals(scanResult.getCursor())) {
+        if (ScanParams.SCAN_POINTER_START.equals(scanResult.getCursor())) {
             // The current node scan has been completed. Move to the next node
             nodeIndex++;
             if (nodeIndex < nodes.size()) {
