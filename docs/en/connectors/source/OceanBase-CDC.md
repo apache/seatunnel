@@ -59,6 +59,8 @@ Before using `OceanBase-CDC`, make sure the monitored tenant satisfies these req
 2. OceanBase Binlog Service is deployed and enabled for incremental subscription.
 3. The JDBC `url` points to a MySQL-compatible endpoint that SeaTunnel can use for snapshot reads.
 4. The configured account can read the captured tables and subscribe to incremental changes.
+5. For `timestamp` and `earliest`, run `SHOW BINARY LOGS` with the job account on the binlog
+   endpoint to check that it can list the retained files.
 
 ## Source Options
 

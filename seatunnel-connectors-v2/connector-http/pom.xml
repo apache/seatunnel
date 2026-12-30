@@ -57,6 +57,7 @@
         <module>connector-http-splunk</module>
         <module>connector-http-asana</module>
         <module>connector-http-dremio</module>
+        <module>connector-http-gong</module>
         <module>connector-http-datadog</module>
         <module>connector-http-aws-cloudtrail</module>
         <module>connector-http-intercom</module>
