@@ -814,6 +814,16 @@ If you project a timestamp as a string in the source query and keep it a `STRING
 - **Impact**: `WHERE` can keep fewer rows, and `CASE WHEN`, `IF` and `MULTI_IF` can take the other branch. For example, `WHERE status <> 'deleted'` no longer returns rows where `status` is NULL.
 - **Migration Guide**: To keep these rows, add `OR status IS NULL`. Remove NULL from `NOT IN` lists. See [NULL in conditions](../../transforms/sql.md#null-in-conditions). No configuration change is needed.
 
+### DataValidator rules for missing fields
+
+Previously, [DataValidator](../../transforms/data-validator.md) failed to initialize
+when the input schema lacked a field named in `field_rules`. It now logs a warning
+and skips that field's rules, even with `row_error_handle_way = FAIL`. Rules for
+present fields still run. If all configured fields are missing, every row passes through.
+
+If your job must fail when a required field is missing, check the input schema
+before submitting the job. A `NOT_NULL` rule only checks values in an existing field.
+
 ### DataValidator Array Length
 
 The `LENGTH` rule now counts array elements rather than characters in the

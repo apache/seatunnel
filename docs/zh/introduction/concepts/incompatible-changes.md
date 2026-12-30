@@ -689,6 +689,14 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
 - **影响**：`WHERE` 保留的行可能减少，`CASE WHEN`、`IF` 和 `MULTI_IF` 可能选择另一个分支。例如，`WHERE status <> 'deleted'` 不再返回 `status` 为 NULL 的行。
 - **迁移指南**：如需保留这些行，请添加 `OR status IS NULL`。请从 `NOT IN` 列表中移除 NULL。参见[条件中的 NULL](../../transforms/sql.md#条件中的-null)。无需修改配置。
 
+### DataValidator 对缺失字段的处理
+
+此前，输入表缺少 `field_rules` 中指定的字段时，[DataValidator](../../transforms/data-validator.md) 会初始化失败。
+现在，即使设置了 `row_error_handle_way = FAIL`，DataValidator 也会记录警告，跳过缺失字段的规则，并继续校验其他字段。
+如果配置的字段全部缺失，所有数据行都将原样通过。
+
+如果缺少必需字段时需要阻止作业运行，请在提交作业前检查输入表结构。`NOT_NULL` 规则只检查已有字段的值是否为 `NULL`。
+
 ### DataValidator 数组长度
 
 `LENGTH` 规则现在计算数组元素个数，而非数组的 Java 标识字符串长度。
