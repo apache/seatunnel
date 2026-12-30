@@ -31,6 +31,7 @@ import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
 import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestoreOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -1797,6 +1798,248 @@ public class CheckpointCoordinatorTest
 
             Assertions.assertTrue(coordinator.waitCheckpointCoordinatorComplete().isDone());
             Assertions.assertEquals(0, coordinator.getConsecutiveFailedCounter());
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    @Test
+    void testCheckpointRestoreOrdersCoordinatorTasksBeforeWorkers() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            ActionStateKey sinkKey = new ActionStateKey("sink-action");
+            TaskGroupLocation coordGroup = new TaskGroupLocation(1L, 1, 1L);
+            TaskGroupLocation workerGroup = new TaskGroupLocation(1L, 1, 2L);
+            TaskLocation coordinatorTask = new TaskLocation(coordGroup, 100L, -1);
+            TaskLocation workerTask = new TaskLocation(workerGroup, 200L, 0);
+
+            Map<ActionStateKey, ActionState> taskStates = new HashMap<>();
+            ActionState actionState = new ActionState(sinkKey, 1);
+            actionState.reportState(
+                    CheckpointPlan.COORDINATOR_INDEX,
+                    new ActionSubtaskState(
+                            sinkKey,
+                            CheckpointPlan.COORDINATOR_INDEX,
+                            Collections.singletonList(new byte[] {1})));
+            actionState.reportState(
+                    0,
+                    new ActionSubtaskState(sinkKey, 0, Collections.singletonList(new byte[] {2})));
+            taskStates.put(sinkKey, actionState);
+
+            CompletedCheckpoint completedCheckpoint =
+                    new CompletedCheckpoint(
+                            1L,
+                            1,
+                            2L,
+                            System.currentTimeMillis(),
+                            CheckpointType.CHECKPOINT_TYPE,
+                            System.currentTimeMillis(),
+                            taskStates,
+                            Collections.emptyMap());
+            PipelineState pipelineState =
+                    PipelineState.builder()
+                            .jobId("1")
+                            .pipelineId(1)
+                            .checkpointId(2L)
+                            .states(new ProtoStuffSerializer().serialize(completedCheckpoint))
+                            .build();
+
+            Map<TaskLocation, Set<Tuple2<ActionStateKey, Integer>>> subtaskActions =
+                    new HashMap<>();
+            subtaskActions.put(
+                    coordinatorTask,
+                    Collections.singleton(
+                            Tuple2.tuple2(sinkKey, CheckpointPlan.COORDINATOR_INDEX)));
+            subtaskActions.put(workerTask, Collections.singleton(Tuple2.tuple2(sinkKey, 0)));
+
+            Set<TaskLocation> pipelineSubtasks = new HashSet<>();
+            pipelineSubtasks.add(coordinatorTask);
+            pipelineSubtasks.add(workerTask);
+            CheckpointPlan plan =
+                    CheckpointPlan.builder()
+                            .pipelineId(1)
+                            .pipelineSubtasks(pipelineSubtasks)
+                            .startingSubtasks(Collections.singleton(coordinatorTask))
+                            .pipelineActions(Collections.singletonMap(sinkKey, 1))
+                            .subtaskActions(subtaskActions)
+                            .build();
+
+            List<TaskLocation> restoreOrder = Collections.synchronizedList(new ArrayList<>());
+            CountDownLatch coordinatorRestoreStarted = new CountDownLatch(1);
+            CountDownLatch releaseCoordinatorRestore = new CountDownLatch(1);
+            CountDownLatch workerRestoreDone = new CountDownLatch(1);
+
+            CheckpointManager mockManager = Mockito.mock(CheckpointManager.class);
+            Mockito.doAnswer(
+                            invocation -> {
+                                TaskOperation op = invocation.getArgument(0);
+                                InvocationFuture<?> future = Mockito.mock(InvocationFuture.class);
+                                Mockito.doAnswer(
+                                                joinInv -> {
+                                                    TaskLocation loc = op.getTaskLocation();
+                                                    if (coordinatorTask.equals(loc)) {
+                                                        coordinatorRestoreStarted.countDown();
+                                                        releaseCoordinatorRestore.await(
+                                                                10, TimeUnit.SECONDS);
+                                                    }
+                                                    restoreOrder.add(loc);
+                                                    if (workerTask.equals(loc)) {
+                                                        workerRestoreDone.countDown();
+                                                    }
+                                                    return null;
+                                                })
+                                        .when(future)
+                                        .join();
+                                return future;
+                            })
+                    .when(mockManager)
+                    .sendOperationToMemberNode(Mockito.any(TaskOperation.class));
+
+            CheckpointConfig checkpointConfig = new CheckpointConfig();
+            checkpointConfig.setStorage(new CheckpointStorageConfig());
+            @SuppressWarnings("unchecked")
+            IMap<Object, Object> mockIMap = Mockito.mock(IMap.class);
+            CheckpointCoordinator coordinator =
+                    new CheckpointCoordinator(
+                            mockManager,
+                            Mockito.mock(CheckpointStorage.class),
+                            checkpointConfig,
+                            1L,
+                            plan,
+                            Mockito.mock(CheckpointIDCounter.class),
+                            pipelineState,
+                            executorService,
+                            mockIMap,
+                            false,
+                            null);
+
+            // Worker reports WAITING_RESTORE first, before the coordinator task even starts.
+            coordinator.reportedTask(
+                    new TaskReportStatusOperation(workerTask, SeaTunnelTaskState.WAITING_RESTORE));
+            coordinator.reportedTask(
+                    new TaskReportStatusOperation(
+                            coordinatorTask, SeaTunnelTaskState.WAITING_RESTORE));
+
+            Assertions.assertTrue(coordinatorRestoreStarted.await(10, TimeUnit.SECONDS));
+            Assertions.assertTrue(
+                    restoreOrder.isEmpty(),
+                    "Worker restore must stay deferred until coordinator restore completes");
+
+            releaseCoordinatorRestore.countDown();
+            Assertions.assertTrue(workerRestoreDone.await(10, TimeUnit.SECONDS));
+            Assertions.assertEquals(
+                    Arrays.asList(coordinatorTask, workerTask),
+                    restoreOrder,
+                    "Coordinator restoreCommit must finish before worker writer restore runs");
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    @Test
+    void testFailedCoordinatorRestoreDoesNotDispatchDeferredWorkerRestore() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            ActionStateKey sinkKey = new ActionStateKey("sink-action");
+            TaskGroupLocation coordGroup = new TaskGroupLocation(1L, 1, 1L);
+            TaskGroupLocation workerGroup = new TaskGroupLocation(1L, 1, 2L);
+            TaskLocation coordinatorTask = new TaskLocation(coordGroup, 100L, -1);
+            TaskLocation workerTask = new TaskLocation(workerGroup, 200L, 0);
+
+            Map<ActionStateKey, ActionState> taskStates = new HashMap<>();
+            ActionState actionState = new ActionState(sinkKey, 1);
+            actionState.reportState(
+                    CheckpointPlan.COORDINATOR_INDEX,
+                    new ActionSubtaskState(
+                            sinkKey,
+                            CheckpointPlan.COORDINATOR_INDEX,
+                            Collections.singletonList(new byte[] {1})));
+            taskStates.put(sinkKey, actionState);
+
+            CompletedCheckpoint completedCheckpoint =
+                    new CompletedCheckpoint(
+                            1L,
+                            1,
+                            2L,
+                            System.currentTimeMillis(),
+                            CheckpointType.CHECKPOINT_TYPE,
+                            System.currentTimeMillis(),
+                            taskStates,
+                            Collections.emptyMap());
+            PipelineState pipelineState =
+                    PipelineState.builder()
+                            .jobId("1")
+                            .pipelineId(1)
+                            .checkpointId(2L)
+                            .states(new ProtoStuffSerializer().serialize(completedCheckpoint))
+                            .build();
+
+            Map<TaskLocation, Set<Tuple2<ActionStateKey, Integer>>> subtaskActions =
+                    new HashMap<>();
+            subtaskActions.put(
+                    coordinatorTask,
+                    Collections.singleton(
+                            Tuple2.tuple2(sinkKey, CheckpointPlan.COORDINATOR_INDEX)));
+            subtaskActions.put(workerTask, Collections.singleton(Tuple2.tuple2(sinkKey, 0)));
+
+            Set<TaskLocation> pipelineSubtasks = new HashSet<>();
+            pipelineSubtasks.add(coordinatorTask);
+            pipelineSubtasks.add(workerTask);
+            CheckpointPlan plan =
+                    CheckpointPlan.builder()
+                            .pipelineId(1)
+                            .pipelineSubtasks(pipelineSubtasks)
+                            .startingSubtasks(Collections.singleton(coordinatorTask))
+                            .pipelineActions(Collections.singletonMap(sinkKey, 1))
+                            .subtaskActions(subtaskActions)
+                            .build();
+
+            List<TaskLocation> dispatchedRestores = Collections.synchronizedList(new ArrayList<>());
+            CheckpointManager mockManager = Mockito.mock(CheckpointManager.class);
+            Mockito.doAnswer(
+                            invocation -> {
+                                TaskOperation op = invocation.getArgument(0);
+                                dispatchedRestores.add(op.getTaskLocation());
+                                InvocationFuture<?> future = Mockito.mock(InvocationFuture.class);
+                                if (coordinatorTask.equals(op.getTaskLocation())) {
+                                    Mockito.doThrow(new RuntimeException("restoreCommit failed"))
+                                            .when(future)
+                                            .join();
+                                }
+                                return future;
+                            })
+                    .when(mockManager)
+                    .sendOperationToMemberNode(Mockito.any(TaskOperation.class));
+
+            CheckpointConfig checkpointConfig = new CheckpointConfig();
+            checkpointConfig.setStorage(new CheckpointStorageConfig());
+            @SuppressWarnings("unchecked")
+            IMap<Object, Object> mockIMap = Mockito.mock(IMap.class);
+            CheckpointCoordinator coordinator =
+                    new CheckpointCoordinator(
+                            mockManager,
+                            Mockito.mock(CheckpointStorage.class),
+                            checkpointConfig,
+                            1L,
+                            plan,
+                            Mockito.mock(CheckpointIDCounter.class),
+                            pipelineState,
+                            executorService,
+                            mockIMap,
+                            false,
+                            null);
+
+            coordinator.reportedTask(
+                    new TaskReportStatusOperation(workerTask, SeaTunnelTaskState.WAITING_RESTORE));
+            coordinator.reportedTask(
+                    new TaskReportStatusOperation(
+                            coordinatorTask, SeaTunnelTaskState.WAITING_RESTORE));
+
+            coordinator.waitCheckpointCoordinatorComplete().get(10, TimeUnit.SECONDS);
+            Assertions.assertEquals(
+                    Collections.singletonList(coordinatorTask),
+                    dispatchedRestores,
+                    "Failed coordinator restore must never release worker restore cleanup");
         } finally {
             executorService.shutdownNow();
         }

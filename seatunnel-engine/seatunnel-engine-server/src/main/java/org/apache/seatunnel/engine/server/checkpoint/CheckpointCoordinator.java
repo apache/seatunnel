@@ -62,8 +62,10 @@ import lombok.SneakyThrows;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -217,6 +219,14 @@ public class CheckpointCoordinator {
 
     private final String readyToCloseImapKey;
 
+    /** Coordinator task locations (e.g. split enumerators and sink aggregated committers). */
+    private final Set<TaskLocation> coordinatorTasks;
+
+    private final Object restoreOrderLock = new Object();
+    private long restoreOrderEpoch = 0L;
+    private final Set<TaskLocation> restoredCoordinatorTasks = new HashSet<>();
+    private final Set<TaskLocation> deferredWorkerRestoreTasks = new LinkedHashSet<>();
+
     @SneakyThrows
     public CheckpointCoordinator(
             CheckpointManager manager,
@@ -254,6 +264,7 @@ public class CheckpointCoordinator {
         this.readyToCloseStartingTask = new CopyOnWriteArraySet<>();
         this.readyToCloseIdleTask = new CopyOnWriteArraySet<>();
         this.closedIdleTask = new CopyOnWriteArraySet<>();
+        this.coordinatorTasks = getCoordinatorTasks(plan.getSubtaskActions());
 
         LOG.info(
                 "Create CheckpointCoordinator, job id: {}, pipeline id: {}, plan: {}",
@@ -341,17 +352,70 @@ public class CheckpointCoordinator {
      */
     protected void reportedTask(TaskReportStatusOperation operation) {
         pipelineTaskStatus.put(operation.getLocation().getTaskID(), operation.getStatus());
+        switch (operation.getStatus()) {
+            case WAITING_RESTORE:
+                scheduleTaskRestore(operation.getLocation());
+                break;
+            case READY_START:
+                CompletableFuture.runAsync(this::allTaskReady, executorService)
+                        .exceptionally(
+                                error -> {
+                                    handleCoordinatorError(
+                                            "task running failed",
+                                            error,
+                                            CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
+                                    return null;
+                                });
+                break;
+            default:
+                break;
+        }
+    }
+
+    private static Set<TaskLocation> getCoordinatorTasks(
+            Map<TaskLocation, Set<Tuple2<ActionStateKey, Integer>>> subtaskActions) {
+        return Collections.unmodifiableSet(
+                subtaskActions.entrySet().stream()
+                        .filter(
+                                entry ->
+                                        entry.getValue().stream()
+                                                .anyMatch(
+                                                        tuple ->
+                                                                COORDINATOR_INDEX.equals(
+                                                                        tuple.f1())))
+                        .map(Map.Entry::getKey)
+                        .collect(Collectors.toSet()));
+    }
+
+    private void scheduleTaskRestore(TaskLocation location) {
+        final long epoch;
+        synchronized (restoreOrderLock) {
+            epoch = restoreOrderEpoch;
+            if (latestCompletedCheckpoint != null
+                    && !coordinatorTasks.isEmpty()
+                    && !coordinatorTasks.contains(location)
+                    && restoredCoordinatorTasks.size() < coordinatorTasks.size()) {
+                // Restore coordinator tasks (such as SinkAggregatedCommitterTask) before workers
+                // when recovering from a checkpoint so writer recovery cleanup cannot race with
+                // replayed aggregated commits (including carried-forward transactions).
+                deferredWorkerRestoreTasks.add(location);
+                return;
+            }
+        }
+        dispatchTaskRestoreAsync(location, epoch);
+    }
+
+    private void dispatchTaskRestoreAsync(TaskLocation location, long epoch) {
         CompletableFuture.runAsync(
                         () -> {
-                            switch (operation.getStatus()) {
-                                case WAITING_RESTORE:
-                                    restoreTaskState(operation.getLocation());
-                                    break;
-                                case READY_START:
-                                    allTaskReady();
-                                    break;
-                                default:
-                                    break;
+                            synchronized (restoreOrderLock) {
+                                if (epoch != restoreOrderEpoch) {
+                                    return;
+                                }
+                            }
+                            restoreTaskState(location);
+                            if (coordinatorTasks.contains(location)) {
+                                releaseDeferredWorkerRestoresIfReady(location, epoch);
                             }
                         },
                         executorService)
@@ -363,6 +427,26 @@ public class CheckpointCoordinator {
                                     CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
                             return null;
                         });
+    }
+
+    private void releaseDeferredWorkerRestoresIfReady(
+            TaskLocation coordinatorLocation, long epoch) {
+        List<TaskLocation> workersToRestore;
+        synchronized (restoreOrderLock) {
+            if (epoch != restoreOrderEpoch) {
+                return;
+            }
+            restoredCoordinatorTasks.add(coordinatorLocation);
+            if (restoredCoordinatorTasks.size() < coordinatorTasks.size()
+                    || deferredWorkerRestoreTasks.isEmpty()) {
+                return;
+            }
+            workersToRestore = new ArrayList<>(deferredWorkerRestoreTasks);
+            deferredWorkerRestoreTasks.clear();
+        }
+        for (TaskLocation workerLocation : workersToRestore) {
+            dispatchTaskRestoreAsync(workerLocation, epoch);
+        }
     }
 
     /**
@@ -1436,6 +1520,11 @@ public class CheckpointCoordinator {
                 pendingCheckpoints.clear();
             }
             pipelineTaskStatus.clear();
+            synchronized (restoreOrderLock) {
+                restoreOrderEpoch++;
+                restoredCoordinatorTasks.clear();
+                deferredWorkerRestoreTasks.clear();
+            }
             readyToCloseStartingTask.clear();
             readyToCloseIdleTask.clear();
             closedIdleTask.clear();
