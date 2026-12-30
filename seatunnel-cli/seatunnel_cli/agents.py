@@ -706,7 +706,13 @@ def _check_verdict(proc: subprocess.CompletedProcess[str]) -> str:
         if proc.returncode == 1 and result.get("valid") is False and isinstance(errors, list):
             messages = []
             for error in errors:
-                message = error.get("message") if isinstance(error, dict) else None
+                # The v1 starter writes unavailable fields as explicit JSON nulls.
+                if not isinstance(error, dict) or not all(
+                    key in error and (error[key] is None or isinstance(error[key], str))
+                    for key in ("location", "plugin", "optionPath", "ruleCategory")
+                ):
+                    break
+                message = error.get("message")
                 if not isinstance(message, str) or not message.strip():
                     break
                 messages.append(message.strip())
@@ -714,10 +720,12 @@ def _check_verdict(proc: subprocess.CompletedProcess[str]) -> str:
                 # The starter substitutes this placeholder for a missing exception message.
                 if any(message != "Validation failed" for message in messages):
                     return "FAIL: " + "\n".join(messages)
-    elif isinstance(result, dict) and not diagnostic:
-        message = result.get("error") or result.get("message")
-        if isinstance(message, str):
-            diagnostic = message
+    if isinstance(result, dict) and not diagnostic:
+        for key in ("error", "message"):
+            message = result.get(key)
+            if isinstance(message, str) and message.strip():
+                diagnostic = message.strip()
+                break
 
     # Older launchers may print plain text (or nothing) even on exit 0. Keep
     # diagnostics for the user, but never send them to the repair loop.

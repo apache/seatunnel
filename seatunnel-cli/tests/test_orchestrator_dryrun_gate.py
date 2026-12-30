@@ -379,19 +379,49 @@ class LauncherFailureIsNotAnEngineVerdictTest(unittest.TestCase):
                 self.assertIn(diagnostic, result["summary"])
                 self.assertIsNone(_engine_rejection(result))
 
-    def test_legacy_launcher_diagnostic_is_preserved_without_credentials(self):
-        path = self._launcher(
-            'echo \'{"error":"Unknown option: --format, token=example-secret"}\'\nexit 1\n'
-        )
-        result = self._run(path)
-        self.assertIn("Unknown option: --format", result["summary"])
-        self.assertNotIn("example-secret", result["summary"])
-        self.assertIsNone(_engine_rejection(result))
+    def test_launcher_diagnostic_is_preserved_without_credentials(self):
+        diagnostic = "Unknown option: --format, token=example-secret"
+        header = {"schemaVersion": "1.0", "phase": "static"}
+        for output in (
+            {"error": diagnostic},
+            dict(header, error=diagnostic),
+            dict(header, error={}, message=diagnostic),
+        ):
+            with self.subTest(output=output):
+                path = self._launcher(f"echo {shlex.quote(json.dumps(output))}\nexit 1\n")
+                result = self._run(path)
+                self.assertIn("INCOMPLETE", result["summary"])
+                self.assertIn("Unknown option: --format", result["summary"])
+                self.assertNotIn("example-secret", result["summary"])
+                self.assertIsNone(_engine_rejection(result))
+
+    def test_nullable_error_fields_are_required_even_when_unavailable(self):
+        error = {
+            "location": None, "plugin": None, "optionPath": None,
+            "ruleCategory": None, "message": "missing option",
+        }
+        failure = {"schemaVersion": "1.0", "phase": "static", "valid": False, "errors": [error]}
+        path = self._launcher(f"echo {shlex.quote(json.dumps(failure))}\nexit 1\n")
+        self.assertEqual(_engine_rejection(self._run(path)), "FAIL: missing option")
+
+        for field in ("location", "plugin", "optionPath", "ruleCategory"):
+            missing = error.copy()
+            del missing[field]
+            for malformed in (missing, {**error, field: []}):
+                with self.subTest(field=field, error=malformed):
+                    output = json.dumps(dict(failure, errors=[error, malformed]))
+                    result = self._run(self._launcher(f"echo {shlex.quote(output)}\nexit 1\n"))
+                    self.assertIn("INCOMPLETE", result["summary"])
+                    self.assertIsNone(_engine_rejection(result))
 
     def test_untrusted_output_is_neither_a_pass_nor_a_rejection(self):
+        error = {
+            "location": "source[0](Jdbc)", "plugin": "Jdbc", "optionPath": "url",
+            "ruleCategory": "option", "message": "missing option",
+        }
         failure = {
             "schemaVersion": "1.0", "phase": "static", "valid": False,
-            "errors": [{"message": "missing option"}],
+            "errors": [error],
         }
         for code, output in (
             (0, ""), (0, "VALID"), (1, "invalid config"), (1, "{"), (1, "[]"),
@@ -399,9 +429,10 @@ class LauncherFailureIsNotAnEngineVerdictTest(unittest.TestCase):
             (1, json.dumps(dict(failure, phase="connectivity"))),
             (1, json.dumps(dict(failure, valid=0))),
             (1, json.dumps(dict(failure, errors=[]))),
-            (1, json.dumps(dict(failure, errors=[{"message": " "}]))),
-            (1, json.dumps(dict(failure, errors=[{"message": "Validation failed"}]))),
-            (1, json.dumps(dict(failure, errors=[{"message": "missing option"}, None]))),
+            (1, json.dumps(dict(failure, errors=[dict(error, message=" ")]))),
+            (1, json.dumps(dict(failure, errors=[dict(error, message="Validation failed")]))),
+            (1, json.dumps(dict(failure, errors=[dict(error, ruleCategory=[])]))),
+            (1, json.dumps(dict(failure, errors=[error, None]))),
             (1, json.dumps(dict(failure, valid=True, errors=[]))),
             (0, json.dumps(failure)),
             (2, json.dumps(failure)),
