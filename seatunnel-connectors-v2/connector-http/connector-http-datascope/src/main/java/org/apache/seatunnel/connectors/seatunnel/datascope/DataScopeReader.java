@@ -130,7 +130,12 @@ final class DataScopeReader implements SourceReader<SeaTunnelRow, DataScopeSplit
                     worker.submit(
                             () ->
                                     DataScopePage.read(
-                                            client(request), options, state, tableId, expires));
+                                            client(request),
+                                            options,
+                                            state,
+                                            request,
+                                            tableId,
+                                            expires));
         } catch (RejectedExecutionException rejected) {
             if (!cancelled) {
                 throw request.failure("could not schedule the DataScope request");
