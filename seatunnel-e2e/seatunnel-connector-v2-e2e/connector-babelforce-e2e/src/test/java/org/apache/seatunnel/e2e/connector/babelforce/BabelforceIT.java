@@ -655,13 +655,13 @@ class BabelforceIT extends TestSuiteBase {
                 anchor
                         ? " FakeSource {\n plugin_output=continue_job\n"
                                 + " row.num=1000\n split.num=1000\n split.read-interval=250\n"
-                                + " schema.fields.value=\"string\"\n }\n"
+                                + " schema { fields { value = \"string\" } }\n }\n"
                         : "";
         String independentSink = anchor ? " Console { plugin_input=continue_job }\n" : "";
         String config =
                 "env {\n job.mode="
                         + (streaming ? "STREAMING" : "BATCH")
-                        + "\n parallelism=1\n checkpoint.interval=350\n}\n"
+                        + "\n parallelism=1\n job.retry.times=0\n checkpoint.interval=350\n}\n"
                         + "source {\n Babelforce "
                         + settings
                         + "\n"
