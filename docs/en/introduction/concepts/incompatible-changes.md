@@ -55,6 +55,12 @@ Before upgrading, set `num_partitions` to a positive integer and ensure `lower_b
 
 After upgrading, the `IoTDB` and `IoTDBv2` sources use the corrected time bounds when planning new splits. Resuming from an existing checkpoint or savepoint reuses the queries stored for previously planned splits, including their original bounds. To recover rows skipped by an old plan, start a fresh read of the affected time interval and reconcile the results with the data already in the sink.
 
+### File sources preserve equals signs in partition values
+
+With `parse_partition_from_path = true`, file sources now keep everything after the first `=` in each partition directory name. Previously, `tag=us=east` and `tag=us=west` both produced `us`. They now produce `us=east` and `us=west`. Trailing padding such as `YQ==` is also preserved.
+
+If you stored the old values or used them as join keys, check the original paths before replaying data. A truncated key can represent multiple partitions. Rebuild affected keys from the paths, reconcile existing rows and update both sides of any joins to use the full values.
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.
