@@ -53,9 +53,11 @@ public class ResourceManagerFactory {
         this.driver = driver;
     }
 
-    /** Returns whether this factory configures an application-mode deployment. */
+    /**
+     * Workers share the master's deployment type but do not receive its application specification.
+     */
     public boolean isApplicationMode() {
-        return specification != null;
+        return DeployType.KUBERNETES.equals(deployType);
     }
 
     /** Creates an uninitialized manager once its node is available; the coordinator owns it. */

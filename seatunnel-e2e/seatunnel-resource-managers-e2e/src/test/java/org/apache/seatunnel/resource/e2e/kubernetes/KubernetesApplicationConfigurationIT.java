@@ -35,6 +35,7 @@ import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
 
+import java.io.IOException;
 import java.util.Collections;
 import java.util.concurrent.TimeUnit;
 
@@ -365,22 +366,15 @@ public class KubernetesApplicationConfigurationIT extends AbstractKubernetesAppl
                                                                 .equals(
                                                                         port.getTargetPort()
                                                                                 .getIntValue())));
-                assertOverviewAvailable(
+                assertApplicationRestApi(
                         application,
                         "/api/v1/namespaces/"
                                 + namespace
                                 + "/services/http:"
                                 + application.getClusterId()
-                                + ":18080/proxy/overview");
-                assertPodOverviewAvailable(application, master);
-                assertPodOverviewAvailable(application, workers(application).get(0));
-                assertRestSubmitRejected(
-                        application,
-                        "/api/v1/namespaces/"
-                                + namespace
-                                + "/services/http:"
-                                + application.getClusterId()
-                                + ":18080/proxy/submit-job?format=hocon");
+                                + ":18080/proxy");
+                assertPodRestApi(application, master);
+                assertPodRestApi(application, workers(application).get(0));
             } finally {
                 cancelAndAwait(application);
             }
@@ -401,23 +395,48 @@ public class KubernetesApplicationConfigurationIT extends AbstractKubernetesAppl
                 assertFalse(
                         service.getSpec().getPorts().stream()
                                 .anyMatch(port -> "http".equals(port.getName())));
-                assertPodOverviewAvailable(application, master);
-                assertPodOverviewAvailable(application, workers(application).get(0));
+                assertPodRestApi(application, master);
+                assertPodRestApi(application, workers(application).get(0));
             } finally {
                 cancelAndAwait(application);
             }
         }
     }
 
-    private static void assertPodOverviewAvailable(
-            KubernetesApplicationClient application, V1Pod pod) {
-        assertOverviewAvailable(
+    private static void assertPodRestApi(KubernetesApplicationClient application, V1Pod pod)
+            throws IOException {
+        assertApplicationRestApi(
                 application,
                 "/api/v1/namespaces/"
                         + namespace
                         + "/pods/"
                         + pod.getMetadata().getName()
-                        + ":18080/proxy/overview");
+                        + ":18080/proxy");
+    }
+
+    private static void assertApplicationRestApi(
+            KubernetesApplicationClient application, String proxy) throws IOException {
+        // Wait for a read-only endpoint before submitting once. Retrying a successful POST could
+        // queue more jobs.
+        assertOverviewAvailable(application, proxy + "/overview");
+        Request request =
+                new Request.Builder()
+                        .url(apiClient.getBasePath() + proxy + "/submit-job?format=hocon")
+                        .post(
+                                RequestBody.create(
+                                        "env { job.mode = BATCH }\n"
+                                                + "source { FakeSource {} }\n"
+                                                + "sink { Console {} }\n",
+                                        MediaType.parse("text/plain; charset=utf-8")))
+                        .build();
+        try (Response response = apiClient.getHttpClient().newCall(request).execute()) {
+            assertEquals(400, response.code(), proxy);
+            assertNotNull(response.body());
+            assertTrue(response.body().string().contains("Application Mode"), proxy);
+        } catch (IOException | AssertionError failure) {
+            recordApplicationDiagnostics(application);
+            throw failure;
+        }
     }
 
     private static void assertOverviewAvailable(
@@ -445,42 +464,6 @@ public class KubernetesApplicationConfigurationIT extends AbstractKubernetesAppl
                                                         response.peekBody(Long.MAX_VALUE)
                                                                 .string()
                                                                 .contains("projectVersion"));
-                                            }
-                                        }));
-    }
-
-    private static void assertRestSubmitRejected(
-            KubernetesApplicationClient application, String path) {
-        withPodDiagnostics(
-                application,
-                () ->
-                        Awaitility.await()
-                                .atMost(120, TimeUnit.SECONDS)
-                                .pollInterval(2, TimeUnit.SECONDS)
-                                .untilAsserted(
-                                        () -> {
-                                            Request request =
-                                                    new Request.Builder()
-                                                            .url(apiClient.getBasePath() + path)
-                                                            .post(
-                                                                    RequestBody.create(
-                                                                            "env { job.mode = BATCH }\n"
-                                                                                    + "source { FakeSource {} }\n"
-                                                                                    + "sink { Console {} }\n",
-                                                                            MediaType.parse(
-                                                                                    "text/plain; charset=utf-8")))
-                                                            .build();
-                                            try (Response response =
-                                                    apiClient
-                                                            .getHttpClient()
-                                                            .newCall(request)
-                                                            .execute()) {
-                                                assertEquals(400, response.code());
-                                                assertNotNull(response.body());
-                                                assertTrue(
-                                                        response.peekBody(Long.MAX_VALUE)
-                                                                .string()
-                                                                .contains("Application Mode"));
                                             }
                                         }));
     }

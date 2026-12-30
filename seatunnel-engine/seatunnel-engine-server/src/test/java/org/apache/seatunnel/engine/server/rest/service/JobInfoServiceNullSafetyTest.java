@@ -278,9 +278,19 @@ class JobInfoServiceNullSafetyTest {
     }
 
     @Test
-    void shouldRejectRestJobSubmissionsInApplicationMode() {
+    void standaloneFactoryDoesNotEnableApplicationMode() {
         Assertions.assertFalse(new ResourceManagerFactory().isApplicationMode());
+    }
 
+    @Test
+    void shouldRejectRestJobSubmissionsOnApplicationWorker() {
+        // Workers know the deployment type but do not receive the master's job or driver.
+        assertRestJobSubmissionsRejected(
+                new ResourceManagerFactory(DeployType.KUBERNETES, null, null, null));
+    }
+
+    @Test
+    void shouldRejectRestJobSubmissionsOnApplicationMaster() {
         ApplicationSpecification specification =
                 SeatunnelApplicationConfig.parse(
                         "env { job.mode = BATCH }", Collections.emptyMap());
@@ -290,6 +300,10 @@ class JobInfoServiceNullSafetyTest {
                         "app-1",
                         specification,
                         mock(ResourceManagerDriver.class));
+        assertRestJobSubmissionsRejected(applicationFactory);
+    }
+
+    private void assertRestJobSubmissionsRejected(ResourceManagerFactory applicationFactory) {
         Assertions.assertTrue(applicationFactory.isApplicationMode());
 
         Node node = mock(Node.class);
