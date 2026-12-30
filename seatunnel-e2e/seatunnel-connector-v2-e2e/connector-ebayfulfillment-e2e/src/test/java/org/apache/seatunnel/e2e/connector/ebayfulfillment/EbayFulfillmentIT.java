@@ -1224,8 +1224,9 @@ class EbayFulfillmentIT extends TestSuiteBase {
         }
 
         private Container.ExecResult probe(String mode) throws Exception {
-            ContainerUtil.copyAllConnectorJarToContainer(
+            ContainerUtil.copyConnectorJarToContainer(
                     server,
+                    "/ebayfulfillment.conf",
                     getConnectorModulePath(),
                     getConnectorNamePrefix(),
                     getConnectorType(),
