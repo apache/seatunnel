@@ -17,13 +17,18 @@
 
 package org.apache.seatunnel.e2e.transform;
 
+import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
+import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
+import org.apache.seatunnel.e2e.common.util.ContainerUtil;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.TestTemplate;
 import org.testcontainers.containers.Container;
 
 import java.io.IOException;
+
+import static org.apache.seatunnel.e2e.common.container.AbstractTestContainer.SEATUNNEL_HOME;
 
 public class TestFieldMapperIT extends TestSuiteBase {
 
@@ -44,6 +49,42 @@ public class TestFieldMapperIT extends TestSuiteBase {
             throws IOException, InterruptedException {
         Container.ExecResult result =
                 container.executeJob("/field_mapper_transform/duplicate_output_names.conf");
+        assertDuplicateOutput(result);
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.FLINK, EngineType.SPARK},
+            disabledReason = "The configuration-only --check command is provided by Zeta")
+    public void testConfigCheckWithMixedMappings(TestContainer container)
+            throws IOException, InterruptedException {
+        String resource = "/field_mapper_transform/check_mixed_mappings.conf";
+        container.executeExtraCommands(
+                engineContainer ->
+                        ContainerUtil.copyConnectorJarToContainer(
+                                engineContainer,
+                                resource,
+                                "seatunnel-connectors-v2",
+                                "connector-",
+                                "seatunnel",
+                                SEATUNNEL_HOME));
+        String path = SEATUNNEL_HOME + "config" + resource;
+        container.copyFileToContainer(resource, path);
+
+        // Only the fallback changes. Both explicit tables can still map a field to x.
+        assertDuplicateOutput(checkMapping(container, path, "x"));
+        Container.ExecResult valid = checkMapping(container, path, "y");
+        Assertions.assertEquals(0, valid.getExitCode(), valid.getStdout() + valid.getStderr());
+    }
+
+    private Container.ExecResult checkMapping(TestContainer container, String path, String target)
+            throws IOException, InterruptedException {
+        return container.executeBaseCommand(
+                new String[] {"--config", path, "--check", "-i", "second_target=" + target});
+    }
+
+    private void assertDuplicateOutput(Container.ExecResult result) {
         String output = result.getStdout() + result.getStderr();
         Assertions.assertNotEquals(0, result.getExitCode(), output);
         Assertions.assertTrue(
