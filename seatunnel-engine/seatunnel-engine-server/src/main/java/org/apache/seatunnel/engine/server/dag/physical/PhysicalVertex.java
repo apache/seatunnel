@@ -194,14 +194,10 @@ public class PhysicalVertex {
         // We need to check the real running status of Task from taskExecutionServer.
         // Because the state may be RUNNING when the cluster is restarted, but the Task no longer
         // exists.
-        if (ExecutionState.RUNNING.equals(currExecutionState)) {
-            if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
-                updateTaskState(ExecutionState.FAILING);
-            }
-        } else if (ExecutionState.DEPLOYING.equals(currExecutionState)) {
-            if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
-                updateTaskState(ExecutionState.FAILING);
-            }
+        if ((ExecutionState.RUNNING.equals(currExecutionState)
+                        || ExecutionState.DEPLOYING.equals(currExecutionState))
+                && !Boolean.TRUE.equals(checkTaskGroupIsExecuting(false))) {
+            updateTaskState(ExecutionState.FAILING);
         }
         return new PassiveCompletableFuture<>(this.taskFuture);
     }
@@ -211,7 +207,11 @@ public class PhysicalVertex {
         stateProcess();
     }
 
-    private boolean checkTaskGroupIsExecuting(TaskGroupLocation taskGroupLocation) {
+    /**
+     * Returns a Boolean for a liveness check. For cancellation, a supporting worker returns the
+     * active execution ID in place of {@code true}.
+     */
+    private Object checkTaskGroupIsExecuting(boolean includeExecutionId) {
         IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
         SlotProfile slotProfile =
@@ -234,11 +234,12 @@ public class PhysicalVertex {
                             .getOperationService()
                             .createInvocationBuilder(
                                     SeaTunnelServer.SERVICE_NAME,
-                                    new CheckTaskGroupIsExecutingOperation(taskGroupLocation),
+                                    new CheckTaskGroupIsExecutingOperation(
+                                            taskGroupLocation, includeExecutionId),
                                     worker)
                             .invoke();
             try {
-                return (Boolean) invoke.get();
+                return invoke.get();
             } catch (InterruptedException | ExecutionException e) {
                 log.error(
                         String.format(
@@ -455,9 +456,12 @@ public class PhysicalVertex {
     }
 
     private void noticeTaskExecutionServiceCancel() {
-        // Check whether the node exists, and whether the Task on the node exists. If there is no
-        // direct update state
-        if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
+        // A new master can adopt an existing deployment. Pin the worker's actual execution ID
+        // before the first send and keep it for every retry, even if the location is reused.
+        Object execution = checkTaskGroupIsExecuting(true);
+        Long executionId = execution instanceof Long ? (Long) execution : null;
+        // Only older workers reply with true when asked for an execution ID.
+        if (executionId == null && !Boolean.TRUE.equals(execution)) {
             updateTaskState(ExecutionState.CANCELED);
             return;
         }
@@ -478,7 +482,7 @@ public class PhysicalVertex {
                         .getOperationService()
                         .createInvocationBuilder(
                                 Constant.SEATUNNEL_SERVICE_NAME,
-                                new CancelTaskOperation(taskGroupLocation),
+                                new CancelTaskOperation(taskGroupLocation, executionId),
                                 executionAddress)
                         .invoke()
                         .get();

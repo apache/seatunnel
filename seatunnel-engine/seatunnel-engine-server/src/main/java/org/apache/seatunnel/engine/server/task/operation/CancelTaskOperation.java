@@ -25,21 +25,23 @@ import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
+import java.io.EOFException;
 import java.io.IOException;
 
-/**
- * This operation is only to notice the {@link
- * org.apache.seatunnel.engine.server.TaskExecutionService} to cancel the task. After the final task
- * is cancelled, the {@link org.apache.seatunnel.engine.server.TaskExecutionService} will notified
- * JobMaster
- */
+/** Cancels the deployment observed by the master before dispatch, even across retries. */
 public class CancelTaskOperation extends TracingOperation implements IdentifiedDataSerializable {
     private TaskGroupLocation taskGroupLocation;
+    private Long executionId;
 
     public CancelTaskOperation() {}
 
     public CancelTaskOperation(TaskGroupLocation taskGroupLocation) {
+        this(taskGroupLocation, null);
+    }
+
+    public CancelTaskOperation(TaskGroupLocation taskGroupLocation, Long executionId) {
         this.taskGroupLocation = taskGroupLocation;
+        this.executionId = executionId;
     }
 
     @Override
@@ -55,7 +57,7 @@ public class CancelTaskOperation extends TracingOperation implements IdentifiedD
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        server.getTaskExecutionService().cancelTaskGroup(taskGroupLocation);
+        server.getTaskExecutionService().cancelTaskGroup(taskGroupLocation, executionId);
     }
 
     @Override
@@ -67,11 +69,23 @@ public class CancelTaskOperation extends TracingOperation implements IdentifiedD
     protected void writeInternal(ObjectDataOutput out) throws IOException {
         super.writeInternal(out);
         out.writeObject(taskGroupLocation);
+        out.writeBoolean(executionId != null);
+        if (executionId != null) {
+            out.writeLong(executionId);
+        }
     }
 
     @Override
     protected void readInternal(ObjectDataInput in) throws IOException {
         super.readInternal(in);
         taskGroupLocation = in.readObject();
+        boolean hasExecutionId;
+        try {
+            hasExecutionId = in.readBoolean();
+        } catch (EOFException legacyRequest) {
+            // Location-only requests from older masters end before the presence flag.
+            hasExecutionId = false;
+        }
+        executionId = hasExecutionId ? in.readLong() : null;
     }
 }

@@ -812,26 +812,38 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         }
     }
 
-    /**
-     * JobMaster call this method to cancel a task, and then {@link TaskExecutionService} cancel
-     * this task and send the {@link TaskExecutionState} to JobMaster.
-     *
-     * @param taskGroupLocation TaskGroup.getTaskGroupLocation()
-     */
+    /** Cancels the active deployment for callers that only know the logical location. */
     public void cancelTaskGroup(TaskGroupLocation taskGroupLocation) {
-        logger.info(String.format("Task (%s) need cancel.", taskGroupLocation));
+        cancelTaskGroup(taskGroupLocation, null);
+    }
+
+    /**
+     * Cancels the observed deployment. Only legacy requests omit the execution ID. Resolve the
+     * context once so a concurrent restore cannot redirect cancellation to its replacement.
+     */
+    public void cancelTaskGroup(TaskGroupLocation taskGroupLocation, Long executionId) {
         TaskGroupContext context = executionContexts.get(taskGroupLocation);
-        CompletableFuture<Void> cancellationFuture =
-                context == null ? null : cancellationFutures.get(context);
+        if (context == null) {
+            return;
+        }
+        if (executionId != null && context.getExecutionId() != executionId) {
+            logger.info(
+                    String.format(
+                            "Ignoring stale cancel for %s execution %s, active execution is %s",
+                            taskGroupLocation, executionId, context.getExecutionId()));
+            return;
+        }
+        CompletableFuture<Void> cancellationFuture = cancellationFutures.get(context);
         if (cancellationFuture != null) {
+            logger.info(
+                    String.format(
+                            "Canceling %s execution %s",
+                            taskGroupLocation, context.getExecutionId()));
             try {
                 cancellationFuture.cancel(false);
             } catch (CancellationException ignore) {
                 // ignore
             }
-        } else {
-            logger.warning(
-                    String.format("need cancel taskId : %s is not exist", taskGroupLocation));
         }
     }
 
