@@ -274,7 +274,7 @@ sequenceDiagram
 
 `ProcessWatch` 负责检查本机进程是否存活。写入还需要确认 Master 仍将任务组分配给当前 Worker。即使任务回到同一个地址和同一个 Slot，新的分配序号也会使旧授权失效。
 
-1. 部署前父 Worker 先核对本地分配序号，再立即向 Master 确认。`TaskGroupOwnershipChecker` 按任务组、Worker 地址和分配序号核对归属。混合节点直接调用该服务，独立 Worker 通过 `CheckTaskGroupOwnershipOperation` 调用同一服务。
+1. 部署前父 Worker 先核对本地分配序号，再向 Master 确认。混合节点在本地调用 `CoordinatorService.checkTaskGroupOwnership`，独立 Worker 通过 `CheckTaskGroupOwnershipOperation` 调用同一方法。协调器按作业和流水线对请求分组，由各作业的 JobMaster 核对任务组、Worker 地址和分配序号。
 2. `WorkerOwnership` 复用 Worker 的事件线程，定期把等待续租的请求交给 `JobProcessOwnershipBatcher` 合并。没有请求时不发 RPC。每台 Worker 同时最多执行一次归属查询，Master 对每条流水线读取一次分配快照。查询期间 Master 切换时，父 Worker 丢弃旧结果。
 3. Master 确认仍归属该 Worker 时，子 JVM 以请求发出时间为基准续租。Master 正在恢复或请求超时时，原授权不延长。明确撤销时，旧子 JVM 退出。
 4. 写入窗口最长 5 秒。窗口到期后，Sink 在下一次写入、刷新、提交或回滚前等待新的授权。立即退出的硬期限取 15 秒和集群无心跳超时一半中的较小值。暂停后恢复的进程也要先检查期限。

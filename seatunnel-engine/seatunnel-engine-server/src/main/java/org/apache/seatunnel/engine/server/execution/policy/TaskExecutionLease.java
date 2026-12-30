@@ -49,8 +49,12 @@ public interface TaskExecutionLease {
 
     /** Standalone tasks and lifecycles constructed without an execution context run directly. */
     static TaskExecutionLease forTask(Task task) {
-        return Optional.ofNullable(task)
-                .map(Task::getExecutionContext)
+        return forContext(task == null ? null : task.getExecutionContext());
+    }
+
+    /** Resolve the same lease for asynchronous writers without retaining the task. */
+    static TaskExecutionLease forContext(TaskExecutionContext context) {
+        return Optional.ofNullable(context)
                 .map(TaskExecutionContext::getExecutionPolicy)
                 .map(TaskExecutionPolicy::getLease)
                 .orElse(UNRESTRICTED);

@@ -52,8 +52,7 @@ public class CheckTaskGroupOwnershipOperation extends Operation
         SeaTunnelServer server = getService();
         response =
                 server.getCoordinatorService()
-                        .getTaskGroupOwnershipChecker()
-                        .check(getCallerAddress(), taskGroups);
+                        .checkTaskGroupOwnership(getCallerAddress(), taskGroups);
     }
 
     @Override

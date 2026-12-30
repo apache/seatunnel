@@ -281,6 +281,38 @@ class ResourceRequestHandlerTest {
     }
 
     @Test
+    void taggedRetryExcludesAWorkerWhoseReplyNoLongerMatches() throws Exception {
+        Address address = new Address("localhost", 5801);
+        Map<String, String> tags = Map.of("group", "etl");
+        WorkerProfile original = workers(address).get(address);
+        original.setAttributes(tags);
+        // Both snapshots advertise free slots. Only the worker's tags changed.
+        WorkerProfile replacement = workers(address).get(address);
+        replacement.setAttributes(Map.of("group", "other"));
+        AbstractResourceManager manager =
+                new AbstractResourceManager(null, new EngineConfig()) {
+                    @Override
+                    CompletableFuture<SlotAndWorkerProfile> requestSlot(
+                            long jobId, ResourceProfile resources, WorkerProfile worker) {
+                        return CompletableFuture.completedFuture(
+                                new SlotAndWorkerProfile(replacement, null));
+                    }
+                };
+        manager.getRegisterWorker().put(address, original);
+
+        CompletableFuture<SlotProfile> request =
+                manager.applyResource(301L, new ResourceProfile(), tags);
+        ExecutionException failure =
+                assertThrows(ExecutionException.class, () -> request.get(10, TimeUnit.SECONDS));
+
+        assertTrue(failure.getCause() instanceof NoEnoughResourceException);
+        assertEquals(1, manager.getRequestSlotOperationStats().getNoSlotCount());
+        assertEquals(0, manager.workerCount(tags));
+        assertTrue(manager.getUnassignedSlots(tags).isEmpty());
+        assertEquals(2, manager.getUnassignedSlots(Collections.emptyMap()).size());
+    }
+
+    @Test
     void nullSlotResponseReleasesReservationSoRetryCanSendAgain() throws Exception {
         Address workerAddress = new Address("localhost", 5801);
         AtomicInteger sends = new AtomicInteger();

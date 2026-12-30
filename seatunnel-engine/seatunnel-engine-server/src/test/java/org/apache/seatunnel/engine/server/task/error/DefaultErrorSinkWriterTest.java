@@ -28,9 +28,16 @@ import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.utils.function.RunnableWithException;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.execution.policy.TaskExecutionLease;
+import org.apache.seatunnel.engine.server.execution.policy.TaskExecutionPolicy;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.mockito.MockedConstruction;
+import org.mockito.Mockito;
 
 import java.io.IOException;
 import java.lang.reflect.Constructor;
@@ -55,6 +62,47 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class DefaultErrorSinkWriterTest {
+
+    @Test
+    void errorRoutingRequiresBothRouteModeAndAConfiguredSink() {
+        StageErrorConfig logOnly =
+                StageErrorConfig.builder()
+                        .mode(ErrorHandlerMode.LOG)
+                        .sink(new ErrorSinkConfig("Console", null, Collections.emptyMap()))
+                        .build();
+        StageErrorConfig noSink =
+                StageErrorConfig.builder()
+                        .mode(ErrorHandlerMode.ROUTE)
+                        .sink(ErrorSinkConfig.empty())
+                        .build();
+
+        assertNull(ErrorSinkWriterFactory.create(logOnly, null, null, null, null));
+        assertNull(ErrorSinkWriterFactory.create(noSink, null, null, null, null));
+    }
+
+    @Test
+    void errorSinkOpensWithTheStageLeaseBeforeAcceptingWrites() throws Exception {
+        StageErrorConfig config =
+                StageErrorConfig.builder()
+                        .mode(ErrorHandlerMode.ROUTE)
+                        .sink(new ErrorSinkConfig("Console", null, Collections.emptyMap()))
+                        .build();
+        TaskLocation location = new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 0, 0);
+        TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
+        TaskExecutionLease lease = Mockito.mock(TaskExecutionLease.class);
+        Mockito.when(context.getExecutionPolicy())
+                .thenReturn(new TaskExecutionPolicy(ignored -> true, lease));
+
+        try (MockedConstruction<DefaultErrorSinkWriter> writers =
+                        Mockito.mockConstruction(DefaultErrorSinkWriter.class);
+                ErrorSinkRowWriter<SeaTunnelRow> writer =
+                        ErrorSinkWriterFactory.create(config, location, context, null, null)) {
+            assertTrue(writer instanceof SynchronizedErrorSinkRowWriter);
+            Mockito.verify(writers.constructed().get(0)).open(lease);
+            writer.flush(37L);
+            Mockito.verify(writers.constructed().get(0)).flush(37L);
+        }
+    }
 
     @Test
     public void testValidateSupportedErrorSinkLifecycleAllowsSimpleSink() {

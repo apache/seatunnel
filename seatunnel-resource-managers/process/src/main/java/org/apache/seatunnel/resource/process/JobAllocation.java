@@ -24,7 +24,7 @@ import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
-import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
+import org.apache.seatunnel.engine.server.master.ownership.OwnershipStatus;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.resource.process.client.TaskExecutorProcess;
 import org.apache.seatunnel.resource.process.lease.WorkerOwnership;
@@ -254,15 +254,14 @@ final class JobAllocation implements TaskIpcListener {
                     continue;
                 }
                 checked = true;
-                byte status =
-                        statuses.getOrDefault(attempt.claim, TaskGroupOwnershipChecker.REVOKED);
-                if (status == TaskGroupOwnershipChecker.OWNED && retained) {
+                byte status = statuses.getOrDefault(attempt.claim, OwnershipStatus.REVOKED);
+                if (status == OwnershipStatus.OWNED && retained) {
                     return true;
                 }
-                if (status == TaskGroupOwnershipChecker.REVOKED && !retained) {
+                if (status == OwnershipStatus.REVOKED && !retained) {
                     return false;
                 }
-                retry |= status == TaskGroupOwnershipChecker.RETRYABLE;
+                retry |= status == OwnershipStatus.RETRYABLE;
             }
             if (retry) {
                 throw new IllegalStateException("Master is recovering job " + id);

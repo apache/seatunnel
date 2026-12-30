@@ -47,7 +47,7 @@ import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
-import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
+import org.apache.seatunnel.engine.server.master.ownership.OwnershipStatus;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.engine.server.resourcemanager.StandaloneResourceManager;
@@ -364,13 +364,12 @@ public class DynamicSlotMasterFailoverIT {
                         published.entrySet().iterator().next();
                 OwnershipClaim claim =
                         new OwnershipClaim(live.getKey(), live.getValue().getSequence());
-                TaskGroupOwnershipChecker checker =
+                Assertions.assertEquals(
+                        OwnershipStatus.RETRYABLE,
                         getServer(standbyMaster)
                                 .getCoordinatorService()
-                                .getTaskGroupOwnershipChecker();
-                Assertions.assertEquals(
-                        TaskGroupOwnershipChecker.RETRYABLE,
-                        checker.check(live.getValue().getWorker(), List.of(claim))[0],
+                                .checkTaskGroupOwnership(
+                                        live.getValue().getWorker(), List.of(claim))[0],
                         "A release timeout must not revoke a running task's lease");
                 fault.acknowledge.complete(null);
             }

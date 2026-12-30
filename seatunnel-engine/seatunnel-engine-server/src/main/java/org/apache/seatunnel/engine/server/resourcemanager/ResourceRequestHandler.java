@@ -34,7 +34,6 @@ import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
 
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -46,9 +45,11 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static com.hazelcast.jet.impl.util.ExceptionUtil.withTryCatch;
+import static org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager.ALL_WORKERS;
 
 /** Handle each slot request from resource manager */
 public class ResourceRequestHandler {
@@ -62,7 +63,7 @@ public class ResourceRequestHandler {
      */
     private final ConcurrentMap<Integer, SlotProfile> resultSlotProfiles;
     private final ConcurrentMap<Address, WorkerProfile> registerWorker;
-    private final Collection<WorkerProfile> candidateWorkers;
+    private final Predicate<WorkerProfile> workerFilter;
 
     private static final int MAX_RETRY_TIMES = 3;
 
@@ -96,18 +97,18 @@ public class ResourceRequestHandler {
                 registerWorker,
                 resourceManager,
                 slotAllocationStrategy,
-                registerWorker.values());
+                ALL_WORKERS);
     }
 
-    /** Uses the live, tag-matched view of the registry for both selection and refresh. */
+    /** Retain the filter so slot replies and heartbeats can replace workers between attempts. */
     ResourceRequestHandler(
             long jobId,
             List<ResourceProfile> resourceProfile,
             ConcurrentMap<Address, WorkerProfile> registerWorker,
             AbstractResourceManager resourceManager,
             SlotAllocationStrategy slotAllocationStrategy,
-            Collection<WorkerProfile> candidateWorkers) {
-        this.candidateWorkers = candidateWorkers;
+            Predicate<WorkerProfile> workerFilter) {
+        this.workerFilter = workerFilter;
         this.completableFuture = new CompletableFuture<>();
         this.resultSlotProfiles = new ConcurrentHashMap<>();
         this.jobId = jobId;
@@ -157,7 +158,7 @@ public class ResourceRequestHandler {
                                     String message =
                                             "can't apply resource request with retry times: "
                                                     + MAX_RETRY_TIMES;
-                                    for (WorkerProfile worker : candidateWorkers) {
+                                    for (WorkerProfile worker : getCandidateWorkers()) {
                                         if (!worker.accepts(jobId)) {
                                             message +=
                                                     ", worker "
@@ -248,6 +249,16 @@ public class ResourceRequestHandler {
         return new SlotRequestRound(allRequestFuture, unsentIndexes);
     }
 
+    /** Each selection needs a fresh, mutable snapshot for the random allocation strategy. */
+    private List<WorkerProfile> getCandidateWorkers() {
+        if (workerFilter == ALL_WORKERS) {
+            return new ArrayList<>(registerWorker.values());
+        }
+        return registerWorker.values().stream()
+                .filter(workerFilter)
+                .collect(Collectors.toCollection(ArrayList::new));
+    }
+
     /**
      * Replaces cached worker profiles with live ones from {@link
      * AbstractResourceManager#syncLiveWorkerProfile}. Runs outside {@link
@@ -258,7 +269,7 @@ public class ResourceRequestHandler {
         if (!refreshRound.tryStartRefresh()) {
             return;
         }
-        for (WorkerProfile candidate : new ArrayList<>(candidateWorkers)) {
+        for (WorkerProfile candidate : getCandidateWorkers()) {
             Address address = candidate.getAddress();
             WorkerProfile fresh = resourceManager.syncLiveWorkerProfile(address);
             // Only callers with a separate registry need to publish the refreshed profile.
@@ -401,7 +412,7 @@ public class ResourceRequestHandler {
      */
     @VisibleForTesting
     public Optional<WorkerProfile> preCheckWorkerResource(ResourceProfile r) {
-        List<WorkerProfile> workerProfiles = new ArrayList<>(candidateWorkers);
+        List<WorkerProfile> workerProfiles = getCandidateWorkers();
 
         List<WorkerProfile> availableWorkers =
                 workerProfiles.stream()

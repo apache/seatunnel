@@ -19,7 +19,6 @@ package org.apache.seatunnel.engine.server.task;
 
 import org.apache.seatunnel.api.common.metrics.MetricTags;
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
-import org.apache.seatunnel.api.event.EventListener;
 import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.tracing.MDCTracer;
@@ -50,15 +49,8 @@ import org.apache.seatunnel.engine.server.dag.physical.flow.PhysicalExecutionFlo
 import org.apache.seatunnel.engine.server.dag.physical.flow.UnknownFlowException;
 import org.apache.seatunnel.engine.server.execution.TaskGroup;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
-import org.apache.seatunnel.engine.server.execution.policy.TaskExecutionLease;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.observability.ObservabilityConfig;
-import org.apache.seatunnel.engine.server.task.error.DefaultErrorSinkWriter;
-import org.apache.seatunnel.engine.server.task.error.ErrorHandlerMode;
-import org.apache.seatunnel.engine.server.task.error.ErrorSinkConfig;
-import org.apache.seatunnel.engine.server.task.error.ErrorSinkRowWriter;
-import org.apache.seatunnel.engine.server.task.error.StageErrorConfig;
-import org.apache.seatunnel.engine.server.task.error.SynchronizedErrorSinkRowWriter;
 import org.apache.seatunnel.engine.server.task.flow.ActionFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.flow.FlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.flow.IntermediateQueueFlowLifeCycle;
@@ -344,38 +336,6 @@ public abstract class SeaTunnelTask extends AbstractTask {
 
     public void setTaskGroup(TaskGroup group) {
         this.taskBelongGroup = group;
-    }
-
-    /**
-     * Opens the error writer for a sink or transform stage. Its asynchronous drain thread shares
-     * this task's ownership lease, even when it outlives the calling task thread.
-     *
-     * @param stageConfig stage-specific error handling policy
-     * @param metrics stage metrics
-     * @param listener event destination for the error sink
-     * @param <RowT> input row type
-     * @return the synchronized writer, or null when error routing is disabled
-     */
-    public <RowT> ErrorSinkRowWriter<RowT> createErrorSinkWriter(
-            StageErrorConfig stageConfig, MetricsContext metrics, EventListener listener) {
-        if (stageConfig.getMode() != ErrorHandlerMode.ROUTE) {
-            return null;
-        }
-        ErrorSinkConfig sinkConfig = stageConfig.getSink();
-        if (sinkConfig == null || !sinkConfig.isConfigured()) {
-            return null;
-        }
-        DefaultErrorSinkWriter<RowT> writer =
-                new DefaultErrorSinkWriter<>(
-                        stageConfig,
-                        sinkConfig,
-                        getTaskLocation().getJobId(),
-                        getTaskLocation().getTaskIndex(),
-                        getExecutionContext().getClassLoaderService(),
-                        metrics,
-                        listener);
-        writer.open(TaskExecutionLease.forTask(this));
-        return new SynchronizedErrorSinkRowWriter<>(writer);
     }
 
     /**

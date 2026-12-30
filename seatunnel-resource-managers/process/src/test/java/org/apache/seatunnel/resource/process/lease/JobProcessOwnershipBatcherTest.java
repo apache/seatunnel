@@ -35,8 +35,8 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
-import static org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker.OWNED;
-import static org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker.REVOKED;
+import static org.apache.seatunnel.engine.server.master.ownership.OwnershipStatus.OWNED;
+import static org.apache.seatunnel.engine.server.master.ownership.OwnershipStatus.REVOKED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;

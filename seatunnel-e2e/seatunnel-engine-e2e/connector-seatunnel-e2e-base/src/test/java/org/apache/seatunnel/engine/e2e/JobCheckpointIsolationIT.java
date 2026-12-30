@@ -43,6 +43,7 @@ import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSinkWriter;
 import org.apache.seatunnel.connectors.seatunnel.fake.config.MultipleTableFakeSourceConfig;
 import org.apache.seatunnel.connectors.seatunnel.fake.source.FakeSource;
@@ -78,7 +79,8 @@ import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
-import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
+import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
+import org.apache.seatunnel.engine.server.master.ownership.OwnershipStatus;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.operation.CancelTaskOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
@@ -100,7 +102,6 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.Serializable;
-import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -222,7 +223,7 @@ public class JobCheckpointIsolationIT {
                                                     && Files.exists(dir.resolve("first")));
                     SeaTunnelServer server =
                             master.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
-                    pauseRenewals(server.getCoordinatorService(), dir);
+                    pauseRenewals(server, job.getJobId(), dir);
                     Awaitility.await()
                             .atMost(6, TimeUnit.SECONDS)
                             .until(() -> Files.exists(dir.resolve("second")));
@@ -246,20 +247,31 @@ public class JobCheckpointIsolationIT {
         }
     }
 
-    /** Return RETRYABLE through the real ownership RPC without interrupting the child's IPC. */
-    private static void pauseRenewals(CoordinatorService coordinator, Path dir) throws Exception {
-        CoordinatorService restoring = Mockito.mock(CoordinatorService.class);
+    /** Withhold only this job's renewals while the real ownership RPC and child IPC stay live. */
+    private static void pauseRenewals(SeaTunnelServer server, long jobId, Path dir)
+            throws Exception {
+        CoordinatorService coordinator = server.getCoordinatorService();
+        CoordinatorService restoring =
+                Mockito.mock(CoordinatorService.class, AdditionalAnswers.delegatesTo(coordinator));
         CountDownLatch renewal = new CountDownLatch(1);
-        Mockito.when(restoring.isJobRestoreInProgress())
-                .thenAnswer(
+        Mockito.doAnswer(
                         call -> {
-                            renewal.countDown();
-                            return true;
-                        });
-        Field checker = CoordinatorService.class.getDeclaredField("taskGroupOwnershipChecker");
-        checker.setAccessible(true);
-        Object original = checker.get(coordinator);
-        checker.set(coordinator, new TaskGroupOwnershipChecker(restoring));
+                            List<OwnershipClaim> claims = call.getArgument(1);
+                            byte[] statuses =
+                                    coordinator.checkTaskGroupOwnership(
+                                            call.getArgument(0), claims);
+                            for (int i = 0; i < claims.size(); i++) {
+                                if (claims.get(i).getLocation().getJobId() == jobId
+                                        && statuses[i] == OwnershipStatus.OWNED) {
+                                    statuses[i] = OwnershipStatus.RETRYABLE;
+                                    renewal.countDown();
+                                }
+                            }
+                            return statuses;
+                        })
+                .when(restoring)
+                .checkTaskGroupOwnership(Mockito.any(), Mockito.anyList());
+        ReflectionUtils.setField(server, SeaTunnelServer.class, "coordinatorService", restoring);
         try {
             Assertions.assertTrue(renewal.await(5, TimeUnit.SECONDS));
             TimeUnit.MILLISECONDS.sleep(JobProcessLease.writeMillis(15000L));
@@ -272,7 +284,8 @@ public class JobCheckpointIsolationIT {
                     .atMost(2, TimeUnit.SECONDS)
                     .until(() -> !Files.exists(dir.resolve("second")));
         } finally {
-            checker.set(coordinator, original);
+            ReflectionUtils.setField(
+                    server, SeaTunnelServer.class, "coordinatorService", coordinator);
         }
     }
 

@@ -76,6 +76,7 @@ import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
+import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
 import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
@@ -141,10 +142,6 @@ public class CoordinatorService {
     private final ILogger logger;
 
     private volatile ResourceManager resourceManager;
-
-    @Getter
-    private final TaskGroupOwnershipChecker taskGroupOwnershipChecker =
-            new TaskGroupOwnershipChecker(this);
 
     /**
      * The current history view, returned by the Lombok getter including after coordinator teardown.
@@ -662,6 +659,18 @@ public class CoordinatorService {
             return pendingJobInfo.getJobMaster();
         }
         return runningJobMasterMap.get(jobId);
+    }
+
+    /**
+     * Check a worker's assignments across jobs against the current scheduling and recovery state.
+     *
+     * @param worker local member or remote invocation caller
+     * @param claims task groups and their original allocation sequences
+     * @return one ownership status per claim in request order
+     */
+    public byte[] checkTaskGroupOwnership(Address worker, List<OwnershipClaim> claims) {
+        return TaskGroupOwnershipChecker.check(
+                worker, claims, this::getJobMaster, this::isJobRestoreInProgress);
     }
 
     /** A missing owner during coordinator recovery cannot definitively revoke a worker lease. */

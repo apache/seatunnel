@@ -47,6 +47,7 @@ import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
 import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.event.JobEventListener;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.policy.TaskExecutionLease;
 import org.apache.seatunnel.engine.server.metrics.ConnectorMetricsCalcContext;
@@ -61,6 +62,7 @@ import org.apache.seatunnel.engine.server.task.error.ErrorHandlerConfigUtil.Stag
 import org.apache.seatunnel.engine.server.task.error.ErrorHandlerMode;
 import org.apache.seatunnel.engine.server.task.error.ErrorHandlingSinkWriter;
 import org.apache.seatunnel.engine.server.task.error.ErrorSinkRowWriter;
+import org.apache.seatunnel.engine.server.task.error.ErrorSinkWriterFactory;
 import org.apache.seatunnel.engine.server.task.error.LocalErrorHandlerCounter;
 import org.apache.seatunnel.engine.server.task.error.RowErrorClassifier;
 import org.apache.seatunnel.engine.server.task.error.StageErrorConfig;
@@ -476,11 +478,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
             return;
         }
 
-        ErrorSinkRowWriter<T> errorSinkWriter =
-                seaTunnelTask.createErrorSinkWriter(stageConfig, metricsContext, eventListener);
-        ErrorHandler<T> handler =
-                createErrorHandler(
-                        seaTunnelTask, stageConfig, errorSinkWriter, sinkAction.getId(), "SINK");
+        ErrorHandler<T> handler = createErrorHandler(stageConfig);
         RowErrorClassifier<T> classifier = new DefaultRowErrorClassifier<>();
 
         this.stageErrorHandler = handler;
@@ -513,15 +511,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
         ErrorHandler<T> handler = stageErrorHandler;
         RowErrorClassifier<T> classifier = stageRowErrorClassifier;
         if (handler == null || classifier == null) {
-            ErrorSinkRowWriter<T> errorSinkWriter =
-                    seaTunnelTask.createErrorSinkWriter(stageConfig, metricsContext, eventListener);
-            handler =
-                    createErrorHandler(
-                            seaTunnelTask,
-                            stageConfig,
-                            errorSinkWriter,
-                            sinkAction.getId(),
-                            "SINK");
+            handler = createErrorHandler(stageConfig);
             classifier = new DefaultRowErrorClassifier<>();
             stageErrorHandler = handler;
             stageRowErrorClassifier = classifier;
@@ -559,28 +549,24 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
         this.writer = errorHandlingWriter;
     }
 
-    private ErrorHandler<T> createErrorHandler(
-            SeaTunnelTask seaTunnelTask,
-            StageErrorConfig stageConfig,
-            ErrorSinkRowWriter<T> errorSinkWriter,
-            long actionId,
-            String stageName) {
-        TaskLocation location = seaTunnelTask.getTaskLocation();
-        if (location == null || seaTunnelTask.getExecutionContext() == null) {
+    private ErrorHandler<T> createErrorHandler(StageErrorConfig stageConfig) {
+        TaskLocation location = runningTask.getTaskLocation();
+        TaskExecutionContext context = runningTask.getExecutionContext();
+        ErrorSinkRowWriter<T> errorSinkWriter =
+                ErrorSinkWriterFactory.create(
+                        stageConfig, location, context, metricsContext, eventListener);
+        if (location == null || context == null) {
             return new ErrorHandler<>(stageConfig, errorSinkWriter, new LocalErrorHandlerCounter());
         }
         return new ErrorHandler<>(
                 stageConfig,
                 errorSinkWriter,
                 new StateStoreErrorHandlerCounter(
-                        seaTunnelTask
-                                .getExecutionContext()
-                                .getStateStores()
-                                .errorHandlerCounterStore(),
+                        context.getStateStores().errorHandlerCounterStore(),
                         location.getJobId(),
                         location.getPipelineId(),
-                        actionId,
-                        stageName));
+                        sinkAction.getId(),
+                        "SINK"));
     }
 
     private static long getJobIdOrDefault(SeaTunnelTask seaTunnelTask) {

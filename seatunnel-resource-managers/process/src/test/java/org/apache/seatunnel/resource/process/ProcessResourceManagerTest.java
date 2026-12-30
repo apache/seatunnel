@@ -43,7 +43,6 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
-import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceEventHandler;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDriver;
@@ -266,8 +265,7 @@ class ProcessResourceManagerTest {
         when(node.isRunning()).thenReturn(true);
         CoordinatorService coordinator = mock(CoordinatorService.class);
         when(server.getCoordinatorService()).thenReturn(coordinator);
-        when(coordinator.getTaskGroupOwnershipChecker())
-                .thenReturn(new TaskGroupOwnershipChecker(coordinator));
+        when(coordinator.checkTaskGroupOwnership(any(), any())).thenCallRealMethod();
         JobMaster jobMaster = mock(JobMaster.class);
         when(coordinator.getJobMaster(any())).thenReturn(jobMaster);
         when(jobMaster.filterOwnedTaskGroups(anyInt(), any(), eq(local)))

@@ -17,7 +17,6 @@
 
 package org.apache.seatunnel.engine.server.master.ownership;
 
-import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 
 import com.hazelcast.cluster.Address;
@@ -29,6 +28,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 
 /**
  * Verifies task assignments on the active coordinator, for local workers and remote callers alike.
@@ -36,18 +37,8 @@ import java.util.Set;
  */
 @Slf4j
 public final class TaskGroupOwnershipChecker {
-    /** The assignment has been removed or replaced. */
-    public static final byte REVOKED = 0;
-    /** The caller still owns this exact assignment. */
-    public static final byte OWNED = 1;
-    /** The caller may retry within its existing deadline, without extending its lease. */
-    public static final byte RETRYABLE = 2;
 
-    private final CoordinatorService coordinator;
-
-    public TaskGroupOwnershipChecker(CoordinatorService coordinator) {
-        this.coordinator = coordinator;
-    }
+    private TaskGroupOwnershipChecker() {}
 
     /**
      * Resolves each job once and reads one slot snapshot per pipeline. A failed lookup only affects
@@ -55,9 +46,15 @@ public final class TaskGroupOwnershipChecker {
      *
      * @param worker member requesting confirmation
      * @param claims assignments in the worker's request order
-     * @return one ownership code per claim in the same order
+     * @param jobMasterProvider resolves the pending or running master of a job
+     * @param restoreInProgress reports whether a missing job may still be restored
+     * @return one {@link OwnershipStatus} code per claim in the same order
      */
-    public byte[] check(Address worker, List<OwnershipClaim> claims) {
+    public static byte[] check(
+            Address worker,
+            List<OwnershipClaim> claims,
+            Function<Long, JobMaster> jobMasterProvider,
+            BooleanSupplier restoreInProgress) {
         byte[] result = new byte[claims.size()];
         if (worker == null) {
             return result;
@@ -70,24 +67,23 @@ public final class TaskGroupOwnershipChecker {
         byJob.forEach(
                 (jobId, indices) -> {
                     try {
-                        // Restoration can finish between a missing lookup and the following
-                        // decision.
-                        boolean restoring = coordinator.isJobRestoreInProgress();
-                        JobMaster master = coordinator.getJobMaster(jobId);
+                        // Recovery can start or finish while the lookup is in flight.
+                        boolean restoring = restoreInProgress.getAsBoolean();
+                        JobMaster master = jobMasterProvider.apply(jobId);
                         if (master != null) {
                             checkPipelines(master, worker, claims, indices, result);
-                        } else if (restoring || coordinator.isJobRestoreInProgress()) {
-                            indices.forEach(index -> result[index] = RETRYABLE);
+                        } else if (restoring || restoreInProgress.getAsBoolean()) {
+                            indices.forEach(index -> result[index] = OwnershipStatus.RETRYABLE);
                         }
                     } catch (RuntimeException failure) {
-                        indices.forEach(index -> result[index] = RETRYABLE);
+                        indices.forEach(index -> result[index] = OwnershipStatus.RETRYABLE);
                         log.warn("Unable to confirm task assignments for job {}", jobId, failure);
                     }
                 });
         return result;
     }
 
-    private void checkPipelines(
+    private static void checkPipelines(
             JobMaster master,
             Address worker,
             List<OwnershipClaim> claims,
@@ -105,7 +101,7 @@ public final class TaskGroupOwnershipChecker {
                         owned.addAll(master.filterOwnedTaskGroups(pipeline, groups, worker)));
         for (int index : indices) {
             if (owned.contains(claims.get(index))) {
-                result[index] = OWNED;
+                result[index] = OwnershipStatus.OWNED;
             }
         }
     }

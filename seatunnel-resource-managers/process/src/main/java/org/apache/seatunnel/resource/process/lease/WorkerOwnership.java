@@ -20,7 +20,7 @@ package org.apache.seatunnel.resource.process.lease;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
-import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
+import org.apache.seatunnel.engine.server.master.ownership.OwnershipStatus;
 import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupOwnershipOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
@@ -87,8 +87,7 @@ public final class WorkerOwnership {
                     CompletableFuture.supplyAsync(
                             () ->
                                     server.getCoordinatorService()
-                                            .getTaskGroupOwnershipChecker()
-                                            .check(worker, claims));
+                                            .checkTaskGroupOwnership(worker, claims));
         } else {
             result =
                     NodeEngineUtil.sendOperationToMemberNode(
@@ -112,7 +111,7 @@ public final class WorkerOwnership {
     /** Requires confirmation of this exact grant before handing the deployment to the child. */
     public boolean authorize(OwnershipClaim claim) {
         Byte status = batcher.check(List.of(claim)).join().get(claim);
-        return Byte.valueOf(TaskGroupOwnershipChecker.OWNED).equals(status);
+        return Byte.valueOf(OwnershipStatus.OWNED).equals(status);
     }
 
     /** Waits for the next worker batch without reusing earlier results across assignments. */

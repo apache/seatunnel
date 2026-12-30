@@ -17,8 +17,6 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager;
 
-import org.apache.seatunnel.shade.com.google.common.collect.Collections2;
-
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -47,7 +45,6 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -56,12 +53,15 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @Slf4j
 public abstract class AbstractResourceManager implements ResourceManager {
 
     private static final long DEFAULT_WORKER_CHECK_INTERVAL = 500;
+    static final Predicate<WorkerProfile> ALL_WORKERS = worker -> true;
 
     @Getter public final ConcurrentMap<Address, WorkerProfile> registerWorker;
 
@@ -277,8 +277,12 @@ public abstract class AbstractResourceManager implements ResourceManager {
             long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException {
         waitingWorkerRegister();
-        Collection<WorkerProfile> matchedWorker = filterWorkerByTag(tagFilter);
-        if (matchedWorker.isEmpty()) {
+        Predicate<WorkerProfile> filter = workerFilter(tagFilter);
+        boolean hasMatch =
+                filter == ALL_WORKERS
+                        ? !registerWorker.isEmpty()
+                        : registerWorker.values().stream().anyMatch(filter);
+        if (!hasMatch) {
             log.error("No matched worker with tag filter {}.", tagFilter);
             throw new NoEnoughResourceException();
         }
@@ -288,7 +292,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
                         registerWorker,
                         this,
                         slotAllocationStrategy,
-                        matchedWorker)
+                        filter)
                 .request(tagFilter);
     }
 
@@ -478,39 +482,41 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public List<SlotProfile> getUnassignedSlots(Map<String, String> tags) {
-        return filterWorkerByTag(tags).stream()
+        return matchingWorkers(tags)
                 .flatMap(workerProfile -> Arrays.stream(workerProfile.getUnassignedSlots()))
                 .collect(Collectors.toList());
     }
 
     @Override
     public List<SlotProfile> getAssignedSlots(Map<String, String> tags) {
-        return filterWorkerByTag(tags).stream()
+        return matchingWorkers(tags)
                 .flatMap(workerProfile -> Arrays.stream(workerProfile.getAssignedSlots()))
                 .collect(Collectors.toList());
     }
 
     @Override
     public int workerCount(Map<String, String> tags) {
-        return filterWorkerByTag(tags).size();
+        if (tags == null || tags.isEmpty()) {
+            return registerWorker.size();
+        }
+        return Math.toIntExact(matchingWorkers(tags).count());
     }
 
-    /**
-     * Keep a live view across slot requests. A reply may replace a worker profile before the next
-     * selection, including when the worker refuses a slot and the request is retried.
-     */
-    private Collection<WorkerProfile> filterWorkerByTag(Map<String, String> tagFilter) {
-        Collection<WorkerProfile> workers = registerWorker.values();
-        if (tagFilter == null || tagFilter.isEmpty()) {
-            return workers;
+    private Stream<WorkerProfile> matchingWorkers(Map<String, String> tags) {
+        Stream<WorkerProfile> workers = registerWorker.values().stream();
+        Predicate<WorkerProfile> filter = workerFilter(tags);
+        return filter == ALL_WORKERS ? workers : workers.filter(filter);
+    }
+
+    /** Share the same tag criteria across slot queries, placement and retries. */
+    private static Predicate<WorkerProfile> workerFilter(Map<String, String> tags) {
+        if (tags == null || tags.isEmpty()) {
+            return ALL_WORKERS;
         }
-        return Collections2.filter(
-                workers,
-                worker -> {
-                    Map<String, String> attributes = worker.getAttributes();
-                    return attributes != null
-                            && attributes.entrySet().containsAll(tagFilter.entrySet());
-                });
+        return worker -> {
+            Map<String, String> attributes = worker.getAttributes();
+            return attributes != null && attributes.entrySet().containsAll(tags.entrySet());
+        };
     }
 
     /**

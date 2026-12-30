@@ -22,7 +22,6 @@ import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
-import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
 
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -39,9 +38,9 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import static org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker.OWNED;
-import static org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker.RETRYABLE;
-import static org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker.REVOKED;
+import static org.apache.seatunnel.engine.server.master.ownership.OwnershipStatus.OWNED;
+import static org.apache.seatunnel.engine.server.master.ownership.OwnershipStatus.RETRYABLE;
+import static org.apache.seatunnel.engine.server.master.ownership.OwnershipStatus.REVOKED;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -77,8 +76,7 @@ class CheckTaskGroupOwnershipOperationTest {
         CoordinatorService coordinator = Mockito.mock(CoordinatorService.class);
         JobMaster jobMaster = Mockito.mock(JobMaster.class);
         when(server.getCoordinatorService()).thenReturn(coordinator);
-        when(coordinator.getTaskGroupOwnershipChecker())
-                .thenReturn(new TaskGroupOwnershipChecker(coordinator));
+        when(coordinator.checkTaskGroupOwnership(any(), any())).thenCallRealMethod();
         when(coordinator.isJobRestoreInProgress()).thenReturn(false);
         when(coordinator.getJobMaster(10L)).thenReturn(jobMaster);
         when(coordinator.getJobMaster(99L)).thenReturn(null);
@@ -104,8 +102,7 @@ class CheckTaskGroupOwnershipOperationTest {
         SeaTunnelServer server = Mockito.mock(SeaTunnelServer.class);
         CoordinatorService coordinator = Mockito.mock(CoordinatorService.class);
         when(server.getCoordinatorService()).thenReturn(coordinator);
-        when(coordinator.getTaskGroupOwnershipChecker())
-                .thenReturn(new TaskGroupOwnershipChecker(coordinator));
+        when(coordinator.checkTaskGroupOwnership(any(), any())).thenCallRealMethod();
         AtomicBoolean restoring = new AtomicBoolean(true);
         when(coordinator.isJobRestoreInProgress()).thenAnswer(call -> restoring.get());
         when(coordinator.getJobMaster(71L))
@@ -134,8 +131,7 @@ class CheckTaskGroupOwnershipOperationTest {
         CoordinatorService coordinator = Mockito.mock(CoordinatorService.class);
         JobMaster revokedMaster = Mockito.mock(JobMaster.class);
         when(server.getCoordinatorService()).thenReturn(coordinator);
-        when(coordinator.getTaskGroupOwnershipChecker())
-                .thenReturn(new TaskGroupOwnershipChecker(coordinator));
+        when(coordinator.checkTaskGroupOwnership(any(), any())).thenCallRealMethod();
         when(coordinator.getJobMaster(50L)).thenReturn(null);
         when(coordinator.getJobMaster(60L)).thenReturn(revokedMaster);
         when(revokedMaster.filterOwnedTaskGroups(eq(1), any(), eq(worker))).thenReturn(Set.of());
@@ -173,8 +169,7 @@ class CheckTaskGroupOwnershipOperationTest {
         CoordinatorService coordinator = Mockito.mock(CoordinatorService.class);
         JobMaster healthyMaster = Mockito.mock(JobMaster.class);
         when(server.getCoordinatorService()).thenReturn(coordinator);
-        when(coordinator.getTaskGroupOwnershipChecker())
-                .thenReturn(new TaskGroupOwnershipChecker(coordinator));
+        when(coordinator.checkTaskGroupOwnership(any(), any())).thenCallRealMethod();
         when(coordinator.isJobRestoreInProgress()).thenReturn(false);
         when(coordinator.getJobMaster(10L))
                 .thenThrow(new IllegalStateException("IMap unavailable"));
