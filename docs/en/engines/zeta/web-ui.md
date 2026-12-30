@@ -30,6 +30,12 @@ If `context-path` is configured, include it before the hash route:
 http://<host>:8080/<context-path>/#/overview
 ```
 
+For example, with `context-path: /console`, open the Web UI at:
+
+```text
+http://<host>:8080/console/#/overview
+```
+
 The route lives in the URL fragment, so it normally stays on the client. Some clients percent-encode
 the whole URL instead and send the fragment as part of the path - Safari does that when it
 re-requests a hash route, as do chat clients, wiki pages, and markdown previews - which turns

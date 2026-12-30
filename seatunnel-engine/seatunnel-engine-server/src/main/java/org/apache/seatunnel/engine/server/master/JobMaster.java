@@ -524,6 +524,9 @@ public class JobMaster {
         jobCheckpointConfig.setCheckpointTimeout(defaultCheckpointConfig.getCheckpointTimeout());
         jobCheckpointConfig.setCheckpointInterval(defaultCheckpointConfig.getCheckpointInterval());
         jobCheckpointConfig.setCheckpointMinPause(defaultCheckpointConfig.getCheckpointMinPause());
+        jobCheckpointConfig.setSchemaChangeCheckpointTimeout(
+                defaultCheckpointConfig.getSchemaChangeCheckpointTimeout());
+        jobCheckpointConfig.setMonitorHistorySize(defaultCheckpointConfig.getMonitorHistorySize());
         jobCheckpointConfig.setRetainAfterJobCancelled(
                 defaultCheckpointConfig.isRetainAfterJobCancelled());
 
