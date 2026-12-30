@@ -1074,7 +1074,8 @@ class EverhourIT extends TestSuiteBase {
             Path jobConfig = Files.createTempFile(resources, "everhour-job-", ".conf");
             try {
                 Files.writeString(
-                        jobConfig, template.replace("${api.source}", source().toString()));
+                        jobConfig,
+                        template.replace("Everhour {}", "Everhour " + source().toString()));
                 String resource = "/" + jobConfig.getFileName();
                 String output = "api.output=" + name;
                 return restore
@@ -1088,7 +1089,6 @@ class EverhourIT extends TestSuiteBase {
         private ObjectNode source() {
             ObjectNode source =
                     JSON.createObjectNode()
-                            .put("plugin_name", "Everhour")
                             .put("parallelism", 1)
                             .put("plugin_output", "everhour_rows")
                             .put("api_key", EverhourPeer.SECRET)
@@ -1210,8 +1210,9 @@ class EverhourIT extends TestSuiteBase {
         }
 
         private Container.ExecResult probe(String mode) throws Exception {
-            ContainerUtil.copyAllConnectorJarToContainer(
+            ContainerUtil.copyConnectorJarToContainer(
                     server,
+                    "/everhour.conf",
                     getConnectorModulePath(),
                     getConnectorNamePrefix(),
                     getConnectorType(),
