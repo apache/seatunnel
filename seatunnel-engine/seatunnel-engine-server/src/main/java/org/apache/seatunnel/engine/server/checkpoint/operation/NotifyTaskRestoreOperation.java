@@ -38,6 +38,8 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
+import static org.apache.seatunnel.engine.server.execution.TaskExecutionContext.operations;
+
 @NoArgsConstructor
 @Slf4j
 public class NotifyTaskRestoreOperation extends TaskOperation {
@@ -109,7 +111,7 @@ public class NotifyTaskRestoreOperation extends TaskOperation {
                                                         "NotifyTaskRestoreOperation.finished "
                                                                 + restoredState);
                                             } catch (Throwable e) {
-                                                task.getExecutionContext()
+                                                operations(task.getExecutionContext())
                                                         .sendToMaster(
                                                                 new CheckpointErrorReportOperation(
                                                                         taskLocation, e));

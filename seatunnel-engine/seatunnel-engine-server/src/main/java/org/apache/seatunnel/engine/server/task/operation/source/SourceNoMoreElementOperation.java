@@ -46,6 +46,11 @@ public class SourceNoMoreElementOperation extends TracingOperation
     }
 
     @Override
+    protected TaskLocation workerTarget() {
+        return enumeratorTaskID;
+    }
+
+    @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
         RetryUtils.retryWithException(

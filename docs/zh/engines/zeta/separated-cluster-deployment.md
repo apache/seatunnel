@@ -589,6 +589,53 @@ mkdir -p $SEATUNNEL_HOME/logs
 
 > 如果 Worker 先于任何 Master 启动，它会在 `hazelcast.max.join.seconds`（默认 300 秒）内持续重试配置的 master 地址，并在等待期间输出 `This lite member cannot assume the master role ...` 日志。
 
+### 可选的作业子进程模式（实验性）
+
+Worker 默认使用线程执行任务。在测试集群验证故障隔离时，在每台 Worker 的 `seatunnel.yaml` 文件中加入以下配置，重启 Worker 后生效。
+
+```yaml
+seatunnel:
+  engine:
+    job-process-limit: 2
+    job-process-heap-mb: 512
+```
+
+| 配置项 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `job-process-limit` | Integer | `0` | 每台 Worker 的并发作业子进程上限。设为零时使用线程模式，不能为负数。 |
+| `job-process-heap-mb` | Integer | `512` | 每个子进程的 JVM 最大堆内存（`-Xmx`），单位为 MiB，必须为正数。 |
+| `job-process-cgroup-root` | String | `""` | 已委派给 Worker 的 Linux cgroup v2 子树绝对路径。空值表示不启用硬限制。 |
+| `job-process-cpu-millis` | Integer | `0` | 每个子进程的 CPU 配额，单位为毫核，启用时至少为 10。 |
+| `job-process-memory-mb` | Integer | `0` | 每个子进程的内存上限，单位为 MiB，启用时必须大于堆上限。 |
+
+只有父 Worker 加入 Hazelcast。同一作业在同一台 Worker 上的所有 TaskGroup 共用一个子进程。作业分布到两台 Worker 时，会使用两个子进程。并行度决定并行任务数。例如，一条流水线有一个分片枚举器和三个并行 Source 任务组，四个任务组都分配到同一台 Worker 时，只启动一个子进程。
+
+正数上限对该 Worker 上的所有作业生效。达到上限后，即使有空闲 Slot，Worker 也会拒绝新作业的部署。规划资源时，除子进程堆内存总量外，还需为父进程、堆外内存、线程栈和插件缓冲区预留空间。这两个参数无法限制进程的常驻内存或 CPU。子进程继承 Worker 的操作系统用户身份和环境变量，请只使用可信插件。
+
+子进程异常退出时，Worker 将该进程中的活跃任务组上报为失败，由 Zeta 按作业重试和 Checkpoint 策略恢复。所有 Worker 都需要能访问 Checkpoint 存储。Console 等非事务 Sink 可能重复输出上次成功快照后处理的数据。最后一个任务组退出后会释放子进程。父进程消失时，继承的管道关闭，子进程随之停止。
+
+此模式仅供测试。本地控制通道每个方向的待处理消息总量上限为 64 MiB，请求超时为 60 秒。超出字节上限或请求超时会关闭通道并终止对应作业的子进程。上线前需验证实际插件、状态大小和恢复行为。回退时先排空 Worker 上的作业，删除三项 cgroup 配置，将 `job-process-limit` 设为 `0`，再重启 Worker。
+
+使用 MySQL CDC 写入 JDBC 时，请先确认目标端的事务模式。初始快照中断时，非 XA 写入可能已经提交部分数据。重新读取快照时，源表中已删除的主键不会再出现，仅靠主键更新可能在目标端留下多余记录。恢复前请先对账。如需事务恢复，请结合实际数据库和驱动验证 [JDBC XA 配置](../../connectors/sink/Jdbc.md)，并覆盖首个 Checkpoint 完成前发生故障的场景。
+
+#### 可选的 Linux cgroup v2 硬限制
+
+管理员需要为每台 Worker 委派独立可写的子树，在其 `cgroup.subtree_control` 中启用 `cpu` 和 `memory`，并将父 JVM 放在单独的叶子组。Worker 需要有权限创建、删除子组，写入下述限额，使用 `cgroup.kill`，以及在组间迁移进程。迁移还需要对共同祖先的 `cgroup.procs` 有写权限。引擎不会挂载文件系统或启用控制器。容器内只有只读挂载时无法使用此功能。启动器需要 `/bin/sh`，并通过 `/proc/self/fd/3` 访问响应管道。JVM 原生输出写入 Worker 的标准错误流，避免线程转储破坏作业消息。
+
+```yaml
+seatunnel:
+  engine:
+    job-process-limit: 2
+    job-process-heap-mb: 512
+    job-process-cgroup-root: /sys/fs/cgroup/seatunnel/jobs
+    job-process-cpu-millis: 500
+    job-process-memory-mb: 1024
+```
+
+示例中每台 Worker 最多运行两个子进程。每个子进程每 100 毫秒最多使用 50 毫秒 CPU 时间（`cpu.max` 为 `50000 100000`），计入该组的内存上限为 1 GiB（`memory.max` 为 `1073741824`），包括堆外内存和文件页缓存。禁止使用交换空间（`memory.swap.max` 为 `0`）。容量规划要同时考虑两个子进程、父进程和操作系统，祖先组的上限仍然生效。插件与 Worker 使用相同身份，资源限制无法防范恶意插件。
+
+三项配置需要同时设置，且进程数上限必须为正。参数非法会导致 Worker 初始化失败。内核缺少必要控制文件或拒绝迁移时，任务部署失败。启动器在启动 Java 前进入新建的 `seatunnel-<jobId>-<uuid>` 叶子组。可通过 `cgroup.procs` 核对 PID，通过 `cpu.stat` 查看节流，通过 `memory.events` 查看 OOM 计数。触发组内 OOM 时整组终止（`memory.oom.group` 为 `1`）。Worker 记录 OOM 事件，在进程退出时清理叶子组，等待组内进程退出期间最多重试清理 10 秒。作业重试时重新建组。若清理失败，Worker 会保留该进程的名额并阻止同一作业在本机重新部署。此时需排空 Worker，检查日志中对应的叶子组和残留进程，清理后再重启。若 Worker 本身被强杀，需由服务管理器在进程退出后回收委派子树。
+
 ## 8. 安装 SeaTunnel Engine 客户端
 
 ### 8.1 和服务端一样设置`SEATUNNEL_HOME`

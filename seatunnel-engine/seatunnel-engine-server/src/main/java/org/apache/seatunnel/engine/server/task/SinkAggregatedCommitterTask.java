@@ -56,6 +56,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.engine.common.utils.ExceptionUtil.sneaky;
+import static org.apache.seatunnel.engine.server.execution.TaskExecutionContext.operations;
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.CANCELED;
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.CLOSED;
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.INIT;
@@ -238,7 +239,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
                             aggregatedCommitInfoSerializer,
                             checkpointCommitInfoMap.getOrDefault(
                                     barrier.getId(), Collections.emptyList()));
-            this.getExecutionContext()
+            operations(this.getExecutionContext())
                     .sendToMaster(
                             new TaskAcknowledgeOperation(
                                     this.taskLocation,
@@ -246,6 +247,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
                                     Collections.singletonList(
                                             new ActionSubtaskState(
                                                     ActionStateKey.of(sink), -1, states))))
+                    .toCompletableFuture()
                     .join();
         }
 

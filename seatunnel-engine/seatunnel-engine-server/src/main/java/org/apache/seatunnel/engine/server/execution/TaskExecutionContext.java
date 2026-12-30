@@ -21,17 +21,25 @@ import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
+import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.logging.ILogger;
+import com.hazelcast.logging.Logger;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.Operation;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
-public class TaskExecutionContext {
+public class TaskExecutionContext implements TaskGateway {
+    private final TaskGateway remote;
+
+    /** Keep the thread-mode path on the original context, including its InvocationFuture API. */
+    public static TaskGateway operations(TaskExecutionContext context) {
+        return context.remote == null ? context : context.remote;
+    }
 
     private final Task task;
     private final NodeEngineImpl nodeEngine;
@@ -43,6 +51,7 @@ public class TaskExecutionContext {
             NodeEngineImpl nodeEngine,
             SeaTunnelEngineContext engineContext,
             TaskExecutionService taskExecutionService) {
+        this.remote = taskExecutionService == null ? null : taskExecutionService.getWorkerGateway();
         this.task = task;
         this.nodeEngine = nodeEngine;
         this.engineContext = engineContext;
@@ -58,14 +67,26 @@ public class TaskExecutionContext {
     }
 
     public ILogger getLogger() {
-        return nodeEngine.getLogger(task.getClass());
+        return remote == null
+                ? nodeEngine.getLogger(task.getClass())
+                : Logger.getLogger(task.getClass());
     }
 
     public SeaTunnelMetricsContext getOrCreateMetricsContext(TaskLocation taskLocation) {
+        if (remote != null) {
+            return taskExecutionService.loadProcessMetrics(taskLocation);
+        }
         return engineContext
                 .getStateStores()
                 .metricsSnapshotStore()
                 .getOrDefault(taskLocation, new SeaTunnelMetricsContext());
+    }
+
+    /** Error counters must remain authoritative on the cluster member. */
+    public CounterStateStore<String> errorCounters() {
+        return remote == null
+                ? getStateStores().errorHandlerCounterStore()
+                : taskExecutionService.processErrorCounters();
     }
 
     public EngineStateStores getStateStores() {

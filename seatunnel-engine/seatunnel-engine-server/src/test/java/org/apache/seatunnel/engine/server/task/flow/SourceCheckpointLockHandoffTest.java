@@ -470,6 +470,7 @@ public class SourceCheckpointLockHandoffTest {
             Mockito.when(task.isObservabilityEnabled()).thenReturn(true);
             Mockito.when(execution.getTaskExecutionService()).thenReturn(service);
             InvocationFuture<Object> address = Mockito.mock(InvocationFuture.class);
+            Mockito.when(address.toCompletableFuture()).thenReturn(address);
             Mockito.when(address.get()).thenReturn(new Address("localhost", 5801));
             Mockito.doReturn(address).when(execution).sendToMaster(Mockito.any());
             Mockito.doAnswer(

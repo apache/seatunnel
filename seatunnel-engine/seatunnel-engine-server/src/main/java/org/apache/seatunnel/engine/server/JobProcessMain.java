@@ -1,0 +1,197 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.server;
+
+import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.execution.TaskGateway;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
+import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
+
+import com.hazelcast.cluster.Address;
+import com.hazelcast.internal.serialization.InternalSerializationService;
+import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
+import com.hazelcast.nio.ObjectDataInput;
+import com.hazelcast.spi.impl.operationservice.Operation;
+import com.hazelcast.spi.impl.operationservice.OperationAccessor;
+
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.FileDescriptor;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.concurrent.CountDownLatch;
+
+/**
+ * Runs one job's task groups without starting a Hazelcast member. Only the parent invokes cluster
+ * operations. The child's serialization service discovers the existing serializer hooks.
+ */
+final class JobProcessMain implements TaskGateway, CounterStateStore<String> {
+    final JobProcessChannel channel;
+    private final long jobId;
+    private final TaskExecutionService tasks;
+    private final SeaTunnelServer service;
+
+    /**
+     * Send only settings used by task execution. Keep credentials and cluster config out of IPC.
+     */
+    static void writeSettings(EngineConfig config, OutputStream stream) throws IOException {
+        DataOutputStream out = new DataOutputStream(stream);
+        out.writeUTF(config.getTaskExecutionThreadShareMode().name());
+        out.writeInt(config.getTimerFlushPoolSize());
+        out.writeInt(config.getJobMetricsBackupInterval());
+        out.writeBoolean(config.isClassloaderCacheMode());
+        out.writeBoolean(config.isStainTraceEnabled());
+        out.writeInt(config.getStainTraceSampleRate());
+        out.writeInt(config.getStainTraceMaxTracesPerSecondPerWorker());
+        out.writeInt(config.getStainTraceMaxEntriesPerTrace());
+        out.writeBoolean(config.isStainTracePropagateToAllSplits());
+        out.flush();
+    }
+
+    private static SeaTunnelConfig readSettings(DataInputStream in) throws IOException {
+        SeaTunnelConfig settings = new SeaTunnelConfig();
+        EngineConfig config = settings.getEngineConfig();
+        config.setTaskExecutionThreadShareMode(ThreadShareMode.valueOf(in.readUTF()));
+        config.setTimerFlushPoolSize(in.readInt());
+        config.setJobMetricsBackupInterval(in.readInt());
+        config.setClassloaderCacheMode(in.readBoolean());
+        config.setStainTraceEnabled(in.readBoolean());
+        config.setStainTraceSampleRate(in.readInt());
+        config.setStainTraceMaxTracesPerSecondPerWorker(in.readInt());
+        config.setStainTraceMaxEntriesPerTrace(in.readInt());
+        config.setStainTracePropagateToAllSplits(in.readBoolean());
+        return settings;
+    }
+
+    private JobProcessMain(
+            long jobId, InternalSerializationService serializer, OutputStream replies)
+            throws IOException {
+        this.jobId = jobId;
+        // Parent loss is a fencing event. Do not leave connector threads writing after EOF.
+        channel =
+                new JobProcessChannel(
+                        serializer, System.in, replies, failure -> Runtime.getRuntime().halt(1));
+        SeaTunnelConfig config = readSettings(new DataInputStream(System.in));
+        System.setIn(InputStream.nullInputStream());
+        tasks = new TaskExecutionService(this, config, serializer);
+        service =
+                new SeaTunnelServer(config) {
+                    @Override
+                    public TaskExecutionService getTaskExecutionService() {
+                        return tasks;
+                    }
+
+                    @Override
+                    public boolean taskIsEnded(TaskGroupLocation location) {
+                        return channel.<Boolean>request("ended", location).join();
+                    }
+                };
+    }
+
+    /** Reserve stdout for the inherited pipe before loading the logging system or any plugins. */
+    public static void main(String[] args) throws Exception {
+        System.setOut(System.err);
+        InternalSerializationService serializer =
+                (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
+        // The Linux cgroup launcher keeps native JVM diagnostics (including SIGQUIT dumps)
+        // off the binary response pipe. System.setOut alone only redirects Java output.
+        OutputStream replies =
+                args.length == 2 && "--ipc-fd3".equals(args[1])
+                        ? new FileOutputStream("/proc/self/fd/3")
+                        : new FileOutputStream(FileDescriptor.out);
+        JobProcessMain runtime = new JobProcessMain(Long.parseLong(args[0]), serializer, replies);
+        runtime.channel.start(runtime::handle);
+        runtime.tasks.start();
+        new CountDownLatch(1).await();
+    }
+
+    @Override
+    public <E> CompletableFuture<E> sendToMaster(Operation op) {
+        return channel.request("master", op);
+    }
+
+    @Override
+    public <E> CompletableFuture<E> sendToMember(Operation op, Address address) {
+        return channel.request("member", op, address);
+    }
+
+    @Override
+    public boolean initializeIfAbsent(String key, long value) {
+        return channel.<Boolean>request("initialize", key, value).join();
+    }
+
+    @Override
+    public Long get(String key) {
+        return channel.<Long>request("get", key).join();
+    }
+
+    @Override
+    public Long incrementAndGet(String key) {
+        return addAndGet(key, 1);
+    }
+
+    @Override
+    public Long addAndGet(String key, long delta) {
+        return channel.<Long>request("add", key, delta).join();
+    }
+
+    @Override
+    public void set(String key, long value) {
+        channel.request("set", key, value).join();
+    }
+
+    @Override
+    public void remove(String key) {
+        channel.request("remove", key).join();
+    }
+
+    private Object handle(String command, ObjectDataInput input) throws Exception {
+        switch (command) {
+            case "deploy":
+                TaskGroupImmutableInformation info = input.readObject();
+                if (info.getJobId() != jobId || info.getTaskGroupLocation().getJobId() != jobId) {
+                    throw new IOException("Unexpected task group for job " + jobId);
+                }
+                return tasks.deployTask(info);
+            case "invoke":
+                TracingOperation operation = input.readObject();
+                if (!operation.targetsJob(jobId)) {
+                    throw new IOException("Unexpected operation for job " + jobId);
+                }
+                operation.setService(service);
+                OperationAccessor.setCallerAddress(operation, input.readObject());
+                operation.run();
+                return operation.getResponse();
+            case "cancel":
+                tasks.cancelTaskGroup(input.readObject(), input.<Long>readObject());
+                return null;
+            case "clean":
+                tasks.notifyCleanTaskGroupContext(input.readObject());
+                return null;
+            default:
+                throw new IOException("Unknown task command " + command);
+        }
+    }
+}

@@ -46,6 +46,11 @@ public class RequestSplitOperation extends TracingOperation implements Identifie
     }
 
     @Override
+    protected TaskLocation workerTarget() {
+        return enumeratorTaskID;
+    }
+
+    @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
 

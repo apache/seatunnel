@@ -83,6 +83,18 @@ public class EngineConfig {
     private QueueType queueType =
             ServerConfigOptions.WorkerServerConfigOptions.QUEUE_TYPE.defaultValue();
 
+    // Zero keeps the worker on the existing thread-only execution path.
+    private int jobProcessLimit =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_LIMIT.defaultValue();
+    private String jobProcessCgroupRoot =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_CGROUP_ROOT.defaultValue();
+    private int jobProcessCpuMillis =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_CPU_MILLIS.defaultValue();
+    private int jobProcessMemoryMb =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_MEMORY_MB.defaultValue();
+    private int jobProcessHeapMb =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_HEAP_MB.defaultValue();
+
     private int timerFlushPoolSize =
             ServerConfigOptions.WorkerServerConfigOptions.TIMER_FLUSH_POOL_SIZE.defaultValue();
     private int historyJobExpireMinutes =
@@ -232,6 +244,18 @@ public class EngineConfig {
     public EngineConfig setEventReportHttpHeaders(Map<String, String> eventReportHttpHeaders) {
         this.eventReportHttpHeaders = eventReportHttpHeaders;
         return this;
+    }
+
+    public void setJobProcessLimit(int limit) {
+        if (limit < 0) {
+            throw new IllegalArgumentException("job-process-limit must be non-negative");
+        }
+        this.jobProcessLimit = limit;
+    }
+
+    public void setJobProcessHeapMb(int heap) {
+        checkPositive(heap, "job-process-heap-mb must be positive");
+        this.jobProcessHeapMb = heap;
     }
 
     public void setTimerFlushPoolSize(int timerFlushPoolSize) {
