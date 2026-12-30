@@ -102,6 +102,8 @@ source {
     password = "mysqlpw"
     table-names = ["inventory.orders"]
     url = "jdbc:mysql://mysql:3306/inventory"
+    # 示例值：请替换为你的 MySQL 源端会话时区
+    server-time-zone = "Asia/Shanghai"
   }
 }
 
@@ -116,6 +118,8 @@ sink {
     sink.label-prefix = "orders-cdc"
     sink.enable-delete = true
     schema_save_mode = "CREATE_SCHEMA_WHEN_NOT_EXIST"
+    # 示例值：请替换为你希望 Doris DATETIME 使用的目标时区
+    sink.datetime-timezone = "Asia/Shanghai"
     doris.config = {
       format = "csv"
       column_separator = ","
@@ -123,6 +127,17 @@ sink {
   }
 }
 ```
+
+## 时区设置
+
+示例源表把 `updated_at` 声明为 `TIMESTAMP`，Doris sink 会把它写入 `DATETIME` 列。有两个选项会影响这个值的解析和写入：
+
+- MySQL-CDC source 的 `server-time-zone`：读取 MySQL 时使用的源端会话时区。不设置时，SeaTunnel 使用 JVM 系统时区。
+- Doris sink 的 `sink.datetime-timezone`：把 `TIMESTAMP_TZ` 值写入 Doris `DATETIME` 列时，按哪个时区转换成对应的本地日期时间（wall-clock 时间）。不设置时，SeaTunnel 使用 JVM 默认时区。
+
+MySQL `TIMESTAMP` 在 SeaTunnel 中会映射为 `TIMESTAMP_TZ`，它表示一个确定的时间点。`sink.datetime-timezone` 决定把这个时间点按哪个时区的本地日期时间写入 Doris。因此这两个选项含义不同，取值也可以不同。例如，保持 `server-time-zone = "Asia/Shanghai"`，同时设置 `sink.datetime-timezone = "UTC"`，从 MySQL `Asia/Shanghai` 会话读取的时间就会以 UTC 本地时间写入 Doris。
+
+最小配置里的 `Asia/Shanghai` 只是两个选项的示例值。请分别替换成你的 MySQL 源端会话时区，以及你希望 Doris `DATETIME` 使用的目标时区。你可以在 MySQL 中执行 `SELECT @@session.time_zone, @@system_time_zone;`，在 Doris 中执行 `SHOW VARIABLES LIKE 'time_zone';` 查看当前数据库的时区设置。
 
 ## 运行任务
 
@@ -161,6 +176,31 @@ SELECT id, order_status, amount FROM sync_demo.orders ORDER BY id;
 
 此时你应该能看到 `1001` 变成 `PAID`，`1003` 成功插入，`1002` 已经消失。如果 MySQL 的新增、更新、删除都能体现在 Doris 里，这条链路就是通的。
 
+4. 用一条已知的源端时间点检查时区转换。先在 MySQL 中显式设置**写入会话**的时区，并写入一个固定的 `TIMESTAMP` 值：
+
+```sql
+SET SESSION time_zone = '+08:00';
+
+UPDATE inventory.orders
+SET updated_at = '2026-06-26 00:08:32'
+WHERE id = 1001;
+```
+
+在 `+08:00` 的写入会话中，`2026-06-26 00:08:32` 和 UTC 时间 `2026-06-25 16:08:32` 是同一个时间点。写入会话只用于把字面值编码成这个时间点；`server-time-zone` 是 SeaTunnel 读取 MySQL `TIMESTAMP` 时使用的源端会话时区，不需要和写入会话相同。然后查询 Doris：
+
+```sql
+SELECT id, updated_at FROM sync_demo.orders WHERE id = 1001;
+```
+
+在示例配置 `server-time-zone = "Asia/Shanghai"`（MySQL-CDC 的读取时区）和上面的 `+08:00` 写入会话前提下，Doris 中 `updated_at` 的期望值取决于你的 `sink.datetime-timezone`（下表只是示例）：
+
+| `sink.datetime-timezone` | Doris `updated_at` 期望值 |
+|---|---|
+| `Asia/Shanghai` | `2026-06-26 00:08:32` |
+| `UTC` | `2026-06-25 16:08:32` |
+
+请把示例时区替换成你自己的配置。如果 `sink.datetime-timezone` 是其他时区，期望值就是同一时间点（UTC `2026-06-25 16:08:32`）在该时区下的本地日期时间。如果 Doris 显示的值不符合预期，请先根据执行 `UPDATE` 时使用的显式写入会话算出输入时间点，再检查 `server-time-zone` 是否设置为 SeaTunnel 读取该 MySQL `TIMESTAMP` 时使用的源端会话时区，以及 `sink.datetime-timezone` 是否是你希望 Doris `DATETIME` 使用的时区。
+
 ## 常见坑
 
 - MySQL 没开 binlog，或者 binlog 不是 `ROW` 格式。
@@ -169,6 +209,7 @@ SELECT id, order_status, amount FROM sync_demo.orders ORDER BY id;
 - 多个运行中的任务复用了同一个 `sink.label-prefix`，导致 Doris stream load 冲突。
 - 开启了删除同步，但 Doris 目标表模型不支持预期的删除行为。
 - 源表没有稳定主键，导致 Doris 自动建表和下游 upsert 结果都不稳定。
+- 没有设置 `server-time-zone` 或 `sink.datetime-timezone`，或者设置的值和数据库实际时区不一致，导致 `updated_at` 按错误的时区转换。两个选项都未设置时会回退到 SeaTunnel 的 JVM 默认时区；如果 MySQL 源端会话、JVM 和 Doris 目标时区不一致，写入 Doris `DATETIME` 的 `TIMESTAMP` 值就可能发生偏移。请显式设置两个选项，并按[验证结果](#验证结果)检查实际值。
 
 ## 相关文档
 
