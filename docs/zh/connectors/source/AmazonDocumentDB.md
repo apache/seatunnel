@@ -87,6 +87,10 @@ sh bin/install-plugin.sh ${version}
 | Document | MAP / ROW |
 | Null / Undefined / Decimal128 NaN | null |
 
+转换为 `DATE`、`TIME` 或 `TIMESTAMP` 时，连接器将 BSON Date 读作自 Unix 纪元起的毫秒数，
+将 BSON Timestamp 的时间部分读作自 Unix 纪元起的 32 位无符号秒数，忽略秒内递增序号，
+并按 JVM 默认时区转换为本地日期和时间。
+
 Decimal128 值会按配置的 scale 四舍五入。如果结果精度超过声明的 DECIMAL precision，转换将报错，
 而不会静默产生 `null`。
 
@@ -165,7 +169,7 @@ Source 插件通用参数，详见 [Source Common Options](../common-options/sou
 
 > 1. 建议使用只读 Amazon DocumentDB 用户，并避免把凭据提交到版本库中的作业文件。<br/>
 > 2. TLS 默认启用。请使用当前 AWS CA bundle，并在 AWS 更新信任链后轮换本地文件。<br/>
-> 3. V1 只创建一个 split，提高 source 并行度不会并行扫描集合。<br/>
+> 3. V1 只创建一个 split，提高 source 并行度不会并行扫描集合。分片分配失败时，数据源会将异常报告给引擎，由引擎根据重试策略决定重试或将作业标记为失败。<br/>
 > 4. Split 状态只保存过滤和投影，不保存游标进度。失败恢复会从集合开头重新执行完整扫描，即使上一次扫描已接近完成；因此下游写入必须具备幂等性，或采用 truncate-and-reload 策略，以避免重复数据。<br/>
 > 5. 建议把高选择性条件放到 `match.query`，并在 `match.projection` 中包含 schema 所需的全部字段。
 
