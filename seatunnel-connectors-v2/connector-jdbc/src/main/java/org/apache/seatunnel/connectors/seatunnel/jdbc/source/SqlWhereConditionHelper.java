@@ -251,8 +251,9 @@ public class SqlWhereConditionHelper {
     // some JDKs and threw StackOverflowError on a long string literal during
     // split enumeration; this scan uses constant stack space. String
     // literals become '' and quoted identifiers become the placeholder
-    // identifier " x" (leading space, so select"t".* does not merge into
-    // the keyword). Unterminated quotes are left untouched, as before.
+    // identifier " x " (spaces on both sides, so select"t".* does not merge
+    // into the keyword and U&"t"UESCAPE '!'.* does not merge into xUESCAPE).
+    // Unterminated quotes are left untouched, as before.
     private static String blankQuotedText(String sql) {
         StringBuilder cleaned = new StringBuilder(sql.length());
         int i = 0;
@@ -282,7 +283,7 @@ public class SqlWhereConditionHelper {
                 cleaned.append(sql, i, sql.length());
                 break;
             }
-            cleaned.append(c == '\'' ? "''" : " x");
+            cleaned.append(c == '\'' ? "''" : " x ");
             i = j + 1;
         }
         return cleaned.toString();
@@ -384,12 +385,12 @@ public class SqlWhereConditionHelper {
     // character and overflowed the stack on a very long alias. A qualifier
     // segment is an unquoted identifier, a quoted identifier (blanked to the
     // placeholder "x" by blankQuotedText), a Unicode-escaped quoted
-    // identifier (U&"t", blanked to U& x, optionally followed by
+    // identifier (U&"t", blanked to U& x , optionally followed by
     // UESCAPE ''), or a parenthesized qualifier ((t).*), which PostgreSQL
     // accepts for composite-type expansion. Segments may be chained with
     // dots (schema.table.*) and spaces may surround the dots.
     private static boolean isQualifiedWildcard(String column) {
-        int[] pos = {0, 0};
+        int[] pos = {0};
         if (!parseQualifier(column, pos)) {
             return false;
         }
@@ -403,16 +404,49 @@ public class SqlWhereConditionHelper {
     }
 
     // Parse qualifier segments separated by dots, stopping before the final
-    // ".*" (handled by the caller) or at a closing parenthesis.
+    // ".*" (handled by the caller). Parenthesized qualifiers are scanned
+    // iteratively with an explicit depth counter instead of recursion, so
+    // nesting depth (32, 33 or far more pairs) neither overflows the stack
+    // nor changes the projection.
     private static boolean parseQualifier(String s, int[] pos) {
         boolean any = false;
+        int depth = 0;
         while (true) {
             skipSpaces(s, pos);
+            if (pos[0] < s.length() && s.charAt(pos[0]) == '(') {
+                depth++;
+                pos[0]++;
+                continue;
+            }
             if (!parseQualifierSegment(s, pos)) {
                 return false;
             }
             any = true;
             int save = pos[0];
+            skipSpaces(s, pos);
+            if (pos[0] < s.length() && s.charAt(pos[0]) == '.') {
+                int afterDot = pos[0] + 1;
+                while (afterDot < s.length() && Character.isWhitespace(s.charAt(afterDot))) {
+                    afterDot++;
+                }
+                if (depth == 0 && afterDot < s.length() && s.charAt(afterDot) == '*') {
+                    pos[0] = save;
+                    return any;
+                }
+                pos[0]++;
+                continue;
+            }
+            // Close any parenthesized qualifier, then allow chaining such as
+            // (t).u.* ; a missing ')' or a stray one rejects the qualifier.
+            while (depth > 0) {
+                skipSpaces(s, pos);
+                if (pos[0] >= s.length() || s.charAt(pos[0]) != ')') {
+                    return false;
+                }
+                depth--;
+                pos[0]++;
+            }
+            save = pos[0];
             skipSpaces(s, pos);
             if (pos[0] < s.length() && s.charAt(pos[0]) == '.') {
                 int afterDot = pos[0] + 1;
@@ -437,26 +471,8 @@ public class SqlWhereConditionHelper {
             return false;
         }
         char c = s.charAt(pos[0]);
-        if (c == '(') {
-            // Cap nesting so pathological input cannot overflow the stack;
-            // real qualifiers nest at most a level or two.
-            if (++pos[1] > 32) {
-                return false;
-            }
-            pos[0]++;
-            boolean inner = parseQualifier(s, pos);
-            pos[1]--;
-            if (!inner) {
-                return false;
-            }
-            skipSpaces(s, pos);
-            if (pos[0] >= s.length() || s.charAt(pos[0]) != ')') {
-                return false;
-            }
-            pos[0]++;
-            return true;
-        }
-        // U&"t" is blanked to "U& x"; an optional UESCAPE '' may follow.
+        // U&"t" is blanked to "U& x "; an optional UESCAPE '' may follow, with
+        // or without a space before it (the placeholder keeps the boundary).
         if ((c == 'U' || c == 'u')
                 && pos[0] + 1 < s.length()
                 && s.charAt(pos[0] + 1) == '&') {

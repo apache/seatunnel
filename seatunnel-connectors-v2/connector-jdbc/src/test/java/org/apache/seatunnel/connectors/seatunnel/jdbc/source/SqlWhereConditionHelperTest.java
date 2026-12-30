@@ -1829,6 +1829,36 @@ public class SqlWhereConditionHelperTest {
                 "SELECT * FROM (" + sql + ") tmp WHERE name = 'x'",
                 SqlWhereConditionHelper.applyWhereConditionWithWrap(sql, "name = 'x'", true),
                 "The wildcard projection already provides name, so no field should be added");
+        // No space before UESCAPE: blanking the quoted identifier must keep
+        // the token boundary instead of producing xUESCAPE.
+        String uescapeSql = "select U&\"t\"UESCAPE '!'.* from(select id,name from t) t";
+        Assertions.assertTrue(
+                SqlWhereConditionHelper.hasTopLevelSelectWildcard(uescapeSql),
+                "U&\"t\"UESCAPE '!'.* should be detected as a qualified wildcard");
+        Assertions.assertEquals(
+                "SELECT * FROM (" + uescapeSql + ") tmp WHERE name = 'x'",
+                SqlWhereConditionHelper.applyWhereConditionWithWrap(uescapeSql, "name = 'x'", true),
+                "The wildcard projection already provides name, so no field should be added");
+        // Parenthesized qualifiers are scanned iteratively: nesting depth
+        // must not change the projection (33 pairs, and far beyond).
+        for (int pairs : new int[] {33, 4096}) {
+            StringBuilder qualifier = new StringBuilder();
+            for (int i = 0; i < pairs; i++) {
+                qualifier.append('(');
+            }
+            qualifier.append('t');
+            for (int i = 0; i < pairs; i++) {
+                qualifier.append(')');
+            }
+            String nestedSql = "select " + qualifier + ".* from(select id,name from t) t";
+            Assertions.assertTrue(
+                    SqlWhereConditionHelper.hasTopLevelSelectWildcard(nestedSql),
+                    pairs + " parenthesis pairs should still be a qualified wildcard");
+            Assertions.assertEquals(
+                    "SELECT * FROM (" + nestedSql + ") tmp WHERE name = 'x'",
+                    SqlWhereConditionHelper.applyWhereConditionWithWrap(nestedSql, "name = 'x'", true),
+                    "The wildcard projection already provides name, so no field should be added");
+        }
     }
 
     @Test
