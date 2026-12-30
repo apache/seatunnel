@@ -28,6 +28,7 @@ import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
+import java.util.UUID;
 
 public class RequestSlotOperation extends TracingOperation implements IdentifiedDataSerializable {
 
@@ -80,5 +81,44 @@ public class RequestSlotOperation extends TracingOperation implements Identified
     @Override
     public int getClassId() {
         return ResourceDataSerializerHook.REQUEST_SLOT_TYPE;
+    }
+
+    /**
+     * A separate type keeps legacy requests readable and prevents an older worker from silently
+     * ignoring the target UUID. A replacement returns null so the coordinator can select again.
+     */
+    public static final class ForMember extends RequestSlotOperation {
+        private UUID expectedMemberId;
+
+        public ForMember() {}
+
+        public ForMember(long jobID, ResourceProfile resourceProfile, UUID expectedMemberId) {
+            super(jobID, resourceProfile);
+            this.expectedMemberId = expectedMemberId;
+        }
+
+        @Override
+        public void runInternal() throws Exception {
+            if (getNodeEngine().getLocalMember().getUuid().equals(expectedMemberId)) {
+                super.runInternal();
+            }
+        }
+
+        @Override
+        protected void writeInternal(ObjectDataOutput out) throws IOException {
+            super.writeInternal(out);
+            out.writeObject(expectedMemberId);
+        }
+
+        @Override
+        protected void readInternal(ObjectDataInput in) throws IOException {
+            super.readInternal(in);
+            expectedMemberId = in.readObject();
+        }
+
+        @Override
+        public int getClassId() {
+            return ResourceDataSerializerHook.REQUEST_SLOT_FOR_MEMBER_TYPE;
+        }
     }
 }

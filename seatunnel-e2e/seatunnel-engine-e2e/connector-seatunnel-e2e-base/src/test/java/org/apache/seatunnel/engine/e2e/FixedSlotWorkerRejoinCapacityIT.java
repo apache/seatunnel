@@ -28,7 +28,10 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
+import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
@@ -49,6 +52,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -227,7 +231,7 @@ public class FixedSlotWorkerRejoinCapacityIT {
                 pool -> pool.describesSingleFixedWorker(4, 4, 0));
 
         // The address comes back with half the capacity.
-        replaceWorker(2);
+        UUID previous = replaceWorker(2);
         WorkerPool shrunk =
                 awaitWorkerPool(
                         "one two-slot fixed worker at the previous address",
@@ -242,6 +246,14 @@ public class FixedSlotWorkerRejoinCapacityIT {
                 shrunk.onlyWorker().dynamicSlot,
                 "The rejoined worker is configured with dynamic-slot = false");
 
+        // Deliver a request selected before the restart through the real Hazelcast transport.
+        Assertions.assertNull(
+                NodeEngineUtil.sendOperationToMemberNode(
+                                masterNode.node.getNodeEngine(),
+                                new RequestSlotOperation.ForMember(
+                                        holder.getJobId(), new ResourceProfile(), previous),
+                                workerNode.getCluster().getLocalMember().getAddress())
+                        .get(10, TimeUnit.SECONDS));
         ClientJobProxy fitting = submit(TWO_SLOT_CONF, "rejoin-fitting-two-slots");
         awaitJobStatus(fitting, JobStatus.RUNNING);
         awaitWorkerPool(
@@ -371,12 +383,17 @@ public class FixedSlotWorkerRejoinCapacityIT {
     }
 
     /** Stops the current worker and starts a new one at the same address with the given slots. */
-    private void replaceWorker(int slotNum) {
+    private UUID replaceWorker(int slotNum) {
+        UUID previous = workerNode.getCluster().getLocalMember().getUuid();
         stopWorker();
         awaitWorkerPool(
                 "the master to report an available snapshot with no registered worker",
                 WorkerPool::describesNoWorker);
         startWorker(slotNum);
+        UUID replacement = workerNode.getCluster().getLocalMember().getUuid();
+        Assertions.assertNotEquals(previous, replacement, "A restart must create a new member");
+        log.info("Replaced worker {} with {} at port {}", previous, replacement, WORKER_PORT);
+        return previous;
     }
 
     private void stopWorker() {

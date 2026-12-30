@@ -44,9 +44,11 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -59,6 +61,9 @@ public abstract class AbstractResourceManager implements ResourceManager {
     private static final long DEFAULT_WORKER_CHECK_INTERVAL = 500;
 
     @Getter public final ConcurrentMap<Address, WorkerProfile> registerWorker;
+
+    // Guarded by fixedSlotReservationLock together with registration and lease cleanup.
+    private final Map<Address, UUID> registeredMembers = new HashMap<>();
 
     protected final NodeEngine nodeEngine;
 
@@ -125,26 +130,18 @@ public abstract class AbstractResourceManager implements ResourceManager {
      */
     protected void syncExistingWorkerProfiles() {
         log.info("Synchronizing existing worker profiles");
-        List<Address> aliveNode =
-                nodeEngine.getClusterService().getMembers().stream()
-                        .map(Member::getAddress)
-                        .collect(Collectors.toList());
-        log.info("init live nodes: {}", aliveNode);
         List<CompletableFuture<Void>> futures =
-                aliveNode.stream()
+                nodeEngine.getClusterService().getMembers().stream()
                         .map(
-                                node ->
-                                        sendToMember(new SyncWorkerProfileOperation(), node)
+                                member ->
+                                        this.<WorkerProfile>sendToMember(
+                                                        new SyncWorkerProfileOperation(),
+                                                        member.getAddress())
                                                 .thenAccept(
-                                                        p -> {
-                                                            if (p != null) {
-                                                                registerWorker.put(
-                                                                        node, (WorkerProfile) p);
-                                                                log.info(
-                                                                        "received new worker register: "
-                                                                                + ((WorkerProfile)
-                                                                                                p)
-                                                                                        .getAddress());
+                                                        profile -> {
+                                                            if (profile != null) {
+                                                                publishProfile(
+                                                                        profile, member.getUuid());
                                                             }
                                                         }))
                         .collect(Collectors.toList());
@@ -193,7 +190,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     /**
      * Fetches the live {@link WorkerProfile} from {@code worker} via {@link
-     * SyncWorkerProfileOperation} and publishes it through {@link #heartbeat}.
+     * SyncWorkerProfileOperation} and publishes it only if the same member still owns the address.
      *
      * <p>Used when a fixed-slot pre-check fails against a cached heartbeat snapshot that may lag
      * behind the worker (for example a delayed heartbeat after slot release). Must not be called
@@ -206,16 +203,14 @@ public abstract class AbstractResourceManager implements ResourceManager {
         if (worker == null || nodeEngine == null) {
             return null;
         }
-        if (nodeEngine.getClusterService().getMember(worker) == null) {
+        Member member = nodeEngine.getClusterService().getMember(worker);
+        if (member == null) {
             return null;
         }
         try {
             WorkerProfile profile =
                     (WorkerProfile) sendToMember(new SyncWorkerProfileOperation(), worker).join();
-            if (profile != null) {
-                heartbeat(profile);
-            }
-            return profile;
+            return profile != null && publishProfile(profile, member.getUuid()) ? profile : null;
         } catch (Exception e) {
             log.warn("Failed to sync live worker profile from {}: {}", worker, e.getMessage());
             return null;
@@ -260,8 +255,15 @@ public abstract class AbstractResourceManager implements ResourceManager {
                         + "Node Address: "
                         + event.getMember().getAddress());
         Address workerAddress = event.getMember().getAddress();
-        registerWorker.remove(workerAddress);
-        releaseFixedSlotReservationsForWorker(workerAddress);
+        synchronized (fixedSlotReservationLock()) {
+            UUID registered = registeredMembers.get(workerAddress);
+            if (registered != null && !registered.equals(event.getMember().getUuid())) {
+                return;
+            }
+            registeredMembers.remove(workerAddress);
+            registerWorker.remove(workerAddress);
+            releaseFixedSlotReservationsForWorker(workerAddress);
+        }
     }
 
     @Override
@@ -372,10 +374,11 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public CompletableFuture<Void> releaseResource(long jobId, SlotProfile profile) {
-        if (nodeEngine.getClusterService().getMember(profile.getWorker()) != null) {
+        Member member = nodeEngine.getClusterService().getMember(profile.getWorker());
+        if (member != null) {
             CompletableFuture<WorkerProfile> future =
                     sendToMember(new ReleaseSlotOperation(jobId, profile), profile.getWorker());
-            return future.thenAccept(this::heartbeat);
+            return future.thenAccept(updated -> publishProfile(updated, member.getUuid()));
         } else {
             return CompletableFuture.completedFuture(null);
         }
@@ -408,15 +411,74 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public void heartbeat(WorkerProfile workerProfile) {
-        if (!registerWorker.containsKey(workerProfile.getAddress())) {
-            log.info("received new worker register: " + workerProfile.getAddress());
-            sendToMember(new ResetResourceOperation(), workerProfile.getAddress()).join();
-        } else {
-            log.debug("received worker heartbeat from: " + workerProfile.getAddress());
-        }
-        registerWorker.put(workerProfile.getAddress(), workerProfile);
+        // Local reports can identify their sender without decoding an operation.
+        Member local = nodeEngine == null ? null : nodeEngine.getLocalMember();
+        heartbeat(
+                workerProfile,
+                local != null && local.getAddress().equals(workerProfile.getAddress())
+                        ? local.getUuid()
+                        : null);
+    }
 
-        this.updateWorkerLoad(workerProfile);
+    @Override
+    public void heartbeat(WorkerProfile workerProfile, UUID senderMemberUuid) {
+        // Never register a remote sender by address alone, even during a vacancy.
+        if (nodeEngine != null && senderMemberUuid == null) {
+            return;
+        }
+        Address address = workerProfile.getAddress();
+        if (!registerWorker.containsKey(address)) {
+            if (!isCurrentMember(address, senderMemberUuid)) {
+                return;
+            }
+            sendToMember(new ResetResourceOperation(), address).join();
+        }
+        publishProfile(workerProfile, senderMemberUuid);
+    }
+
+    boolean isCurrentMember(Address address, UUID memberId) {
+        if (memberId == null) {
+            return true;
+        }
+        Member member = nodeEngine.getClusterService().getMember(address);
+        return member != null && memberId.equals(member.getUuid());
+    }
+
+    /** Called while selecting and reserving the worker, before dispatching the request. */
+    UUID registeredMember(Address address) {
+        return registeredMembers.get(address);
+    }
+
+    /** Only accept a grant when its worker snapshot belongs to the selected member. */
+    boolean acceptSlotReply(WorkerProfile profile, UUID memberId) {
+        // Standalone handlers without a cluster retain the original heartbeat hook.
+        if (nodeEngine == null) {
+            heartbeat(profile);
+            return true;
+        }
+        return publishProfile(profile, memberId);
+    }
+
+    private boolean publishProfile(WorkerProfile profile, UUID memberId) {
+        Address address = profile.getAddress();
+        synchronized (fixedSlotReservationLock()) {
+            if ((memberId == null && registeredMembers.containsKey(address))
+                    || !isCurrentMember(address, memberId)) {
+                return false;
+            }
+            if (memberId != null) {
+                UUID previous = registeredMembers.put(address, memberId);
+                if (previous != null && !previous.equals(memberId)) {
+                    releaseFixedSlotReservationsForWorker(address);
+                }
+            }
+            // SeaTunnelContainer waits for this message on startup and heartbeat registration.
+            if (registerWorker.put(address, profile) == null) {
+                log.info("received new worker register: {}", address);
+            }
+            updateWorkerLoad(profile);
+            return true;
+        }
     }
 
     /** Update worker load info. */
@@ -453,24 +515,13 @@ public abstract class AbstractResourceManager implements ResourceManager {
             return registerWorker;
         }
         return registerWorker.entrySet().stream()
-                .filter(
-                        e -> {
-                            Map<String, String> workerAttr = e.getValue().getAttributes();
-                            if (workerAttr == null || workerAttr.isEmpty()) {
-                                return false;
-                            }
-                            boolean match = true;
-                            for (Map.Entry<String, String> entry : tagFilter.entrySet()) {
-                                if (!workerAttr.containsKey(entry.getKey())
-                                        || !workerAttr
-                                                .get(entry.getKey())
-                                                .equals(entry.getValue())) {
-                                    return false;
-                                }
-                            }
-                            return match;
-                        })
+                .filter(e -> matchesTags(e.getValue(), tagFilter))
                 .collect(Collectors.toConcurrentMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
+    static boolean matchesTags(WorkerProfile worker, Map<String, String> tags) {
+        return worker.getAttributes() != null
+                && worker.getAttributes().entrySet().containsAll(tags.entrySet());
     }
 
     /**

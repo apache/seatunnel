@@ -18,14 +18,32 @@
 package org.apache.seatunnel.engine.server.serializable;
 
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.GetWorkerResourcesOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 
 import org.junit.jupiter.api.Test;
 
+import com.hazelcast.internal.serialization.InternalSerializationService;
+import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 
 class ResourceDataSerializerHookTest {
+
+    @Test
+    void legacySlotRequestsKeepTheirWireType() {
+        InternalSerializationService service = new DefaultSerializationServiceBuilder().build();
+        try {
+            RequestSlotOperation legacy = new RequestSlotOperation(11L, new ResourceProfile());
+            assertEquals(2, legacy.getClassId());
+            RequestSlotOperation decoded = service.toObject(service.toData(legacy));
+            assertEquals(RequestSlotOperation.class, decoded.getClass());
+        } finally {
+            service.dispose();
+        }
+    }
 
     @Test
     void shouldRegisterGetWorkerResourcesOperation() {

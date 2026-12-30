@@ -65,6 +65,8 @@ public class ResourceDataSerializerHook implements DataSerializerHook {
 
     public static final int GET_WORKER_RESOURCES_TYPE = 13;
 
+    public static final int REQUEST_SLOT_FOR_MEMBER_TYPE = 14;
+
     public static final int FACTORY_ID =
             FactoryIdHelper.getFactoryId(
                     SeaTunnelFactoryIdConstant.SEATUNNEL_RESOURCE_DATA_SERIALIZER_FACTORY,
@@ -89,6 +91,8 @@ public class ResourceDataSerializerHook implements DataSerializerHook {
                     return new WorkerHeartbeatOperation();
                 case REQUEST_SLOT_TYPE:
                     return new RequestSlotOperation();
+                case REQUEST_SLOT_FOR_MEMBER_TYPE:
+                    return new RequestSlotOperation.ForMember();
                 case RELEASE_SLOT_TYPE:
                     return new ReleaseSlotOperation();
                 case RESET_RESOURCE_TYPE:
