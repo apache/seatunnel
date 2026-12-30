@@ -373,12 +373,12 @@ open report.html
 
 ### 4. 示例作业特征
 
-默认示例作业 `stain_trace_fake_sql_union_to_console.conf`：
-- **FakeSource**：生成 10 条记录
-- **Sql Transform**：使用 LATERAL VIEW EXPLODE，1 条输入 → 2 条输出
-- **Console Sink**：输出 20 条记录
-- **采样率**：sample-rate=1（全量采样）
-- **预期 Trace 数**：10 条（只有第一条分裂继承 payload）
+示例作业 `bounded_fake_to_console_stain_trace.conf`（位于
+`seatunnel-e2e/seatunnel-engine-e2e/connector-seatunnel-e2e-base/src/test/resources/stain-trace/`）：
+- **FakeSource**：生成 3 条记录（`row.num = 3`、`split.num = 1`）
+- **Console Sink**：打印记录
+- **采样率**：`sample_interval = 1`（每条记录都采样）
+- **预期 Trace 数**：每条被采样的记录一条 trace；`sample_interval = 1` 时 3 条记录全部产生 trace
 
 ---
 
@@ -388,13 +388,14 @@ open report.html
 
 **排查步骤**：
 
-1. 确认文件存储路径：
+1. 确认已配置文件存储：
 ```bash
-# 默认路径
-ls -lh /tmp/seatunnel/traces/traces/
+# 没有默认路径。seatunnel.yaml 未配置 stain-trace-file-base-path 时，
+# 本地 trace 文件写入被禁用，不会生成任何文件。
+grep -A 1 "stain-trace-file-base-path" $SEATUNNEL_HOME/config/seatunnel.yaml
 
-# 检查 job_id 目录是否存在
-ls -lh /tmp/seatunnel/traces/traces/{job_id}/
+# 在配置的基础路径下检查 job_id 目录
+ls -lh <stain-trace-file-base-path>/{job_id}/
 ```
 
 2. 检查权限：
@@ -494,7 +495,7 @@ stain-trace-file-base-path: ~/seatunnel/traces
 
 创建自己的作业配置文件，参考：
 ```bash
-seatunnel-examples/seatunnel-engine-examples/src/main/resources/examples/stain_trace_fake_sql_union_to_console.conf
+seatunnel-e2e/seatunnel-engine-e2e/connector-seatunnel-e2e-base/src/test/resources/stain-trace/bounded_fake_to_console_stain_trace.conf
 ```
 
 运行时指定：

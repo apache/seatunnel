@@ -62,7 +62,7 @@ If you use SeaTunnel Engine, It automatically integrated the hadoop jar when you
 | remote_verification_enabled | boolean | no       | true                        |
 | control_encoding            | string  | no       | UTF-8                       |
 | control_timeout             | int     | no       | 60000                       |
-| delimiter/field_delimiter   | string  | no       | \001                        |
+| delimiter/field_delimiter   | string  | no       | \001 for text; , for csv |
 | row_delimiter               | string  | no       | \n                          |
 | read_columns                | list    | no       | -                           |
 | read_partitions | list | no | - |
@@ -108,6 +108,8 @@ If you use SeaTunnel Engine, It automatically integrated the hadoop jar when you
 | escape_char                 | string  | no       | -                           |
 | metalake_type               | string  | no       | gravitino                   |
 | recursive_file_scan         | boolean | no       | true                        |
+| enable_file_split           | boolean | no       | false                       |
+| file_split_size             | long    | no       | 134217728                   |
 | sort_files_by_modification_time | boolean | no       | false                       |
 
 ### host [string]
@@ -364,11 +366,11 @@ For example: `/data/whale_ops/share/$Fund-Product/DA - SANY （三一）/Daily/2
 
 **delimiter** parameter will deprecate after version 2.3.5, please use **field_delimiter** instead.
 
-Only need to be configured when file_format is text.
+Only need to be configured when file_format is text or csv.
 
 Field delimiter, used to tell connector how to slice and dice fields.
 
-default `\001`, the same as hive's default delimiter
+When unset, defaults to `\001` for text and `,` for csv; `\001` is hive's default delimiter
 
 ### row_delimiter [string]
 
@@ -668,6 +670,18 @@ Whether to sort files by modification time in descending order. Default is `fals
 When enabled, files will be sorted by their modification time (newest first). This is useful when:
 - Reading files with evolving schemas and you want schema inference to use the latest file
 - You need to process files in chronological order
+
+
+### enable_file_split [boolean]
+
+Turn on the file splitting function, the default is false. It can be selected when the file type is csv, text, json, parquet and non-compressed format.
+
+- `text`/`csv`/`json`: split by `file_split_size` and align to the next `row_delimiter` to avoid breaking records.
+- `parquet`: split by RowGroup (logical split), never breaks a RowGroup.
+
+### file_split_size [long]
+
+File split size, which can be filled in when the enable_file_split parameter is true. The unit is the number of bytes. The default value is the number of bytes of 128MB, which is 134217728.
 
 ### common options
 

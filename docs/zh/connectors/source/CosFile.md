@@ -63,7 +63,7 @@ import ChangeLog from '../changelog/connector-file-cos.md';
 | region                     | string  | 是  | -                           | COS 服务的区域。 |
 | read_columns               | list    | 否  | -                           | 读取列列表，用于实现字段投影。 |
 | read_partitions            | list    | 否  | -                           | 用户希望读取的分区列表，例如 `["year=2024"]`。设置后仅读取这些分区。 |
-| delimiter/field_delimiter  | string  | 否  | \001                        | **delimiter** 在 2.3.5 版本后弃用，请改用 **field_delimiter**。文本文件的字段分隔符。 |
+| delimiter/field_delimiter  | string  | 否  | \001 for text; , for csv | **delimiter** 在 2.3.5 版本后弃用，请改用 **field_delimiter**。文本文件的字段分隔符。 |
 | row_delimiter              | string  | 否  | \n                          | 文本文件的行分隔符，默认 `\n`。 |
 | parse_partition_from_path  | boolean | 否  | true                        | 是否从文件路径解析分区键和值。 |
 | skip_header_row_number     | long    | 否  | 0                           | 跳过的头部行数，仅适用于 txt 和 csv。 |
@@ -278,7 +278,7 @@ Cos 文件系统所在 region。请填入与 bucket 实际所在地域一致的 
 
 **delimiter** 参数在2.3.5版本后将弃用，请改用**field_delimiter**。
 
-仅当file_format为文本时才需要配置。
+仅在 file_format 为 text 或 csv 时需要配置。
 
 字段分隔符，用于告诉连接器如何对字段进行切片和切块
 

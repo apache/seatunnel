@@ -50,7 +50,7 @@ Read external data source data through JDBC.
 
 |                                        Mysql Data Type                                        |                                                                 SeaTunnel Data Type                                                                |
 |-----------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------|
-| BIT(1)<br/>TINYINT(1)                                                                         | BOOLEAN                                                                                                                                            |
+| BIT(1)<br/>TINYINT(1)                                                                         | BOOLEAN when `int_type_narrowing` is `true` (default); otherwise BYTES for `BIT(1)` and BYTE for `TINYINT(1)`                                       |
 | TINYINT                                                                                       | BYTE                                                                                                                                               |
 | TINYINT UNSIGNED<br/>SMALLINT                                                                 | SMALLINT                                                                                                                                           |
 | SMALLINT UNSIGNED<br/>MEDIUMINT<br/>MEDIUMINT UNSIGNED<br/>INT<br/>INTEGER<br/>YEAR           | INT                                                                                                                                                |
@@ -109,13 +109,13 @@ int_type_narrowing = true
 
 | MySQL      | SeaTunnel |
 |------------|-----------|
-| TINYINT(1) | Boolean   |
+| TINYINT(1) | BOOLEAN   |
 
 int_type_narrowing = false
 
 | MySQL      | SeaTunnel |
 |------------|-----------|
-| TINYINT(1) | TINYINT   |
+| TINYINT(1) | BYTE      |
 
 ## Parallel Reader
 

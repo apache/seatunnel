@@ -63,7 +63,7 @@ To use this connector you need put hadoop-cos-{hadoop.version}-{version}.jar and
 | region                     | string  | yes      | -                           | The region of the COS service. |
 | read_columns               | list    | no       | -                           | Column projection list for field mapping. |
 | read_partitions            | list    | no       | -                           | The partitions that the user wants to read, e.g. `["year=2024"]`. When set, only these partitions are read. |
-| delimiter/field_delimiter  | string  | no       | \001                        | **delimiter** is deprecated after 2.3.5, use **field_delimiter** instead. Field delimiter for text files. |
+| delimiter/field_delimiter  | string  | no       | \001 for text; , for csv | **delimiter** is deprecated after 2.3.5, use **field_delimiter** instead. Field delimiter for text files. |
 | row_delimiter              | string  | no       | \n                          | Row delimiter for text files, default `\n`. |
 | parse_partition_from_path  | boolean | no       | true                        | Whether to parse partition keys and values from the file path. |
 | skip_header_row_number     | long    | no       | 0                           | Number of header lines to skip, only for txt and csv. |
@@ -280,11 +280,11 @@ The read column list of the data source, user can use it to implement field proj
 
 **delimiter** parameter will deprecate after version 2.3.5, please use **field_delimiter** instead.
 
-Only need to be configured when file_format is text.
+Only need to be configured when file_format is text or csv.
 
 Field delimiter, used to tell connector how to slice and dice fields
 
-default `\001`, the same as hive's default delimiter
+When unset, defaults to `\001` for text and `,` for csv; `\001` is hive's default delimiter
 
 ### row_delimiter [string]
 

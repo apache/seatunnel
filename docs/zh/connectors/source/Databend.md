@@ -78,8 +78,8 @@ databend-jdbc 按服务端设置 `binary_output_format` 的格式以文本返回
 | url | String | 是 | - | Databend JDBC 连接 URL，必须以 `jdbc:databend://` 开头 |
 | username | String | 是 | - | Databend 数据库用户名 |
 | password | String | 是 | - | Databend 数据库密码 |
-| database | String | 否 | `default` | Databend 数据库名称。未设置时源端回退到 `default` 数据库 |
-| table | String | 否 | - | Databend 表名称 |
+| database | String | 设置 `table` 时必填 | - | Databend 数据库名称。直接按表读取时必须与 `table` 一起设置，只设置其中一个时源端启动失败 |
+| table | String | 设置 `database` 时必填 | - | Databend 表名称 |
 | query | String | 否 | - | Databend 查询语句。如果设置，会覆盖 database 和 table 的设置 |
 | sql | String | 否 | - | 自定义 SQL 语句。若同时配置 `sql` 和 `query`，优先使用 `sql` |
 | fetch_size | Integer | 否 | 1 | 每次从 Databend 拉取的记录数。读取大量数据时可以适当调大。设为 `0` 使用 JDBC 驱动默认值 |

@@ -61,7 +61,7 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 | remote_verification_enabled | boolean | 否    | true                |
 | control_encoding            | string  | 否    | UTF-8               |
 | control_timeout             | int     | 否    | 60000               |
-| delimiter/field_delimiter   | string  | 否    | \001                |
+| delimiter/field_delimiter   | string  | 否    | \001 for text; , for csv |
 | row_delimiter               | string  | 否    | \n                  |
 | read_columns                | list    | 否    | -                   |
 | read_partitions | list | 否 | - |
@@ -107,6 +107,8 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 | escape_char                 | string  | 否    | -                   |
 | metalake_type               | string  | 否    | gravitino           |
 | recursive_file_scan         | boolean | 否    | true                |
+| enable_file_split           | boolean | 否    | false               |
+| file_split_size             | long    | 否    | 134217728           |
 | sort_files_by_modification_time | boolean | 否 | false               |
 
 ### host [string]
@@ -344,7 +346,7 @@ FTP 控制连接的字符编码。默认为 `UTF-8`。
 
 **delimiter** 参数将在 2.3.5 版本后弃用，请使用 **field_delimiter** 代替。
 
-仅在文件格式为 text 时需要配置。
+仅在文件格式为 text 或 csv 时需要配置。
 
 字段分隔符，用于告诉连接器如何切分字段。
 
@@ -640,6 +642,18 @@ compare_mode = "len_mtime"
 启用后，文件将按修改时间排序（最新的在前）。适用于以下场景：
 - 读取具有不断演化的 schema 的文件，且希望 schema 推断使用最新的文件
 - 需要按时间顺序处理文件
+
+
+### enable_file_split [boolean]
+
+开启文件拆分功能，默认为 false。文件类型为 csv、text、json、parquet 且非压缩格式时可以选择开启。
+
+- `text`/`csv`/`json`：按 `file_split_size` 拆分，并对齐到下一个 `row_delimiter`，避免拆断记录。
+- `parquet`：按 RowGroup（逻辑拆分）拆分，不会切开 RowGroup。
+
+### file_split_size [long]
+
+`enable_file_split=true` 时生效，单位为字节。默认值为 128MB 对应的字节数，即 134217728。
 
 ### 通用选项
 

@@ -373,12 +373,12 @@ The analysis tool generates an HTML report including:
 
 ### 4. Example Job Characteristics
 
-Default example job `stain_trace_fake_sql_union_to_console.conf`:
-- **FakeSource**: Generates 10 records
-- **Sql Transform**: Uses LATERAL VIEW EXPLODE, 1 input → 2 outputs
-- **Console Sink**: Outputs 20 records
-- **Sampling rate**: sample-rate=1 (full sampling)
-- **Expected traces**: 10 traces (only first split inherits payload)
+Example job `bounded_fake_to_console_stain_trace.conf` (under
+`seatunnel-e2e/seatunnel-engine-e2e/connector-seatunnel-e2e-base/src/test/resources/stain-trace/`):
+- **FakeSource**: Generates 3 records (`row.num = 3`, `split.num = 1`)
+- **Console Sink**: Prints the records
+- **Sampling rate**: `sample_interval = 1` (sample every row)
+- **Expected traces**: one trace per sampled row; with `sample_interval = 1` all 3 records are traced
 
 ---
 
@@ -388,13 +388,14 @@ Default example job `stain_trace_fake_sql_union_to_console.conf`:
 
 **Troubleshooting Steps**:
 
-1. Confirm file storage path:
+1. Confirm file storage is configured:
 ```bash
-# Default path
-ls -lh /tmp/seatunnel/traces/traces/
+# There is no default path. Without stain-trace-file-base-path in seatunnel.yaml,
+# local trace file writing is disabled and no files are produced.
+grep -A 1 "stain-trace-file-base-path" $SEATUNNEL_HOME/config/seatunnel.yaml
 
-# Check if job_id directory exists
-ls -lh /tmp/seatunnel/traces/traces/{job_id}/
+# Under the configured base path, check the job_id directory
+ls -lh <stain-trace-file-base-path>/{job_id}/
 ```
 
 2. Check permissions:
@@ -494,7 +495,7 @@ stain-trace-file-base-path: ~/seatunnel/traces
 
 Create your own job configuration file, refer to:
 ```bash
-seatunnel-examples/seatunnel-engine-examples/src/main/resources/examples/stain_trace_fake_sql_union_to_console.conf
+seatunnel-e2e/seatunnel-engine-e2e/connector-seatunnel-e2e-base/src/test/resources/stain-trace/bounded_fake_to_console_stain_trace.conf
 ```
 
 Specify at runtime:

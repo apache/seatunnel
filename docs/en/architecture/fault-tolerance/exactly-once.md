@@ -670,9 +670,9 @@ public void testExactlyOnceUnderChaos() {
 
 | Metric | Example value | Expectation |
 |--------|---------------|-------------|
-| `source.records_read` | `1,000,000` | Should match committed sink records |
-| `sink.records_written` | `1,000,000` | Should match source reads after retries settle |
-| `sink.records_committed` | `1,000,000` | Should match source reads for exactly-once verification |
+| `SourceReceivedCount` | `1,000,000` | Should match committed sink records |
+| `SinkWriteCount` | `1,000,000` | Should match source reads after retries settle |
+| `SinkCommittedCount` | `1,000,000` | Should match source reads for exactly-once verification |
 
 When all three counters converge, the end-to-end path is behaving as expected.
 
@@ -712,16 +712,18 @@ public void write(SeaTunnelRow element) {
 
 ### 10.3 Monitor Checkpoint Health
 
-**Key Metrics**:
-- `checkpoint.duration`: Should be < 10% of interval
-- `checkpoint.failure_rate`: Should be < 1%
-- `checkpoint.size`: Monitor growth over time
+**What to Watch**:
+- Checkpoint duration: should stay well below the checkpoint interval (e.g. < 10%)
+- Checkpoint failures: should stay rare (well under 1% of triggers)
+- Checkpoint storage size: monitor growth over time
+
+The engine does not expose checkpoint duration or failure rate as numeric job metrics; record counts use the names `SourceReceivedCount`, `SinkWriteCount` and `SinkCommittedCount`, and checkpoint health is observed through the REST API job details and the master logs.
 
 **Alerts**:
 Recommended alerts:
 
-- Alert when `checkpoint.duration > 300s`
-- Alert when `checkpoint.failure_rate > 5%`
+- Alert when checkpoints regularly take longer than 300 s
+- Alert when more than 5% of checkpoints fail
 - Alert when no checkpoint completes within `2x` the configured interval
 
 ## 11. Related Resources

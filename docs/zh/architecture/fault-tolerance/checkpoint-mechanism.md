@@ -469,14 +469,17 @@ seatunnel:
 
 ### 7.2 监控
 
-**关键指标（示例，名称以实际 metrics 实现为准）**：
-- checkpoint_duration：从触发到完成的时间
-- checkpoint_size：持久化检查点的大小
-- checkpoint_failure_rate：失败检查点的比例
-- checkpoint_alignment_duration：屏障对齐所花费的时间
+**关注指标**：
+- 检查点耗时：从触发到完成的时间
+- 检查点大小：持久化检查点数据的大小
+- 检查点失败率：失败检查点所占比例
+- 屏障对齐耗时：屏障对齐所花费的时间
+
+引擎目前没有单独暴露检查点耗时/失败率指标；记录数类指标名为 `SourceReceivedCount`、`SinkWriteCount`、`SinkCommittedCount`，检查点健康状态可通过 REST API 作业详情与 master 日志观察。
 
 **告警**：
-- 告警阈值需结合业务可接受的恢复窗口与存储后端能力制定
+- 告警阈值需结合业务可接受的恢复窗口与存储后端能力制定（例如检查点耗时超过 5 分钟）
+- 如果超过 10% 的检查点失败则告警
 - 如果在 2x 间隔内没有完成检查点则告警
 
 ### 7.3 故障排除

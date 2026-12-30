@@ -412,9 +412,9 @@ sink {
 ```
 要跟踪的指标:
 
-source.records_read = 1,000,000
-sink.records_written = 1,000,000
-sink.records_committed = 1,000,000
+SourceReceivedCount = 1,000,000
+SinkWriteCount = 1,000,000
+SinkCommittedCount = 1,000,000
 
 ✅ 所有计数匹配 → 精确一次验证
 ```
@@ -443,16 +443,18 @@ sink.records_committed = 1,000,000
 
 ### 10.3 监控检查点健康
 
-**关键指标**:
-- `checkpoint.duration`: 应 < 间隔的 10%
-- `checkpoint.failure_rate`: 应 < 1%
-- `checkpoint.size`: 监控随时间增长
+**关注指标**:
+- 检查点耗时：应远小于检查点间隔（例如 < 10%）
+- 检查点失败：应保持极低比例（远低于 1%）
+- 检查点存储大小：监控随时间增长
+
+引擎目前没有将检查点耗时和失败率作为数值型作业指标暴露；记录数类指标名为 `SourceReceivedCount`、`SinkWriteCount`、`SinkCommittedCount`，检查点健康状态可通过 REST API 作业详情与 master 日志观察。
 
 **警报**:
 ```
-如果 checkpoint.duration > 300s 则告警
-如果 checkpoint.failure_rate > 5% 则告警
-如果在 2x 间隔内无检查点则告警
+如果检查点经常超过 300s 则告警
+如果超过 5% 的检查点失败则告警
+如果在 2x 间隔内无检查点完成则告警
 ```
 
 ## 11. 相关资源

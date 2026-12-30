@@ -39,9 +39,9 @@ Write data to Snowflake through JDBC. The sink supports batch and streaming jobs
 |                             Snowflake Data Type                             | SeaTunnel Data Type |
 |-----------------------------------------------------------------------------|---------------------|
 | BOOLEAN                                                                     | BOOLEAN             |
-| TINYINT<br/>SMALLINT<br/>BYTEINT                                            | SHORT               |
+| TINYINT<br/>SMALLINT<br/>BYTEINT                                            | SMALLINT            |
 | INT<br/>INTEGER                                                             | INT                 |
-| BIGINT                                                                      | LONG                |
+| BIGINT                                                                      | BIGINT              |
 | DECIMAL<br/>NUMERIC<br/>NUMBER<br/>                                         | DECIMAL(p, s)       |
 | DECIMAL(p, s) (with `p > 38`)                                               | DECIMAL(38, s - (p - 38)) (minimum scale 0) |
 | REAL<br/>FLOAT4                                                             | FLOAT               |

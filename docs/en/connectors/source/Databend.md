@@ -89,8 +89,8 @@ Basic Configuration:
 | url | String | Yes | - | Databend JDBC connection URL. It must start with `jdbc:databend://` |
 | username | String | Yes | - | Databend database username |
 | password | String | Yes | - | Databend database password |
-| database | String | No | `default` | Databend database name. If not set, the source falls back to the `default` database |
-| table | String | No | - | Databend table name |
+| database | String | Yes, if `table` is set | - | Databend database name. Must be set together with `table` when reading a table directly; the source fails to start when only one of them is set |
+| table | String | Yes, if `database` is set | - | Databend table name |
 | query | String | No | - | Databend query statement. If set, it overrides database and table settings |
 | sql | String | No | - | Alias-style custom SQL statement. If both `sql` and `query` are set, `sql` takes precedence |
 | fetch_size | Integer | No | 1 | Number of records to fetch from Databend at once. Set it higher for large reads. Set to `0` to use the JDBC driver default |
