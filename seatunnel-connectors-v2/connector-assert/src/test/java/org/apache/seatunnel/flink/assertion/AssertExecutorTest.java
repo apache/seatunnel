@@ -720,6 +720,27 @@ public class AssertExecutorTest {
                         .orElse(null));
     }
 
+    @Test
+    public void testFloatingPointRowEqualityAtPowerOfTwo() {
+        long twoToSixty = 1152921504606846976L;
+        List<AssertFieldRule> maxRules = buildRule("val", "MAX", twoToSixty);
+        List<AssertFieldRule> minRules = buildRule("val", "MIN", twoToSixty);
+
+        SeaTunnelRowType doubleSchema =
+                new SeaTunnelRowType(
+                        new String[] {"val"}, new SeaTunnelDataType<?>[] {BasicType.DOUBLE_TYPE});
+        SeaTunnelRow doubleRow = new SeaTunnelRow(new Object[] {(double) twoToSixty});
+        assertNull(assertExecutor.fail(doubleRow, doubleSchema, maxRules).orElse(null));
+        assertNull(assertExecutor.fail(doubleRow, doubleSchema, minRules).orElse(null));
+
+        SeaTunnelRowType floatSchema =
+                new SeaTunnelRowType(
+                        new String[] {"val"}, new SeaTunnelDataType<?>[] {BasicType.FLOAT_TYPE});
+        SeaTunnelRow floatRow = new SeaTunnelRow(new Object[] {(float) twoToSixty});
+        assertNull(assertExecutor.fail(floatRow, floatSchema, maxRules).orElse(null));
+        assertNull(assertExecutor.fail(floatRow, floatSchema, minRules).orElse(null));
+    }
+
     private List<AssertFieldRule> buildRule(String fieldName, String ruleType, Object ruleValue) {
         Map<String, Object> bound = new HashMap<>();
         bound.put("rule_type", ruleType);

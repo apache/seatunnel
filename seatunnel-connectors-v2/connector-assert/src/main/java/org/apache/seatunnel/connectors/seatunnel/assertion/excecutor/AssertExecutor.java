@@ -153,7 +153,9 @@ public class AssertExecutor {
                     if (Objects.isNull(value) || !(value instanceof Number)) {
                         return Boolean.FALSE;
                     }
-                    if (valueRule.getExactRuleValue() != null && isFiniteNumber((Number) value)) {
+                    if (valueRule.getExactRuleValue() != null
+                            && !(value instanceof Double)
+                            && !(value instanceof Float)) {
                         return AssertFieldRule.toBigDecimal(value)
                                         .compareTo(valueRule.getExactRuleValue())
                                 <= 0;
@@ -165,7 +167,9 @@ public class AssertExecutor {
                     if (Objects.isNull(value) || !(value instanceof Number)) {
                         return Boolean.FALSE;
                     }
-                    if (valueRule.getExactRuleValue() != null && isFiniteNumber((Number) value)) {
+                    if (valueRule.getExactRuleValue() != null
+                            && !(value instanceof Double)
+                            && !(value instanceof Float)) {
                         return AssertFieldRule.toBigDecimal(value)
                                         .compareTo(valueRule.getExactRuleValue())
                                 >= 0;
@@ -187,16 +191,6 @@ public class AssertExecutor {
             default:
                 return false;
         }
-    }
-
-    private boolean isFiniteNumber(Number number) {
-        if (number instanceof Double) {
-            return Double.isFinite((Double) number);
-        }
-        if (number instanceof Float) {
-            return Float.isFinite((Float) number);
-        }
-        return true;
     }
 
     private boolean compareValue(
