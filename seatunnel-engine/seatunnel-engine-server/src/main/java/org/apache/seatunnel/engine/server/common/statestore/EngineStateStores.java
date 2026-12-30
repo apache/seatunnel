@@ -48,9 +48,13 @@ public interface EngineStateStores extends AutoCloseable {
      */
     AuxiliaryStateStores auxiliary();
 
-    /** Returns the authoritative store for application-mode job plans and results. */
+    /**
+     * Returns the job plans and results retained across application restarts.
+     *
+     * @throws UnsupportedOperationException if this provider does not support Application Mode
+     */
     default ApplicationJobStateStore applicationJobStateStore() {
-        return authoritative().applicationJobStateStore();
+        throw new UnsupportedOperationException("Application Mode requires application job state");
     }
 
     /**

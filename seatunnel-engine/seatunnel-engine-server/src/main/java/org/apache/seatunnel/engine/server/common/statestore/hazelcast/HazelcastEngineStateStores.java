@@ -54,6 +54,7 @@ public class HazelcastEngineStateStores implements EngineStateStores {
     private final int metricsPartitionCount;
     private volatile AuthoritativeStateStores authoritativeStateStores;
     private volatile AuxiliaryStateStores auxiliaryStateStores;
+    private ApplicationJobStateStore applicationJobStateStore;
 
     public HazelcastEngineStateStores(NodeEngine nodeEngine, int metricsPartitionCount) {
         Objects.requireNonNull(nodeEngine, "nodeEngine");
@@ -83,15 +84,9 @@ public class HazelcastEngineStateStores implements EngineStateStores {
             CheckpointOverviewStateStore checkpointOverviewStateStore =
                     new HazelcastCheckpointOverviewStateStore(
                             nodeEngine.getHazelcastInstance().getMap(CHECKPOINT_MONITOR));
-            ApplicationJobStateStore applicationJobStateStore =
-                    new HazelcastApplicationJobStateStore(
-                            nodeEngine.getHazelcastInstance().getMap(APPLICATION_JOB_PLANS),
-                            nodeEngine.getHazelcastInstance().getMap(APPLICATION_JOB_RESULTS));
             this.authoritativeStateStores =
                     new DefaultAuthoritativeStateStores(
-                            checkpointCounterStore,
-                            errorHandlerCounterStore,
-                            applicationJobStateStore);
+                            checkpointCounterStore, errorHandlerCounterStore);
             this.auxiliaryStateStores =
                     new DefaultAuxiliaryStateStores(
                             metricsSnapshotStore, checkpointOverviewStateStore);
@@ -108,6 +103,18 @@ public class HazelcastEngineStateStores implements EngineStateStores {
     public AuxiliaryStateStores auxiliary() {
         ensureInitialized();
         return auxiliaryStateStores;
+    }
+
+    /** Only the application master needs access to the persisted submission. */
+    @Override
+    public synchronized ApplicationJobStateStore applicationJobStateStore() {
+        if (applicationJobStateStore == null) {
+            applicationJobStateStore =
+                    new HazelcastApplicationJobStateStore(
+                            nodeEngine.getHazelcastInstance().getMap(APPLICATION_JOB_PLANS),
+                            nodeEngine.getHazelcastInstance().getMap(APPLICATION_JOB_RESULTS));
+        }
+        return applicationJobStateStore;
     }
 
     @Override
