@@ -308,13 +308,15 @@ public class WorkerResourceSnapshotRestIT {
             HazelcastInstanceImpl owner = combined ? master : worker;
             String address = owner.getCluster().getLocalMember().getAddress().toString();
             awaitView(port, address, 2, 2, 0, Collections.emptyList());
+            String sequence = "job-91-first";
             SlotAndWorkerProfile first =
                     NodeEngineUtil.<SlotAndWorkerProfile>sendOperationToMemberNode(
                                     master.node.getNodeEngine(),
-                                    new RequestSlotOperation(91L, new ResourceProfile()),
+                                    new RequestSlotOperation(91L, new ResourceProfile(), sequence),
                                     owner.getCluster().getLocalMember().getAddress())
                             .get(30, TimeUnit.SECONDS);
             Assertions.assertNotNull(first.getSlotProfile());
+            Assertions.assertEquals(sequence, first.getSlotProfile().getSequence());
             Assertions.assertTrue(first.getWorkerProfile().accepts(91L));
             Assertions.assertFalse(first.getWorkerProfile().accepts(92L));
             SeaTunnelServer server =
@@ -343,7 +345,12 @@ public class WorkerResourceSnapshotRestIT {
                     replacement.getSlotProfile().getSequence());
             Assertions.assertThrows(
                     WrongTargetSlotException.class,
+                    () -> server.getSlotService().getSlotContext(first.getSlotProfile()));
+            Assertions.assertThrows(
+                    WrongTargetSlotException.class,
                     () -> server.getSlotService().releaseSlot(91L, first.getSlotProfile()));
+            Assertions.assertNotNull(
+                    server.getSlotService().getSlotContext(replacement.getSlotProfile()));
             server.getSlotService().releaseSlot(91L, sibling.getSlotProfile());
             Assertions.assertFalse(server.getSlotService().getWorkerProfile().accepts(92L));
             server.getSlotService().releaseSlot(91L, replacement.getSlotProfile());
