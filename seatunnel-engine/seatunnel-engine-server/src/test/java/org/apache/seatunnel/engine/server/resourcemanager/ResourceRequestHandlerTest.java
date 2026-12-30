@@ -654,6 +654,34 @@ class ResourceRequestHandlerTest {
     }
 
     @Test
+    void lateGrantCannotMoveReplacementLeasesAfterWorkerLoss() throws Exception {
+        Address address = new Address("localhost", 5801);
+        AbstractResourceManager manager = new AbstractResourceManager(null, new EngineConfig()) {};
+        FixedSlotReservations.FixedSlotReservation first =
+                manager.reserveFixedSlotUntil(address, 0, Long.MAX_VALUE);
+        FixedSlotReservations.FixedSlotReservation second =
+                manager.reserveFixedSlotUntil(address, 1, Long.MAX_VALUE);
+        manager.releaseFixedSlotReservation(second, slot(address, 0));
+        assertTrue(manager.isFixedSlotReserved(address, 1));
+        manager.releaseFixedSlotReservationsForWorker(address);
+        assertEquals(0, manager.fixedSlotReservationCount());
+
+        FixedSlotReservations.FixedSlotReservation replacement0 =
+                manager.reserveFixedSlotUntil(address, 0, Long.MAX_VALUE);
+        FixedSlotReservations.FixedSlotReservation replacement1 =
+                manager.reserveFixedSlotUntil(address, 1, Long.MAX_VALUE);
+        // Slot 0 was freed and reassigned to the first request before the worker disappeared.
+        // Its late grant must neither clear slot 1 nor move the new owner of slot 0.
+        manager.releaseFixedSlotReservation(first, slot(address, 0));
+        assertEquals(2, manager.fixedSlotReservationCount());
+        manager.releaseFixedSlotReservation(replacement1);
+        assertTrue(manager.isFixedSlotReserved(address, 0));
+        assertFalse(manager.isFixedSlotReserved(address, 1));
+        manager.releaseFixedSlotReservation(replacement0);
+        assertEquals(0, manager.fixedSlotReservationCount());
+    }
+
+    @Test
     void staleHeartbeatSnapshotRefreshesFromLiveWorkerBeforeFailingPreCheck() throws Exception {
         Address workerAddress = new Address("localhost", 5801);
         SlotProfile slot0 = slot(workerAddress, 0);
