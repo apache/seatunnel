@@ -29,13 +29,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 
-/** Tracks live process-slot requests within one resource manager activation. */
+/** Tracks live process-slot requests and inherited releases within one activation. */
 final class ProcessSlotRequests {
     private final String namespace;
     private final Set<String> pending = new HashSet<>();
     private final Map<String, SlotProfile> grants = new HashMap<>();
     private final Set<String> releasing = new HashSet<>();
+    // Only an explicit failed release authorizes this activation to reclaim an inherited grant.
+    private final Map<UUID, Set<SlotProfile>> inheritedReleaseRetries = new HashMap<>();
 
     ProcessSlotRequests(UUID member) {
         namespace = member == null ? null : SlotRequestId.namespace(member);
@@ -71,13 +74,35 @@ final class ProcessSlotRequests {
         }
     }
 
-    synchronized void workerRemoved(UUID member) {
-        grants.keySet().removeIf(sequence -> SlotProfile.issuedBy(sequence, member));
+    boolean isInherited(SlotProfile slot) {
+        String request = SlotRequestId.fromAllocation(slot.getSequence());
+        return namespace != null && request != null && !ownsRequest(request);
     }
 
-    /** Only this activation may use absence of a tracked request as proof of abandonment. */
-    synchronized List<SlotProfile> claimOrphans(WorkerProfile worker) {
-        List<SlotProfile> orphans = new ArrayList<>();
+    synchronized void inheritedReleaseFailed(
+            UUID worker, SlotProfile slot, BooleanSupplier workerStillPresent) {
+        if (workerStillPresent.getAsBoolean()) {
+            inheritedReleaseRetries.computeIfAbsent(worker, ignored -> new HashSet<>()).add(slot);
+        }
+    }
+
+    synchronized void inheritedReleaseAcknowledged(UUID worker, SlotProfile slot) {
+        Set<SlotProfile> retries = inheritedReleaseRetries.get(worker);
+        if (retries != null && retries.remove(slot) && retries.isEmpty()) {
+            inheritedReleaseRetries.remove(worker);
+        }
+    }
+
+    synchronized void workerRemoved(UUID member) {
+        grants.keySet().removeIf(sequence -> SlotProfile.issuedBy(sequence, member));
+        inheritedReleaseRetries.remove(member);
+    }
+
+    /**
+     * Reclaims orphaned grants from this activation and retries explicit releases after takeover.
+     */
+    synchronized List<SlotProfile> claimReleases(WorkerProfile worker, UUID member) {
+        List<SlotProfile> releases = new ArrayList<>();
         for (SlotProfile slot : worker.getAssignedSlots()) {
             String sequence = slot.getSequence();
             String request = SlotRequestId.fromAllocation(sequence);
@@ -85,10 +110,20 @@ final class ProcessSlotRequests {
                     && !pending.contains(request.substring(0, request.lastIndexOf(':')))
                     && !grants.containsKey(sequence)
                     && releasing.add(sequence)) {
-                orphans.add(slot);
+                releases.add(slot);
             }
         }
-        return orphans;
+        Set<SlotProfile> retries = inheritedReleaseRetries.get(member);
+        if (retries != null) {
+            // A timeout can also mean the release succeeded. Replaying the exact token lets the
+            // Worker acknowledge an already-released grant without touching its replacement.
+            for (SlotProfile retry : retries) {
+                if (releasing.add(retry.getSequence())) {
+                    releases.add(retry);
+                }
+            }
+        }
+        return releases;
     }
 
     synchronized void releaseFinished(SlotProfile slot) {

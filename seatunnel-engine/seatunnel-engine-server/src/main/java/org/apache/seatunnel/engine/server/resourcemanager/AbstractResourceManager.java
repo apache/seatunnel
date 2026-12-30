@@ -58,6 +58,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -750,15 +751,48 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public CompletableFuture<Void> releaseResource(long jobId, SlotProfile profile) {
-        // A lost release reply leaves the exact grant eligible for the next heartbeat.
+        // A lost release reply leaves grants from this activation eligible for the next heartbeat.
         processSlots.released(jobId, profile);
-        if (nodeEngine.getClusterService().getMember(profile.getWorker()) != null) {
-            CompletableFuture<WorkerProfile> future =
-                    sendToMember(new ReleaseSlotOperation(jobId, profile), profile.getWorker());
-            return future.thenAccept(this::heartbeat);
-        } else {
+        Member member = nodeEngine.getClusterService().getMember(profile.getWorker());
+        if (member == null) {
             return CompletableFuture.completedFuture(null);
         }
+        UUID workerId = member.getUuid();
+        boolean inherited =
+                profile.getOwnerJobID() == jobId
+                        && processSlots.isInherited(profile)
+                        && SlotProfile.issuedBy(profile.getSequence(), workerId);
+        CompletableFuture<WorkerProfile> future;
+        try {
+            future = sendToMember(new ReleaseSlotOperation(jobId, profile), profile.getWorker());
+        } catch (RuntimeException failure) {
+            if (inherited) {
+                retainInheritedRelease(workerId, profile);
+            }
+            throw failure;
+        }
+        if (inherited) {
+            future =
+                    future.whenComplete(
+                            (snapshot, failure) -> {
+                                if (failure == null) {
+                                    processSlots.inheritedReleaseAcknowledged(workerId, profile);
+                                } else {
+                                    retainInheritedRelease(workerId, profile);
+                                }
+                            });
+        }
+        return future.thenAccept(this::heartbeat);
+    }
+
+    private void retainInheritedRelease(UUID workerId, SlotProfile profile) {
+        processSlots.inheritedReleaseFailed(
+                workerId,
+                profile,
+                () -> {
+                    Member live = nodeEngine.getClusterService().getMember(profile.getWorker());
+                    return isRunning && live != null && workerId.equals(live.getUuid());
+                });
     }
 
     @Override
@@ -839,12 +873,16 @@ public abstract class AbstractResourceManager implements ResourceManager {
                 && isRunning
                 && nodeEngine != null
                 && addressOfCurrentMasterIsLocal()) {
-            for (SlotProfile orphan : processSlots.claimOrphans(workerProfile)) {
+            Member member = nodeEngine.getClusterService().getMember(address);
+            if (member == null || !workerProfile.isSnapshotOf(member.getUuid())) {
+                return;
+            }
+            for (SlotProfile slot : processSlots.claimReleases(workerProfile, member.getUuid())) {
                 try {
-                    releaseResource(orphan.getOwnerJobID(), orphan)
-                            .whenComplete((unused, error) -> finishOrphanRelease(orphan, error));
+                    releaseResource(slot.getOwnerJobID(), slot)
+                            .whenComplete((unused, error) -> finishProcessSlotRelease(slot, error));
                 } catch (RuntimeException error) {
-                    finishOrphanRelease(orphan, error);
+                    finishProcessSlotRelease(slot, error);
                 }
             }
         }
@@ -854,7 +892,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
         return nodeEngine.getThisAddress().equals(nodeEngine.getMasterAddress());
     }
 
-    private void finishOrphanRelease(SlotProfile slot, Throwable error) {
+    private void finishProcessSlotRelease(SlotProfile slot, Throwable error) {
         processSlots.releaseFinished(slot);
         if (error != null) {
             log.warn(
