@@ -549,8 +549,7 @@ class ExchangeRatesApiIT extends TestSuiteBase {
         Settings s = single("cancel");
         program(s.name, List.of(quote(FIRST, false, "{}").put("mode", "trickle")));
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.runJob(engine, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -594,7 +593,7 @@ class ExchangeRatesApiIT extends TestSuiteBase {
         String id = saveBlocked(first, List.of(one.deepCopy().put("mode", "partial")));
         assertRows(first.name, List.of());
         program(first.name, List.of(one, two));
-        success(engine.restoreJob(first.file(), id, first.variables()));
+        success(first.runJob(engine, id, true));
         consumed(first.name, 2);
         assertRows(
                 first.name,
@@ -606,7 +605,7 @@ class ExchangeRatesApiIT extends TestSuiteBase {
         assertRows(
                 suffix.name, List.of(expected(FIRST, FIRST, "EUR", one.path("response").asText())));
         program(suffix.name, List.of(two));
-        success(engine.restoreJob(suffix.file(), id, suffix.variables()));
+        success(suffix.runJob(engine, id, true));
         consumed(suffix.name, 1);
         assertRows(
                 suffix.name,
@@ -622,7 +621,7 @@ class ExchangeRatesApiIT extends TestSuiteBase {
         assertRows(
                 weekend.name, List.of(expected(LAST, LAST, "EUR", fri.path("response").asText())));
         program(weekend.name, List.of(mon));
-        success(engine.restoreJob(weekend.file(), id, weekend.variables()));
+        success(weekend.runJob(engine, id, true));
         consumed(weekend.name, 1);
         assertRows(
                 weekend.name,
@@ -638,8 +637,7 @@ class ExchangeRatesApiIT extends TestSuiteBase {
         ObjectNode step = quote(FIRST, false, "{\"USD\":1}");
         program(s.name, List.of(step));
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.runJob(engine, id, false));
         try {
             Awaitility.await()
                     .atMost(45, TimeUnit.SECONDS)
@@ -659,8 +657,7 @@ class ExchangeRatesApiIT extends TestSuiteBase {
         consumed(s.name, 1);
         assertRows(s.name, List.of(expected(FIRST, FIRST, "EUR", step.path("response").asText())));
         program(s.name, List.of());
-        Future<Container.ExecResult> restored =
-                tasks.submit(() -> engine.restoreJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> restored = tasks.submit(() -> s.runJob(engine, id, true));
         try {
             long before = engine.completedAcrossPipelines(id);
             Awaitility.await()
@@ -747,8 +744,7 @@ class ExchangeRatesApiIT extends TestSuiteBase {
     private String saveBlocked(Settings s, List<ObjectNode> steps) throws Exception {
         program(s.name, steps);
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.runJob(engine, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -821,7 +817,7 @@ class ExchangeRatesApiIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob(settings.file(), jobId(), settings.variables());
+        return settings.runJob(engine, jobId(), false);
     }
 
     private void fails(Settings settings, List<ObjectNode> steps, String reason) throws Exception {
@@ -892,8 +888,7 @@ class ExchangeRatesApiIT extends TestSuiteBase {
     /**
      * Supplies native gateway modes, inclusive bounds, currency requests and finite budgets.
      *
-     * <p>Synthetic API keys stay in argv JSON values and are never interpolated into a shell
-     * command.
+     * <p>Synthetic API keys are passed as individual command arguments.
      */
     private static final class Settings {
         final String name;
@@ -920,17 +915,36 @@ class ExchangeRatesApiIT extends TestSuiteBase {
             this.name = name;
         }
 
-        String file() {
-            return config;
+        private Container.ExecResult runJob(Engine engine, String id, boolean restore)
+                throws Exception {
+            // The container discovers plugins before the CLI applies job variables.
+            Path template = ContainerUtil.getResourcesFile(config).toPath();
+            String document = Files.readString(template);
+            String marker = "ExchangeRatesApi {}";
+            if (!document.contains(marker)) {
+                throw new IOException("Missing ExchangeRatesApi source in " + config);
+            }
+            Path job = Files.createTempFile(template.getParent(), "exchangeratesapi-job-", ".conf");
+            try {
+                Files.writeString(job, document.replace(marker, "ExchangeRatesApi " + source()));
+                String resource = "/" + job.getFileName();
+                String[] variables = {
+                    "api.output=" + name, "api.access_key=" + ExchangeRatesApiPeer.SECRET
+                };
+                return restore
+                        ? engine.restoreJob(resource, id, variables)
+                        : engine.executeJob(resource, id, variables);
+            } finally {
+                Files.deleteIfExists(job);
+            }
         }
 
-        String[] variables() {
+        private ObjectNode source() {
             ObjectNode source =
                     JSON.createObjectNode()
-                            .put("plugin_name", "ExchangeRatesApi")
                             .put("parallelism", 1)
                             .put("plugin_output", "exchangeratesapi_rows")
-                            .put("access_key", ExchangeRatesApiPeer.SECRET)
+                            .put("access_key", "${api.access_key}")
                             .put("tls_trust_certificate", trust)
                             .put("mode", mode)
                             .put("start_date", start)
@@ -955,7 +969,7 @@ class ExchangeRatesApiIT extends TestSuiteBase {
                     source.put(override, (Boolean) overrideValue);
                 else source.put(override, (String) overrideValue);
             }
-            return new String[] {"api.output=" + name, "api.source=" + source};
+            return source;
         }
     }
     /**
@@ -1056,8 +1070,9 @@ class ExchangeRatesApiIT extends TestSuiteBase {
         }
 
         private Container.ExecResult probe(String mode) throws Exception {
-            ContainerUtil.copyAllConnectorJarToContainer(
+            ContainerUtil.copyConnectorJarToContainer(
                     server,
+                    "/exchangeratesapi.conf",
                     getConnectorModulePath(),
                     getConnectorNamePrefix(),
                     getConnectorType(),
