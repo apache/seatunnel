@@ -260,7 +260,8 @@ public class SqlWhereConditionHelper {
                 if (i == 0 || !Character.isLetterOrDigit(cleaned.charAt(i - 1))) {
                     int nextIdx = i + 6;
                     if (nextIdx >= cleaned.length()
-                            || Character.isWhitespace(cleaned.charAt(nextIdx))) {
+                            || Character.isWhitespace(cleaned.charAt(nextIdx))
+                            || cleaned.charAt(nextIdx) == '*') {
                         selectIdx = i;
                         break;
                     }
@@ -301,9 +302,11 @@ public class SqlWhereConditionHelper {
             if (trimmed.equals("*")) {
                 return true;
             }
-            // Check for table.* pattern, allowing spaces around the dot and
-            // multi-part qualifiers such as schema.table.* or t . *
-            if (trimmed.matches("([a-zA-Z_][a-zA-Z0-9_]*\\s*\\.\\s*)+\\*")) {
+            // Check for table.* pattern, allowing spaces around the dot,
+            // multi-part qualifiers such as schema.table.* or t . *, and
+            // non-ASCII qualifiers such as 表.* (valid unquoted identifiers
+            // in PostgreSQL and other databases)
+            if (trimmed.matches("([\\p{L}_][\\p{L}\\p{N}_$]*\\s*\\.\\s*)+\\*")) {
                 return true;
             }
         }
