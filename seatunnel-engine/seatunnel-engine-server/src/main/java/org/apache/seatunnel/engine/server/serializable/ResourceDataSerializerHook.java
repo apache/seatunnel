@@ -30,6 +30,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ResetResourc
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerProfileOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.WorkerHeartbeatOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotReleaseUpdate;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 
@@ -71,6 +72,8 @@ public class ResourceDataSerializerHook implements DataSerializerHook {
 
     public static final int CONFIRM_PROCESS_SLOT_TYPE = 15;
 
+    public static final int SLOT_RELEASE_UPDATE_TYPE = 16;
+
     public static final int FACTORY_ID =
             FactoryIdHelper.getFactoryId(
                     SeaTunnelFactoryIdConstant.SEATUNNEL_RESOURCE_DATA_SERIALIZER_FACTORY,
@@ -105,6 +108,8 @@ public class ResourceDataSerializerHook implements DataSerializerHook {
                     return new ResetResourceOperation();
                 case WORKER_PROFILE_TYPE:
                     return new WorkerProfile();
+                case SLOT_RELEASE_UPDATE_TYPE:
+                    return new SlotReleaseUpdate();
                 case SLOT_PROFILE_TYPE:
                     return new SlotProfile();
                 case SLOT_AND_WORKER_PROFILE:

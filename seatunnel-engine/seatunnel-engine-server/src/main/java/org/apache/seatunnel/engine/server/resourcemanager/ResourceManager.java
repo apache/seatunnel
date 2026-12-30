@@ -164,6 +164,11 @@ public interface ResourceManager {
      */
     void heartbeat(WorkerProfile workerProfile);
 
+    /** Receives the Worker's periodic heartbeat. Slot RPC replies only refresh its profile. */
+    default void onWorkerHeartbeat(WorkerProfile workerProfile) {
+        heartbeat(workerProfile);
+    }
+
     /**
      * Removes a departed member from the master's worker registry.
      *

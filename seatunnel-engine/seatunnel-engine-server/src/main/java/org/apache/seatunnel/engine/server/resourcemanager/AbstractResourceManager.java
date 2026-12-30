@@ -43,6 +43,7 @@ import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.Member;
+import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.internal.services.MembershipServiceEvent;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.Operation;
@@ -97,6 +98,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     private final FixedSlotReservations fixedSlotReservations = new FixedSlotReservations();
     private final ProcessSlotRequests processSlots;
+    private final ProcessSlotReleases processReleases;
 
     /**
      * Refresh round opened by the caller for one resource pre-apply round. Handlers created on the
@@ -118,6 +120,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
         this.engineConfig = engineConfig;
         Member local = nodeEngine == null ? null : nodeEngine.getLocalMember();
         processSlots = new ProcessSlotRequests(local == null ? null : local.getUuid());
+        HazelcastInstance cluster = nodeEngine == null ? null : nodeEngine.getHazelcastInstance();
+        processReleases = cluster == null ? null : new ProcessSlotReleases(cluster);
         this.mode = engineConfig.getMode();
 
         switch (engineConfig.getSlotServiceConfig().getAllocateStrategy()) {
@@ -140,6 +144,14 @@ public abstract class AbstractResourceManager implements ResourceManager {
             throw new IllegalStateException("Resource manager has already been closed");
         }
         syncExistingWorkerProfiles();
+        if (processReleases != null) {
+            CompletableFuture.runAsync(
+                    () ->
+                            processReleases.discardDeparted(
+                                    worker ->
+                                            nodeEngine.getClusterService().getMember(worker)
+                                                    != null));
+        }
     }
 
     /**
@@ -337,7 +349,11 @@ public abstract class AbstractResourceManager implements ResourceManager {
                         + "Node Address: "
                         + event.getMember().getAddress());
         Address workerAddress = event.getMember().getAddress();
-        processSlots.workerRemoved(event.getMember().getUuid());
+        UUID memberId = event.getMember().getUuid();
+        processSlots.workerRemoved(memberId);
+        if (processReleases != null) {
+            processReleases.discardWorker(memberId);
+        }
         // A delayed removal must not evict a replacement already registered at this address.
         WorkerProfile remaining =
                 registerWorker.computeIfPresent(
@@ -751,47 +767,44 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public CompletableFuture<Void> releaseResource(long jobId, SlotProfile profile) {
-        // A lost release reply leaves grants from this activation eligible for the next heartbeat.
-        processSlots.released(jobId, profile);
         Member member = nodeEngine.getClusterService().getMember(profile.getWorker());
         if (member == null) {
+            processSlots.released(jobId, profile);
             return CompletableFuture.completedFuture(null);
         }
-        UUID workerId = member.getUuid();
-        boolean inherited =
-                profile.getOwnerJobID() == jobId
-                        && processSlots.isInherited(profile)
-                        && SlotProfile.issuedBy(profile.getSequence(), workerId);
-        CompletableFuture<WorkerProfile> future;
-        try {
-            future = sendToMember(new ReleaseSlotOperation(jobId, profile), profile.getWorker());
-        } catch (RuntimeException failure) {
-            if (inherited) {
-                retainInheritedRelease(workerId, profile);
-            }
-            throw failure;
+        UUID worker = member.getUuid();
+        if (processReleases != null
+                && jobId == profile.getOwnerJobID()
+                && SlotRequestId.fromAllocation(profile.getSequence()) != null
+                && SlotProfile.issuedBy(profile.getSequence(), worker)) {
+            return releaseProcessSlot(worker, profile, false);
         }
-        if (inherited) {
-            future =
-                    future.whenComplete(
-                            (snapshot, failure) -> {
-                                if (failure == null) {
-                                    processSlots.inheritedReleaseAcknowledged(workerId, profile);
-                                } else {
-                                    retainInheritedRelease(workerId, profile);
-                                }
-                            });
-        }
-        return future.thenAccept(this::heartbeat);
+        processSlots.released(jobId, profile);
+        return this.<WorkerProfile>sendToMember(
+                        new ReleaseSlotOperation(jobId, profile), profile.getWorker())
+                .thenAccept(this::heartbeat);
     }
 
-    private void retainInheritedRelease(UUID workerId, SlotProfile profile) {
-        processSlots.inheritedReleaseFailed(
-                workerId,
-                profile,
+    private CompletableFuture<Void> releaseProcessSlot(
+            UUID worker, SlotProfile slot, boolean recorded) {
+        return processReleases.release(
+                worker,
+                slot,
+                recorded,
                 () -> {
-                    Member live = nodeEngine.getClusterService().getMember(profile.getWorker());
-                    return isRunning && live != null && workerId.equals(live.getUuid());
+                    processSlots.released(slot.getOwnerJobID(), slot);
+                    Member live = nodeEngine.getClusterService().getMember(slot.getWorker());
+                    if (live == null || !worker.equals(live.getUuid())) {
+                        // That incarnation no longer has any slots.
+                        return CompletableFuture.completedFuture(null);
+                    }
+                    if (!isRunning || !addressOfCurrentMasterIsLocal()) {
+                        throw new IllegalStateException("Resource manager is no longer active");
+                    }
+                    return this.<WorkerProfile>sendToMember(
+                                    new ReleaseSlotOperation(slot.getOwnerJobID(), slot),
+                                    slot.getWorker())
+                            .thenAccept(this::heartbeat);
                 });
     }
 
@@ -858,6 +871,21 @@ public abstract class AbstractResourceManager implements ResourceManager {
     }
 
     @Override
+    public void onWorkerHeartbeat(WorkerProfile workerProfile) {
+        heartbeat(workerProfile);
+        UUID worker = processWorker(workerProfile);
+        if (processReleases != null && worker != null) {
+            processReleases.recover(
+                    worker,
+                    slot ->
+                            releaseProcessSlot(worker, slot, true)
+                                    .whenComplete(
+                                            (unused, error) ->
+                                                    logProcessSlotReleaseFailure(slot, error)));
+        }
+    }
+
+    @Override
     public void heartbeat(WorkerProfile workerProfile) {
         Address address = workerProfile.getAddress();
         if (!registerWorker.containsKey(address)) {
@@ -867,33 +895,41 @@ public abstract class AbstractResourceManager implements ResourceManager {
             sendToMember(new ResetResourceOperation(), address).join();
         }
         publishWorkerProfile(workerProfile);
-        if (workerProfile.supportsProcessAdmission()
-                && workerProfile.getAssignedSlots() != null
-                && registerWorker.get(address) == workerProfile
-                && isRunning
-                && nodeEngine != null
-                && addressOfCurrentMasterIsLocal()) {
-            Member member = nodeEngine.getClusterService().getMember(address);
-            if (member == null || !workerProfile.isSnapshotOf(member.getUuid())) {
-                return;
-            }
-            for (SlotProfile slot : processSlots.claimReleases(workerProfile, member.getUuid())) {
+        if (processWorker(workerProfile) != null) {
+            for (SlotProfile slot : processSlots.claimOrphans(workerProfile)) {
                 try {
                     releaseResource(slot.getOwnerJobID(), slot)
-                            .whenComplete((unused, error) -> finishProcessSlotRelease(slot, error));
+                            .whenComplete((unused, error) -> finishOrphanRelease(slot, error));
                 } catch (RuntimeException error) {
-                    finishProcessSlotRelease(slot, error);
+                    finishOrphanRelease(slot, error);
                 }
             }
         }
+    }
+
+    private UUID processWorker(WorkerProfile profile) {
+        if (!profile.supportsProcessAdmission()
+                || profile.getAssignedSlots() == null
+                || registerWorker.get(profile.getAddress()) != profile
+                || !isRunning
+                || nodeEngine == null
+                || !addressOfCurrentMasterIsLocal()) {
+            return null;
+        }
+        Member member = nodeEngine.getClusterService().getMember(profile.getAddress());
+        return member != null && profile.isSnapshotOf(member.getUuid()) ? member.getUuid() : null;
     }
 
     private boolean addressOfCurrentMasterIsLocal() {
         return nodeEngine.getThisAddress().equals(nodeEngine.getMasterAddress());
     }
 
-    private void finishProcessSlotRelease(SlotProfile slot, Throwable error) {
+    private void finishOrphanRelease(SlotProfile slot, Throwable error) {
         processSlots.releaseFinished(slot);
+        logProcessSlotReleaseFailure(slot, error);
+    }
+
+    private void logProcessSlotReleaseFailure(SlotProfile slot, Throwable error) {
         if (error != null) {
             log.warn(
                     "Could not reclaim process slot {} on {}",

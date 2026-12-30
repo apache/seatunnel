@@ -41,7 +41,7 @@ public class WorkerHeartbeatOperation extends Operation implements IdentifiedDat
     @Override
     public void run() throws Exception {
         SeaTunnelServer server = getService();
-        server.getCoordinatorService().getResourceManager().heartbeat(workerProfile);
+        server.getCoordinatorService().getResourceManager().onWorkerHeartbeat(workerProfile);
     }
 
     @Override

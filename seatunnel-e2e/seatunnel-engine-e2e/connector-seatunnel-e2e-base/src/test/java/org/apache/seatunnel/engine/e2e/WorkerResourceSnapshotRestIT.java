@@ -512,18 +512,32 @@ public class WorkerResourceSnapshotRestIT {
      */
     private static final class HeldSlotRelease extends ResourceManagerFactory {
         private final ReleaseFault outcome;
+        private final boolean pauseHeartbeats;
         private final AtomicBoolean intercepted = new AtomicBoolean();
-        private final CompletableFuture<Void> firstRelease = new CompletableFuture<>();
+        private final CompletableFuture<ReleaseSlotOperation> firstRelease =
+                new CompletableFuture<>();
         private final CompletableFuture<Void> reply = new CompletableFuture<>();
         private final CompletableFuture<Void> retry = new CompletableFuture<>();
 
         private HeldSlotRelease(ReleaseFault outcome) {
+            this(outcome, false);
+        }
+
+        private HeldSlotRelease(ReleaseFault outcome, boolean pauseHeartbeats) {
             this.outcome = outcome;
+            this.pauseHeartbeats = pauseHeartbeats;
         }
 
         @Override
         public ResourceManager createResourceManager(NodeEngine node, EngineConfig config) {
             return new StandaloneResourceManager(node, config) {
+                @Override
+                public void heartbeat(WorkerProfile profile) {
+                    if (!pauseHeartbeats || !intercepted.get()) {
+                        super.heartbeat(profile);
+                    }
+                }
+
                 @Override
                 protected <E> CompletableFuture<E> sendToMember(
                         Operation operation, Address address) {
@@ -535,14 +549,15 @@ public class WorkerResourceSnapshotRestIT {
                         return super.sendToMember(operation, address);
                     }
                     if (outcome == ReleaseFault.REQUEST_LOST) {
-                        firstRelease.complete(null);
+                        firstRelease.complete((ReleaseSlotOperation) operation);
                         return new CompletableFuture<>(reply.thenApply(ignored -> null));
                     }
                     return new CompletableFuture<>(
                             super.<E>sendToMember(operation, address)
                                     .thenCompose(
                                             value -> {
-                                                firstRelease.complete(null);
+                                                firstRelease.complete(
+                                                        (ReleaseSlotOperation) operation);
                                                 return reply.thenApply(ignored -> value);
                                             }));
                 }
@@ -862,6 +877,93 @@ public class WorkerResourceSnapshotRestIT {
             shutdown(worker);
             shutdown(standby);
             shutdown(master);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void inheritedSlotReleaseSurvivesTwoMasterSwitches(boolean timeoutBeforeSecondSwitch)
+            throws Exception {
+        String cluster =
+                TestUtils.getClusterName(
+                        "SlotReleaseAcrossTwoSwitches" + timeoutBeforeSecondSwitch);
+        int firstPort = getAvailablePort();
+        int secondPort = getAvailablePort();
+        int thirdPort = getAvailablePort();
+        HeldSlotRelease fault = new HeldSlotRelease(ReleaseFault.REQUEST_LOST, true);
+        HazelcastInstanceImpl first = null;
+        HazelcastInstanceImpl second = null;
+        HazelcastInstanceImpl third = null;
+        HazelcastInstanceImpl worker = null;
+        try {
+            first =
+                    SeaTunnelServerStarter.createMasterHazelcastInstance(
+                            buildNodeConfig(cluster, firstPort));
+            second =
+                    SeaTunnelServerStarter.createMasterHazelcastInstance(
+                            buildNodeConfig(cluster, secondPort), fault);
+            third =
+                    SeaTunnelServerStarter.createMasterHazelcastInstance(
+                            buildNodeConfig(cluster, thirdPort));
+            worker = startSingleSlotProcessWorker(cluster);
+            Address address = worker.getCluster().getLocalMember().getAddress();
+            awaitView(firstPort, address.toString(), 1, 1, 0, Collections.emptyList());
+            SlotProfile inherited =
+                    slotManager(first)
+                            .applyResource(91L, new ResourceProfile(), Collections.emptyMap())
+                            .get(20, TimeUnit.SECONDS);
+            SeaTunnelServer workerServer =
+                    worker.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            // Mark the grant as consumed, as deployment would. Provisional expiry cannot reclaim
+            // it.
+            Assertions.assertNotNull(workerServer.getSlotService().getSlotContext(inherited));
+            awaitView(firstPort, address.toString(), 1, 0, 1, Collections.singletonList(91L));
+            awaitCoordinatorActive(first);
+            Assertions.assertFalse(isCoordinatorActive(second));
+            Assertions.assertFalse(isCoordinatorActive(third));
+
+            first.getLifecycleService().terminate();
+            awaitCoordinatorActive(second);
+            ResourceManager promoted = slotManager(second);
+            awaitView(secondPort, address.toString(), 1, 0, 1, Collections.singletonList(91L));
+            Assertions.assertTrue(promoted.slotActiveCheck(inherited));
+
+            CompletableFuture<Void> release = promoted.releaseResource(91L, inherited);
+            ReleaseSlotOperation delayed = fault.firstRelease.get(20, TimeUnit.SECONDS);
+            if (timeoutBeforeSecondSwitch) {
+                fault.reply.completeExceptionally(
+                        new TimeoutException("Second Master's release was lost"));
+                Assertions.assertThrows(
+                        ExecutionException.class, () -> release.get(20, TimeUnit.SECONDS));
+            } else {
+                Assertions.assertFalse(release.isDone());
+            }
+            Assertions.assertFalse(fault.retry.isDone());
+            Assertions.assertTrue(isAssignedOnWorker(worker, inherited));
+
+            second.getLifecycleService().terminate();
+            awaitCoordinatorActive(third);
+            ResourceManager survivor = slotManager(third);
+            awaitProcessGrantReturned(worker, survivor, inherited);
+            awaitView(thirdPort, address.toString(), 1, 1, 0, Collections.emptyList());
+
+            SlotProfile replacement =
+                    survivor.applyResource(91L, new ResourceProfile(), Collections.emptyMap())
+                            .get(20, TimeUnit.SECONDS);
+            Assertions.assertEquals(inherited.getSlotID(), replacement.getSlotID());
+            Assertions.assertNotEquals(inherited.getSequence(), replacement.getSequence());
+            NodeEngineUtil.sendOperationToMemberNode(third.node.getNodeEngine(), delayed, address)
+                    .get(20, TimeUnit.SECONDS);
+            Assertions.assertTrue(isAssignedOnWorker(worker, replacement));
+            Assertions.assertTrue(survivor.slotActiveCheck(replacement));
+            survivor.releaseResource(91L, replacement).get(20, TimeUnit.SECONDS);
+            awaitProcessGrantReturned(worker, survivor, replacement);
+        } finally {
+            fault.reply.completeExceptionally(new IllegalStateException("Test is closing"));
+            shutdown(worker);
+            shutdown(third);
+            shutdown(second);
+            shutdown(first);
         }
     }
 
