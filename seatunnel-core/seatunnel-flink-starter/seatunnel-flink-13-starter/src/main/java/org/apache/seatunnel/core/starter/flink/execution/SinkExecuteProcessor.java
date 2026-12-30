@@ -49,6 +49,7 @@ import org.apache.seatunnel.core.starter.exception.TaskExecuteException;
 import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelFactoryDiscovery;
 import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelSinkPluginDiscovery;
 import org.apache.seatunnel.translation.flink.schema.SchemaEvolutionStreamUtils;
+import org.apache.seatunnel.translation.flink.schema.SchemaOperator;
 import org.apache.seatunnel.translation.flink.sink.FlinkSink;
 
 import org.apache.flink.streaming.api.datastream.DataStream;
@@ -142,16 +143,14 @@ public class SinkExecuteProcessor
                             envConfig, sinkConfig);
             DataStreamTableInfo stream =
                     fromSourceTable(sinkConfig, upstreamDataStreams).orElse(input);
-            DirtyRecordCollector dirtyCollector =
+            try (DirtyRecordCollector dirtyCollector =
                     createDirtyRecordCollector(
                             envConfig,
                             sinkConfig,
                             stream.getCatalogTables().isEmpty()
                                     ? null
                                     : stream.getCatalogTables().get(0),
-                            stream.getCatalogTables().size());
-            boolean dirtyCollectorClosed = false;
-            try {
+                            stream.getCatalogTables().size())) {
                 Map<TablePath, SeaTunnelSink> sinks = new HashMap<>();
                 List<MultiTableFailedTable> currentSkippedTables = new ArrayList<>();
                 for (CatalogTable catalogTable : stream.getCatalogTables()) {
@@ -198,8 +197,6 @@ public class SinkExecuteProcessor
                     }
                 }
                 if (sinks.isEmpty()) {
-                    dirtyCollectorClosed = true;
-                    DirtyCollectorConfigProcessor.closeAfterPlanningFailure(dirtyCollector, null);
                     continue;
                 }
                 SeaTunnelSink sink =
@@ -230,7 +227,13 @@ public class SinkExecuteProcessor
                 if (SchemaEvolutionRouting.isRequired(isStreaming, stream, sink)) {
                     ds =
                             SchemaEvolutionStreamUtils.routeSchemaChanges(
-                                            ds, parallelism, stream.getCatalogTables())
+                                            ds,
+                                            parallelism,
+                                            stream.getCatalogTables(),
+                                            SchemaOperator.resolveBufferMaxRecords(
+                                                    sinkConfig, envConfig),
+                                            SchemaOperator.resolveBufferMaxBytes(
+                                                    sinkConfig, envConfig))
                                     .forward();
                 }
 
@@ -243,12 +246,10 @@ public class SinkExecuteProcessor
                                                 dirtyCollector))
                                 .name(String.format("%s-Sink", sink.getPluginName()));
                 dataStreamSink.setParallelism(parallelism);
-            } catch (RuntimeException | Error failure) {
-                if (!dirtyCollectorClosed) {
-                    DirtyCollectorConfigProcessor.closeAfterPlanningFailure(
-                            dirtyCollector, failure);
-                }
+            } catch (RuntimeException failure) {
                 throw failure;
+            } catch (Exception failure) {
+                throw new TaskExecuteException("Execute Flink sink failed", failure);
             }
         }
         if (!createdAnySink && !skippedTables.isEmpty()) {
