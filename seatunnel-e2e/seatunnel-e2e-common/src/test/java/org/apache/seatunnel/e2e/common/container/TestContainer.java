@@ -113,6 +113,14 @@ public interface TestContainer extends TestResource {
         throw new UnsupportedOperationException("Not implemented");
     }
 
+    /**
+     * Returns the number of running source reader tasks for {@code jobId} from the engine's job
+     * topology API.
+     */
+    default int getJobSourceTaskCount(String jobId) {
+        throw new UnsupportedOperationException("Not implemented");
+    }
+
     String getServerLogs();
 
     void copyFileToContainer(String path, String targetPath);

@@ -92,6 +92,10 @@ public class SeaTunnelContainer extends AbstractTestContainer implements Reusabl
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private static final String REST_STOP_JOB_PATH = "/stop-job";
     private static final String REST_CHECKPOINT_OVERVIEW_PATH = "/jobs/checkpoints";
+    private static final String REST_TRACE_TASK_MAPPING_PATH =
+            "/hazelcast/rest/maps/trace/task-mapping";
+    private static final String SOURCE_TASK_CLASS =
+            "org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask";
     // Must stay a full JDK image: ContainerUtil inspects the running server with jps/jstack/jmap
     // for the post-job thread-leak checks, and those tools are absent from JRE-only images.
     protected static final String JDK_DOCKER_IMAGE = "eclipse-temurin:11-jdk";
@@ -1100,6 +1104,67 @@ public class SeaTunnelContainer extends AbstractTestContainer implements Reusabl
         }
         Object counter = ((Map<String, Object>) countsValue).get(counterKey);
         return counter instanceof Number ? ((Number) counter).longValue() : 0L;
+    }
+
+    @Override
+    public int getJobSourceTaskCount(String jobId) {
+        HttpGet get =
+                new HttpGet(
+                        String.format(
+                                "http://%s:%d%s/%s",
+                                server.getHost(),
+                                server.getMappedPort(5801),
+                                REST_TRACE_TASK_MAPPING_PATH,
+                                jobId));
+        RequestConfig requestConfig =
+                RequestConfig.custom()
+                        .setConnectTimeout(STATUS_REQUEST_TIMEOUT_MILLIS)
+                        .setConnectionRequestTimeout(STATUS_REQUEST_TIMEOUT_MILLIS)
+                        .setSocketTimeout(STATUS_REQUEST_TIMEOUT_MILLIS)
+                        .build();
+        try (CloseableHttpClient client =
+                        HttpClients.custom().setDefaultRequestConfig(requestConfig).build();
+                CloseableHttpResponse response = client.execute(get)) {
+            int statusCode = response.getStatusLine().getStatusCode();
+            String responseBody =
+                    response.getEntity() == null ? "" : EntityUtils.toString(response.getEntity());
+            if (statusCode != HttpStatus.SC_OK) {
+                throw new IllegalStateException(
+                        String.format(
+                                "Failed to fetch task mapping for job %s (HTTP %d): %s",
+                                jobId, statusCode, responseBody));
+            }
+            return extractSourceTaskCount(responseBody, jobId);
+        } catch (IOException e) {
+            throw new RuntimeException("Failed to fetch task mapping for job " + jobId, e);
+        }
+    }
+
+    static int extractSourceTaskCount(String taskMappingJson, String expectedJobId)
+            throws IOException {
+        Map<String, Object> mapping =
+                OBJECT_MAPPER.readValue(
+                        taskMappingJson, new TypeReference<Map<String, Object>>() {});
+        Object actualJobId = mapping.get("jobId");
+        if (!expectedJobId.equals(String.valueOf(actualJobId))) {
+            throw new IllegalStateException(
+                    String.format(
+                            "Task mapping jobId mismatch: expected %s, got %s (payload=%s)",
+                            expectedJobId, actualJobId, taskMappingJson));
+        }
+        Object itemsValue = mapping.get("items");
+        if (!(itemsValue instanceof List)) {
+            throw new IllegalStateException(
+                    "Task mapping payload missing items array: " + taskMappingJson);
+        }
+        int sourceTaskCount = 0;
+        for (Object item : (List<?>) itemsValue) {
+            if (item instanceof Map
+                    && SOURCE_TASK_CLASS.equals(((Map<?, ?>) item).get("taskClass"))) {
+                sourceTaskCount++;
+            }
+        }
+        return sourceTaskCount;
     }
 
     @Override

@@ -117,8 +117,6 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -2314,29 +2312,22 @@ public class KafkaIT extends AbstractKafkaIT {
                                         new HashSet<>(expectedPhase1), new HashSet<>(actual));
                             });
 
+            Assertions.assertEquals(
+                    2,
+                    container.getJobSourceTaskCount(jobId),
+                    () ->
+                            "Expected initial run for job "
+                                    + jobId
+                                    + " to deploy 2 Kafka source tasks for 2-partition topic "
+                                    + sourceTopic
+                                    + "; server logs:\n"
+                                    + container
+                                            .getServerLogs()
+                                            .substring(serverLogOffsetBeforeFirstRun));
+
             assertCommandSucceeded("Savepoint", container.savepointJob(jobId));
             Container.ExecResult firstResult = waitForJobResult(firstJobFuture);
             assertCommandSucceeded("Initial inferred-parallelism job", firstResult);
-            String firstServerLogs =
-                    container.getServerLogs().substring(serverLogOffsetBeforeFirstRun);
-            String firstLogs =
-                    firstResult.getStdout()
-                            + "\n"
-                            + firstResult.getStderr()
-                            + "\n"
-                            + firstServerLogs;
-            Assertions.assertTrue(
-                    firstLogs.contains(
-                            "Inferred parallelism from Kafka partitions: 2 (topics: ["
-                                    + sourceTopic
-                                    + "])"),
-                    "Expected initial run to infer parallelism 2 for topic " + sourceTopic);
-            Assertions.assertEquals(
-                    new HashSet<>(Arrays.asList(0, 1)),
-                    extractRegisteredReaderIndices(firstServerLogs, jobId),
-                    "Expected initial run for job "
-                            + jobId
-                            + " to register 2 Kafka source readers");
 
             // Expand topic from 2 to 4 partitions before restoring from savepoint.
             try (AdminClient adminClient = createKafkaAdmin()) {
@@ -2415,29 +2406,22 @@ public class KafkaIT extends AbstractKafkaIT {
                                 Assertions.assertEquals(sortedExpected, sortedActual);
                             });
 
+            Assertions.assertEquals(
+                    4,
+                    container.getJobSourceTaskCount(jobId),
+                    () ->
+                            "Expected restored run for job "
+                                    + jobId
+                                    + " to deploy 4 Kafka source tasks for 4-partition topic "
+                                    + sourceTopic
+                                    + "; server logs:\n"
+                                    + container
+                                            .getServerLogs()
+                                            .substring(serverLogOffsetBeforeRestore));
+
             assertCommandSucceeded("Restored job cancellation", container.cancelJob(jobId));
             Container.ExecResult restoredResult = waitForJobResult(restoredJobFuture);
             assertCommandSucceeded("Restored inferred-parallelism job", restoredResult);
-            String restoredServerLogs =
-                    container.getServerLogs().substring(serverLogOffsetBeforeRestore);
-            String restoredLogs =
-                    restoredResult.getStdout()
-                            + "\n"
-                            + restoredResult.getStderr()
-                            + "\n"
-                            + restoredServerLogs;
-            Assertions.assertTrue(
-                    restoredLogs.contains(
-                            "Inferred parallelism from Kafka partitions: 4 (topics: ["
-                                    + sourceTopic
-                                    + "])"),
-                    "Expected restored run to infer parallelism 4 for topic " + sourceTopic);
-            Assertions.assertEquals(
-                    new HashSet<>(Arrays.asList(0, 1, 2, 3)),
-                    extractRegisteredReaderIndices(restoredServerLogs, jobId),
-                    "Expected restored run for job "
-                            + jobId
-                            + " to register 4 Kafka source readers");
         } finally {
             try {
                 container.cancelJob(jobId);
@@ -2445,20 +2429,6 @@ public class KafkaIT extends AbstractKafkaIT {
                 // Job may already be finished or canceled.
             }
         }
-    }
-
-    private static Set<Integer> extractRegisteredReaderIndices(String serverLogs, String jobId) {
-        Pattern pattern =
-                Pattern.compile(
-                        "received reader register, readerID: TaskLocation\\{taskGroupLocation=TaskGroupLocation\\{jobId="
-                                + Pattern.quote(jobId)
-                                + ",[^}]*\\}[^}]*, index=(\\d+)\\}");
-        Matcher matcher = pattern.matcher(serverLogs);
-        Set<Integer> indices = new HashSet<>();
-        while (matcher.find()) {
-            indices.add(Integer.parseInt(matcher.group(1)));
-        }
-        return indices;
     }
 
     /**
