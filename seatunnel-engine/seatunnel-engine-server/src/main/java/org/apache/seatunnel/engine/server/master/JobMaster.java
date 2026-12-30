@@ -1023,14 +1023,17 @@ public class JobMaster {
         return local;
     }
 
+    /** Releases the current assignment. Terminal callbacks must retain their original slot. */
     public void releaseTaskGroupResource(
             PipelineLocation pipelineLocation, TaskGroupLocation taskGroupLocation) {
-        Map<TaskGroupLocation, SlotProfile> taskGroupLocationSlotProfileMap =
-                ownedSlotProfilesIMap.get(pipelineLocation);
-        if (taskGroupLocationSlotProfileMap == null) {
-            return;
+        Map<TaskGroupLocation, SlotProfile> slots = ownedSlotProfilesIMap.get(pipelineLocation);
+        if (slots != null) {
+            releaseTaskGroupSlot(taskGroupLocation, slots.get(taskGroupLocation));
         }
-        SlotProfile taskGroupSlotProfile = taskGroupLocationSlotProfileMap.get(taskGroupLocation);
+    }
+
+    private void releaseTaskGroupSlot(
+            TaskGroupLocation taskGroupLocation, SlotProfile taskGroupSlotProfile) {
         if (taskGroupSlotProfile == null) {
             return;
         }
@@ -1049,7 +1052,7 @@ public class JobMaster {
                                 .join();
                         releasedSlotWhenTaskGroupFinished
                                 .computeIfAbsent(
-                                        pipelineLocation.getPipelineId(),
+                                        taskGroupLocation.getPipelineId(),
                                         k -> new CopyOnWriteArrayList<>())
                                 .add(taskGroupSlotProfile);
                         return null;
@@ -1474,17 +1477,20 @@ public class JobMaster {
                                                     return;
                                                 }
 
-                                                if (task.tryUpdateStateByExecutionService(
-                                                                taskExecutionState)
-                                                        && taskExecutionState
-                                                                .getExecutionState()
-                                                                .isEndState()) {
-                                                    releaseTaskGroupResource(
-                                                            pipeline.getPipelineLocation(),
-                                                            task.getTaskGroupLocation());
-                                                }
+                                                finishTaskGroup(task, taskExecutionState);
                                             });
                         });
+    }
+
+    private void finishTaskGroup(PhysicalVertex task, TaskExecutionState report) {
+        TaskGroupLocation group = task.getTaskGroupLocation();
+        // Completing the task future can start a retry and reassign this group before the
+        // callback returns. Keep the original sequence for the worker's release check.
+        SlotProfile slot = getOwnedSlotProfiles(group);
+        if (task.tryUpdateStateByExecutionService(report)
+                && report.getExecutionState().isEndState()) {
+            releaseTaskGroupSlot(group, slot);
+        }
     }
 
     /** Execute savePoint, which will cause the job to end. */

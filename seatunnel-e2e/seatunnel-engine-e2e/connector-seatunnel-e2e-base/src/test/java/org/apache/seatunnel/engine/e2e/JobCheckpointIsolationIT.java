@@ -74,9 +74,12 @@ import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.execution.ExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.operation.CancelTaskOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import org.apache.seatunnel.resource.process.SeaTunnelProcessWorker;
@@ -86,6 +89,7 @@ import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.AdditionalAnswers;
 import org.mockito.Mockito;
 
 import com.google.auto.service.AutoService;
@@ -345,6 +349,96 @@ public class JobCheckpointIsolationIT {
 
         @Override
         public void close() {}
+    }
+
+    /** A terminal report accepted before recovery must only release its original assignment. */
+    @Test
+    void delayedTaskReleaseCannotRevokeRestoredProcess() throws Exception {
+        prepareProbeDirectory();
+        String cluster = "DelayedTaskRelease-" + UUID.randomUUID();
+        SeaTunnelConfig config = getSeaTunnelConfig(cluster);
+        HazelcastInstanceImpl master = SeaTunnelServerStarter.createMasterHazelcastInstance(config);
+        HazelcastInstanceImpl worker = null;
+        SeaTunnelClient client = null;
+        ClientJobProxy job = null;
+        try {
+            worker = startProcessWorker(cluster);
+            awaitClusterSize(master, 2);
+            Common.setDeployMode(DeployMode.CLUSTER);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(cluster));
+            client = new SeaTunnelClient(clientConfig);
+            job =
+                    submit(
+                            client,
+                            "checkpoint-isolation/worker_loss.conf",
+                            "delayed-release",
+                            config);
+            awaitJobStatus(job, JobStatus.RUNNING);
+            awaitEventCount(NEIGHBOUR_PROBE, CheckpointIsolationProbeLog.SNAPSHOT, 3);
+            SeaTunnelServer server =
+                    master.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+            SeaTunnelServer owner = worker.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+            long jobId = job.getJobId();
+            JobMaster jobMaster = server.getCoordinatorService().getJobMaster(jobId);
+            SubPlan pipeline = jobMaster.getPhysicalPlan().getPipelineList().get(0);
+            List<PhysicalVertex> tasks = pipeline.getPhysicalVertexList();
+            PhysicalVertex task = tasks.get(0);
+            TaskGroupLocation group = task.getTaskGroupLocation();
+            SlotProfile original = jobMaster.getOwnedSlotProfiles(group);
+            String key = PhysicalVertex.executionIdKey(group);
+            Long execution = (Long) jobMaster.getRunningJobStateIMap().get(key);
+            TaskExecutionState failure =
+                    new TaskExecutionState(group, ExecutionState.FAILED, "trigger pipeline retry")
+                            .withExecutionId(execution);
+            // Delay only the return to JobMaster. The real vertex drives the entire retry.
+            PhysicalVertex delayed =
+                    Mockito.mock(PhysicalVertex.class, AdditionalAnswers.delegatesTo(task));
+            Mockito.doAnswer(
+                            call -> {
+                                tasks.set(0, task);
+                                Assertions.assertTrue(
+                                        task.tryUpdateStateByExecutionService(failure));
+                                awaitEventCount(
+                                        NEIGHBOUR_PROBE, CheckpointIsolationProbeLog.RESTORED, 1);
+                                Awaitility.await()
+                                        .atMost(60, TimeUnit.SECONDS)
+                                        .until(
+                                                () ->
+                                                        task.getExecutionState()
+                                                                == ExecutionState.RUNNING);
+                                return true;
+                            })
+                    .when(delayed)
+                    .tryUpdateStateByExecutionService(failure);
+            tasks.set(0, delayed);
+            jobMaster.updateTaskExecutionState(failure);
+
+            SlotProfile restored = jobMaster.getOwnedSlotProfiles(group);
+            Assertions.assertNotEquals(original.getSequence(), restored.getSequence());
+            Assertions.assertNotEquals(execution, jobMaster.getRunningJobStateIMap().get(key));
+            Assertions.assertNotNull(owner.getSlotService().getSlotContext(restored));
+            long pid = lastWriterPid(NEIGHBOUR_PROBE);
+            long checkpoint = latestCompletedId(server, jobId);
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .until(() -> latestCompletedId(server, jobId) > checkpoint);
+            Assertions.assertEquals(pid, lastWriterPid(NEIGHBOUR_PROBE));
+            Assertions.assertEquals(1, pipeline.getPipelineRestoreNum());
+            Assertions.assertEquals(JobStatus.RUNNING, job.getJobStatus());
+            job.cancelJob();
+            awaitJobStatus(job, JobStatus.CANCELED);
+            job = null;
+        } finally {
+            cancelQuietly(job);
+            if (client != null) {
+                client.close();
+            }
+            if (worker != null) {
+                worker.shutdown();
+            }
+            master.shutdown();
+        }
     }
 
     /** A half-written checkpoint must never replace the last durable sink state on retry. */
