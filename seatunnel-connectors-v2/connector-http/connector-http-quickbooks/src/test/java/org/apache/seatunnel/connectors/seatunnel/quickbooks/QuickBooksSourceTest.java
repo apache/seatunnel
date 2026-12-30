@@ -218,6 +218,8 @@ class QuickBooksSourceTest {
                 "{\"QueryResponse\":{\"Invoice\":{}}}",
                 "{\"QueryResponse\":{\"Invoice\":[{\"Id\":\"1\"},{\"Id\":\" \"}]}}",
                 "{\"QueryResponse\":{\"Invoice\":[{\"Id\":\"1\"},{\"Id\":\"\\u3000\"}]}}",
+                "{\"QueryResponse\":{\"Invoice\":[{\"Id\":\"1\"},{\"Id\":\"\\u00A0\"}]}}",
+                "{\"QueryResponse\":{\"Invoice\":[{\"Id\":\"1\"},{\"Id\":\"\\u2003\\u00A0 \"}]}}",
                 "{\"QueryResponse\":{\"Invoice\":[{}]}}",
                 "{\"QueryResponse\":{\"startPosition\":3,\"Invoice\":[]}}",
                 "{\"QueryResponse\":{\"Invoice\":[{\"Id\":\"1\",\"TotalAmt\":0.1234567}]}}",
