@@ -18,8 +18,6 @@
 package org.apache.seatunnel.engine.server.task.operation;
 
 import org.apache.seatunnel.api.tracing.MDCContext;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.TaskExecutionService;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
@@ -38,20 +36,16 @@ public abstract class TracingOperation extends Operation {
         this.context = context;
     }
 
-    /** Runs the operation on the receiving worker or directly on a coordinator or child. */
     @Override
     public final void run() throws Exception {
         try (MDCContext ignored = context.activate()) {
-            if (getNodeEngine() != null && SeaTunnelServer.SERVICE_NAME.equals(getServiceName())) {
-                SeaTunnelServer server = getService();
-                TaskExecutionService tasks = server.getTaskExecutionService();
-                if (tasks != null) {
-                    tasks.executeOperation(this);
-                    return;
-                }
-            }
-            runInternal();
+            dispatch();
         }
+    }
+
+    /** Dispatches the operation with the caller's tracing context active. */
+    protected void dispatch() throws Exception {
+        runInternal();
     }
 
     public abstract void runInternal() throws Exception;

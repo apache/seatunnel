@@ -990,6 +990,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         context.getClassLoaders().put(target.getTaskID(), connector);
         SeaTunnelServer server = Mockito.mock(SeaTunnelServer.class);
         TaskExecutionService tasks = Mockito.mock(TaskExecutionService.class);
+        Mockito.doCallRealMethod().when(tasks).executeOperation(Mockito.any());
         Mockito.when(server.getTaskExecutionService()).thenReturn(tasks);
         Mockito.when(tasks.getExecutionContext(location)).thenReturn(context);
         IllegalStateException failure = new IllegalStateException("commit failed");

@@ -26,8 +26,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
-import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
-import org.apache.seatunnel.resource.process.task.TaskOperationRouting;
+import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 
 import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.MetricsCollectionContext;
@@ -72,15 +71,10 @@ final class WorkerTaskExecutionService extends TaskExecutionService {
         }
     }
 
-    /** Keep coordinator operations on this member and forward only task recipients. */
+    /** Forward task calls to the executor holding the recipient's live assignment. */
     @Override
-    public void executeOperation(TracingOperation operation) throws Exception {
-        TaskLocation target = TaskOperationRouting.workerTarget(operation);
-        if (target == null) {
-            super.executeOperation(operation);
-            return;
-        }
-        resources.forward(target, operation);
+    public void executeOperation(WorkerTaskOperation operation) {
+        resources.forward(operation.getTargetTaskLocation(), operation);
     }
 
     @Override

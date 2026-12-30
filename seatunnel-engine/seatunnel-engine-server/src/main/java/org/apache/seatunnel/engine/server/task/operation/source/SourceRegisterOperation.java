@@ -27,13 +27,11 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
-import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
+import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
-import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
-import lombok.Getter;
 
 import java.io.IOException;
 
@@ -41,17 +39,21 @@ import java.io.IOException;
  * For {@link org.apache.seatunnel.api.source.SourceReader} to register with the {@link
  * org.apache.seatunnel.api.source.SourceSplitEnumerator}
  */
-public class SourceRegisterOperation extends TracingOperation
-        implements IdentifiedDataSerializable {
+public class SourceRegisterOperation extends WorkerTaskOperation {
 
     private TaskLocation readerTaskID;
-    @Getter private TaskLocation enumeratorTaskID;
+    private TaskLocation enumeratorTaskID;
 
     public SourceRegisterOperation() {}
 
     public SourceRegisterOperation(TaskLocation readerTaskID, TaskLocation enumeratorTaskID) {
         this.readerTaskID = readerTaskID;
         this.enumeratorTaskID = enumeratorTaskID;
+    }
+
+    @Override
+    public TaskLocation getTargetTaskLocation() {
+        return enumeratorTaskID;
     }
 
     @Override
@@ -87,11 +89,6 @@ public class SourceRegisterOperation extends TracingOperation
                                         && !server.taskIsEnded(
                                                 enumeratorTaskID.getTaskGroupLocation()),
                         Constant.OPERATION_RETRY_SLEEP));
-    }
-
-    @Override
-    public String getServiceName() {
-        return SeaTunnelServer.SERVICE_NAME;
     }
 
     @Override

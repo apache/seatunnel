@@ -29,14 +29,9 @@ import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChan
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupAddressOperation;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
-import org.apache.seatunnel.engine.server.task.operation.checkpoint.CloseRequestOperation;
-import org.apache.seatunnel.engine.server.task.operation.sink.SinkRegisterOperation;
-import org.apache.seatunnel.engine.server.task.operation.source.AssignSplitOperation;
+import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.CloseIdleReaderOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.LastCheckpointNotifyOperation;
-import org.apache.seatunnel.engine.server.task.operation.source.RequestSplitOperation;
-import org.apache.seatunnel.engine.server.task.operation.source.SourceNoMoreElementOperation;
-import org.apache.seatunnel.engine.server.task.operation.source.SourceRegisterOperation;
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcCommand;
 import org.apache.seatunnel.resource.process.task.message.OperationCall;
 
@@ -123,29 +118,9 @@ public final class TaskOperationRouting {
      * @return target task, or {@code null} for an operation handled by the parent
      */
     public static TaskLocation workerTarget(Operation operation) {
-        if (operation instanceof TaskOperation
-                && !(operation instanceof CheckpointErrorReportOperation)) {
-            return ((TaskOperation) operation).getTaskLocation();
-        }
-        if (operation instanceof CloseRequestOperation) {
-            return ((CloseRequestOperation) operation).getReaderLocation();
-        }
-        if (operation instanceof SinkRegisterOperation) {
-            return ((SinkRegisterOperation) operation).getCommitterTaskID();
-        }
-        if (operation instanceof SourceRegisterOperation) {
-            return ((SourceRegisterOperation) operation).getEnumeratorTaskID();
-        }
-        if (operation instanceof AssignSplitOperation) {
-            return ((AssignSplitOperation<?>) operation).getTaskID();
-        }
-        if (operation instanceof SourceNoMoreElementOperation) {
-            return ((SourceNoMoreElementOperation) operation).getEnumeratorTaskID();
-        }
-        if (operation instanceof RequestSplitOperation) {
-            return ((RequestSplitOperation) operation).getEnumeratorTaskID();
-        }
-        return null;
+        return operation instanceof WorkerTaskOperation
+                ? ((WorkerTaskOperation) operation).getTargetTaskLocation()
+                : null;
     }
 
     /** Checks the receiving task's job before forwarding an operation across a process boundary. */

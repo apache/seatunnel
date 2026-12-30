@@ -25,28 +25,30 @@ import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundExce
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
-import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
+import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
-import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
-import lombok.Getter;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
-public class AssignSplitOperation<SplitT extends SourceSplit> extends TracingOperation
-        implements IdentifiedDataSerializable {
+public class AssignSplitOperation<SplitT extends SourceSplit> extends WorkerTaskOperation {
 
     private List<byte[]> splits;
-    @Getter private TaskLocation taskID;
+    private TaskLocation taskID;
 
     public AssignSplitOperation() {}
 
     public AssignSplitOperation(TaskLocation taskID, List<byte[]> splits) {
         this.taskID = taskID;
         this.splits = splits;
+    }
+
+    @Override
+    public TaskLocation getTargetTaskLocation() {
+        return taskID;
     }
 
     @Override

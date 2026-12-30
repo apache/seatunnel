@@ -58,7 +58,7 @@ import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.NotifyTaskStatusOperation;
 import org.apache.seatunnel.engine.server.task.operation.ReportMetricsOperation;
-import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
+import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.ReportMetricsOperationStats;
 
 import org.apache.commons.collections4.CollectionUtils;
@@ -547,7 +547,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     }
 
     /** Execute the received operation locally with the tracing context installed by the caller. */
-    public void executeOperation(TracingOperation operation) throws Exception {
+    public void executeOperation(WorkerTaskOperation operation) throws Exception {
         operation.runInternal();
     }
 

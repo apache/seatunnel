@@ -24,23 +24,26 @@ import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundExce
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
-import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
+import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
-import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
-import lombok.Getter;
 
 import java.io.IOException;
 
-public class CloseRequestOperation extends TracingOperation implements IdentifiedDataSerializable {
+public class CloseRequestOperation extends WorkerTaskOperation {
 
-    @Getter private TaskLocation readerLocation;
+    private TaskLocation readerLocation;
 
     public CloseRequestOperation() {}
 
     public CloseRequestOperation(TaskLocation readerLocation) {
         this.readerLocation = readerLocation;
+    }
+
+    @Override
+    public TaskLocation getTargetTaskLocation() {
+        return readerLocation;
     }
 
     @Override
@@ -61,11 +64,6 @@ public class CloseRequestOperation extends TracingOperation implements Identifie
                                         && !server.taskIsEnded(
                                                 readerLocation.getTaskGroupLocation()),
                         Constant.OPERATION_RETRY_SLEEP));
-    }
-
-    @Override
-    public String getServiceName() {
-        return SeaTunnelServer.SERVICE_NAME;
     }
 
     @Override

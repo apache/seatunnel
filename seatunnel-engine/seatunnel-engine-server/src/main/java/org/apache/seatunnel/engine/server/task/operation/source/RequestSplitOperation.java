@@ -25,18 +25,16 @@ import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundExce
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
-import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
+import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
-import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
-import lombok.Getter;
 
 import java.io.IOException;
 
-public class RequestSplitOperation extends TracingOperation implements IdentifiedDataSerializable {
+public class RequestSplitOperation extends WorkerTaskOperation {
 
-    @Getter private TaskLocation enumeratorTaskID;
+    private TaskLocation enumeratorTaskID;
 
     private TaskLocation taskLocation;
 
@@ -45,6 +43,11 @@ public class RequestSplitOperation extends TracingOperation implements Identifie
     public RequestSplitOperation(TaskLocation taskLocation, TaskLocation enumeratorTaskID) {
         this.enumeratorTaskID = enumeratorTaskID;
         this.taskLocation = taskLocation;
+    }
+
+    @Override
+    public TaskLocation getTargetTaskLocation() {
+        return enumeratorTaskID;
     }
 
     @Override
@@ -73,11 +76,6 @@ public class RequestSplitOperation extends TracingOperation implements Identifie
                                         && !server.taskIsEnded(
                                                 enumeratorTaskID.getTaskGroupLocation()),
                         Constant.OPERATION_RETRY_SLEEP));
-    }
-
-    @Override
-    public String getServiceName() {
-        return SeaTunnelServer.SERVICE_NAME;
     }
 
     @Override

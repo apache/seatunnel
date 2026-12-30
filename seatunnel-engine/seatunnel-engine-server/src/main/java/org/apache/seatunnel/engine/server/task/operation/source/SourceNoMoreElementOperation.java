@@ -25,26 +25,28 @@ import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundExce
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
-import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
+import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
-import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
-import lombok.Getter;
 
 import java.io.IOException;
 
-public class SourceNoMoreElementOperation extends TracingOperation
-        implements IdentifiedDataSerializable {
+public class SourceNoMoreElementOperation extends WorkerTaskOperation {
 
     private TaskLocation currentTaskID;
-    @Getter private TaskLocation enumeratorTaskID;
+    private TaskLocation enumeratorTaskID;
 
     public SourceNoMoreElementOperation() {}
 
     public SourceNoMoreElementOperation(TaskLocation currentTaskID, TaskLocation enumeratorTaskID) {
         this.currentTaskID = currentTaskID;
         this.enumeratorTaskID = enumeratorTaskID;
+    }
+
+    @Override
+    public TaskLocation getTargetTaskLocation() {
+        return enumeratorTaskID;
     }
 
     @Override

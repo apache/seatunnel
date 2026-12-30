@@ -24,29 +24,32 @@ import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundExce
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
-import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
+import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
-import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
-import lombok.Getter;
 
 import java.io.IOException;
 
-public class SinkRegisterOperation extends TracingOperation implements IdentifiedDataSerializable {
+public class SinkRegisterOperation extends WorkerTaskOperation {
 
     private static final ILogger LOGGER = Logger.getLogger(SinkRegisterOperation.class);
     private TaskLocation writerTaskID;
-    @Getter private TaskLocation committerTaskID;
+    private TaskLocation committerTaskID;
 
     public SinkRegisterOperation() {}
 
     public SinkRegisterOperation(TaskLocation writerTaskID, TaskLocation committerTaskID) {
         this.writerTaskID = writerTaskID;
         this.committerTaskID = committerTaskID;
+    }
+
+    @Override
+    public TaskLocation getTargetTaskLocation() {
+        return committerTaskID;
     }
 
     @Override
@@ -67,11 +70,6 @@ public class SinkRegisterOperation extends TracingOperation implements Identifie
                                 e instanceof TaskGroupContextNotFoundException
                                         || e instanceof NullPointerException,
                         Constant.OPERATION_RETRY_SLEEP));
-    }
-
-    @Override
-    public String getServiceName() {
-        return SeaTunnelServer.SERVICE_NAME;
     }
 
     @Override
