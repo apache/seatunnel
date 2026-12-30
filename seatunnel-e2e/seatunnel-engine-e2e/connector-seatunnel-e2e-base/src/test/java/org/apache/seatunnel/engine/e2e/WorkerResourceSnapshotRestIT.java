@@ -30,6 +30,7 @@ import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.core.job.JobRunIdentity;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
@@ -45,6 +46,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotO
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.WorkerHeartbeatOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotRequestId;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
@@ -84,6 +86,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -239,13 +242,8 @@ public class WorkerResourceSnapshotRestIT {
             Assertions.assertEquals(address, current.getAddress());
             Assertions.assertNotEquals(old.getUuid(), current.getUuid());
             awaitView(port, address.toString(), 2, 2, 0, Collections.emptyList());
-            SlotAndWorkerProfile grant =
-                    NodeEngineUtil.<SlotAndWorkerProfile>sendOperationToMemberNode(
-                                    master.node.getNodeEngine(),
-                                    new RequestSlotOperation(91L, new ResourceProfile(), "grant"),
-                                    address)
-                            .get(30, TimeUnit.SECONDS);
-            Assertions.assertNotNull(grant.getSlotProfile());
+            SlotProfile grant = requestProcessSlot(manager, 91L).get(30, TimeUnit.SECONDS);
+            Assertions.assertNotNull(grant);
             awaitView(port, address.toString(), 2, 1, 1, Collections.singletonList(91L));
 
             delayed.run();
@@ -260,10 +258,9 @@ public class WorkerResourceSnapshotRestIT {
             Assertions.assertEquals(
                     current.getUuid().toString(), observed.processSummary().get("workerId"));
             Assertions.assertEquals(1, observed.getUnassignedSlots().length);
-            Assertions.assertArrayEquals(
-                    new SlotProfile[] {grant.getSlotProfile()}, observed.getAssignedSlots());
+            Assertions.assertArrayEquals(new SlotProfile[] {grant}, observed.getAssignedSlots());
             Assertions.assertFalse(observed.accepts(92L));
-            manager.releaseResource(91L, grant.getSlotProfile()).get(30, TimeUnit.SECONDS);
+            manager.releaseResource(91L, grant).get(30, TimeUnit.SECONDS);
             awaitView(port, address.toString(), 2, 2, 0, Collections.emptyList());
             Assertions.assertTrue(manager.getRegisterWorker().get(address).accepts(92L));
             worker.shutdown();
@@ -308,17 +305,14 @@ public class WorkerResourceSnapshotRestIT {
             Address address = worker.getCluster().getLocalMember().getAddress();
             awaitView(port, address.toString(), 1, 1, 0, Collections.emptyList());
             ResourceManager manager = slotManager(master);
-            CompletableFuture<SlotProfile> request =
-                    manager.applyResource(91L, new ResourceProfile(), Collections.emptyMap());
+            CompletableFuture<SlotProfile> request = requestProcessSlot(manager, 91L);
             fault.held.get(20, TimeUnit.SECONDS);
             SlotProfile old = fault.granted.get(20, TimeUnit.SECONDS);
             awaitView(port, address.toString(), 1, 0, 1, Collections.singletonList(91L));
             Assertions.assertTrue(request.cancel(false));
             fault.reply.complete(null);
             awaitView(port, address.toString(), 1, 1, 0, Collections.emptyList());
-            SlotProfile replacement =
-                    manager.applyResource(91L, new ResourceProfile(), Collections.emptyMap())
-                            .get(20, TimeUnit.SECONDS);
+            SlotProfile replacement = requestProcessSlot(manager, 91L).get(20, TimeUnit.SECONDS);
             Assertions.assertEquals(old.getSlotID(), replacement.getSlotID());
             Assertions.assertNotEquals(old.getSequence(), replacement.getSequence());
             NodeEngineUtil.sendOperationToMemberNode(
@@ -351,8 +345,7 @@ public class WorkerResourceSnapshotRestIT {
             awaitView(port, address.toString(), 1, 1, 0, Collections.emptyList());
 
             ResourceManager manager = slotManager(master);
-            CompletableFuture<SlotProfile> failed =
-                    manager.applyResource(91L, new ResourceProfile(), Collections.emptyMap());
+            CompletableFuture<SlotProfile> failed = requestProcessSlot(manager, 91L);
             RequestSlotOperation delayed = fault.request.get(20, TimeUnit.SECONDS);
             Assertions.assertThrows(
                     ExecutionException.class, () -> failed.get(20, TimeUnit.SECONDS));
@@ -368,9 +361,7 @@ public class WorkerResourceSnapshotRestIT {
             awaitProcessGrantReturned(worker, manager, late);
             awaitView(port, address.toString(), 1, 1, 0, Collections.emptyList());
 
-            SlotProfile replacement =
-                    manager.applyResource(91L, new ResourceProfile(), Collections.emptyMap())
-                            .get(20, TimeUnit.SECONDS);
+            SlotProfile replacement = requestProcessSlot(manager, 91L).get(20, TimeUnit.SECONDS);
             Assertions.assertEquals(late.getSlotID(), replacement.getSlotID());
             Assertions.assertNotEquals(late.getSequence(), replacement.getSequence());
             NodeEngineUtil.sendOperationToMemberNode(
@@ -405,9 +396,7 @@ public class WorkerResourceSnapshotRestIT {
             awaitView(port, address.toString(), 1, 1, 0, Collections.emptyList());
 
             ResourceManager manager = slotManager(master);
-            SlotProfile original =
-                    manager.applyResource(91L, new ResourceProfile(), Collections.emptyMap())
-                            .get(20, TimeUnit.SECONDS);
+            SlotProfile original = requestProcessSlot(manager, 91L).get(20, TimeUnit.SECONDS);
             awaitView(port, address.toString(), 1, 0, 1, Collections.singletonList(91L));
             CompletableFuture<Void> release = manager.releaseResource(91L, original);
             fault.firstRelease.get(20, TimeUnit.SECONDS);
@@ -424,9 +413,7 @@ public class WorkerResourceSnapshotRestIT {
             awaitProcessGrantReturned(worker, manager, original);
             awaitView(port, address.toString(), 1, 1, 0, Collections.emptyList());
 
-            SlotProfile replacement =
-                    manager.applyResource(91L, new ResourceProfile(), Collections.emptyMap())
-                            .get(20, TimeUnit.SECONDS);
+            SlotProfile replacement = requestProcessSlot(manager, 91L).get(20, TimeUnit.SECONDS);
             Assertions.assertEquals(original.getSlotID(), replacement.getSlotID());
             Assertions.assertNotEquals(original.getSequence(), replacement.getSequence());
             if (outcome == ReleaseFault.REPLY_LOST) {
@@ -589,8 +576,7 @@ public class WorkerResourceSnapshotRestIT {
                     0,
                     Collections.emptyList());
             ResourceManager manager = slotManager(master);
-            CompletableFuture<SlotProfile> request =
-                    manager.applyResource(91L, new ResourceProfile(), Collections.emptyMap());
+            CompletableFuture<SlotProfile> request = requestProcessSlot(manager, 91L);
             fault.held.get(25, TimeUnit.SECONDS);
             SlotProfile old = fault.granted.get(25, TimeUnit.SECONDS);
             awaitView(port, address.toString(), 1, 0, 1, Collections.singletonList(91L));
@@ -618,9 +604,7 @@ public class WorkerResourceSnapshotRestIT {
                     confirmation,
                     TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
 
-            SlotProfile replacement =
-                    manager.applyResource(91L, new ResourceProfile(), Collections.emptyMap())
-                            .get(25, TimeUnit.SECONDS);
+            SlotProfile replacement = requestProcessSlot(manager, 91L).get(25, TimeUnit.SECONDS);
             if (!dynamic) {
                 Assertions.assertEquals(old.getSlotID(), replacement.getSlotID());
             }
@@ -651,7 +635,17 @@ public class WorkerResourceSnapshotRestIT {
 
     @Test
     void unconfirmedSlotIsReclaimedAfterTheIssuingMasterLeaves() throws Exception {
-        String cluster = TestUtils.getClusterName("LostProcessSlotOnTakeover");
+        verifyUnclaimedSlotAfterTakeover(false);
+    }
+
+    @Test
+    void confirmedSlotIsReclaimedIfMasterDiesBeforePublicationOrConsumption() throws Exception {
+        verifyUnclaimedSlotAfterTakeover(true);
+    }
+
+    private void verifyUnclaimedSlotAfterTakeover(boolean confirmedBeforeCrash) throws Exception {
+        String cluster =
+                TestUtils.getClusterName("LostProcessSlotOnTakeover" + confirmedBeforeCrash);
         int port = getAvailablePort();
         int standbyPort = getAvailablePort();
         HeldSlotReply fault = new HeldSlotReply(false);
@@ -672,14 +666,19 @@ public class WorkerResourceSnapshotRestIT {
             Address address = worker.getCluster().getLocalMember().getAddress();
             awaitView(port, address.toString(), 2, 2, 0, Collections.emptyList());
             ResourceManager original = slotManager(master);
-            original.applyResource(91L, new ResourceProfile(), Collections.emptyMap());
+            CompletableFuture<SlotProfile> request = requestProcessSlot(original, 91L);
             fault.held.get(20, TimeUnit.SECONDS);
             SlotProfile orphan = fault.granted.get(20, TimeUnit.SECONDS);
-            SlotProfile confirmed =
-                    original.applyResource(92L, new ResourceProfile(), Collections.emptyMap())
-                            .get(20, TimeUnit.SECONDS);
+            if (confirmedBeforeCrash) {
+                fault.reply.complete(null);
+                Assertions.assertEquals(orphan, request.get(20, TimeUnit.SECONDS));
+            } else {
+                Assertions.assertFalse(request.isDone());
+            }
+            SlotProfile confirmed = requestProcessSlot(original, 92L).get(20, TimeUnit.SECONDS);
             SeaTunnelServer server =
                     worker.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            Assertions.assertNotNull(server.getSlotService().getSlotContext(confirmed));
             Assertions.assertTrue(server.getSlotService().isSlotAssigned(orphan.getSequence()));
             Assertions.assertSame(master, waitAndFindActiveMaster(master, standby));
             long start = System.nanoTime();
@@ -694,9 +693,7 @@ public class WorkerResourceSnapshotRestIT {
                                             && !promoted.slotActiveCheck(orphan)
                                             && promoted.slotActiveCheck(confirmed));
             Assertions.assertTrue(server.getSlotService().isSlotAssigned(confirmed.getSequence()));
-            SlotProfile replacement =
-                    promoted.applyResource(91L, new ResourceProfile(), Collections.emptyMap())
-                            .get(20, TimeUnit.SECONDS);
+            SlotProfile replacement = requestProcessSlot(promoted, 91L).get(20, TimeUnit.SECONDS);
             Assertions.assertEquals(orphan.getSlotID(), replacement.getSlotID());
             Assertions.assertNotEquals(orphan.getSequence(), replacement.getSequence());
             NodeEngineUtil.sendOperationToMemberNode(
@@ -707,7 +704,8 @@ public class WorkerResourceSnapshotRestIT {
             Assertions.assertTrue(
                     server.getSlotService().isSlotAssigned(replacement.getSequence()));
             log.info(
-                    "Reclaimed a departed coordinator's unconfirmed grant in {} ms",
+                    "Reclaimed a departed coordinator's unclaimed grant (confirmed={}) in {} ms",
+                    confirmedBeforeCrash,
                     TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
             promoted.releaseResource(91L, replacement).get(20, TimeUnit.SECONDS);
             promoted.releaseResource(92L, confirmed).get(20, TimeUnit.SECONDS);
@@ -744,7 +742,8 @@ public class WorkerResourceSnapshotRestIT {
             ResourceManager manager = slotManager(master);
             List<ResourceProfile> demand = List.of(new ResourceProfile(), new ResourceProfile());
             CompletableFuture<List<SlotProfile>> batch =
-                    manager.applyResources(91L, demand, Collections.emptyMap());
+                    manager.applyResources(
+                            91L, demand, Collections.emptyMap(), slotTestRun(91L), null);
             fault.held.get(20, TimeUnit.SECONDS);
             SlotProfile unacknowledged = fault.granted.get(20, TimeUnit.SECONDS);
             awaitView(port, address.toString(), 2, 0, 2, Collections.singletonList(91L));
@@ -766,7 +765,8 @@ public class WorkerResourceSnapshotRestIT {
             awaitView(port, address.toString(), emptySlots, emptySlots, 0, Collections.emptyList());
 
             List<SlotProfile> replacements =
-                    manager.applyResources(91L, demand, Collections.emptyMap())
+                    manager.applyResources(
+                                    91L, demand, Collections.emptyMap(), slotTestRun(91L), null)
                             .get(20, TimeUnit.SECONDS);
             Assertions.assertEquals(2, replacements.size());
             for (SlotProfile old : List.of(acknowledged, unacknowledged)) {
@@ -815,9 +815,10 @@ public class WorkerResourceSnapshotRestIT {
             Address address = worker.getCluster().getLocalMember().getAddress();
             awaitView(port, address.toString(), 1, 1, 0, Collections.emptyList());
             SlotProfile inherited =
-                    slotManager(master)
-                            .applyResource(91L, new ResourceProfile(), Collections.emptyMap())
-                            .get(20, TimeUnit.SECONDS);
+                    requestProcessSlot(slotManager(master), 91L).get(20, TimeUnit.SECONDS);
+            SeaTunnelServer workerServer =
+                    worker.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            Assertions.assertNotNull(workerServer.getSlotService().getSlotContext(inherited));
             awaitView(port, address.toString(), 1, 0, 1, Collections.singletonList(91L));
             Assertions.assertSame(master, waitAndFindActiveMaster(master, standby));
 
@@ -851,9 +852,7 @@ public class WorkerResourceSnapshotRestIT {
             }
             awaitProcessGrantReturned(worker, promoted, inherited);
 
-            SlotProfile replacement =
-                    promoted.applyResource(91L, new ResourceProfile(), Collections.emptyMap())
-                            .get(20, TimeUnit.SECONDS);
+            SlotProfile replacement = requestProcessSlot(promoted, 91L).get(20, TimeUnit.SECONDS);
             Assertions.assertEquals(inherited.getSlotID(), replacement.getSlotID());
             Assertions.assertNotEquals(inherited.getSequence(), replacement.getSequence());
             if (outcome == ReleaseFault.REPLY_LOST) {
@@ -909,9 +908,7 @@ public class WorkerResourceSnapshotRestIT {
             Address address = worker.getCluster().getLocalMember().getAddress();
             awaitView(firstPort, address.toString(), 1, 1, 0, Collections.emptyList());
             SlotProfile inherited =
-                    slotManager(first)
-                            .applyResource(91L, new ResourceProfile(), Collections.emptyMap())
-                            .get(20, TimeUnit.SECONDS);
+                    requestProcessSlot(slotManager(first), 91L).get(20, TimeUnit.SECONDS);
             SeaTunnelServer workerServer =
                     worker.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
             // Mark the grant as consumed, as deployment would. Provisional expiry cannot reclaim
@@ -947,9 +944,7 @@ public class WorkerResourceSnapshotRestIT {
             awaitProcessGrantReturned(worker, survivor, inherited);
             awaitView(thirdPort, address.toString(), 1, 1, 0, Collections.emptyList());
 
-            SlotProfile replacement =
-                    survivor.applyResource(91L, new ResourceProfile(), Collections.emptyMap())
-                            .get(20, TimeUnit.SECONDS);
+            SlotProfile replacement = requestProcessSlot(survivor, 91L).get(20, TimeUnit.SECONDS);
             Assertions.assertEquals(inherited.getSlotID(), replacement.getSlotID());
             Assertions.assertNotEquals(inherited.getSequence(), replacement.getSequence());
             NodeEngineUtil.sendOperationToMemberNode(third.node.getNodeEngine(), delayed, address)
@@ -965,6 +960,20 @@ public class WorkerResourceSnapshotRestIT {
             shutdown(second);
             shutdown(first);
         }
+    }
+
+    /**
+     * Slot-only fixtures have no submitted job. Keep the same synthetic run across retries and
+     * Master changes, while distinct jobs on one Worker have distinct owners.
+     */
+    private static JobRunIdentity slotTestRun(long jobId) {
+        return new JobRunIdentity(1L, new UUID(0L, jobId));
+    }
+
+    private static CompletableFuture<SlotProfile> requestProcessSlot(
+            ResourceManager manager, long jobId) {
+        return manager.applyResource(
+                jobId, new ResourceProfile(), Collections.emptyMap(), slotTestRun(jobId));
     }
 
     private static ResourceManager slotManager(HazelcastInstanceImpl node) {
@@ -1053,47 +1062,49 @@ public class WorkerResourceSnapshotRestIT {
             worker = SeaTunnelServerStarter.createWorkerHazelcastInstance(config);
             String address = worker.getCluster().getLocalMember().getAddress().toString();
             awaitView(port, address, 2, 2, 0, Collections.emptyList());
-            SlotAndWorkerProfile first =
-                    NodeEngineUtil.<SlotAndWorkerProfile>sendOperationToMemberNode(
-                                    master.node.getNodeEngine(),
-                                    new RequestSlotOperation(91L, new ResourceProfile(), "grant"),
-                                    worker.getCluster().getLocalMember().getAddress())
-                            .get(30, TimeUnit.SECONDS);
-            Assertions.assertNotNull(first.getSlotProfile());
+            ResourceManager manager = slotManager(master);
+            SlotProfile first = requestProcessSlot(manager, 91L).get(30, TimeUnit.SECONDS);
+            Assertions.assertNotNull(first);
+            String requestId = SlotRequestId.fromAllocation(first.getSequence());
+            Assertions.assertNotNull(requestId);
             SlotAndWorkerProfile replay =
                     NodeEngineUtil.<SlotAndWorkerProfile>sendOperationToMemberNode(
                                     master.node.getNodeEngine(),
-                                    new RequestSlotOperation(91L, new ResourceProfile(), "grant"),
+                                    new RequestSlotOperation(
+                                            91L,
+                                            new ResourceProfile(),
+                                            requestId,
+                                            slotTestRun(91L)),
                                     worker.getCluster().getLocalMember().getAddress())
                             .get(30, TimeUnit.SECONDS);
-            Assertions.assertEquals(first.getSlotProfile(), replay.getSlotProfile());
-            Assertions.assertTrue(first.getWorkerProfile().accepts(91L));
-            Assertions.assertFalse(first.getWorkerProfile().accepts(92L));
+            Assertions.assertEquals(first, replay.getSlotProfile());
+            Assertions.assertTrue(replay.getWorkerProfile().accepts(91L));
+            Assertions.assertFalse(replay.getWorkerProfile().accepts(92L));
             SeaTunnelServer server =
                     worker.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
             Assertions.assertNull(
                     server.getSlotService()
-                            .requestSlot(92L, new ResourceProfile())
+                            .requestSlot(92L, new ResourceProfile(), null, slotTestRun(92L))
                             .getSlotProfile());
             awaitView(port, address, 2, 1, 1, Collections.singletonList(91L));
             JsonObject admission = processAdmission(port);
             Assertions.assertEquals("job-process-limit", admission.get("reason").asString());
             // Occupy the other fixed slot so that the next grant must reuse the first slot ID.
             SlotAndWorkerProfile sibling =
-                    server.getSlotService().requestSlot(91L, new ResourceProfile());
+                    server.getSlotService()
+                            .requestSlot(91L, new ResourceProfile(), null, slotTestRun(91L));
             Assertions.assertNotNull(sibling.getSlotProfile());
-            server.getSlotService().releaseSlot(91L, first.getSlotProfile());
+            manager.releaseResource(91L, first).get(30, TimeUnit.SECONDS);
             SlotAndWorkerProfile replacement =
-                    server.getSlotService().requestSlot(91L, new ResourceProfile());
+                    server.getSlotService()
+                            .requestSlot(91L, new ResourceProfile(), null, slotTestRun(91L));
             Assertions.assertNotNull(replacement.getSlotProfile());
-            Assertions.assertEquals(
-                    first.getSlotProfile().getSlotID(), replacement.getSlotProfile().getSlotID());
+            Assertions.assertEquals(first.getSlotID(), replacement.getSlotProfile().getSlotID());
             Assertions.assertNotEquals(
-                    first.getSlotProfile().getSequence(),
-                    replacement.getSlotProfile().getSequence());
+                    first.getSequence(), replacement.getSlotProfile().getSequence());
             Assertions.assertThrows(
                     WrongTargetSlotException.class,
-                    () -> server.getSlotService().releaseSlot(91L, first.getSlotProfile()));
+                    () -> server.getSlotService().releaseSlot(91L, first));
             server.getSlotService().releaseSlot(91L, sibling.getSlotProfile());
             Assertions.assertFalse(server.getSlotService().getWorkerProfile().accepts(92L));
             server.getSlotService().releaseSlot(91L, replacement.getSlotProfile());
@@ -1231,11 +1242,22 @@ public class WorkerResourceSnapshotRestIT {
                                             "minimum available memory",
                                             processAdmission(port).get("reason").asString()));
 
-            // Even a stale master that attempts a grant must be refused locally.
+            /*
+             * Model a Master with stale load data. Its identity must still be valid so that
+             * admission, rather than issuer validation, rejects the request on the Worker.
+             */
+            String requestId =
+                    SlotRequestId.namespace(master.getCluster().getLocalMember().getUuid())
+                            + UUID.randomUUID()
+                            + ":0";
             SlotAndWorkerProfile refused =
                     NodeEngineUtil.<SlotAndWorkerProfile>sendOperationToMemberNode(
                                     master.node.getNodeEngine(),
-                                    new RequestSlotOperation(91L, new ResourceProfile(), "stale"),
+                                    new RequestSlotOperation(
+                                            91L,
+                                            new ResourceProfile(),
+                                            requestId,
+                                            slotTestRun(91L)),
                                     blocked.getCluster().getLocalMember().getAddress())
                             .get(30, TimeUnit.SECONDS);
             Assertions.assertNull(refused.getSlotProfile());

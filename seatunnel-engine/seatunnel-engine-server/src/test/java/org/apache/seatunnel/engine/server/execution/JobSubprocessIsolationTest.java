@@ -20,17 +20,21 @@ package org.apache.seatunnel.engine.server.execution;
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.api.serialization.DefaultSerializer;
 import org.apache.seatunnel.connectors.seatunnel.fake.source.FakeSourceSplit;
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.core.job.JobRunIdentity;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.TestUtils;
 import org.apache.seatunnel.engine.server.checkpoint.ActionState;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
+import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotRequestId;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
 import org.junit.jupiter.api.Test;
@@ -46,6 +50,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -57,6 +63,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Run the real Zeta server outside Surefire so the test can also simulate abrupt worker loss. */
@@ -305,6 +312,41 @@ class JobSubprocessIsolationTest {
         }
 
         /**
+         * Reproduce a confirmation followed by loss of the Master before publication. Both grants
+         * name a previous activation on the same member, but only one has a durable owner.
+         */
+        private void verifyUnconsumedGrants(JobRunIdentity run) {
+            var slots = server.getSlotService();
+            String previous =
+                    SlotRequestId.namespace(nodeEngine.getLocalMember().getUuid())
+                            + UUID.randomUUID();
+            TaskGroupLocation location = new TaskGroupLocation(99L, 1, 1L);
+            var owned =
+                    instance.<PipelineLocation, Map<TaskGroupLocation, SlotProfile>>getMap(
+                            Constant.IMAP_OWNED_SLOT_PROFILES);
+            SlotProfile retained =
+                    slots.requestSlot(99L, new ResourceProfile(), previous + ":0", run)
+                            .getSlotProfile();
+            assertNotNull(retained);
+            try {
+                assertTrue(slots.confirmSlot(retained));
+                owned.set(
+                        location.getPipelineLocation(), new HashMap<>(Map.of(location, retained)));
+                SlotProfile lost =
+                        slots.requestSlot(99L, new ResourceProfile(), previous + ":1", run)
+                                .getSlotProfile();
+                assertNotNull(lost);
+                assertTrue(slots.confirmSlot(lost));
+                await().atMost(25, TimeUnit.SECONDS)
+                        .until(() -> !slots.isSlotAssigned(lost.getSequence()));
+                assertTrue(slots.isSlotAssigned(retained.getSequence()));
+            } finally {
+                owned.delete(location.getPipelineLocation());
+                slots.releaseSlot(99L, retained);
+            }
+        }
+
+        /**
          * Use the actual stored reader queue as the oracle, even if the last emitted row is
          * replayed.
          */
@@ -323,13 +365,21 @@ class JobSubprocessIsolationTest {
                                                         .get("available")));
             }
             ResourceProfile request = new ResourceProfile();
-            SlotProfile first =
-                    server.getSlotService().requestSlot(99L, request, "first").getSlotProfile();
+            var slots = server.getSlotService();
+            JobRunIdentity run = new JobRunIdentity(1L, UUID.randomUUID());
+            assertThrows(IllegalArgumentException.class, () -> slots.requestSlot(99L, request));
+            SlotProfile first = slots.requestSlot(99L, request, "first", run, 256).getSlotProfile();
             assertNotNull(first);
+            assertTrue(first.getLeaseHardLimitMillis() > 0);
             assertEquals(
-                    first,
-                    server.getSlotService().requestSlot(99L, request, "first").getSlotProfile());
-            server.getSlotService().releaseSlot(99L, first);
+                    first, slots.requestSlot(99L, request, "first", run, 256).getSlotProfile());
+            assertNull(slots.requestSlot(99L, request, "first", run, 128).getSlotProfile());
+            assertNull(slots.requestSlot(99L, request, "another", run, 128).getSlotProfile());
+            assertEquals(0, jobProcesses(ProcessHandle.current()).count());
+            slots.releaseSlot(99L, first);
+            if (cgroupRoot.isEmpty()) {
+                verifyUnconsumedGrants(run);
+            }
             startJob(101L, "job_process_streaming.conf", false);
             startJob(102L, "job_process_parallel.conf", false);
             await().atMost(60, TimeUnit.SECONDS)
@@ -351,7 +401,12 @@ class JobSubprocessIsolationTest {
             }
             assertEquals(1, instance.getCluster().getMembers().size());
             assertNull(
-                    server.getSlotService().requestSlot(103L, request, "third").getSlotProfile());
+                    slots.requestSlot(
+                                    103L,
+                                    request,
+                                    "third",
+                                    new JobRunIdentity(2L, UUID.randomUUID()))
+                            .getSlotProfile());
             assertFalse(server.getSlotService().getWorkerProfile().accepts(103L));
             // Global pressure is checked before the process count. A busy startup may
             // temporarily mask the count rejection, but must never admit the third job.

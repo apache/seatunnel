@@ -139,6 +139,7 @@ public class MultiTableSinkWriterTest {
         SinkIdentifier id = SinkIdentifier.of("test.queued", 0);
         BlockingSuccessSinkWriter child = new BlockingSuccessSinkWriter();
         AtomicBoolean allowed = new AtomicBoolean(true);
+        CountDownLatch queuedWriteDenied = new CountDownLatch(1);
         MultiTableSinkWriter writer =
                 new MultiTableSinkWriter(
                         Map.of(id, child), 1, Map.of(id, new TestSinkWriterContext()));
@@ -146,6 +147,7 @@ public class MultiTableSinkWriterTest {
         writer.setWriterAccessCheck(
                 () -> {
                     if (!allowed.get()) {
+                        queuedWriteDenied.countDown();
                         throw revoked;
                     }
                 });
@@ -155,6 +157,9 @@ public class MultiTableSinkWriterTest {
             writer.write(buildRow("test.queued", 2));
             allowed.set(false);
             child.releaseWrite();
+            // Only the queued row can encounter the denial before the caller enters prepareCommit.
+            // Otherwise the caller can observe its own rejection before the first write returns.
+            Assertions.assertTrue(queuedWriteDenied.await(5, TimeUnit.SECONDS));
             IOException failure =
                     Assertions.assertThrows(IOException.class, () -> writer.prepareCommit(1L));
             Assertions.assertSame(revoked, failure.getCause().getCause());
@@ -255,7 +260,8 @@ public class MultiTableSinkWriterTest {
                                             RuntimeException.class, writer::abortPrepare));
             Assertions.assertTrue(
                     MultiTableSinkWriter.WriterAccessException.causedByDenial(failure));
-            Assertions.assertEquals(1, aborts.get());
+            // abortPrepare can roll back an external transaction. Revocation permits only close.
+            Assertions.assertEquals(0, aborts.get());
         } finally {
             assertRevokedClose(writer);
         }

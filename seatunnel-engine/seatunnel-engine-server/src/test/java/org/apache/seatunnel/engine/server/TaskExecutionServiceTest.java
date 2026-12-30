@@ -57,11 +57,11 @@ import org.apache.seatunnel.engine.server.execution.TaskTracker;
 import org.apache.seatunnel.engine.server.execution.TestTask;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
-import org.apache.seatunnel.engine.server.process.ProcessBackend;
+import org.apache.seatunnel.engine.server.process.JobProcessBackend;
 import org.apache.seatunnel.engine.server.process.child.JobProcessRunner;
 import org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel;
 import org.apache.seatunnel.engine.server.process.ipc.ReplyChannel;
-import org.apache.seatunnel.engine.server.process.launcher.ProcessLauncher;
+import org.apache.seatunnel.engine.server.process.launcher.JobProcessLauncher;
 import org.apache.seatunnel.engine.server.process.resource.JobProcessCgroup;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
@@ -70,6 +70,7 @@ import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
+import org.apache.seatunnel.engine.server.task.operation.CancelTaskOperation;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.SourceRegisterOperation;
 
@@ -79,6 +80,7 @@ import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
@@ -207,9 +209,9 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void jobProcessOwnsGroupUntilExitCallback(boolean loseChildDuringDeploy, @TempDir Path temp)
-            throws Exception {
+    @CsvSource({"false,true", "true,true", "true,false"})
+    void jobProcessOwnsGroupUntilExitCallback(
+            boolean loseChildDuringDeploy, boolean cancel, @TempDir Path temp) throws Exception {
         Path hook = temp.resolve("shutdown");
         TaskExecutionService owner = Mockito.mock(TaskExecutionService.class);
         Mockito.when(owner.getNodeEngine())
@@ -257,14 +259,16 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         // Run the terminal report and the exit callback separately. This lets the test hold
         // the registry in the interval after OS exit but before cleanup is confirmed.
         BlockingQueue<Runnable> callbacks = new LinkedBlockingQueue<>();
-        try (ProcessBackend manager =
-                new ProcessBackend(owner, config, stores, callbacks::add, limits)) {
+        try (JobProcessBackend manager =
+                new JobProcessBackend(owner, config, stores, callbacks::add, limits)) {
             Future<TaskDeployState> deploy =
                     CompletableFuture.supplyAsync(() -> manager.deploy(info));
             ProcessHandle child = ProcessHandle.of(pid.get(20, TimeUnit.SECONDS)).orElseThrow();
             assertTrue(manager.isGroupActive(group));
             Assertions.assertFalse(deploy.isDone());
-            manager.cancel(group);
+            if (cancel) {
+                manager.cancel(group);
+            }
             if (loseChildDuringDeploy) {
                 if (limits == null) {
                     assertTrue(child.destroyForcibly());
@@ -301,19 +305,22 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                     !loseChildDuringDeploy, Files.exists(hook), "Child shutdown hook completion");
             assertTrue(manager.isGroupActive(group));
             Assertions.assertFalse(manager.deploy(info).isSuccess());
-            manager.cancel(group);
+            if (cancel) {
+                manager.cancel(group);
+            }
             Mockito.verify(owner, Mockito.never())
                     .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
 
             runNextCallback(callbacks);
             Assertions.assertFalse(manager.isGroupActive(group));
-            if (loseChildDuringDeploy) {
+            if (!cancel) {
                 // Synchronous deploy failure is the single terminal reporting path for this
                 // deployment; exited() must not queue a duplicate async FAILED report.
                 Assertions.assertNull(callbacks.poll(200, TimeUnit.MILLISECONDS));
                 Mockito.verify(owner, Mockito.never())
                         .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
             } else {
+                // Even on a failed deploy the canceling Master needs its own reply.
                 // Exit releases the fence. The Worker still owns the receipt until the separate
                 // status callback gets a reply, without holding up the exit thread.
                 assertEquals(Long.valueOf(17L), manager.pendingTerminalExecution(group));
@@ -371,8 +378,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                                         .toData(new TestTask(new AtomicBoolean(false), 50, false))),
                         List.of(emptySet()),
                         List.of(Set.of(new ConnectorJarIdentifier())));
-        try (ProcessBackend manager =
-                new ProcessBackend(
+        try (JobProcessBackend manager =
+                new JobProcessBackend(
                         owner,
                         config,
                         Mockito.mock(EngineStateStores.class),
@@ -441,11 +448,11 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                                 observed.toString())
                         .redirectError(ProcessBuilder.Redirect.INHERIT);
         if (failToStart) {
-            assertThrows(IOException.class, () -> ProcessLauncher.startWindows(builder));
+            assertThrows(IOException.class, () -> JobProcessLauncher.startWindows(builder));
         } else {
-            Process probe = ProcessLauncher.startWindows(builder);
+            Process probe = JobProcessLauncher.startWindows(builder);
             try {
-                try (InputStream reply = ProcessLauncher.listenForWindowsReply(probe).get()) {
+                try (InputStream reply = JobProcessLauncher.listenForWindowsReply(probe).get()) {
                     assertTrue(probe.isAlive());
                     Assertions.assertFalse(
                             Files.exists(Path.of(builder.command().get(2).substring(1))));
@@ -816,28 +823,122 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         }
     }
 
+    private TaskExecutionService newChildService(ThreadShareMode mode) {
+        JobProcessRunner runner = Mockito.mock(JobProcessRunner.class);
+        Mockito.when(
+                        runner.createExecutionContext(
+                                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyLong()))
+                .thenReturn(Mockito.mock(TaskExecutionContext.class));
+        Mockito.when(runner.reportTaskStatusAsync(Mockito.any()))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        SeaTunnelConfig config = new SeaTunnelConfig();
+        config.getEngineConfig().setTaskExecutionThreadShareMode(mode);
+        return new TaskExecutionService(
+                runner,
+                config,
+                (InternalSerializationService) nodeEngine.getSerializationService());
+    }
+
+    @Test
+    void connectorLinkageFailureReleasesPublishedGroupAndSkipsUnstartedTasks() throws Exception {
+        TaskExecutionService child = newChildService(ThreadShareMode.PART);
+        TaskGroupLocation location = newTaskGroupLocation();
+        try {
+            Task broken = Mockito.mock(Task.class);
+            Mockito.when(broken.getTaskID()).thenReturn(1L);
+            Mockito.when(broken.isThreadsShare()).thenReturn(true);
+            Mockito.doThrow(new NoClassDefFoundError("connector dependency")).when(broken).init();
+            Task sibling = Mockito.mock(Task.class);
+            Mockito.when(sibling.getTaskID()).thenReturn(2L);
+            TaskGroup group =
+                    new TaskGroupDefaultImpl(location, "missing-jar", List.of(broken, sibling));
+            TaskExecutionState result = deployLocalTask(child, group).get(5, TimeUnit.SECONDS);
+            assertEquals(FAILED, result.getExecutionState());
+            assertThrows(
+                    TaskGroupContextNotFoundException.class,
+                    () -> child.getActiveExecutionContext(location));
+            Assertions.assertNull(child.getExecutionContext(location).getClassLoaders());
+            Mockito.verify(broken).close();
+            Mockito.verify(sibling, Mockito.never()).init();
+        } finally {
+            child.shutdown();
+        }
+    }
+
+    @Test
+    void childReleasesPublishedGroupWhenBlockingStartupIsCancelledOrRejected() throws Exception {
+        TaskExecutionService child = newChildService(ThreadShareMode.OFF);
+        TaskGroupLocation location = newTaskGroupLocation();
+        try {
+            verifyChildCancelBeforeInit(child, location);
+            ExecutorService workers = getField(child, "executorService");
+            workers.shutdown();
+            Task task = Mockito.mock(Task.class);
+            Mockito.when(task.getTaskID()).thenReturn(1L);
+            TaskGroup group = new TaskGroupDefaultImpl(location, "rejected", List.of(task));
+            TaskExecutionState result = deployLocalTask(child, group).get(5, TimeUnit.SECONDS);
+            assertEquals(FAILED, result.getExecutionState());
+            assertThrows(
+                    TaskGroupContextNotFoundException.class,
+                    () -> child.getActiveExecutionContext(location));
+            Assertions.assertNull(child.getExecutionContext(location).getClassLoaders());
+            Mockito.verify(task, Mockito.never()).init();
+            Mockito.verify(task, Mockito.never()).close();
+        } finally {
+            child.shutdown();
+        }
+    }
+
+    /**
+     * A late checkpoint may still load connector classes after FINISHED. A lost cleanup cannot leak
+     * those loaders across a replacement, and a delayed cleanup cannot release the new ones.
+     */
+    @Test
+    void childRetainsCallbackLoadersUntilExactCleanupOrReplacement() throws Exception {
+        TaskExecutionService child = newChildService(ThreadShareMode.OFF);
+        TaskGroupLocation location = newTaskGroupLocation();
+        try {
+            Task task = Mockito.mock(Task.class);
+            Mockito.when(task.getTaskID()).thenReturn(1L);
+            Mockito.when(task.call()).thenReturn(ProgressState.DONE);
+            TaskGroup group = new TaskGroupDefaultImpl(location, "retained", List.of(task));
+            TaskExecutionState first = deployLocalTask(child, group).get(5, TimeUnit.SECONDS);
+            assertEquals(FINISHED, first.getExecutionState());
+            TaskGroupContext retained = child.getExecutionContext(location);
+            Assertions.assertSame(
+                    Thread.currentThread().getContextClassLoader(), retained.getClassLoader(1L));
+
+            TaskExecutionState second = deployLocalTask(child, group).get(5, TimeUnit.SECONDS);
+            assertEquals(FINISHED, second.getExecutionState());
+            Assertions.assertNull(retained.getClassLoaders());
+            child.notifyCleanTaskGroupContext(location, first.getExecutionId())
+                    .toCompletableFuture()
+                    .join();
+            TaskGroupContext replacement = child.getExecutionContext(location);
+            assertEquals(second.getExecutionId(), replacement.getExecutionId());
+            Assertions.assertNotNull(replacement.getClassLoader(1L));
+
+            child.notifyCleanTaskGroupContext(location, second.getExecutionId())
+                    .toCompletableFuture()
+                    .join();
+            Assertions.assertNull(replacement.getClassLoaders());
+            assertThrows(
+                    TaskGroupContextNotFoundException.class,
+                    () -> child.getExecutionContext(location));
+        } finally {
+            child.shutdown();
+        }
+    }
+
     /** Reproduce two real cancels on the same child worker without racing the 50 ms promotion. */
     @ParameterizedTest
     @EnumSource(
             value = ThreadShareMode.class,
             names = {"ALL", "PART"})
     void childInterruptsEachCooperativeCallOnTheSameWorker(ThreadShareMode mode) throws Exception {
-        JobProcessRunner runner = Mockito.mock(JobProcessRunner.class);
-        TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
-        Mockito.when(
-                        runner.createExecutionContext(
-                                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyLong()))
-                .thenReturn(context);
-        Mockito.when(runner.reportTaskStatusAsync(Mockito.any()))
-                .thenReturn(CompletableFuture.completedFuture(null));
-        SeaTunnelConfig config = new SeaTunnelConfig();
-        config.getEngineConfig().setTaskExecutionThreadShareMode(mode);
-        TaskExecutionService child =
-                new TaskExecutionService(
-                        runner,
-                        config,
-                        (InternalSerializationService) nodeEngine.getSerializationService());
-        LinkedBlockingDeque<TaskTracker> queue = getField(child, "threadShareTaskQueue");
+        TaskExecutionService child = newChildService(mode);
+        TaskGroupRuntime runtime = getField(child, "runtime");
+        LinkedBlockingDeque<TaskTracker> queue = runtime.sharedQueue();
         BlockingQueue<Future<?>> futures = new LinkedBlockingQueue<>();
         ExecutorService pool = getField(child, "executorService");
         TaskExecutionService.CooperativeTaskWorker worker =
@@ -1623,6 +1724,50 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                         reporter.sendTaskStatus(
                                 location, new TaskExecutionState(location, FINISHED)));
         Mockito.verify(node, Mockito.never()).getOperationService();
+    }
+
+    /**
+     * Finish the original execution synchronously inside cancel and leave its terminal pending. A
+     * delayed reply cannot force the Master to wait for a child that already stopped.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void cancelResponseUsesTheCorrectObservationForEachBackend(boolean isolated) throws Exception {
+        TaskGroupLocation location = newTaskGroupLocation();
+        long executionId = 41L;
+        String sequence = "original";
+        SeaTunnelServer worker = Mockito.mock(SeaTunnelServer.class);
+        TaskExecutionService tasks = Mockito.spy(server.getTaskExecutionService());
+        if (isolated) {
+            // The parent Worker delegates execution and has no local task runtime.
+            ReflectionUtils.setField(tasks, TaskExecutionService.class, "runtime", null);
+        }
+        Mockito.when(worker.getTaskExecutionService()).thenReturn(tasks);
+        Mockito.doNothing().when(tasks).closeAllocation(sequence, location, executionId);
+        AtomicReference<Object> observed = new AtomicReference<>(Boolean.TRUE);
+        Mockito.doAnswer(call -> observed.get()).when(tasks).probeExecution(location, executionId);
+        Mockito.doAnswer(
+                        call -> {
+                            observed.set(executionId);
+                            return null;
+                        })
+                .when(tasks)
+                .cancelTaskGroup(location, executionId);
+
+        CancelTaskOperation cancel = new CancelTaskOperation(location, executionId, sequence);
+        cancel.setService(worker);
+        cancel.runInternal();
+
+        assertEquals(!isolated, cancel.getResponse());
+        var order = Mockito.inOrder(tasks);
+        order.verify(tasks).closeAllocation(sequence, location, executionId);
+        if (isolated) {
+            order.verify(tasks).cancelTaskGroup(location, executionId);
+            order.verify(tasks).probeExecution(location, executionId);
+        } else {
+            order.verify(tasks).probeExecution(location, executionId);
+            order.verify(tasks).cancelTaskGroup(location, executionId);
+        }
     }
 
     @Test

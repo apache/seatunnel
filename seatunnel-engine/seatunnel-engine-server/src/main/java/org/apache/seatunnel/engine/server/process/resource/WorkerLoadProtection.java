@@ -458,7 +458,7 @@ public final class WorkerLoadProtection {
      * In soft mode heap is only a lower bound for a new JVM. In hard mode charge the unused portion
      * of all outstanding budgets against actual free memory, including pending launches.
      */
-    public long remaining(int jobs, int unsampled, long credit) {
+    public long remaining(int jobs, long unsampledHeapBytes, long credit, int requestedHeapMb) {
         if (!config.isWorkerLoadEnabled()) {
             return Integer.MAX_VALUE;
         }
@@ -469,8 +469,10 @@ public final class WorkerLoadProtection {
                 || view.available < 0) {
             return -1;
         }
-        int count = config.getJobProcessMemoryMb() == 0 ? unsampled : jobs;
-        return (view.available + credit) / perProcess - count;
+        if (config.getJobProcessMemoryMb() > 0) {
+            return (view.available + credit) / perProcess - jobs;
+        }
+        return Math.floorDiv(view.available - unsampledHeapBytes, requestedHeapMb * MIB);
     }
 
     public long usage(Path leaf) {

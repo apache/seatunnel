@@ -71,6 +71,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.LongPredicate;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -273,11 +274,22 @@ public abstract class AbstractResourceManager implements ResourceManager {
             Map<String, String> tagFilter,
             JobRunIdentity run)
             throws NoEnoughResourceException {
+        return applyResource(jobId, resourceProfile, tagFilter, run, null);
+    }
+
+    @Override
+    public CompletableFuture<SlotProfile> applyResource(
+            long jobId,
+            ResourceProfile resourceProfile,
+            Map<String, String> tagFilter,
+            JobRunIdentity run,
+            Integer requestedHeapMb)
+            throws NoEnoughResourceException {
         CompletableFuture<SlotProfile> completableFuture = new CompletableFuture<>();
         List<ResourceProfile> profiles = Collections.singletonList(resourceProfile);
-        (run == null
+        (run == null && requestedHeapMb == null
                         ? applyResources(jobId, profiles, tagFilter)
-                        : applyResources(jobId, profiles, tagFilter, run))
+                        : applyResources(jobId, profiles, tagFilter, run, requestedHeapMb))
                 .whenComplete(
                         (profile, error) -> {
                             try {
@@ -378,14 +390,16 @@ public abstract class AbstractResourceManager implements ResourceManager {
     public CompletableFuture<List<SlotProfile>> applyResources(
             long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException {
-        return applyResources(jobId, resourceProfile, tagFilter, null);
+        return applyResources(jobId, resourceProfile, tagFilter, null, null);
     }
 
-    CompletableFuture<List<SlotProfile>> applyResources(
+    @Override
+    public CompletableFuture<List<SlotProfile>> applyResources(
             long jobId,
             List<ResourceProfile> resourceProfile,
             Map<String, String> tagFilter,
-            JobRunIdentity run)
+            JobRunIdentity run,
+            Integer requestedHeapMb)
             throws NoEnoughResourceException {
         waitingWorkerRegister();
         Map<String, String> frozenTagFilter = copyTagFilter(tagFilter);
@@ -400,7 +414,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
                         () -> filterWorkerByTag(frozenTagFilter),
                         this,
                         slotAllocationStrategy,
-                        run)
+                        run,
+                        requestedHeapMb)
                 .request(frozenTagFilter);
     }
 
@@ -677,6 +692,14 @@ public abstract class AbstractResourceManager implements ResourceManager {
                     new IllegalStateException("Mismatched process slot grant"));
             return failed;
         }
+        if (slot.getLeaseHardLimitMillis() <= 0) {
+            releaseUnconfirmedSlot(jobId, slot);
+            CompletableFuture<SlotAndWorkerProfile> failed = new CompletableFuture<>();
+            failed.completeExceptionally(
+                    new IllegalStateException(
+                            "Process slot grant has no lease hard limit for job " + jobId));
+            return failed;
+        }
         return new CompletableFuture<>(
                 this.<Boolean>sendToMember(new ConfirmSlotOperation(slot), address)
                         .handle(
@@ -765,11 +788,16 @@ public abstract class AbstractResourceManager implements ResourceManager {
         return completableFuture;
     }
 
+    /**
+     * Relinquish the exact grant before recording the release intent. If recording fails, the next
+     * heartbeat can reclaim the abandoned allocation while the Worker still reports it unclaimed.
+     * The release RPC still requires a recorded intent for process slots.
+     */
     @Override
     public CompletableFuture<Void> releaseResource(long jobId, SlotProfile profile) {
+        processSlots.released(jobId, profile);
         Member member = nodeEngine.getClusterService().getMember(profile.getWorker());
         if (member == null) {
-            processSlots.released(jobId, profile);
             return CompletableFuture.completedFuture(null);
         }
         UUID worker = member.getUuid();
@@ -779,7 +807,6 @@ public abstract class AbstractResourceManager implements ResourceManager {
                 && SlotProfile.issuedBy(profile.getSequence(), worker)) {
             return releaseProcessSlot(worker, profile, false);
         }
-        processSlots.released(jobId, profile);
         return this.<WorkerProfile>sendToMember(
                         new ReleaseSlotOperation(jobId, profile), profile.getWorker())
                 .thenAccept(this::heartbeat);
@@ -792,7 +819,6 @@ public abstract class AbstractResourceManager implements ResourceManager {
                 slot,
                 recorded,
                 () -> {
-                    processSlots.released(slot.getOwnerJobID(), slot);
                     Member live = nodeEngine.getClusterService().getMember(slot.getWorker());
                     if (live == null || !worker.equals(live.getUuid())) {
                         // That incarnation no longer has any slots.
@@ -886,17 +912,30 @@ public abstract class AbstractResourceManager implements ResourceManager {
     }
 
     @Override
+    public Set<String> previousProcessGrants(WorkerProfile profile, LongPredicate recovered) {
+        UUID member = processWorker(profile);
+        return member == null
+                ? Collections.emptySet()
+                : processSlots.previousGrants(profile, member, recovered);
+    }
+
+    @Override
     public void heartbeat(WorkerProfile workerProfile) {
         Address address = workerProfile.getAddress();
         if (!registerWorker.containsKey(address)) {
             if (!acceptsSnapshot(workerProfile)) {
                 return;
             }
-            sendToMember(new ResetResourceOperation(), address).join();
+            // After takeover a process Worker can already hold confirmed grants. Reconcile them
+            // by sequence instead of resetting every job on that member.
+            if (!workerProfile.supportsProcessAdmission()) {
+                sendToMember(new ResetResourceOperation(), address).join();
+            }
         }
         publishWorkerProfile(workerProfile);
-        if (processWorker(workerProfile) != null) {
-            for (SlotProfile slot : processSlots.claimOrphans(workerProfile)) {
+        UUID member = processWorker(workerProfile);
+        if (member != null) {
+            for (SlotProfile slot : processSlots.claimOrphans(workerProfile, member)) {
                 try {
                     releaseResource(slot.getOwnerJobID(), slot)
                             .whenComplete((unused, error) -> finishOrphanRelease(slot, error));

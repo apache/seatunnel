@@ -44,8 +44,9 @@ final class IpcDispatcher {
                     new SynchronousQueue<>(),
                     action -> daemon(action, "job-ipc-handler"));
     private final ThreadPoolExecutor checkpoints = pool("checkpoint", 16, MAX_PENDING);
-    private final ThreadPoolExecutor terminals =
-            pool("terminal", 1, JobProcessChannel.MAX_ORDINARY_PENDING);
+    // A new terminal can arrive as the preceding handler returns from enqueueing its receipt.
+    // Keep that one queue position exclusive to the single terminal sender.
+    private final ThreadPoolExecutor terminals = pool("terminal", 1, 1);
     private final ThreadPoolExecutor control = pool("control", 1, MAX_PENDING);
     private final ThreadPoolExecutor lease = pool("lease", 1, 4);
 
@@ -54,7 +55,8 @@ final class IpcDispatcher {
     private final ThreadPoolExecutor checkpointReplies =
             pool("checkpoint-reply", 2, 3 * MAX_PENDING);
     private final ThreadPoolExecutor controlReplies = pool("control-reply", 1, 3 * MAX_PENDING);
-    private final ThreadPoolExecutor terminalReplies = pool("terminal-reply", 1, 3 * MAX_PENDING);
+    // Only one terminal can be decoding, completing or racing disconnection in this direction.
+    private final ThreadPoolExecutor terminalReplies = pool("terminal-reply", 1, 3);
     private final ThreadPoolExecutor leaseReplies = pool("lease-reply", 1, 3 * MAX_PENDING);
 
     private static ThreadPoolExecutor pool(String name, int workers, int capacity) {

@@ -39,53 +39,49 @@ public class MultiTableSinkCommitter implements SinkCommitter<MultiTableCommitIn
         return commit(commitInfos, () -> {});
     }
 
-    /** The execution permit belongs to this notification only. Recheck it for every table. */
+    /** Rechecks the notification's permission before each table commit. */
     public List<MultiTableCommitInfo> commit(
             List<MultiTableCommitInfo> commitInfos, Runnable checkAccess) throws IOException {
-        for (String sinkIdentifier : sinkCommitters.keySet()) {
-            SinkCommitter<?> sinkCommitter = sinkCommitters.get(sinkIdentifier);
-            if (sinkCommitter != null) {
-                List commitInfo =
-                        commitInfos.stream()
-                                .flatMap(
-                                        multiTableCommitInfo ->
-                                                multiTableCommitInfo.getCommitInfo().entrySet()
-                                                        .stream()
-                                                        .filter(
-                                                                entry ->
-                                                                        entry.getKey()
-                                                                                .getTableIdentifier()
-                                                                                .equals(
-                                                                                        sinkIdentifier)))
-                                .map(Map.Entry::getValue)
-                                .collect(Collectors.toList());
-                checkAccess.run();
-                sinkCommitter.commit(commitInfo);
-            }
-        }
+        resolvePerTable(commitInfos, true, checkAccess);
         return new ArrayList<>();
     }
 
     @Override
     public void abort(List<MultiTableCommitInfo> commitInfos) throws IOException {
-        for (String sinkIdentifier : sinkCommitters.keySet()) {
-            SinkCommitter<?> sinkCommitter = sinkCommitters.get(sinkIdentifier);
-            if (sinkCommitter != null) {
-                List commitInfo =
-                        commitInfos.stream()
-                                .flatMap(
-                                        multiTableCommitInfo ->
-                                                multiTableCommitInfo.getCommitInfo().entrySet()
-                                                        .stream()
-                                                        .filter(
-                                                                entry ->
-                                                                        entry.getKey()
-                                                                                .getTableIdentifier()
-                                                                                .equals(
-                                                                                        sinkIdentifier)))
-                                .map(Map.Entry::getValue)
-                                .collect(Collectors.toList());
-                sinkCommitter.abort(commitInfo);
+        abort(commitInfos, () -> {});
+    }
+
+    /**
+     * An abort can roll back an external transaction. A prior table's permission cannot cover it.
+     */
+    public void abort(List<MultiTableCommitInfo> commitInfos, Runnable checkAccess)
+            throws IOException {
+        resolvePerTable(commitInfos, false, checkAccess);
+    }
+
+    private void resolvePerTable(
+            List<MultiTableCommitInfo> commitInfos, boolean commit, Runnable checkAccess)
+            throws IOException {
+        for (Map.Entry<String, SinkCommitter<?>> table : sinkCommitters.entrySet()) {
+            SinkCommitter<?> target = table.getValue();
+            if (target == null) {
+                continue;
+            }
+            List commits =
+                    commitInfos.stream()
+                            .flatMap(info -> info.getCommitInfo().entrySet().stream())
+                            .filter(
+                                    entry ->
+                                            entry.getKey()
+                                                    .getTableIdentifier()
+                                                    .equals(table.getKey()))
+                            .map(Map.Entry::getValue)
+                            .collect(Collectors.toList());
+            checkAccess.run();
+            if (commit) {
+                target.commit(commits);
+            } else {
+                target.abort(commits);
             }
         }
     }

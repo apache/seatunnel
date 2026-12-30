@@ -338,12 +338,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
                         pending.addAll(infos);
                     }
                 });
-        TaskExecutionLease beforeCommit =
-                () -> {
-                    permission.awaitPermission();
-                    unresolvedCommit = checkpointId;
-                };
-        List<?> rejected = commit(pending, false, beforeCommit);
+        List<?> rejected = commit(pending, false, beforeExternalCall(checkpointId, permission));
         if (CollectionUtils.isNotEmpty(rejected)) {
             log.error("aggregated committer error: {}", rejected.size());
             throw new CheckpointException(CheckpointCloseReason.AGGREGATE_COMMIT_ERROR);
@@ -356,10 +351,22 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
         tryClose(checkpointId);
     }
 
+    /**
+     * Record uncertainty at the first external call. A denied notification can still be retried
+     * until a table has actually started to commit or abort.
+     */
+    private TaskExecutionLease beforeExternalCall(
+            long checkpointId, TaskExecutionLease permission) {
+        return () -> {
+            permission.awaitPermission();
+            unresolvedCommit = checkpointId;
+        };
+    }
+
     private void requireKnownCommitOutcome() {
         if (unresolvedCommit != null) {
             throw new IllegalStateException(
-                    "Unresolved aggregate commit for checkpoint "
+                    "Unresolved aggregate transaction for checkpoint "
                             + unresolvedCommit
                             + " on task "
                             + taskLocation);
@@ -390,14 +397,31 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
     }
 
     @Override
+    @SuppressWarnings("unchecked")
     public synchronized void notifyCheckpointAborted(long checkpointId) throws Exception {
         if (completedThrough != null && checkpointId <= completedThrough) {
             return;
         }
         requireKnownCommitOutcome();
         List<AggregatedCommitInfoT> pending = checkpointCommitInfoMap.get(checkpointId);
-        TaskExecutionLease.forTask(this).checkpoint(checkpointId, false).awaitPermission();
-        aggregatedCommitter.abort(pending);
+        TaskExecutionLease permission =
+                TaskExecutionLease.forTask(this).checkpoint(checkpointId, false);
+        permission.awaitPermission();
+        if (permission == TaskExecutionLease.UNRESTRICTED) {
+            aggregatedCommitter.abort(pending);
+        } else {
+            TaskExecutionLease beforeAbort = beforeExternalCall(checkpointId, permission);
+            if (aggregatedCommitter instanceof MultiTableSinkAggregatedCommitter) {
+                ((MultiTableSinkAggregatedCommitter) aggregatedCommitter)
+                        .abort(
+                                (List<MultiTableAggregatedCommitInfo>) (List<?>) pending,
+                                beforeAbort::awaitPermission);
+            } else {
+                beforeAbort.awaitPermission();
+                aggregatedCommitter.abort(pending);
+            }
+            unresolvedCommit = null;
+        }
         checkpointCommitInfoMap.remove(checkpointId);
         commitInfoCache.remove(checkpointId);
         checkpointBarrierCounter.remove(checkpointId);

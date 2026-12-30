@@ -36,7 +36,7 @@ import java.util.concurrent.CompletionStage;
 
 /**
  * {@link TaskExecutionContext} used inside an isolated job JVM, routing cluster RPCs, metrics
- * restoration, and error counters through the owning worker's {@link JobProcessChannel}.
+ * restoration, and error counters through the owning worker's {@link TaskIpc}.
  */
 final class ChildTaskContext extends TaskExecutionContext {
     private final TaskIpc commands;
@@ -47,7 +47,7 @@ final class ChildTaskContext extends TaskExecutionContext {
             TaskExecutionService taskExecutionService,
             TaskIpc commands,
             TaskExecutionLease lease) {
-        super(task, null, null, taskExecutionService);
+        super(task, taskExecutionService);
         this.commands = commands;
         this.lease = java.util.Objects.requireNonNull(lease);
     }

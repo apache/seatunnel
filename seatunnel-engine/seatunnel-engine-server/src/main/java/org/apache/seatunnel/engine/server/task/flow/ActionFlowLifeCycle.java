@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.actions.Action;
 import org.apache.seatunnel.engine.server.checkpoint.Stateful;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
+import org.apache.seatunnel.engine.server.task.error.ErrorSinkRowWriter;
 
 public abstract class ActionFlowLifeCycle extends AbstractFlowLifeCycle implements Stateful {
 
@@ -34,5 +35,24 @@ public abstract class ActionFlowLifeCycle extends AbstractFlowLifeCycle implemen
 
     public Action getAction() {
         return action;
+    }
+
+    /**
+     * A child can lose its lease or counter channel after starting a ROUTE worker. Until the owning
+     * handler is installed, release the worker directly without reading counters again.
+     */
+    void closeUnclaimedErrorSink(ErrorSinkRowWriter<?> route, Throwable failure) {
+        if (route == null
+                || runningTask.getExecutionContext() == null
+                || !runningTask.getExecutionContext().isIsolatedProcess()) {
+            return;
+        }
+        try {
+            route.close();
+        } catch (Throwable cleanup) {
+            if (cleanup != failure) {
+                failure.addSuppressed(cleanup);
+            }
+        }
     }
 }

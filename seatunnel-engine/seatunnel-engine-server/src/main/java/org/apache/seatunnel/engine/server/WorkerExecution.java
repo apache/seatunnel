@@ -21,10 +21,11 @@ import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.execution.ExecutionBackend;
+import org.apache.seatunnel.engine.server.execution.ExecutionSnapshot;
 import org.apache.seatunnel.engine.server.execution.SlotAdmission;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
-import org.apache.seatunnel.engine.server.process.ProcessBackend;
+import org.apache.seatunnel.engine.server.process.JobProcessBackend;
 import org.apache.seatunnel.engine.server.process.resource.JobProcessCgroup;
 import org.apache.seatunnel.engine.server.process.resource.WorkerLoadProtection;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
@@ -44,7 +45,7 @@ final class WorkerExecution {
     final ExecutionBackend commands;
     final SlotAdmission admission;
     final DynamicMetricsProvider metrics;
-    final BiFunction<TaskGroupLocation, Long, Object> probe;
+    final BiFunction<TaskGroupLocation, Long, ExecutionSnapshot> probe;
     final Predicate<TaskGroupLocation> active;
     private final BiConsumer<TaskLocation, TracingOperation> forward;
 
@@ -52,7 +53,7 @@ final class WorkerExecution {
             ExecutionBackend commands,
             SlotAdmission admission,
             DynamicMetricsProvider metrics,
-            BiFunction<TaskGroupLocation, Long, Object> probe,
+            BiFunction<TaskGroupLocation, Long, ExecutionSnapshot> probe,
             Predicate<TaskGroupLocation> active,
             BiConsumer<TaskLocation, TracingOperation> forward) {
         this.commands = commands;
@@ -73,12 +74,12 @@ final class WorkerExecution {
                 null);
     }
 
-    static WorkerExecution isolated(ProcessBackend backend) {
+    static WorkerExecution isolated(JobProcessBackend backend) {
         return new WorkerExecution(
                 backend,
                 backend,
                 backend::provideMetrics,
-                backend::probeExecution,
+                backend::snapshot,
                 backend::isGroupActive,
                 backend::invoke);
     }
@@ -108,13 +109,17 @@ final class WorkerExecution {
             config = isolated ? requested : ConfigProvider.locateAndGetSeaTunnelConfig();
         }
 
+        boolean runsTasksLocally() {
+            return !isolated;
+        }
+
         WorkerExecution bind(
                 TaskExecutionService tasks, SeaTunnelEngineContext context, Executor executor) {
             if (!isolated) {
                 return tasks.localExecution();
             }
             return WorkerExecution.isolated(
-                    new ProcessBackend(
+                    new JobProcessBackend(
                             tasks,
                             config.getEngineConfig(),
                             context.getStateStores(),

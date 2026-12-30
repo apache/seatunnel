@@ -20,11 +20,11 @@ package org.apache.seatunnel.engine.server.process;
 import org.apache.seatunnel.common.utils.function.SupplierWithException;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
-import org.apache.seatunnel.engine.server.process.ProcessGeneration.Deployment;
-import org.apache.seatunnel.engine.server.process.ProcessGeneration.RetainedExecution;
+import org.apache.seatunnel.engine.server.process.JobProcessGeneration.Deployment;
+import org.apache.seatunnel.engine.server.process.JobProcessGeneration.RetainedExecution;
 import org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel;
 import org.apache.seatunnel.engine.server.process.ipc.TaskIpc;
-import org.apache.seatunnel.engine.server.process.launcher.ProcessLauncher;
+import org.apache.seatunnel.engine.server.process.launcher.JobProcessLauncher;
 import org.apache.seatunnel.engine.server.process.lease.OwnershipClient;
 
 import com.hazelcast.cluster.Address;
@@ -45,18 +45,14 @@ final class JobProcess {
     final long jobId;
     final OwnershipClient ownership;
     final JobProcessMetrics.Live liveMetrics = new JobProcessMetrics.Live();
-    final ProcessGeneration generation;
+    final JobProcessGeneration generation;
     final Map<TaskGroupLocation, Deployment> groups;
     /** FINISHED task groups kept reachable for late checkpoint callbacks until clean(). */
     final Map<TaskGroupLocation, RetainedExecution> retained = new HashMap<>();
-    /** True once stop() has been committed for this generation; blocks new attachments. */
-    boolean draining;
     // Even a rejected final deployment (no terminal report) must finish cleanup.
-    TaskGroupLocation lastGroup;
-    Long lastExecutionId;
+    Deployment draining;
     TaskExecutionState finalState;
-    // A terminal receipt already has a notifier. Exit only opens its writer fence.
-    JobProcessMetrics.Terminal finalReceipt;
+
     // Startup ends at the first acknowledged deployment, not at ProcessBuilder.start().
     long readyAt;
     final Path leaf;
@@ -70,7 +66,7 @@ final class JobProcess {
             new Semaphore(JobProcessChannel.RESERVED_CHECKPOINT_PENDING);
 
     JobProcess(
-            ProcessGeneration pending,
+            JobProcessGeneration pending,
             InternalSerializationService serializer,
             SupplierWithException<InputStream, IOException> replies,
             OwnershipClient ownership) {
@@ -78,7 +74,7 @@ final class JobProcess {
         this.groups = pending.groups;
         this.jobId = pending.jobId;
         this.ownership = ownership;
-        ProcessLauncher launcher = pending.driver;
+        JobProcessLauncher launcher = pending.driver;
         leaf = launcher.leaf();
         process = launcher.process();
         cleanup = launcher.cleanup();
@@ -97,5 +93,9 @@ final class JobProcess {
         }
         channel.negotiate(accepted);
         log.info("Worker {} launched job {} JVM {}", worker, jobId, process.pid());
+    }
+
+    boolean draining(TaskGroupLocation location) {
+        return draining != null && location.equals(draining.claim.getLocation());
     }
 }

@@ -22,7 +22,6 @@ import org.apache.seatunnel.engine.server.process.ipc.IpcBudget;
 
 import java.nio.file.Path;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -31,51 +30,61 @@ import java.util.Set;
  * Worker-local charges, guarded by the backend registry lock. A slot, a live generation and an
  * outstanding cgroup cleanup for the same run consume one process budget together. No blocking I/O.
  */
-final class ProcessAdmission {
-    private final Map<Long, JobAllocation> jobs = new HashMap<>();
+final class JobProcessRegistry {
+    private final Map<Long, JobProcessAllocation> jobs = new HashMap<>();
 
     private final long pool;
-    private final IpcBudget initial;
+    private final int processes;
+    private final int defaultHeapMb;
 
-    ProcessAdmission(long workerHeap, int processes, long maxChildHeap) {
+    JobProcessRegistry(long workerHeap, int processes, int defaultHeapMb) {
         pool = workerHeap / 2;
-        initial = IpcBudget.worker(pool, processes, maxChildHeap);
+        this.processes = processes;
+        this.defaultHeapMb = defaultHeapMb;
+        budget(defaultHeapMb);
     }
 
-    // The allocation owns the charge, so duplicate releases and late exits cannot refund twice.
-    int availableChannels() {
-        long charged = 0;
-        for (JobAllocation job : jobs.values()) {
-            charged += job.budget.charge;
+    private IpcBudget budget(int heapMb) {
+        return IpcBudget.worker(pool, processes, (long) heapMb << 20);
+    }
+
+    // Only live allocations carry a charge. Repeated releases cannot add credit.
+    int availableChannels(int heapMb) {
+        long remaining = pool;
+        for (JobProcessAllocation job : jobs.values()) {
+            remaining -= job.budget.charge;
         }
-        return (int) Math.min(Integer.MAX_VALUE, (pool - charged) / initial.charge);
+        return (int) Math.min(Integer.MAX_VALUE, remaining / budget(heapMb).charge);
     }
 
-    private JobAllocation allocate(JobRunIdentity run) {
-        if (availableChannels() <= 0) {
+    private JobProcessAllocation allocate(JobRunIdentity run, int heapMb) {
+        if (availableChannels(heapMb) <= 0) {
             throw new IllegalStateException("Insufficient Worker heap for another job IPC channel");
         }
-        return new JobAllocation(run, initial);
+        return new JobProcessAllocation(run, heapMb, budget(heapMb));
     }
 
     /** Publish only the negotiated reduction of the current generation's existing charge. */
-    void confirm(ProcessGeneration generation, int accepted) {
-        JobAllocation job = jobs.get(generation.jobId);
+    void confirm(JobProcessGeneration generation, int accepted) {
+        JobProcessAllocation job = jobs.get(generation.jobId);
         if (job == null || job.generation != generation || accepted > job.budget.frame) {
             throw new IllegalStateException("Unexpected IPC budget for job " + generation.jobId);
         }
         job.budget = job.budget.narrow(accepted);
     }
 
-    static final class JobAllocation {
+    static final class JobProcessAllocation {
         private final JobRunIdentity owner;
-        private final Set<String> sequences = new HashSet<>();
-        private ProcessGeneration generation;
+        private final int heapMb;
+        // false until the first deploy consumes this reservation.
+        private final Map<String, Boolean> sequences = new HashMap<>();
+        private JobProcessGeneration generation;
         private Path cleanup;
 
         private IpcBudget budget;
 
-        JobAllocation(JobRunIdentity owner, IpcBudget budget) {
+        JobProcessAllocation(JobRunIdentity owner, int heapMb, IpcBudget budget) {
+            this.heapMb = heapMb;
             this.budget = budget;
             this.owner = owner;
         }
@@ -90,7 +99,7 @@ final class ProcessAdmission {
     }
 
     boolean canJoin(long id, JobRunIdentity run) {
-        JobAllocation job = jobs.get(id);
+        JobProcessAllocation job = jobs.get(id);
         return job == null || Objects.equals(job.owner, run);
     }
 
@@ -99,38 +108,69 @@ final class ProcessAdmission {
     }
 
     boolean allocated(long id, String sequence) {
-        JobAllocation job = jobs.get(id);
-        return job != null && job.sequences.contains(sequence);
+        JobProcessAllocation job = jobs.get(id);
+        return job != null && job.sequences.containsKey(sequence);
     }
 
     int slotCount(long id) {
-        JobAllocation job = jobs.get(id);
+        JobProcessAllocation job = jobs.get(id);
         return job == null ? 0 : job.sequences.size();
     }
 
-    void reserve(long id, JobRunIdentity run, String sequence) {
-        if (!canJoin(id, run)) {
-            throw new IllegalStateException("Different run owns the process for job " + id);
+    boolean matches(long id, JobRunIdentity run, int heapMb) {
+        JobProcessAllocation job = jobs.get(id);
+        return job == null || (Objects.equals(job.owner, run) && job.heapMb == heapMb);
+    }
+
+    void reserve(long id, JobRunIdentity run, String sequence, int heapMb) {
+        if (!matches(id, run, heapMb)) {
+            throw new IllegalStateException("Run or heap changed for reserved job " + id);
         }
-        jobs.computeIfAbsent(id, ignored -> allocate(run)).sequences.add(sequence);
+        jobs.computeIfAbsent(id, ignored -> allocate(run, heapMb))
+                .sequences
+                .putIfAbsent(sequence, false);
+    }
+
+    boolean consumed(long id, String sequence) {
+        JobProcessAllocation job = jobs.get(id);
+        return sequence != null && job != null && Boolean.TRUE.equals(job.sequences.get(sequence));
+    }
+
+    void consume(long id, String sequence) {
+        if (sequence != null) {
+            jobs.get(id).sequences.replace(sequence, true);
+        }
+    }
+
+    boolean awaitingDeployment(long id) {
+        JobProcessAllocation job = jobs.get(id);
+        return job != null && job.sequences.containsValue(false);
+    }
+
+    long reservedHeapBytes() {
+        long bytes = 0;
+        for (JobProcessAllocation job : jobs.values()) {
+            bytes += (long) job.heapMb << 20;
+        }
+        return bytes;
     }
 
     void release(long id, JobRunIdentity run, String sequence) {
-        JobAllocation job = jobs.get(id);
+        JobProcessAllocation job = jobs.get(id);
         if (job != null
                 && Objects.equals(job.owner, run)
-                && job.sequences.remove(sequence)
+                && job.sequences.remove(sequence) != null
                 && job.idle()) {
             jobs.remove(id);
         }
     }
 
-    ProcessGeneration generation(long id) {
-        JobAllocation job = jobs.get(id);
+    JobProcessGeneration generation(long id) {
+        JobProcessAllocation job = jobs.get(id);
         return job == null ? null : job.generation;
     }
 
-    Iterable<ProcessGeneration> generations() {
+    Iterable<JobProcessGeneration> generations() {
         return () ->
                 jobs.values().stream()
                         .map(job -> job.generation)
@@ -138,21 +178,23 @@ final class ProcessAdmission {
                         .iterator();
     }
 
-    ProcessGeneration beginLaunch(long id) {
+    JobProcessGeneration beginLaunch(long id) {
         // Direct execution has no slot or run envelope.
-        JobAllocation job = jobs.computeIfAbsent(id, ignored -> allocate(null));
+        JobProcessAllocation job =
+                jobs.computeIfAbsent(id, ignored -> allocate(null, defaultHeapMb));
         if (job.generation != null || job.cleanup != null) {
             throw new IllegalStateException("Previous generation still owns job " + id);
         }
-        job.generation = new ProcessGeneration(id, job.owner, job.budget.frame);
+        job.generation = new JobProcessGeneration(id, job.owner, job.heapMb, job.budget.frame);
         return job.generation;
     }
 
-    boolean retired(ProcessGeneration expected) {
-        JobAllocation job = jobs.get(expected.jobId);
+    boolean retired(JobProcessGeneration expected) {
+        JobProcessAllocation job = jobs.get(expected.jobId);
         if (job == null || job.generation != expected) {
             return false;
         }
+        expected.terminated();
         job.generation = null;
         if (job.idle()) {
             jobs.remove(expected.jobId);
@@ -160,8 +202,8 @@ final class ProcessAdmission {
         return true;
     }
 
-    void retainCleanup(ProcessGeneration expected, Path leaf) {
-        JobAllocation job = jobs.get(expected.jobId);
+    void retainCleanup(JobProcessGeneration expected, Path leaf) {
+        JobProcessAllocation job = jobs.get(expected.jobId);
         if (job != null && job.generation == expected) {
             job.cleanup = leaf;
         }
@@ -172,7 +214,7 @@ final class ProcessAdmission {
     }
 
     boolean hasCleanup(long id) {
-        JobAllocation job = jobs.get(id);
+        JobProcessAllocation job = jobs.get(id);
         return job != null && job.cleanup != null;
     }
 
@@ -188,7 +230,7 @@ final class ProcessAdmission {
     }
 
     void cleaned(long id, Path leaf) {
-        JobAllocation job = jobs.get(id);
+        JobProcessAllocation job = jobs.get(id);
         if (job != null && leaf.equals(job.cleanup)) {
             job.cleanup = null;
             if (job.idle()) {

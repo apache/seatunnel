@@ -29,13 +29,16 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
+import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.context.SinkWriterContext;
+import org.apache.seatunnel.engine.server.task.error.DefaultErrorSinkWriter;
 import org.apache.seatunnel.engine.server.task.error.EngineMultiTableRowErrorHandler;
 import org.apache.seatunnel.engine.server.task.error.EngineRowErrorCollector;
 import org.apache.seatunnel.engine.server.task.error.ErrorHandler;
@@ -51,6 +54,7 @@ import org.apache.seatunnel.engine.server.trace.StainTraceStage;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedConstruction;
 import org.mockito.Mockito;
 
 import java.io.IOException;
@@ -60,6 +64,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.apache.seatunnel.api.common.metrics.MetricNames.SINK_ERROR_RECORDS_DROPPED;
@@ -141,6 +147,135 @@ class SinkFlowLifeCycleErrorOutcomeTest {
         Assertions.assertThrows(IOException.class, failed::close);
         failed.close();
         Mockito.verify(writer).close();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void directWriteRechecksPermissionAfterTheLastErrorCounterResponse() throws Exception {
+        for (boolean process : List.of(false, true)) {
+            AtomicBoolean revoked = new AtomicBoolean();
+            CancellationException denied = new CancellationException("execution revoked");
+            TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
+            Mockito.when(context.isIsolatedProcess()).thenReturn(process);
+            if (process) {
+                Mockito.when(context.getExecutionLease())
+                        .thenReturn(
+                                () -> {
+                                    if (revoked.get()) {
+                                        throw denied;
+                                    }
+                                });
+            }
+            CounterStateStore<String> counters = Mockito.mock(CounterStateStore.class);
+            Mockito.when(context.errorCounters()).thenReturn(counters);
+            Mockito.when(counters.addAndGet(Mockito.anyString(), Mockito.eq(1L))).thenReturn(1L);
+            Mockito.when(counters.get(Mockito.anyString()))
+                    .thenAnswer(
+                            invocation -> {
+                                revoked.set(true);
+                                return 0L;
+                            });
+            SinkWriter<SeaTunnelRow, String, String> writer = Mockito.mock(SinkWriter.class);
+            SeaTunnelSink<SeaTunnelRow, String, String, String> sink =
+                    Mockito.mock(SeaTunnelSink.class);
+            Mockito.when(sink.createWriter(Mockito.any())).thenReturn(writer);
+            SinkFlowLifeCycle<SeaTunnelRow, String, String, String> flow =
+                    errorHandlingFlow(context, sink, Map.of("mode", "LOG"));
+            flow.restoreState(Collections.emptyList());
+            SeaTunnelRow row = new SeaTunnelRow(new Object[] {1});
+            try {
+                if (process) {
+                    Assertions.assertSame(
+                            denied,
+                            Assertions.assertThrows(
+                                    CancellationException.class,
+                                    () -> flow.received(new Record<>(row))));
+                    Mockito.verify(writer, Mockito.never()).write(Mockito.any());
+                } else {
+                    flow.received(new Record<>(row));
+                    Mockito.verify(writer).write(row);
+                }
+                Assertions.assertTrue(revoked.get());
+                Mockito.verify(counters).addAndGet(Mockito.anyString(), Mockito.eq(1L));
+            } finally {
+                flow.close();
+            }
+        }
+    }
+
+    @Test
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    void failedProcessRestoreClosesRouteBeforeTheMainWriterTakesOwnership() throws Exception {
+        for (boolean counterFailure : List.of(false, true)) {
+            CancellationException denied = new CancellationException("execution revoked");
+            IOException closeFailure = new IOException("error sink close failed");
+            TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
+            Mockito.when(context.isIsolatedProcess()).thenReturn(true);
+            CounterStateStore<String> counters = Mockito.mock(CounterStateStore.class);
+            Mockito.when(context.errorCounters()).thenReturn(counters);
+            if (counterFailure) {
+                Mockito.when(counters.initializeIfAbsent(Mockito.anyString(), Mockito.anyLong()))
+                        .thenThrow(denied);
+            }
+            Mockito.when(context.getExecutionLease())
+                    .thenReturn(
+                            () -> {
+                                throw denied;
+                            });
+            SeaTunnelSink<SeaTunnelRow, String, String, String> sink =
+                    Mockito.mock(SeaTunnelSink.class);
+            SinkFlowLifeCycle<SeaTunnelRow, String, String, String> flow =
+                    errorHandlingFlow(
+                            context,
+                            sink,
+                            Map.of("mode", "ROUTE", "sink", Map.of("plugin_name", "test")));
+            try (MockedConstruction<DefaultErrorSinkWriter> routes =
+                    Mockito.mockConstruction(
+                            DefaultErrorSinkWriter.class,
+                            (route, ignored) ->
+                                    Mockito.doThrow(closeFailure).when(route).close())) {
+                Assertions.assertSame(
+                        denied,
+                        Assertions.assertThrows(
+                                CancellationException.class,
+                                () -> flow.restoreState(Collections.emptyList())));
+                Assertions.assertArrayEquals(
+                        new Throwable[] {closeFailure}, denied.getSuppressed());
+                flow.close();
+                Assertions.assertEquals(1, routes.constructed().size());
+                DefaultErrorSinkWriter route = routes.constructed().get(0);
+                Mockito.verify(route).open(context.getExecutionLease());
+                Mockito.verify(route).close();
+                Mockito.verify(sink, Mockito.never()).createWriter(Mockito.any());
+            }
+        }
+    }
+
+    private static SinkFlowLifeCycle<SeaTunnelRow, String, String, String> errorHandlingFlow(
+            TaskExecutionContext context,
+            SeaTunnelSink<SeaTunnelRow, String, String, String> sink,
+            Map<String, Object> config)
+            throws Exception {
+        SeaTunnelTask task = Mockito.mock(SeaTunnelTask.class);
+        Mockito.when(task.getExecutionContext()).thenReturn(context);
+        Mockito.when(task.getTaskLocation()).thenReturn(TASK_LOCATION);
+        Mockito.when(task.getEnvOptions()).thenReturn(Map.of("sink_error_handler", config));
+        Mockito.when(sink.getPluginName()).thenReturn("test");
+        Mockito.when(context.getTaskExecutionService())
+                .thenReturn(Mockito.mock(TaskExecutionService.class));
+        SinkFlowLifeCycle<SeaTunnelRow, String, String, String> flow =
+                new SinkFlowLifeCycle<>(
+                        new SinkAction<>(
+                                7L, "sink", sink, Collections.emptySet(), Collections.emptySet()),
+                        TASK_LOCATION,
+                        0,
+                        task,
+                        null,
+                        false,
+                        new CompletableFuture<>(),
+                        new SeaTunnelMetricsContext());
+        flow.init();
+        return flow;
     }
 
     @Test

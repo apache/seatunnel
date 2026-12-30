@@ -641,11 +641,22 @@ env {
 }
 ```
 
-Omit the job option to use the worker default. The worker rejects a request above its
-ceiling before starting the JVM. A nonzero ceiling must be at least the default. Configure
-compatible limits on all eligible workers. Without cgroups, load protection reserves the
-ceiling for a new process until it can sample its usage. With cgroups, the per-process
+Omit the job option to use each worker's default. A nonzero ceiling must be at least the default.
+The master excludes process workers whose ceiling is below the requested heap. For example,
+a 2 GiB job can use a worker with a 4 GiB ceiling but cannot use one with a 1 GiB ceiling.
+The worker checks the request again when it grants the first slot. That reservation fixes the
+heap and IPC budget for the job run on this worker. Without cgroups, load protection reserves
+the requested or default heap until it can sample the process. With cgroups, the per-process
 memory limit must exceed the ceiling and the full memory limit counts against the total budget.
+
+The Worker keeps local launch records in `seatunnel-job-process-<port>/worker-<host>`
+under `seatunnel.logs.path`. An unset or blank path falls back to `java.io.tmpdir`.
+The host is URL-encoded so Workers on different addresses can share a port. Keep the
+directory writable and the address and port stable across restarts. Before granting new
+process capacity, the Worker also checks old records directly under the port directory.
+If a record cannot be verified, check the Worker log, child start time,
+launch identifier and any assigned cgroup before intervening. Do not clear live records or
+terminate a process based on its PID alone.
 
 During recovery, each child limits concurrent data task restores before asking the master for
 state. The limit is one to eight tasks depending on heap size. Enumerators and committers can

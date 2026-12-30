@@ -74,6 +74,8 @@ public class ResourceDataSerializerHook implements DataSerializerHook {
 
     public static final int SLOT_RELEASE_UPDATE_TYPE = 16;
 
+    public static final int PROCESS_SLOT_PROFILE_TYPE = 17;
+
     public static final int FACTORY_ID =
             FactoryIdHelper.getFactoryId(
                     SeaTunnelFactoryIdConstant.SEATUNNEL_RESOURCE_DATA_SERIALIZER_FACTORY,
@@ -112,6 +114,8 @@ public class ResourceDataSerializerHook implements DataSerializerHook {
                     return new SlotReleaseUpdate();
                 case SLOT_PROFILE_TYPE:
                     return new SlotProfile();
+                case PROCESS_SLOT_PROFILE_TYPE:
+                    return new SlotProfile(true);
                 case SLOT_AND_WORKER_PROFILE:
                     return new SlotAndWorkerProfile();
                 case SYNC_SLOT_SERVICE_STATUS_TYPE:

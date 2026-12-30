@@ -25,17 +25,21 @@ import org.apache.seatunnel.engine.common.config.server.ApplicationOptions;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.core.job.JobRunIdentity;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ConfirmSlotOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ReleaseSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceID;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotReleaseUpdate;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotRequestId;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOperationStats;
@@ -47,6 +51,7 @@ import org.mockito.ArgumentCaptor;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.services.MembershipServiceEvent;
+import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
@@ -56,6 +61,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -72,6 +78,7 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -93,6 +100,91 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
         super.before();
         resourceManager = server.getCoordinatorService().getResourceManager();
         server.getSlotService();
+    }
+
+    @Test
+    void processSlotKeepsItsHeapRequestAndPermissionLimitAcrossSerialization() {
+        var codec = nodeEngine.getSerializationService();
+        var resources = new ResourceProfile();
+        JobRunIdentity run = new JobRunIdentity(1L, UUID.randomUUID());
+        String requestId = SlotRequestId.namespace(UUID.randomUUID()) + UUID.randomUUID() + ":0";
+        RequestSlotOperation request =
+                new RequestSlotOperation(jobId, resources, requestId, run, 2048);
+        RequestSlotOperation restoredRequest = codec.toObject(codec.toData(request));
+        Assertions.assertEquals(
+                run, ReflectionUtils.getField(restoredRequest, "run").orElseThrow());
+        Assertions.assertEquals(
+                2048, ReflectionUtils.getField(restoredRequest, "requestedHeapMb").orElseThrow());
+        var worker = server.getSlotService().getWorkerProfile();
+        worker.setAttributes(Collections.singletonMap("team", "ingest"));
+        worker.setProcessCapacity(1, Set.of(), Set.of(), null);
+        worker.setProcessHeapLimitMb(4096);
+        worker.setNewJobHeapLimitMb(256);
+        worker.markUnclaimed(1);
+        String sequence =
+                SlotRequestId.allocation(nodeEngine.getLocalMember().getUuid(), requestId);
+        SlotProfile grant = new SlotProfile(worker.getAddress(), 1, resources, sequence, 15000L);
+        grant.assign(jobId);
+        SlotAndWorkerProfile response =
+                codec.toObject(codec.toData(new SlotAndWorkerProfile(worker, grant)));
+        Assertions.assertEquals(4096, response.getWorkerProfile().processHeapLimitMb());
+        Assertions.assertTrue(response.getWorkerProfile().isUnclaimed(1));
+        Assertions.assertNotNull(response.getWorkerProfile().processRejection(jobId, 512));
+        Assertions.assertNull(response.getWorkerProfile().processRejection(jobId, 192));
+        Assertions.assertEquals(
+                Collections.singletonMap("available", "1"),
+                response.getWorkerProfile().processSummary());
+        Assertions.assertEquals(
+                worker.getAttributes(), response.getWorkerProfile().getAttributes());
+        Assertions.assertEquals(grant, response.getSlotProfile());
+        Assertions.assertEquals(15000L, response.getSlotProfile().getLeaseHardLimitMillis());
+
+        SlotProfile thread = new SlotProfile(worker.getAddress(), 1, resources, sequence);
+        Assertions.assertEquals(ResourceDataSerializerHook.SLOT_PROFILE_TYPE, thread.getClassId());
+        SlotProfile restored = codec.toObject(codec.toData(thread));
+        Assertions.assertEquals(0L, restored.getLeaseHardLimitMillis());
+        Assertions.assertEquals(
+                ResourceDataSerializerHook.REQUEST_SLOT_TYPE,
+                new RequestSlotOperation(jobId, resources).getClassId());
+    }
+
+    @Test
+    void workerTagsCannotChangeAdmissionOrSlotOwnershipAcrossSerialization() {
+        var codec = nodeEngine.getSerializationService();
+        var worker = server.getSlotService().getWorkerProfile();
+        UUID member = nodeEngine.getLocalMember().getUuid();
+        String prefix = "__seatunnel.process.v1.";
+        String available = prefix + "available";
+        Map<String, String> tags =
+                Map.of(
+                        "team",
+                        "ingest",
+                        available,
+                        "0",
+                        prefix + "tag." + available,
+                        "second tag",
+                        prefix + "workerId",
+                        "team-worker",
+                        prefix + "unclaimed.2",
+                        "true",
+                        prefix + jobId,
+                        "false");
+        worker.setAttributes(tags);
+        WorkerProfile thread = codec.toObject(codec.toData(worker));
+        Assertions.assertEquals(tags, thread.getAttributes());
+        Assertions.assertFalse(thread.supportsProcessAdmission());
+        Assertions.assertTrue(thread.isSnapshotOf(member));
+
+        thread.setProcessCapacity(1, Set.of(), Set.of(), null);
+        thread.recordSnapshot(member.toString(), 2L);
+        thread.markUnclaimed(1);
+        WorkerProfile process = codec.toObject(codec.toData(thread));
+        Assertions.assertEquals(tags, process.getAttributes());
+        Assertions.assertTrue(process.supportsProcessAdmission());
+        Assertions.assertTrue(process.accepts(jobId));
+        Assertions.assertTrue(process.isSnapshotOf(member));
+        Assertions.assertTrue(process.isUnclaimed(1));
+        Assertions.assertFalse(process.isUnclaimed(2));
     }
 
     @Test
@@ -123,6 +215,72 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
                     "An older release reply must not undo the later release");
         } finally {
             master.close();
+        }
+    }
+
+    @Test
+    void heartbeatReclaimsOnlyTheAbandonedGrantAfterRecordingItsReleaseFailed() {
+        Address address = nodeEngine.getThisAddress();
+        UUID member = nodeEngine.getLocalMember().getUuid();
+        NodeEngine node = mock(NodeEngine.class, RETURNS_DEEP_STUBS);
+        when(node.getLocalMember()).thenReturn(nodeEngine.getLocalMember());
+        when(node.getClusterService()).thenReturn(nodeEngine.getClusterService());
+        when(node.getThisAddress()).thenReturn(address);
+        when(node.getMasterAddress()).thenReturn(address);
+        IMap<UUID, List<SlotProfile>> pending = mock(IMap.class);
+        when(node.getHazelcastInstance()
+                        .<UUID, List<SlotProfile>>getMap("engine_pendingSlotReleases"))
+                .thenReturn(pending);
+        when(pending.submitToKey(eq(member), any(SlotReleaseUpdate.class)))
+                .thenThrow(new IllegalStateException("Release record unavailable"))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        when(pending.getAsync(member)).thenReturn(CompletableFuture.completedFuture(List.of()));
+
+        WorkerProfile afterRelease = new WorkerProfile(address);
+        afterRelease.setProcessCapacity(0, Set.of(jobId), Set.of(jobId), null);
+        afterRelease.recordSnapshot(member.toString(), 2L);
+        List<SlotProfile> released = new ArrayList<>();
+        StandaloneResourceManager manager =
+                new StandaloneResourceManager(node, new EngineConfig()) {
+                    @Override
+                    protected <E> CompletableFuture<E> sendToMember(Operation op, Address target) {
+                        Assertions.assertTrue(op instanceof ReleaseSlotOperation);
+                        released.add(
+                                (SlotProfile)
+                                        ReflectionUtils.getField(op, "slotProfile").orElseThrow());
+                        return CompletableFuture.completedFuture((E) afterRelease);
+                    }
+                };
+        try {
+            ProcessSlotRequests requests = manager.processSlots();
+            String prefix = requests.prefix(UUID.randomUUID().toString());
+            SlotProfile[] slots = new SlotProfile[3];
+            for (int i = 0; i < slots.length; i++) {
+                String sequence = SlotRequestId.allocation(member, prefix + ":" + i);
+                slots[i] = new SlotProfile(address, i, new ResourceProfile(), sequence, 15000L);
+                slots[i].assign(jobId);
+            }
+            WorkerProfile worker = new WorkerProfile(address);
+            worker.setProcessCapacity(0, Set.of(jobId), Set.of(jobId), null);
+            worker.recordSnapshot(member.toString(), 1L);
+            worker.setAssignedSlots(slots);
+            worker.markUnclaimed(0);
+            worker.markUnclaimed(1);
+            afterRelease.setAssignedSlots(new SlotProfile[] {slots[1], slots[2]});
+            afterRelease.markUnclaimed(1);
+            // The sibling grant is still reserved. Slot 2 has already been consumed by deployment.
+            requests.begin(prefix);
+            requests.finish(prefix, List.of(slots[0], slots[1]));
+
+            Assertions.assertThrows(
+                    ExecutionException.class,
+                    () -> manager.releaseResource(jobId, slots[0]).get(5, TimeUnit.SECONDS));
+            Assertions.assertTrue(released.isEmpty(), "The release intent must precede the RPC");
+            manager.onWorkerHeartbeat(worker);
+            Assertions.assertEquals(List.of(slots[0]), released);
+            Assertions.assertEquals(List.of(slots[1], slots[2]), manager.getAssignedSlots(null));
+        } finally {
+            manager.close();
         }
     }
 
@@ -414,7 +572,8 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
                                 SlotRequestId.allocation(
                                         nodeEngine.getLocalMember().getUuid(), requestId);
                         SlotProfile currentGrant =
-                                new SlotProfile(address, 1, new ResourceProfile(), sequence);
+                                new SlotProfile(
+                                        address, 1, new ResourceProfile(), sequence, 15000L);
                         currentGrant.assign(jobId, sequence);
                         grant.set(currentGrant);
                         return CompletableFuture.completedFuture(
@@ -427,7 +586,11 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
         when(event.getMember().getUuid()).thenReturn(oldId);
         try {
             SlotProfile applied =
-                    manager.applyResource(jobId, new ResourceProfile(), Collections.emptyMap())
+                    manager.applyResource(
+                                    jobId,
+                                    new ResourceProfile(),
+                                    Collections.emptyMap(),
+                                    new JobRunIdentity(1L, UUID.randomUUID()))
                             .get(5, TimeUnit.SECONDS);
             Assertions.assertSame(grant.get(), applied);
             Assertions.assertEquals(1, confirmations.get());

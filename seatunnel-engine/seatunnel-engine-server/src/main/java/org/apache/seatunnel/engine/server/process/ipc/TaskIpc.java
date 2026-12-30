@@ -44,8 +44,11 @@ import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.io.IOException;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 
 import static org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel.CHECKPOINT_MASTER;
 import static org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel.isCheckpoint;
@@ -54,6 +57,8 @@ import static org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel.i
 
 /** Per-endpoint routing and backpressure for task commands. Shared by all local task groups. */
 public final class TaskIpc {
+    public static final String AWAIT_ENUMERATOR = "await-enumerator";
+
     /**
      * Reserve 16 KiB of the control frame for the execution identity, envelope and marker. Java
      * serialization encodes strings in modified UTF-8, including two bytes for NUL and three per
@@ -111,11 +116,15 @@ public final class TaskIpc {
         var delivery =
                 previous.thenCompose(
                         ignored -> {
-                            if (!"status".equals(command)) {
+                            if (!"status".equals(command) && !"cancel".equals(command)) {
                                 return channel.<E>request(command, args);
                             }
                             CompletableFuture<E> result = new CompletableFuture<>();
-                            sendStatus(command, args, result);
+                            long deadline =
+                                    System.nanoTime()
+                                            + TimeUnit.MILLISECONDS.toNanos(
+                                                    PendingRequests.DRAIN_TIMEOUT_MILLIS);
+                            sendWhenReady(command, args, result, deadline);
                             return result;
                         });
         previous = delivery.handle((ignored, failure) -> null);
@@ -123,17 +132,26 @@ public final class TaskIpc {
     }
 
     /**
-     * A BUSY is proof that the peer has not executed this status. Never retry an unknown outcome.
+     * The previous reply may overtake its credit. Let the head of the queue wait for admission
+     * within one drain interval. Only BUSY proves the command never ran. A timeout, disconnect or
+     * application failure must reach the owner without a second dispatch.
      */
-    private <E> void sendStatus(String command, Object[] args, CompletableFuture<E> result) {
+    private <E> void sendWhenReady(
+            String command, Object[] args, CompletableFuture<E> result, long deadline) {
+        if (System.nanoTime() - deadline >= 0) {
+            result.completeExceptionally(
+                    new TimeoutException("Job IPC control admission timed out: " + command));
+            return;
+        }
         channel.<E>request(command, args)
                 .whenComplete(
                         (value, failure) -> {
                             if (failure instanceof JobProcessBusyException) {
-                                // Keep just the head of the ordered queue in flight. Do not park a
-                                // reply thread.
                                 CompletableFuture.delayedExecutor(25, TimeUnit.MILLISECONDS)
-                                        .execute(() -> sendStatus(command, args, result));
+                                        .execute(
+                                                () ->
+                                                        sendWhenReady(
+                                                                command, args, result, deadline));
                             } else if (failure != null) {
                                 result.completeExceptionally(failure);
                             } else {
@@ -142,28 +160,36 @@ public final class TaskIpc {
                         });
     }
 
-    /** Only a proven rejection may be retried. Never downgrade a timeout to a bare status. */
+    /**
+     * The terminal could not be encoded and no frame was submitted. Only this failure allows a
+     * small handoff error for the original execution instead of the unavailable payload.
+     */
+    public static final class TerminalEncodingException extends IllegalStateException {
+        TerminalEncodingException(Throwable cause) {
+            super("Cannot encode terminal before IPC dispatch", cause);
+        }
+    }
+
+    /**
+     * Transfer the frozen result once on the reserved path. Only an encoder limit permits omitting
+     * metrics. A missing receipt or a rejected terminal invalidates the channel.
+     */
     public void handOffTerminal(Object... payload) {
-        for (; ; ) {
-            try {
-                channel.request(JobProcessChannel.TERMINAL, payload).join();
-                return;
-            } catch (CompletionException failure) {
-                Throwable cause = failure.getCause();
-                if (cause instanceof IOException
-                        && cause.getCause() instanceof IpcFrame.LimitExceeded) {
-                    throw new TerminalMetricsTooLarge(channel.maxFrameBytes());
-                }
-                if (!(cause instanceof JobProcessBusyException)) {
-                    throw failure;
-                }
-                try {
-                    Thread.sleep(25);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw new CompletionException(interrupted);
-                }
+        try {
+            channel.sendTerminal(payload);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new CompletionException(interrupted);
+        } catch (CompletionException failure) {
+            Throwable cause = failure.getCause();
+            if (cause instanceof IOException
+                    && cause.getCause() instanceof IpcFrame.LimitExceeded) {
+                throw new TerminalMetricsTooLarge(channel.maxFrameBytes());
             }
+            if (cause instanceof TerminalEncodingException) {
+                throw (TerminalEncodingException) cause;
+            }
+            throw failure;
         }
     }
 
@@ -196,13 +222,85 @@ public final class TaskIpc {
         }
     }
 
+    /**
+     * A slow enumerator must not hold the reader's checkpoint window or block a sibling's ACK. Only
+     * the small probe can wait for readiness. Send the payload once to the confirmed owner.
+     */
     public <E> CompletableFuture<E> sendToMember(Operation op, Address address) {
-        return request("member", op, address);
+        if (!(op instanceof RestoredSplitOperation)) {
+            return request("member", op, address);
+        }
+        RestoredSplitOperation splits = (RestoredSplitOperation) op;
+        return withPermit(
+                splitRequests,
+                false,
+                () -> {
+                    long executionId =
+                            awaitEnumerator(
+                                    channel.request("member", splits.readinessCheck(), address),
+                                    splits.getTaskLocation(),
+                                    45);
+                    return channel.request("member", splits.forExecution(executionId), address);
+                });
     }
 
     // The worker also forwards operations from remote members, including thread-mode senders.
     public <E> CompletableFuture<E> invoke(Operation op, Address caller) {
+        if (op instanceof RestoredSplitOperation) {
+            throw new IllegalArgumentException("Restored splits require an enumerator execution");
+        }
         return request("invoke", op, caller);
+    }
+
+    /**
+     * A process reader already waited on the first hop. A thread reader arrives with a legacy
+     * payload and still needs the same check before entering the target child's state window.
+     */
+    public CompletableFuture<Object> invoke(
+            RestoredSplitOperation splits, Address caller, long executionId) {
+        Long expected = splits.getExpectedExecutionId();
+        if (expected != null && expected != executionId) {
+            throw new IllegalStateException("Replaced enumerator for " + splits.getTaskLocation());
+        }
+        return withPermit(
+                splitRequests,
+                false,
+                () -> {
+                    if (expected == null) {
+                        TaskLocation target = splits.getTaskLocation();
+                        long ready =
+                                awaitEnumerator(
+                                        channel.request(AWAIT_ENUMERATOR, target, executionId),
+                                        target,
+                                        30);
+                        if (ready != executionId) {
+                            throw new IllegalStateException(
+                                    "Stale enumerator response for " + target);
+                        }
+                        if (splits.isReadinessCheck()) {
+                            splits.confirmReady(ready);
+                            return CompletableFuture.completedFuture(ready);
+                        }
+                    }
+                    return channel.request("invoke", splits, caller, executionId);
+                });
+    }
+
+    /** A late readiness response must never launch a payload after the caller stops waiting. */
+    private long awaitEnumerator(
+            CompletableFuture<Long> reply, TaskLocation target, int timeoutSeconds) {
+        try {
+            Long ready = reply.get(timeoutSeconds, TimeUnit.SECONDS);
+            if (ready == null) {
+                throw new IllegalStateException("Missing enumerator response for " + target);
+            }
+            return ready;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new CompletionException(interrupted);
+        } catch (ExecutionException | TimeoutException failure) {
+            throw new CompletionException("Waiting for enumerator " + target, failure);
+        }
     }
 
     public <E> CompletableFuture<E> request(String command, Object... args) {
@@ -226,6 +324,11 @@ public final class TaskIpc {
         } else {
             return channel.request(command, args);
         }
+        return withPermit(window, notification, () -> channel.request(command, args));
+    }
+
+    private <E> CompletableFuture<E> withPermit(
+            Semaphore window, boolean notification, Supplier<CompletableFuture<E>> send) {
         try {
             if (notification) {
                 // Cancellation interrupts task threads before close. Match the caller's join()
@@ -239,7 +342,7 @@ public final class TaskIpc {
             throw new CompletionException(e);
         }
         try {
-            CompletableFuture<E> reply = channel.request(command, args);
+            CompletableFuture<E> reply = send.get();
             reply.whenComplete((result, error) -> window.release());
             return reply;
         } catch (RuntimeException | Error failure) {
@@ -297,7 +400,8 @@ public final class TaskIpc {
         if (isCheckpoint(command)
                 || (("member".equals(command) || "invoke".equals(command))
                         && args.length > 0
-                        && (args[0] instanceof RestoredSplitOperation
+                        && ((args[0] instanceof RestoredSplitOperation
+                                        && !((RestoredSplitOperation) args[0]).isReadinessCheck())
                                 || args[0] instanceof AssignSplitOperation))) {
             return TrafficClass.CHECKPOINT;
         }

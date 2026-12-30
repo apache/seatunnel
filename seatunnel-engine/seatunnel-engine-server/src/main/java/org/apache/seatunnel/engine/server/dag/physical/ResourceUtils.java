@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.dag.physical;
 
+import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.JobRunIdentity;
@@ -107,8 +108,37 @@ public class ResourceUtils {
             PhysicalVertex task,
             Map<String, String> tags,
             JobRunIdentity run) {
+        return applyResourceForTask(resourceManager, task, tags, run, null);
+    }
+
+    /**
+     * Missing options leave the choice to the Worker. An explicitly null, blank or malformed value
+     * is invalid only on process Workers. In-process execution ignores this option.
+     */
+    public static Integer requestedHeapMb(Map<String, Object> options) {
+        String key = EnvCommonOptions.JOB_PROCESS_HEAP_MB.key();
+        if (options == null || !options.containsKey(key)) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(String.valueOf(options.get(key)).trim());
+        } catch (NumberFormatException invalid) {
+            return 0;
+        }
+    }
+
+    public static CompletableFuture<SlotProfile> applyResourceForTask(
+            ResourceManager resourceManager,
+            PhysicalVertex task,
+            Map<String, String> tags,
+            JobRunIdentity run,
+            Integer requestedHeapMb) {
         try {
             long jobId = task.getTaskGroupLocation().getJobId();
+            if (requestedHeapMb != null) {
+                return resourceManager.applyResource(
+                        jobId, new ResourceProfile(), tags, run, requestedHeapMb);
+            }
             return run == null
                     ? resourceManager.applyResource(jobId, new ResourceProfile(), tags)
                     : resourceManager.applyResource(jobId, new ResourceProfile(), tags, run);

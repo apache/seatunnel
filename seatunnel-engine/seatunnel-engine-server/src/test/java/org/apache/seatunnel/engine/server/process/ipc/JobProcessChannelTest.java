@@ -18,6 +18,10 @@
 package org.apache.seatunnel.engine.server.process.ipc;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
+import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointPlan;
+import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestoreOperation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -30,13 +34,20 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.DataSerializable;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -48,6 +59,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.awaitility.Awaitility.await;
@@ -66,6 +78,7 @@ class JobProcessChannelTest {
         serializer.dispose();
     }
 
+    /** Prevent physical delivery in both directions until the test releases the decoders. */
     public static final class SlowReply implements DataSerializable {
         private static CountDownLatch decoding;
         private static CountDownLatch resume;
@@ -90,22 +103,37 @@ class JobProcessChannelTest {
         }
     }
 
+    /** Neither a truncated page nor a missing page boundary may dispatch the enclosing frame. */
     @Test
     @Timeout(15)
     void aTruncatedFrameReturnsItsWholeReservation() throws Exception {
-        var disconnected = new java.util.concurrent.CompletableFuture<Throwable>();
-        var input = new java.io.ByteArrayInputStream(new byte[] {0, 0, 8, 0, 1});
-        try (var channel =
-                new JobProcessChannel(
-                        serializer,
-                        input,
-                        java.io.OutputStream.nullOutputStream(),
-                        disconnected::complete)) {
-            var budget = inboundBudget(channel);
-            int initial = budget.availablePermits();
-            channel.start((command, data) -> null);
-            assertTrue(disconnected.get(3, TimeUnit.SECONDS) instanceof java.io.EOFException);
-            assertEquals(initial, budget.availablePermits());
+        int page = IpcFrame.PAGE;
+        var bytes = new ByteArrayOutputStream();
+        try (var frame = new DataOutputStream(bytes)) {
+            frame.writeInt(3 * page);
+            frame.write(new byte[page]);
+            frame.writeInt(0);
+            frame.write(new byte[page]);
+            frame.writeInt(0);
+            frame.write(new byte[page]);
+        }
+        for (int end : List.of(5, Integer.BYTES + page, page + 64, bytes.size() - 1)) {
+            var disconnected = new CompletableFuture<Throwable>();
+            var dispatched = new AtomicBoolean();
+            var input = new ByteArrayInputStream(bytes.toByteArray(), 0, end);
+            try (var channel =
+                    new JobProcessChannel(
+                            serializer,
+                            input,
+                            OutputStream.nullOutputStream(),
+                            disconnected::complete)) {
+                var budget = inboundBudget(channel);
+                int initial = budget.availablePermits();
+                channel.start((command, data) -> dispatched.getAndSet(true));
+                assertTrue(disconnected.get(3, TimeUnit.SECONDS) instanceof EOFException);
+                assertFalse(dispatched.get());
+                assertEquals(initial, budget.availablePermits());
+            }
         }
     }
 
@@ -153,7 +181,12 @@ class JobProcessChannelTest {
 
     private static java.util.concurrent.Semaphore inboundBudget(JobProcessChannel channel)
             throws Exception {
-        var field = JobProcessChannel.class.getDeclaredField("inboundBytes");
+        return byteBudget(channel, "inboundBytes");
+    }
+
+    private static java.util.concurrent.Semaphore byteBudget(JobProcessChannel channel, String name)
+            throws Exception {
+        var field = JobProcessChannel.class.getDeclaredField(name);
         field.setAccessible(true);
         return (java.util.concurrent.Semaphore) field.get(channel);
     }
@@ -289,6 +322,89 @@ class JobProcessChannelTest {
         }
     }
 
+    /**
+     * Withhold both cancellation credits after delivery. A third cancel must stay queued while a
+     * lease passes, then be sent once when the first credit arrives.
+     */
+    @Test
+    @Timeout(15)
+    void delayedCreditsDoNotFailCancellationOrBlockLeases() throws Exception {
+        try (var requests = new PipedInputStream(4096);
+                var upload = new PipedOutputStream(requests);
+                var replies = new PipedInputStream(4096);
+                var peer = new DataOutputStream(new PipedOutputStream(replies));
+                var input = new DataInputStream(requests);
+                var worker = new JobProcessChannel(serializer, replies, upload, ignored -> {})) {
+            worker.start((command, data) -> null);
+            var commands = new TaskIpc(worker);
+            var first = commands.sendControl("cancel", 1);
+            int length = input.readInt();
+            long id = readRequest(input, length, "cancel", 1);
+            signal(peer, id, "response", length);
+            first.get(3, TimeUnit.SECONDS);
+            var second = commands.sendControl("cancel", 2);
+            int secondLength = input.readInt();
+            long secondId = readRequest(input, secondLength, "cancel", 2);
+            signal(peer, secondId, "response", secondLength);
+            second.get(3, TimeUnit.SECONDS);
+
+            var third = commands.sendControl("cancel", 3);
+            var lease = worker.request("lease", 4);
+            int leaseLength = input.readInt();
+            long leaseId = readRequest(input, leaseLength, "lease", 4);
+            signal(peer, leaseId, "credit-return", leaseLength, "lease");
+            signal(peer, leaseId, "response", leaseLength);
+            lease.get(3, TimeUnit.SECONDS);
+            assertFalse(third.isDone());
+            assertEquals(0, input.available());
+
+            signal(peer, id, "credit-return", length, "cancel");
+            int thirdLength = input.readInt();
+            long thirdId = readRequest(input, thirdLength, "cancel", 3);
+            signal(peer, secondId, "credit-return", secondLength, "cancel");
+            signal(peer, thirdId, "credit-return", thirdLength, "cancel");
+            signal(peer, thirdId, "response", thirdLength);
+            third.get(3, TimeUnit.SECONDS);
+            assertFalse(worker.isClosed());
+            assertEquals(0, input.available());
+        }
+    }
+
+    /**
+     * Once a cancellation reaches the pipe a missing reply does not prove rejection. Retire the
+     * late reply without retrying the same cancellation.
+     */
+    @Test
+    @Timeout(15)
+    void cancellationWithUnknownOutcomeIsNeverRetried() throws Exception {
+        try (var requests = new PipedInputStream(4096);
+                var upload = new PipedOutputStream(requests);
+                var replies = new PipedInputStream(4096);
+                var peer = new DataOutputStream(new PipedOutputStream(replies));
+                var input = new DataInputStream(requests);
+                var worker =
+                        new JobProcessChannel(
+                                serializer, () -> replies, upload, ignored -> {}, 500)) {
+            worker.start((command, data) -> null);
+            var commands = new TaskIpc(worker);
+            var first = commands.sendControl("cancel", 1);
+            int length = input.readInt();
+            long id = readRequest(input, length, "cancel", 1);
+            var failure =
+                    assertThrows(ExecutionException.class, () -> first.get(3, TimeUnit.SECONDS));
+            assertTrue(failure.getCause() instanceof TimeoutException);
+            signal(peer, id, "credit-return", length, "cancel");
+            signal(peer, id, "response", length);
+            var next = commands.sendControl("cancel", 2);
+            int nextLength = input.readInt();
+            long nextId = readRequest(input, nextLength, "cancel", 2);
+            signal(peer, nextId, "credit-return", nextLength, "cancel");
+            signal(peer, nextId, "response", nextLength);
+            next.get(3, TimeUnit.SECONDS);
+            assertEquals(0, input.available());
+        }
+    }
+
     @Test
     void largeFailureDetailsRespectTheControlBudgetWithoutSplittingCharacters() throws Exception {
         var group = new TaskGroupLocation(21L, 2, 3L);
@@ -306,6 +422,204 @@ class JobProcessChannelTest {
             assertTrue(StandardCharsets.UTF_8.newEncoder().canEncode(bounded.getThrowableMsg()));
             assertTrue(serializer.toBytes(bounded).length < 64 * 1024);
             assertTrue(original.getThrowableMsg().length() > bounded.getThrowableMsg().length());
+        }
+    }
+
+    /**
+     * A reader can return its splits before the enumerator has restored. Each state fits the
+     * channel, but together they exceed its checkpoint budget. The split handler waits for the
+     * enumerator's restore just as SourceSplitEnumeratorTask.getSplitSerializer() does.
+     */
+    @Test
+    @Timeout(30)
+    void earlyReaderDoesNotBlockItsEnumeratorsRestore() throws Exception {
+        restoreBeforeEnumeratorOpens(1);
+    }
+
+    /**
+     * The second 2.5 MiB reader would time out in five seconds if the first held its frame during
+     * the eight-second wait. A sibling must still be able to send a large ACK.
+     */
+    @Test
+    @Timeout(45)
+    void twoLargeReadersWaitWithoutHoldingCheckpointCredits() throws Exception {
+        restoreBeforeEnumeratorOpens(2);
+    }
+
+    private void restoreBeforeEnumeratorOpens(int readers) throws Exception {
+        // A 512 MiB Worker shares half its heap across eight jobs with 192 MiB child heaps.
+        int frame = IpcBudget.worker(256L << 20, 8, 192L << 20).frame;
+        assertEquals(4 << 20, frame);
+        var location = new TaskLocation(new TaskGroupLocation(73L, 1, 1L), 0L, 0);
+        var local = new Address("127.0.0.1", 5801);
+        var state =
+                new ActionSubtaskState(
+                        new ActionStateKey("source"),
+                        CheckpointPlan.COORDINATOR_INDEX,
+                        List.of(new byte[frame * 5 / 8]));
+        var restore = new NotifyTaskRestoreOperation(location, List.of(state));
+        var waiting = new CountDownLatch(readers);
+        var restored = new CountDownLatch(1);
+        var delivered = new java.util.concurrent.atomic.AtomicInteger();
+        var source = Executors.newFixedThreadPool(readers);
+        try (var requests = new PipedInputStream(128 * 1024);
+                var replies = new PipedInputStream(128 * 1024);
+                var upload = new PipedOutputStream(requests);
+                var download = new PipedOutputStream(replies);
+                var worker = new JobProcessChannel(serializer, requests, download, ignored -> {});
+                var child = new JobProcessChannel(serializer, replies, upload, ignored -> {})) {
+            worker.negotiate(frame);
+            child.negotiate(frame);
+            var parent = new TaskIpc(worker);
+            var commands = new TaskIpc(child);
+            var budgets = new java.util.HashMap<java.util.concurrent.Semaphore, Integer>();
+            for (var channel : List.of(worker, child)) {
+                for (String name :
+                        List.of(
+                                "inboundBytes",
+                                "ordinaryOutboundBytes",
+                                "checkpointOutboundBytes",
+                                "leaseOutboundBytes")) {
+                    var budget = byteBudget(channel, name);
+                    budgets.put(budget, budget.availablePermits());
+                }
+            }
+            worker.start(
+                    (command, data) -> {
+                        if ("lease".equals(command)) {
+                            return true;
+                        }
+                        if (JobProcessChannel.CHECKPOINT_MASTER.equals(command)) {
+                            return data.<byte[]>readObject().length;
+                        }
+                        assertEquals("member", command);
+                        RestoredSplitOperation returned = data.readObject();
+                        assertEquals(local, data.readObject());
+                        if (!returned.isReadinessCheck()) {
+                            assertEquals(0L, restored.getCount());
+                            assertEquals(41L, returned.getExpectedExecutionId().longValue());
+                        }
+                        Object result =
+                                parent.invoke(returned, local, 41L).get(15, TimeUnit.SECONDS);
+                        if (returned.isReadinessCheck()) {
+                            // Remote Workers reply through the original Hazelcast operation.
+                            assertEquals(result, returned.getResponse());
+                        }
+                        return result;
+                    });
+            child.start(
+                    (command, data) -> {
+                        if (JobProcessChannel.CHECKPOINT_CALLBACK.equals(command)) {
+                            NotifyTaskRestoreOperation callback = data.readObject();
+                            assertEquals(location, callback.getTaskLocation());
+                            restored.countDown();
+                            return null;
+                        }
+                        if (TaskIpc.AWAIT_ENUMERATOR.equals(command)) {
+                            assertEquals(location, data.readObject());
+                            assertEquals(41L, data.<Long>readObject().longValue());
+                            waiting.countDown();
+                            assertTrue(restored.await(15, TimeUnit.SECONDS));
+                            return 41L;
+                        }
+                        assertEquals("invoke", command);
+                        RestoredSplitOperation returned = data.readObject();
+                        assertEquals(location, returned.getTaskLocation());
+                        assertEquals(local, data.readObject());
+                        assertEquals(41L, data.<Long>readObject().longValue());
+                        assertEquals(41L, returned.getExpectedExecutionId().longValue());
+                        assertTrue(restored.await(15, TimeUnit.SECONDS));
+                        delivered.incrementAndGet();
+                        return true;
+                    });
+            List<Future<Boolean>> pending = new ArrayList<>();
+            for (int index = 0; index < readers; index++) {
+                var splits =
+                        new RestoredSplitOperation(
+                                location, List.of(new byte[frame * 5 / 8]), index);
+                pending.add(
+                        source.submit(
+                                () ->
+                                        commands.<Boolean>sendToMember(splits, local)
+                                                .get(15, TimeUnit.SECONDS)));
+            }
+            assertTrue(waiting.await(5, TimeUnit.SECONDS));
+            if (readers > 1) {
+                assertFalse(restored.await(8, TimeUnit.SECONDS));
+                int size = frame * 5 / 8;
+                assertEquals(
+                        size,
+                        child.<Integer>request(JobProcessChannel.CHECKPOINT_MASTER, new byte[size])
+                                .get(3, TimeUnit.SECONDS)
+                                .intValue());
+            }
+            for (var reader : pending) {
+                assertFalse(reader.isDone());
+            }
+            assertEquals(0, delivered.get());
+            assertTrue(child.<Boolean>request("lease").get(3, TimeUnit.SECONDS));
+            worker.request(JobProcessChannel.CHECKPOINT_CALLBACK, restore, local)
+                    .get(10, TimeUnit.SECONDS);
+            for (var reader : pending) {
+                assertTrue(reader.get(5, TimeUnit.SECONDS));
+            }
+            assertEquals(readers, delivered.get());
+            assertTrue(child.<Boolean>request("lease").get(3, TimeUnit.SECONDS));
+            await().atMost(3, TimeUnit.SECONDS)
+                    .until(
+                            () ->
+                                    budgets.entrySet().stream()
+                                            .allMatch(
+                                                    e ->
+                                                            e.getKey().availablePermits()
+                                                                    == e.getValue()));
+        } finally {
+            restored.countDown();
+            source.shutdownNow();
+        }
+    }
+
+    /**
+     * A reply from a replacement at the same location must never authorize the payload. Repeated
+     * failures must leave all split permits available.
+     */
+    @Test
+    @Timeout(15)
+    void staleEnumeratorResponseCannotAdmitRestoredSplits() throws Exception {
+        var target = new TaskLocation(new TaskGroupLocation(74L, 1, 1L), 0L, 0);
+        var splits = new RestoredSplitOperation(target, List.of(new byte[10]), 0);
+        var local = new Address("127.0.0.1", 5801);
+        var dispatched = new AtomicBoolean();
+        try (var requests = new PipedInputStream(4096);
+                var replies = new PipedInputStream(4096);
+                var upload = new PipedOutputStream(requests);
+                var download = new PipedOutputStream(replies);
+                var worker = new JobProcessChannel(serializer, requests, download, ignored -> {});
+                var child = new JobProcessChannel(serializer, replies, upload, ignored -> {})) {
+            worker.start((command, data) -> null);
+            child.start(
+                    (command, data) -> {
+                        if (TaskIpc.AWAIT_ENUMERATOR.equals(command)) {
+                            assertEquals(target, data.readObject());
+                            return 42L;
+                        }
+                        dispatched.set(true);
+                        return true;
+                    });
+            var commands = new TaskIpc(worker);
+            for (int attempt = 0; attempt < 9; attempt++) {
+                assertThrows(
+                        IllegalStateException.class, () -> commands.invoke(splits, local, 41L));
+            }
+            assertFalse(dispatched.get());
+            // The target changed after the first hop. Never bind a second time.
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> commands.invoke(splits.forExecution(41L), local, 42L));
+            assertFalse(dispatched.get());
+            assertEquals(
+                    Boolean.TRUE, commands.invoke(splits, local, 42L).get(3, TimeUnit.SECONDS));
+            assertTrue(dispatched.get());
         }
     }
 
@@ -372,7 +686,12 @@ class JobProcessChannelTest {
                     });
             child.start((command, input) -> null);
             var commands = new TaskIpc(child);
+            // Count the envelope too. The shared reply window is acquired just after one page.
+            byte[] lastSmall = maximumPayload(JobProcessChannel.TERMINAL, IpcFrame.PAGE);
+            byte[] firstLarge = maximumPayload(JobProcessChannel.TERMINAL, IpcFrame.PAGE + 1);
             commands.handOffTerminal(new byte[128]);
+            commands.handOffTerminal(lastSmall);
+            commands.handOffTerminal(firstLarge);
             commands.handOffTerminal(new byte[65536]);
             commands.handOffTerminal(new byte[JobProcessChannel.MAX_ORDINARY_BYTES]);
             assertThrows(
@@ -380,7 +699,13 @@ class JobProcessChannelTest {
                     () -> commands.handOffTerminal(new byte[JobProcessChannel.MAX_FRAME]));
             commands.handOffTerminal(new byte[256]);
             assertEquals(
-                    List.of("terminal/128", "terminal/65536", "terminal/33554432", "terminal/256"),
+                    List.of(
+                            "terminal/128",
+                            "terminal/" + lastSmall.length,
+                            "terminal/" + firstLarge.length,
+                            "terminal/65536",
+                            "terminal/33554432",
+                            "terminal/256"),
                     deliveries);
         }
     }
@@ -507,7 +832,10 @@ class JobProcessChannelTest {
         }
     }
 
-    /** Both pipes take at least eight seconds per max-size message, longer than a write grant. */
+    /**
+     * Both pipes take at least eight seconds per max-size message, longer than a write grant.
+     * Cancellation and early failure must progress inside the same pages as lease renewals.
+     */
     @Test
     @Timeout(45)
     void renewalMakesProgressInsideBothLargeFrames(org.junit.jupiter.api.TestReporter reporter)
@@ -521,8 +849,8 @@ class JobProcessChannelTest {
                         new JobProcessChannel(serializer, requests, download, e -> {});
                 JobProcessChannel child =
                         new JobProcessChannel(serializer, replies, upload, e -> {})) {
-            worker.start((command, data) -> "lease".equals(command));
-            child.start((command, data) -> "lease".equals(command));
+            worker.start((command, data) -> "lease".equals(command) || "status".equals(command));
+            child.start((command, data) -> "lease".equals(command) || "cancel".equals(command));
             var terminal =
                     child.request(
                             JobProcessChannel.TERMINAL, maximumPayload(JobProcessChannel.TERMINAL));
@@ -537,8 +865,12 @@ class JobProcessChannelTest {
                 long sent = System.nanoTime();
                 var up = child.<Boolean>request("lease");
                 var down = worker.<Boolean>request("lease");
+                var cancel = worker.<Boolean>request("cancel");
+                var failing = child.<Boolean>request("status");
                 assertTrue(up.get(5, TimeUnit.SECONDS));
                 assertTrue(down.get(5, TimeUnit.SECONDS));
+                assertTrue(cancel.get(5, TimeUnit.SECONDS));
+                assertTrue(failing.get(5, TimeUnit.SECONDS));
                 longest = Math.max(longest, System.nanoTime() - sent);
                 assertTrue(longest < TimeUnit.SECONDS.toNanos(5));
                 renewals++;
@@ -588,9 +920,15 @@ class JobProcessChannelTest {
         };
     }
 
+    /**
+     * A full terminal may take longer than the RPC timeout to transfer. Hold both acknowledgements
+     * for ten seconds while a sibling sends an early failure notification and renews its lease.
+     */
     @Test
-    @Timeout(25)
+    @Timeout(45)
     void largeTerminalSurvivesSustainedOrdinaryPressure() throws Exception {
+        CountDownLatch received = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
         try (PipedInputStream requests = new PipedInputStream(128 * 1024);
                 PipedInputStream replies = new PipedInputStream(128 * 1024);
                 PipedOutputStream upload = new PipedOutputStream(requests);
@@ -598,27 +936,38 @@ class JobProcessChannelTest {
                 JobProcessChannel worker =
                         new JobProcessChannel(serializer, requests, download, e -> {});
                 JobProcessChannel child =
-                        new JobProcessChannel(serializer, replies, upload, e -> {})) {
+                        new JobProcessChannel(serializer, () -> replies, upload, e -> {}, 3000)) {
             // Until the peer starts reading no request can return physical credit.
             for (int i = 0; i < JobProcessChannel.MAX_ORDINARY_PENDING; i++) {
                 assertFalse(child.request("invoke").isCompletedExceptionally());
             }
-            var received = new CopyOnWriteArrayList<Integer>();
+            var deliveries = new CopyOnWriteArrayList<Integer>();
             var commands = new TaskIpc(child);
-            var delivery =
-                    java.util.concurrent.CompletableFuture.runAsync(
-                            () -> commands.handOffTerminal(new byte[65536]));
+            byte[] payload = maximumPayload(JobProcessChannel.TERMINAL);
+            var delivery = CompletableFuture.runAsync(() -> commands.handOffTerminal(payload));
+            // The small ordinary headers cannot fill a page. Wait for the terminal to start
+            // before allowing the peer to release even one ordinary slot.
+            await().atMost(10, TimeUnit.SECONDS).until(() -> requests.available() >= IpcFrame.PAGE);
             worker.start(
                     (command, data) -> {
                         if (JobProcessChannel.TERMINAL.equals(command)) {
-                            received.add(data.<byte[]>readObject().length);
+                            deliveries.add(data.<byte[]>readObject().length);
+                            received.countDown();
+                            assertTrue(release.await(20, TimeUnit.SECONDS));
                         }
                         return null;
                     });
             child.start((command, data) -> null);
-            delivery.get(10, TimeUnit.SECONDS);
-            assertEquals(List.of(65536), received);
+            assertTrue(received.await(15, TimeUnit.SECONDS));
+            commands.sendControl("status").get(3, TimeUnit.SECONDS);
             child.request("lease").get(3, TimeUnit.SECONDS);
+            assertThrows(TimeoutException.class, () -> delivery.get(10, TimeUnit.SECONDS));
+            release.countDown();
+            delivery.get(10, TimeUnit.SECONDS);
+            assertEquals(List.of(payload.length), deliveries);
+            child.request("lease").get(3, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
         }
     }
 
@@ -669,6 +1018,165 @@ class JobProcessChannelTest {
         assertEquals(2, returned.get());
     }
 
+    /**
+     * The two acknowledgements may cross on the pipe. Only their combination admits the next
+     * terminal. A repeated signal may never complete it or release its buffer.
+     */
+    @Test
+    @Timeout(15)
+    void delayedCreditDoesNotResendOrBlockTheNextTerminalForever() throws Exception {
+        try (var requests = new PipedInputStream(4096);
+                var upload = new PipedOutputStream(requests);
+                var replies = new PipedInputStream(4096);
+                var peer = new DataOutputStream(new PipedOutputStream(replies));
+                var input = new DataInputStream(requests);
+                var child = new JobProcessChannel(serializer, replies, upload, ignored -> {})) {
+            child.start((command, data) -> null);
+            var commands = new TaskIpc(child);
+            var first = CompletableFuture.runAsync(() -> commands.handOffTerminal(1));
+            int length = input.readInt();
+            long id = readRequest(input, length, JobProcessChannel.TERMINAL, 1);
+            signal(peer, id, "response", length);
+            first.get(3, TimeUnit.SECONDS);
+            var second = CompletableFuture.runAsync(() -> commands.handOffTerminal(2));
+            assertThrows(TimeoutException.class, () -> second.get(100, TimeUnit.MILLISECONDS));
+            assertEquals(0, input.available());
+            signal(peer, id, "credit-return", length);
+            int nextLength = input.readInt();
+            long next = readRequest(input, nextLength, JobProcessChannel.TERMINAL, 2);
+            assertTrue(next > id);
+            signal(peer, id, "response", length);
+            signal(peer, id, "credit-return", length);
+            signal(peer, next, "credit-return", nextLength);
+            assertThrows(TimeoutException.class, () -> second.get(100, TimeUnit.MILLISECONDS));
+            signal(peer, next, "response", nextLength);
+            second.get(3, TimeUnit.SECONDS);
+            assertEquals(0, input.available());
+        }
+    }
+
+    /**
+     * Drop either half of a terminal exchange, or reject the reserved handler outright. No second
+     * terminal may be written, even if the business reply already reached the caller.
+     */
+    @Test
+    @Timeout(20)
+    void missingTerminalSignalOrUnexpectedBusyDisconnectsThePipe() throws Exception {
+        for (String onlySignal : List.of("response", "credit-return", "busy")) {
+            var disconnected = new CompletableFuture<Throwable>();
+            try (var requests = new PipedInputStream(4096);
+                    var upload = new PipedOutputStream(requests);
+                    var replies = new PipedInputStream(4096);
+                    var peer = new DataOutputStream(new PipedOutputStream(replies));
+                    var input = new DataInputStream(requests);
+                    var child =
+                            new JobProcessChannel(
+                                    serializer,
+                                    () -> replies,
+                                    upload,
+                                    disconnected::complete,
+                                    100,
+                                    1000)) {
+                child.start((command, data) -> null);
+                var commands = new TaskIpc(child);
+                var sent = CompletableFuture.runAsync(() -> commands.handOffTerminal(1));
+                int length = input.readInt();
+                long id = readRequest(input, length, JobProcessChannel.TERMINAL, 1);
+                signal(peer, id, onlySignal, length);
+                Throwable failure = disconnected.get(5, TimeUnit.SECONDS);
+                if ("busy".equals(onlySignal)) {
+                    assertTrue(failure instanceof IOException);
+                    assertTrue(failure.getMessage().contains("rejected reserved terminal"));
+                } else {
+                    assertTrue(failure instanceof TimeoutException);
+                }
+                if ("response".equals(onlySignal)) {
+                    sent.get(3, TimeUnit.SECONDS);
+                } else {
+                    assertThrows(ExecutionException.class, () -> sent.get(3, TimeUnit.SECONDS));
+                }
+                assertEquals(0, input.available());
+            }
+        }
+    }
+
+    private long readRequest(DataInputStream input, int length, String command, int expected)
+            throws IOException {
+        var frame = serializer.createObjectDataInput(input.readNBytes(length));
+        long id = frame.readLong();
+        assertEquals(command, frame.readString());
+        assertEquals(expected, frame.<Integer>readObject().intValue());
+        return id;
+    }
+
+    /**
+     * Act as the peer so each physical credit and business receipt can be delayed independently.
+     */
+    private void signal(DataOutputStream peer, long id, String command, int length)
+            throws IOException {
+        signal(peer, id, command, length, JobProcessChannel.TERMINAL);
+    }
+
+    private void signal(DataOutputStream peer, long id, String command, int length, String request)
+            throws IOException {
+        try (var frame = serializer.createObjectDataOutput()) {
+            frame.writeLong(id);
+            frame.writeString(command);
+            if ("credit-return".equals(command)) {
+                frame.writeBoolean(false);
+                frame.writeInt(length);
+                frame.writeString(request);
+            } else {
+                frame.writeObject(null);
+            }
+            byte[] bytes = frame.toByteArray();
+            peer.writeInt(bytes.length);
+            peer.write(bytes);
+            peer.flush();
+        }
+    }
+
+    /**
+     * Withhold the credit for a large reply. The terminal deadline includes time spent waiting for
+     * that same window, even though the pipe has not seen the terminal header yet.
+     */
+    @Test
+    @Timeout(15)
+    void stalledReplyWindowCannotTrapTheTerminalEncoder() throws Exception {
+        var disconnected = new CompletableFuture<Throwable>();
+        try (var requests = new PipedInputStream(4096);
+                var upload = new PipedOutputStream(requests);
+                var replies = new PipedInputStream(4096);
+                var peer = new DataOutputStream(new PipedOutputStream(replies));
+                var input = new DataInputStream(requests);
+                var child =
+                        new JobProcessChannel(
+                                serializer,
+                                () -> replies,
+                                upload,
+                                disconnected::complete,
+                                100,
+                                1000)) {
+            child.start((command, data) -> new byte[1024]);
+            signal(peer, 1, "invoke", 0);
+            List<String> observed = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                var frame = serializer.createObjectDataInput(input.readNBytes(input.readInt()));
+                assertEquals(1L, frame.readLong());
+                observed.add(frame.readString());
+            }
+            assertTrue(observed.contains("response"));
+            assertTrue(observed.contains("credit-return"));
+            var commands = new TaskIpc(child);
+            var attempted =
+                    CompletableFuture.runAsync(
+                            () -> commands.handOffTerminal(new byte[IpcFrame.PAGE]));
+            assertTrue(disconnected.get(5, TimeUnit.SECONDS) instanceof TimeoutException);
+            assertThrows(ExecutionException.class, () -> attempted.get(3, TimeUnit.SECONDS));
+            assertEquals(0, input.available());
+        }
+    }
+
     @Test
     @Timeout(30)
     void independentReservationsSurviveControlBursts() throws Exception {
@@ -698,13 +1206,17 @@ class JobProcessChannelTest {
         }
     }
 
+    /**
+     * Hold both large-reply windows in the decoders. The waiting encoders still own their incoming
+     * request bytes, yet tiny nested calls and lease renewals must continue to work.
+     */
     @Test
     @Timeout(30)
     void creditForALargeReplyReturnsAfterDecodingNotPipeFlush() throws Exception {
-        CountDownLatch secondHandled = new CountDownLatch(1);
-        SlowReply.decoding = new CountDownLatch(1);
+        CountDownLatch secondHandled = new CountDownLatch(2);
+        SlowReply.decoding = new CountDownLatch(2);
         SlowReply.resume = new CountDownLatch(1);
-        try (PipedInputStream requests = new PipedInputStream();
+        try (PipedInputStream requests = new PipedInputStream(128 * 1024);
                 PipedInputStream replies = new PipedInputStream(128 * 1024);
                 PipedOutputStream upload = new PipedOutputStream(requests);
                 PipedOutputStream download = new PipedOutputStream(replies);
@@ -712,8 +1224,9 @@ class JobProcessChannelTest {
                         new JobProcessChannel(serializer, requests, download, e -> {});
                 JobProcessChannel child =
                         new JobProcessChannel(serializer, replies, upload, e -> {})) {
-            child.start((command, data) -> true);
-            worker.start(
+            child.negotiate(4 * 1024 * 1024);
+            worker.negotiate(4 * 1024 * 1024);
+            JobProcessChannel.Handler handler =
                     (command, data) -> {
                         if ("first".equals(command)) {
                             return new SlowReply();
@@ -722,23 +1235,45 @@ class JobProcessChannelTest {
                             secondHandled.countDown();
                             return new byte[1024 * 1024];
                         }
+                        if ("inner".equals(command)) {
+                            return true;
+                        }
                         return new byte[1024];
-                    });
+                    };
+            child.start(handler);
+            worker.start(
+                    (command, data) ->
+                            "outer".equals(command)
+                                    ? worker.request("inner").join()
+                                    : handler.handle(command, data));
             var first = child.request("first");
+            var reverseFirst = worker.request("first");
             CompletableFuture<byte[]> second;
+            CompletableFuture<byte[]> reverseSecond;
             try {
                 assertTrue(SlowReply.decoding.await(5, TimeUnit.SECONDS));
-                second = child.request("second");
+                // Each direction can spend 2 MiB on ordinary requests in the negotiated budget.
+                byte[] held = new byte[1536 * 1024];
+                second = child.request("second", held);
+                reverseSecond = worker.request("second", held);
                 assertTrue(secondHandled.await(5, TimeUnit.SECONDS));
                 assertEquals(1024, child.<byte[]>request("lease").get(3, TimeUnit.SECONDS).length);
-                assertThrows(
-                        java.util.concurrent.TimeoutException.class,
-                        () -> second.get(500, TimeUnit.MILLISECONDS));
+                assertTrue(child.<Boolean>request("outer").get(3, TimeUnit.SECONDS));
+                assertThrows(TimeoutException.class, () -> second.get(500, TimeUnit.MILLISECONDS));
+                assertFalse(reverseSecond.isDone());
+                assertTrue(child.underPressure());
+                assertTrue(worker.underPressure());
+                assertTrue(child.request("invoke", held).isCompletedExceptionally());
+                assertTrue(worker.request("invoke", held).isCompletedExceptionally());
             } finally {
                 SlowReply.resume.countDown();
             }
             assertTrue(first.get(5, TimeUnit.SECONDS) instanceof SlowReply);
+            assertTrue(reverseFirst.get(5, TimeUnit.SECONDS) instanceof SlowReply);
             assertEquals(1024 * 1024, second.get(5, TimeUnit.SECONDS).length);
+            assertEquals(1024 * 1024, reverseSecond.get(5, TimeUnit.SECONDS).length);
+            await().atMost(3, TimeUnit.SECONDS)
+                    .until(() -> !worker.underPressure() && !child.underPressure());
         }
     }
 
@@ -1007,6 +1542,13 @@ class JobProcessChannelTest {
             }
             assertTrue(first.get(5, TimeUnit.SECONDS).isCompletedExceptionally());
             assertFalse(channel.underPressure());
+            // Even after growing into the shared window a partial terminal must remain off
+            // the wire. A serializer failure may only lead to the small handoff error path.
+            var commands = new TaskIpc(channel);
+            assertThrows(
+                    TaskIpc.TerminalEncodingException.class,
+                    () -> commands.handOffTerminal(new byte[IpcFrame.PAGE], blocker));
+            assertEquals(0, input.available());
             assertFalse(
                     channel.request("member", new byte[8 * 1024 * 1024])
                             .isCompletedExceptionally());

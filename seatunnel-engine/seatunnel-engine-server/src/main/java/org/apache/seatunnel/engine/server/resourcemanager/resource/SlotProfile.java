@@ -43,16 +43,44 @@ public class SlotProfile implements IdentifiedDataSerializable {
 
     private String sequence;
 
+    private final boolean processSlot;
+    private long leaseHardLimitMillis;
+
     public SlotProfile() {
+        this(false);
+    }
+
+    /**
+     * Select the wire layout before Hazelcast reads a slot. Historical assignments and ordinary
+     * thread workers retain the original type ID and do not carry a permission lifetime.
+     */
+    public SlotProfile(boolean processSlot) {
+        this.processSlot = processSlot;
         worker = new Address();
     }
 
     public SlotProfile(
             Address worker, int slotID, ResourceProfile resourceProfile, String sequence) {
+        this(worker, slotID, resourceProfile, sequence, 0);
+    }
+
+    public SlotProfile(
+            Address worker,
+            int slotID,
+            ResourceProfile resourceProfile,
+            String sequence,
+            long leaseHardLimitMillis) {
+        this.processSlot = leaseHardLimitMillis > 0;
+        this.leaseHardLimitMillis = leaseHardLimitMillis;
         this.worker = worker;
         this.slotID = slotID;
         this.resourceProfile = resourceProfile;
         this.sequence = sequence;
+    }
+
+    /** The Worker fixes this duration when granting a slot. Zero means no process grant. */
+    public long getLeaseHardLimitMillis() {
+        return leaseHardLimitMillis;
     }
 
     public Address getWorker() {
@@ -164,7 +192,9 @@ public class SlotProfile implements IdentifiedDataSerializable {
 
     @Override
     public int getClassId() {
-        return ResourceDataSerializerHook.SLOT_PROFILE_TYPE;
+        return processSlot
+                ? ResourceDataSerializerHook.PROCESS_SLOT_PROFILE_TYPE
+                : ResourceDataSerializerHook.SLOT_PROFILE_TYPE;
     }
 
     @Override
@@ -175,6 +205,9 @@ public class SlotProfile implements IdentifiedDataSerializable {
         out.writeBoolean(assigned);
         out.writeObject(resourceProfile);
         out.writeString(sequence);
+        if (processSlot) {
+            out.writeLong(leaseHardLimitMillis);
+        }
     }
 
     @Override
@@ -185,5 +218,11 @@ public class SlotProfile implements IdentifiedDataSerializable {
         assigned = in.readBoolean();
         resourceProfile = in.readObject();
         sequence = in.readString();
+        if (processSlot) {
+            leaseHardLimitMillis = in.readLong();
+            if (leaseHardLimitMillis <= 0) {
+                throw new IOException("Missing lease hard limit for process slot " + sequence);
+            }
+        }
     }
 }

@@ -62,6 +62,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -217,8 +218,8 @@ public class PhysicalVertex {
             this.awaitingDeployment = true;
         } else {
             this.currentExecutionId = persistedExecutionId;
-            this.awaitingDeployment =
-                    currentExecutionId != null && currExecutionState == ExecutionState.CREATED;
+            // A new run can reuse a location before its first execution ID is published.
+            this.awaitingDeployment = currExecutionState == ExecutionState.CREATED;
         }
     }
 
@@ -247,6 +248,18 @@ public class PhysicalVertex {
 
     private boolean checkTaskGroupIsExecuting(
             TaskGroupLocation taskGroupLocation, Long expectedId) {
+        try {
+            Object response = probeTaskGroup(taskGroupLocation, expectedId);
+            return Boolean.TRUE.equals(response)
+                    || (expectedId != null && expectedId.equals(response));
+        } catch (InterruptedException | ExecutionException e) {
+            log.error("Could not check execution of {}", taskGroupLocation, e);
+            return false;
+        }
+    }
+
+    private Object probeTaskGroup(TaskGroupLocation taskGroupLocation, Long expectedId)
+            throws InterruptedException, ExecutionException {
         IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
         SlotProfile slotProfile =
@@ -260,7 +273,7 @@ public class PhysicalVertex {
                         "The node:{} running the taskGroup {} no longer exists, return false.",
                         worker.toString(),
                         taskGroupLocation);
-                return false;
+                return Boolean.FALSE;
             }
             InvocationFuture<Object> invoke =
                     nodeEngine
@@ -271,23 +284,59 @@ public class PhysicalVertex {
                                             taskGroupLocation, expectedId),
                                     worker)
                             .invoke();
-            try {
-                Object response = invoke.get();
-                if (response instanceof Long) {
-                    // Only takeover can wait for a released process attempt. Cancellation keeps
-                    // its inactive-group behavior and a later attempt must never inherit this ID.
-                    return response.equals(expectedId);
-                }
-                return (Boolean) response;
-            } catch (InterruptedException | ExecutionException e) {
-                log.error(
-                        String.format(
-                                "Execution of CheckTaskGroupIsExecutingOperation %s failed, checkTaskGroupIsExecuting return false. ",
-                                taskGroupLocation),
-                        e);
+            return invoke.get();
+        }
+        return Boolean.FALSE;
+    }
+
+    /** An unanswered deploy must not release the slot or start a second execution. */
+    private void awaitDeployment(long executionId) {
+        java.util.concurrent.CompletableFuture.delayedExecutor(
+                        1, TimeUnit.SECONDS, CompletableFuture.EXECUTOR)
+                .execute(() -> reconcileDeployment(executionId));
+    }
+
+    private boolean stillDeploying(long executionId) {
+        return isRunning
+                && jobMaster.isActive()
+                && currExecutionState == ExecutionState.DEPLOYING
+                && Long.valueOf(executionId).equals(currentDeploymentId());
+    }
+
+    private void reconcileDeployment(long executionId) {
+        if (!stillDeploying(executionId)) {
+            return;
+        }
+        Object result = null;
+        try {
+            // The terminal notification must be able to acquire the vertex lock while we wait.
+            result = probeTaskGroup(taskGroupLocation, executionId);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (Exception unavailable) {
+            log.warn(
+                    "Cannot confirm deployment of {} execution {}",
+                    taskGroupLocation,
+                    executionId,
+                    unavailable);
+        }
+        synchronized (this) {
+            if (!stillDeploying(executionId)) {
+                return;
+            }
+            if (Boolean.TRUE.equals(result)) {
+                updateTaskState(ExecutionState.RUNNING);
+            } else if (result == null || Long.valueOf(executionId).equals(result)) {
+                awaitDeployment(executionId);
+            } else {
+                makeTaskGroupFailing(
+                        new TaskGroupDeployException(
+                                "Worker no longer owns "
+                                        + taskGroupLocation
+                                        + " execution "
+                                        + executionId));
             }
         }
-        return false;
     }
 
     private SlotProfile getOwnedSlotProfilesByTaskGroup(
@@ -758,7 +807,9 @@ public class PhysicalVertex {
                 TaskDeployState deployState =
                         deploy(jobMaster.getOwnedSlotProfiles(taskGroupLocation));
                 // Only the successor may resolve an in-flight deployment after retirement.
-                if (jobMaster.isActive() && !deployState.isSuccess()) {
+                if (jobMaster.isActive() && deployState.isPending()) {
+                    awaitDeployment(currentExecutionId);
+                } else if (jobMaster.isActive() && !deployState.isSuccess()) {
                     makeTaskGroupFailing(
                             new TaskGroupDeployException(deployState.getThrowableMsg()));
                 }

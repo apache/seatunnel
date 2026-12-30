@@ -23,23 +23,61 @@ import org.apache.seatunnel.engine.core.job.JobRunIdentity;
 import org.apache.seatunnel.engine.server.execution.SlotAllocation;
 import org.apache.seatunnel.engine.server.execution.TaskDeployState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
-import org.apache.seatunnel.engine.server.process.launcher.ProcessLauncher;
+import org.apache.seatunnel.engine.server.process.launcher.JobProcessLauncher;
 import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupOwnershipOperation.OwnershipClaim;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
 
 /** One group registry across startup and publication. Only the manager lock mutates it. */
-final class ProcessGeneration {
+final class JobProcessGeneration {
     final long jobId;
     final JobRunIdentity run;
     final String session;
     final Map<TaskGroupLocation, Deployment> groups = new HashMap<>();
     final CompletableFuture<JobProcess> ready = new CompletableFuture<>();
-    final ProcessLauncher driver;
-    boolean aborted;
-    boolean launchApproved;
+    final JobProcessLauncher driver;
+    final int heapMb;
+    final int frameOffer;
     JobProcess child;
+    private Phase phase = Phase.STARTING;
+    // A pre-fork memory check may run before the OS gives us a PID.
+    boolean launchApproved;
+
+    enum Phase {
+        STARTING,
+        RUNNING,
+        STOPPING,
+        TERMINATED
+    }
+
+    Phase phase() {
+        return phase;
+    }
+
+    boolean stopping() {
+        return phase == Phase.STOPPING || phase == Phase.TERMINATED;
+    }
+
+    void publish(JobProcess process) {
+        if (phase != Phase.STARTING || process.generation != this) {
+            throw new IllegalStateException("Invalid publication of " + session);
+        }
+        child = process;
+        phase = Phase.RUNNING;
+    }
+
+    void stop() {
+        if (phase != Phase.TERMINATED) {
+            phase = Phase.STOPPING;
+        }
+    }
+
+    void terminated() {
+        phase = Phase.TERMINATED;
+    }
 
     Map<TaskGroupLocation, Deployment> detachGroups() {
         Map<TaskGroupLocation, Deployment> snapshot = new HashMap<>(groups);
@@ -47,19 +85,18 @@ final class ProcessGeneration {
         return snapshot;
     }
 
-    final int frameOffer;
-
-    ProcessGeneration(long jobId, JobRunIdentity run, int frameOffer) {
+    JobProcessGeneration(long jobId, JobRunIdentity run, int heapMb, int frameOffer) {
+        this.heapMb = heapMb;
         this.frameOffer = frameOffer;
         this.jobId = jobId;
         this.run = run;
         String owner =
                 run == null
                         ? "direct"
-                        : java.util.Objects.toString(
+                        : Objects.toString(
                                 run.getRunId(), Long.toString(run.getInitializationTimestamp()));
-        this.session = jobId + "/" + owner + "/" + java.util.UUID.randomUUID();
-        this.driver = new ProcessLauncher(jobId, session);
+        this.session = jobId + "/" + owner + "/" + UUID.randomUUID();
+        this.driver = new JobProcessLauncher(jobId, session);
     }
 
     /** A delayed launch may no longer read the configuration of a replacement run. */
@@ -71,6 +108,7 @@ final class ProcessGeneration {
             throw new IllegalStateException("Job registration changed before launching " + session);
         }
     }
+
     /** A location may be reused after restore while another pipeline keeps this JVM alive. */
     static final class Deployment {
         final long executionId;
@@ -82,9 +120,26 @@ final class ProcessGeneration {
         JobProcessMetrics.Terminal terminal;
         String failureReason;
         boolean cancelRequested;
+        boolean awaitingReply;
+        // Includes parent-side cancellation and process loss, which have no child sample.
+        boolean reporting;
         boolean dispatched;
 
         final SlotAllocation allocation;
+
+        /**
+         * A terminal already accepted from this child proves it executed the command. Otherwise a
+         * rejected deploy closes the receipt window. Both decisions hold the registry lock.
+         */
+        TaskDeployState resolveDeploy(TaskDeployState reply) {
+            if (terminal != null) {
+                return TaskDeployState.success();
+            }
+            if (!reply.isSuccess()) {
+                dispatched = false;
+            }
+            return reply;
+        }
 
         Deployment(long executionId, SlotAllocation allocation, OwnershipClaim claim) {
             this.allocation = allocation;

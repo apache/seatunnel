@@ -31,8 +31,8 @@ import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
-import org.apache.seatunnel.engine.server.process.ProcessGeneration.Deployment;
-import org.apache.seatunnel.engine.server.process.ProcessGeneration.RetainedExecution;
+import org.apache.seatunnel.engine.server.process.JobProcessGeneration.Deployment;
+import org.apache.seatunnel.engine.server.process.JobProcessGeneration.RetainedExecution;
 import org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel;
 import org.apache.seatunnel.engine.server.process.lease.ExecutionLeases;
 import org.apache.seatunnel.engine.server.task.error.StateStoreErrorHandlerCounter;
@@ -42,6 +42,7 @@ import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupAddressOper
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.CloseIdleReaderOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.LastCheckpointNotifyOperation;
+import org.apache.seatunnel.engine.server.task.operation.source.RestoredSplitOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.cluster.Address;
@@ -55,17 +56,17 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /** Decodes child requests and routes them to the Worker, Master or owning member. */
-final class ProcessEndpoint {
-    private final ProcessBackend backend;
-    private final ProcessReports reports;
+final class JobProcessRequestHandler {
+    private final JobProcessBackend backend;
+    private final JobProcessReportHandler reports;
     private final NodeEngineImpl node;
     private final TaskExecutionService owner;
     private final EngineStateStores stores;
     private final long leaseMillis;
 
-    ProcessEndpoint(
-            ProcessBackend backend,
-            ProcessReports reports,
+    JobProcessRequestHandler(
+            JobProcessBackend backend,
+            JobProcessReportHandler reports,
             NodeEngineImpl node,
             TaskExecutionService owner,
             EngineStateStores stores,
@@ -171,7 +172,7 @@ final class ProcessEndpoint {
     }
 
     /**
-     * Handles child-to-parent IPC child.commands. Rejects any command if the child is no longer the
+     * Handles child-to-parent IPC commands. Rejects any command if the child is no longer the
      * current generation. Runs on the lease pool for {@code lease}, control pool for {@code
      * status}, local receipt pool for {@code terminal}, and handler pool for task/metrics/counter
      * RPCs.
@@ -223,8 +224,10 @@ final class ProcessEndpoint {
                         || !terminal.getExecutionState().isEndState()) {
                     throw new IOException("Invalid terminal for job " + jobId);
                 }
-                boolean hasSnapshot = data.readObject();
-                if (hasSnapshot) {
+                Boolean hasSnapshot = data.readObject();
+                if (hasSnapshot == null) {
+                    reports.acceptEncodingFailure(child, terminal, data.readObject());
+                } else if (hasSnapshot) {
                     receiveMetrics(child, data, JobProcessMetrics.Report.terminal(), terminal);
                 } else {
                     reports.acceptTerminal(child, terminal, null);
@@ -263,12 +266,19 @@ final class ProcessEndpoint {
         if (!(op instanceof TracingOperation) || !((TracingOperation) op).targetsJob(jobId)) {
             throw new IOException("Invalid task destination for job " + jobId);
         }
+        if (op instanceof RestoredSplitOperation) {
+            RestoredSplitOperation splits = (RestoredSplitOperation) op;
+            if (!splits.isReadinessCheck() && splits.getExpectedExecutionId() == null) {
+                throw new IOException("Unbound restored splits for job " + jobId);
+            }
+        }
         Address member = data.readObject();
         // A split request can synchronously assign a split whose reader sends an
         // event back to the enumerator. Re-entering Hazelcast for each local hop
         // would pin one generic operation thread per nested call.
         if (node.getThisAddress().equals(member)) {
-            return child.commands.invoke(op, node.getThisAddress()).get(55, TimeUnit.SECONDS);
+            return backend.forward(child, (TracingOperation) op, node.getThisAddress())
+                    .get(55, TimeUnit.SECONDS);
         }
         return NodeEngineUtil.sendOperationToMemberNode(node, op, member).get(55, TimeUnit.SECONDS);
     }

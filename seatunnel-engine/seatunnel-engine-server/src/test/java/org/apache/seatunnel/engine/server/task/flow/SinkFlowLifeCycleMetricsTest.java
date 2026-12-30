@@ -35,6 +35,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
+import org.apache.seatunnel.engine.server.task.record.Barrier;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -199,6 +200,63 @@ class SinkFlowLifeCycleMetricsTest {
             Assertions.assertSame(denied, closeFailure.getCause().getCause());
         }
         Mockito.verify(child).close();
+    }
+
+    @Test
+    void revokedDuringPrepareCannotStartAnExternalRollbackOrAcknowledgeTheBarrier()
+            throws Exception {
+        AtomicBoolean revoked = new AtomicBoolean();
+        IllegalStateException denied = new IllegalStateException("execution revoked");
+        TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
+        Mockito.when(context.getExecutionLease())
+                .thenReturn(
+                        () -> {
+                            if (revoked.get()) {
+                                throw denied;
+                            }
+                        });
+        SeaTunnelTask task = Mockito.mock(SeaTunnelTask.class);
+        Mockito.when(task.getExecutionContext()).thenReturn(context);
+        MultiTableSink sink = Mockito.mock(MultiTableSink.class);
+        SinkAction<
+                        SeaTunnelRow,
+                        MultiTableState,
+                        MultiTableCommitInfo,
+                        MultiTableAggregatedCommitInfo>
+                action =
+                        new SinkAction<>(
+                                7L, "sink", sink, Collections.emptySet(), Collections.emptySet());
+        var flow =
+                new SinkFlowLifeCycle<>(
+                        action,
+                        TASK_LOCATION,
+                        0,
+                        task,
+                        null,
+                        false,
+                        new CompletableFuture<>(),
+                        new SeaTunnelMetricsContext());
+        SinkWriter<?, ?, ?> writer = Mockito.mock(SinkWriter.class);
+        setWriter(flow, writer);
+        Barrier barrier = Mockito.mock(Barrier.class);
+        Mockito.when(barrier.getId()).thenReturn(17L);
+        Mockito.when(barrier.snapshot()).thenReturn(true);
+        IllegalStateException failure = new IllegalStateException("prepare failed");
+        Mockito.doAnswer(
+                        call -> {
+                            revoked.set(true);
+                            throw failure;
+                        })
+                .when(writer)
+                .prepareCommit(17L);
+
+        Assertions.assertSame(
+                failure,
+                Assertions.assertThrows(
+                        IllegalStateException.class, () -> flow.received(new Record<>(barrier))));
+        Assertions.assertArrayEquals(new Throwable[] {denied}, failure.getSuppressed());
+        Mockito.verify(writer, Mockito.never()).abortPrepare();
+        Mockito.verify(task, Mockito.never()).ack(barrier);
     }
 
     private static void setWriter(SinkFlowLifeCycle<?, ?, ?, ?> flow, SinkWriter<?, ?, ?> writer)

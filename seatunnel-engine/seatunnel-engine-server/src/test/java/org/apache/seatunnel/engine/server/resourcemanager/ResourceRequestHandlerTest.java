@@ -24,6 +24,7 @@ import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.JobRunIdentity;
+import org.apache.seatunnel.engine.server.dag.physical.ResourceUtils;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
@@ -32,6 +33,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotRequestId;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
@@ -72,6 +74,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -558,9 +561,11 @@ class ResourceRequestHandlerTest {
                 new ResourceRequestHandler(
                         42L,
                         Collections.singletonList(requested),
-                        workers,
+                        () -> workers,
                         new AbstractResourceManager(null, new EngineConfig()) {},
-                        new RandomStrategy());
+                        new RandomStrategy(),
+                        new JobRunIdentity(1L, UUID.randomUUID()),
+                        null);
         for (boolean dynamic : new boolean[] {false, true}) {
             worker.setDynamicSlot(dynamic);
             worker.setProcessCapacity(
@@ -574,6 +579,189 @@ class ResourceRequestHandlerTest {
     }
 
     @Test
+    void onlyMissingHeapOptionsSelectTheWorkerDefault() {
+        String key = "job.process.heap.mb";
+        assertNull(ResourceUtils.requestedHeapMb(null));
+        assertNull(ResourceUtils.requestedHeapMb(Map.of()));
+        assertEquals(2048, ResourceUtils.requestedHeapMb(Map.of(key, " 2048 ")));
+        assertEquals(0, ResourceUtils.requestedHeapMb(Collections.singletonMap(key, null)));
+        assertEquals(0, ResourceUtils.requestedHeapMb(Map.of(key, " ")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void heapRequestFiltersOnlyProcessWorkersBeforeSlotSelection(boolean dynamic) throws Exception {
+        Address small = new Address("localhost", 5801);
+        Address large = new Address("localhost", 5802);
+        ConcurrentMap<Address, WorkerProfile> candidates = workers(small);
+        candidates.putAll(workers(large));
+        for (WorkerProfile worker : candidates.values()) {
+            worker.setDynamicSlot(dynamic);
+            worker.setProcessCapacity(1, Set.of(), Set.of(), null);
+            worker.setProcessHeapLimitMb(worker.getAddress().equals(small) ? 1024 : 4096);
+        }
+        ResourceProfile resource = new ResourceProfile();
+        AbstractResourceManager manager = new AbstractResourceManager(null, new EngineConfig()) {};
+        JobRunIdentity run = new JobRunIdentity(1L, UUID.randomUUID());
+        Integer heap = ResourceUtils.requestedHeapMb(Map.of("job.process.heap.mb", "2048"));
+        ResourceRequestHandler constrained =
+                new ResourceRequestHandler(
+                        42L,
+                        List.of(resource),
+                        () -> candidates,
+                        manager,
+                        new RandomStrategy(),
+                        run,
+                        heap);
+        assertSame(
+                candidates.get(large), constrained.preCheckWorkerResource(resource).orElseThrow());
+        candidates.remove(large);
+        assertFalse(constrained.preCheckWorkerResource(resource).isPresent());
+
+        ResourceRequestHandler defaults =
+                new ResourceRequestHandler(
+                        42L,
+                        List.of(resource),
+                        () -> candidates,
+                        manager,
+                        new RandomStrategy(),
+                        run,
+                        ResourceUtils.requestedHeapMb(Map.of()));
+        assertSame(candidates.get(small), defaults.preCheckWorkerResource(resource).orElseThrow());
+        ResourceRequestHandler noRun =
+                new ResourceRequestHandler(
+                        42L, List.of(resource), candidates, manager, new RandomStrategy());
+        assertFalse(noRun.preCheckWorkerResource(resource).isPresent());
+        ResourceRequestHandler malformed =
+                new ResourceRequestHandler(
+                        42L,
+                        List.of(resource),
+                        () -> candidates,
+                        manager,
+                        new RandomStrategy(),
+                        run,
+                        ResourceUtils.requestedHeapMb(Map.of("job.process.heap.mb", "abc")));
+        assertFalse(malformed.preCheckWorkerResource(resource).isPresent());
+
+        WorkerProfile threadWorker = workers(small).get(small);
+        threadWorker.setDynamicSlot(dynamic);
+        candidates.put(small, threadWorker);
+        assertSame(threadWorker, constrained.preCheckWorkerResource(resource).orElseThrow());
+        assertSame(threadWorker, noRun.preCheckWorkerResource(resource).orElseThrow());
+        assertSame(threadWorker, malformed.preCheckWorkerResource(resource).orElseThrow());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void smallerHeapFitsWhenDefaultProcessCannotStart(boolean dynamic) throws Exception {
+        Address address = new Address("localhost", 5801);
+        ConcurrentMap<Address, WorkerProfile> candidates = workers(address);
+        WorkerProfile worker = candidates.get(address);
+        worker.setDynamicSlot(dynamic);
+        worker.setProcessCapacity(0, Set.of(41L, 43L), Set.of(41L), "insufficient memory");
+        worker.setProcessHeapLimitMb(512);
+        worker.setNewJobHeapLimitMb(256);
+        ResourceProfile resource = new ResourceProfile();
+        ResourceRequestHandler handler =
+                new ResourceRequestHandler(
+                        42L,
+                        List.of(resource),
+                        () -> candidates,
+                        new AbstractResourceManager(null, new EngineConfig()) {},
+                        new RandomStrategy(),
+                        new JobRunIdentity(1L, UUID.randomUUID()),
+                        192);
+        assertFalse(worker.accepts(42L));
+        assertSame(worker, handler.preCheckWorkerResource(resource).orElseThrow());
+        assertEquals("insufficient memory", worker.processRejection(42L, 257));
+        worker.setNewJobHeapLimitMb(0);
+        assertFalse(handler.preCheckWorkerResource(resource).isPresent());
+        assertNull(worker.processRejection(41L, 512));
+        assertNotNull(worker.processRejection(43L, 192));
+    }
+
+    @Test
+    void takeoverOnlyChecksUnconsumedGrantsFromEarlierActivations() throws Exception {
+        Address address = new Address("localhost", 5801);
+        UUID master = UUID.randomUUID();
+        UUID member = UUID.randomUUID();
+        ProcessSlotRequests current = new ProcessSlotRequests(master);
+        String active = current.prefix(UUID.randomUUID().toString());
+        String prior = SlotRequestId.namespace(master) + UUID.randomUUID();
+        ResourceProfile resource = new ResourceProfile();
+        SlotProfile pending =
+                new SlotProfile(
+                        address, 1, resource, SlotRequestId.allocation(member, active + ":0"));
+        SlotProfile previous =
+                new SlotProfile(
+                        address, 2, resource, SlotRequestId.allocation(member, prior + ":0"));
+        SlotProfile consumed =
+                new SlotProfile(
+                        address, 3, resource, SlotRequestId.allocation(member, prior + ":1"));
+        SlotProfile malformed =
+                new SlotProfile(address, 4, resource, previous.getSequence() + ":extra");
+        SlotProfile stale =
+                new SlotProfile(
+                        address,
+                        5,
+                        resource,
+                        SlotRequestId.allocation(UUID.randomUUID(), prior + ":2"));
+        WorkerProfile snapshot = workers(address).get(address);
+        snapshot.setAssignedSlots(
+                new SlotProfile[] {pending, previous, consumed, malformed, stale});
+        snapshot.setProcessCapacity(0, Set.of(), Set.of(), null);
+        for (SlotProfile slot : snapshot.getAssignedSlots()) {
+            slot.assign(42L);
+            if (slot != consumed) {
+                snapshot.markUnclaimed(slot.getSlotID());
+            }
+        }
+
+        current.begin(active);
+        assertTrue(current.claimOrphans(snapshot, member).isEmpty());
+        assertTrue(current.previousGrants(snapshot, member, job -> false).isEmpty());
+        assertEquals(
+                Set.of(previous.getSequence()),
+                current.previousGrants(snapshot, member, job -> job == 42L));
+        current.finish(active, List.of(pending));
+        assertTrue(current.claimOrphans(snapshot, member).isEmpty());
+        ProcessSlotRequests next = new ProcessSlotRequests(master);
+        assertEquals(
+                Set.of(previous.getSequence(), pending.getSequence()),
+                next.previousGrants(snapshot, member, job -> true));
+    }
+
+    @Test
+    void processGrantWithoutPermissionLimitIsReleasedBeforeConfirmation() throws Exception {
+        Address address = new Address("localhost", 5801);
+        String id = SlotRequestId.namespace(UUID.randomUUID()) + UUID.randomUUID() + ":0";
+        SlotProfile slot =
+                new SlotProfile(
+                        address,
+                        1,
+                        new ResourceProfile(),
+                        SlotRequestId.allocation(UUID.randomUUID(), id));
+        slot.assign(42L);
+        AtomicReference<SlotProfile> released = new AtomicReference<>();
+        AbstractResourceManager manager =
+                new AbstractResourceManager(null, new EngineConfig()) {
+                    @Override
+                    public CompletableFuture<Void> releaseResource(
+                            long jobId, SlotProfile profile) {
+                        released.set(profile);
+                        return CompletableFuture.completedFuture(null);
+                    }
+                };
+        SlotAndWorkerProfile reply = new SlotAndWorkerProfile(workers(address).get(address), slot);
+        CompletionException failure =
+                assertThrows(
+                        CompletionException.class,
+                        () -> manager.confirmProcessSlot(42L, address, id, reply).join());
+        assertTrue(failure.getCause().getMessage().contains("lease hard limit"));
+        assertSame(slot, released.get());
+    }
+
+    @Test
     void taggedRetryUsesCurrentProcessCapacity() throws Exception {
         Address first = new Address("localhost", 5801);
         Address second = new Address("localhost", 5802);
@@ -582,7 +770,8 @@ class ResourceRequestHandlerTest {
         List<Address> requests = new ArrayList<>();
         List<RequestSlotOperation> operations = new ArrayList<>();
         JobRunIdentity run = new JobRunIdentity(1L, UUID.randomUUID());
-        SlotProfile granted = slot(second, 1);
+        SlotProfile granted =
+                new SlotProfile(second, 1, new ResourceProfile(), "sequence-1", 15000L);
         granted.assign(42L);
         AbstractResourceManager manager =
                 new AbstractResourceManager(null, new EngineConfig()) {
@@ -607,7 +796,7 @@ class ResourceRequestHandlerTest {
         manager.registerWorker.put(first, taggedProcessWorker(first, tags, 1, true));
         manager.registerWorker.put(second, taggedProcessWorker(second, tags, 1, false));
         CompletableFuture<SlotProfile> allocation =
-                manager.applyResource(42L, new ResourceProfile(), tags, run);
+                manager.applyResource(42L, new ResourceProfile(), tags, run, 2048);
         assertEquals(List.of(first), requests);
 
         // Capacity moves to the second worker while the first request is in flight.
@@ -620,6 +809,8 @@ class ResourceRequestHandlerTest {
                 requestId, ReflectionUtils.getField(operations.get(1), "requestId").orElseThrow());
         for (RequestSlotOperation operation : operations) {
             assertEquals(run, ReflectionUtils.getField(operation, "run").orElseThrow());
+            assertEquals(
+                    2048, ReflectionUtils.getField(operation, "requestedHeapMb").orElseThrow());
         }
     }
 
@@ -629,6 +820,7 @@ class ResourceRequestHandlerTest {
         worker.setAttributes(tags);
         worker.setDynamicSlot(true);
         worker.setProcessCapacity(available ? 1 : 0, Set.of(), Set.of(), null);
+        worker.setProcessHeapLimitMb(4096);
         worker.recordProcessUsage(available ? 0 : 1, 0, address.toString(), sequence, 0);
         return worker;
     }

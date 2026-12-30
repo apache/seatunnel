@@ -29,7 +29,15 @@ public interface SlotAdmission {
         return reserve(jobId, null, sequence);
     }
 
-    boolean reserve(long jobId, JobRunIdentity run, String sequence);
+    default boolean reserve(long jobId, JobRunIdentity run, String sequence) {
+        return reserve(jobId, run, sequence, null);
+    }
+
+    /** The heap request applies once per job run on this Worker. Null selects its local default. */
+    boolean reserve(long jobId, JobRunIdentity run, String sequence, Integer requestedHeapMb);
+
+    /** Maximum lifetime of a permission issued under this reservation, measured in milliseconds. */
+    long leaseHardLimitMillis();
 
     boolean owns(long jobId, JobRunIdentity run, String sequence);
 

@@ -17,17 +17,12 @@
 
 package org.apache.seatunnel.engine.server;
 
-import org.apache.seatunnel.shade.com.google.common.collect.Lists;
-
 import org.apache.seatunnel.api.common.metrics.MetricTags;
 import org.apache.seatunnel.api.event.Event;
-import org.apache.seatunnel.api.tracing.MDCExecutorService;
-import org.apache.seatunnel.api.tracing.MDCScheduledExecutorService;
 import org.apache.seatunnel.api.tracing.MDCTracer;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.StringFormatUtils;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
-import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
@@ -38,6 +33,7 @@ import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.ExecutionBackend;
+import org.apache.seatunnel.engine.server.execution.ExecutionSnapshot;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.SlotAdmission;
@@ -50,7 +46,6 @@ import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroup;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
-import org.apache.seatunnel.engine.server.execution.TaskGroupUtils;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TaskRuntimeGateway;
 import org.apache.seatunnel.engine.server.execution.TaskTracker;
@@ -75,8 +70,6 @@ import com.hazelcast.internal.metrics.MetricsCollectionContext;
 import com.hazelcast.internal.metrics.MetricsRegistry;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.serialization.InternalSerializationService;
-import com.hazelcast.internal.serialization.SerializationService;
-import com.hazelcast.jet.impl.execution.init.CustomClassLoadedObject;
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -85,10 +78,8 @@ import lombok.NonNull;
 import lombok.SneakyThrows;
 
 import java.net.URL;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -96,7 +87,6 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -106,7 +96,6 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -115,15 +104,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
-import java.util.stream.Stream;
 
 import static com.hazelcast.jet.impl.util.ExceptionUtil.withTryCatch;
-import static com.hazelcast.jet.impl.util.Util.uncheckRun;
 import static java.lang.Thread.currentThread;
 import static java.util.Collections.emptyList;
 import static java.util.concurrent.Executors.newCachedThreadPool;
-import static java.util.stream.Collectors.partitioningBy;
-import static java.util.stream.Collectors.toList;
 import static org.apache.seatunnel.api.common.metrics.MetricTags.JOB_ID;
 import static org.apache.seatunnel.api.common.metrics.MetricTags.PIPELINE_ID;
 import static org.apache.seatunnel.api.common.metrics.MetricTags.TASK_GROUP_ID;
@@ -131,29 +116,9 @@ import static org.apache.seatunnel.api.common.metrics.MetricTags.TASK_GROUP_LOCA
 import static org.apache.seatunnel.api.common.metrics.MetricTags.TASK_ID;
 
 /**
- * This class is responsible for the execution of the Task.
- *
- * <p>TaskExecutionService manages the lifecycle of task execution in the SeaTunnel engine. It
- * handles:
- *
- * <ul>
- *   <li>Task deployment and deserialization.
- *   <li>Task execution using cooperative multitasking (CooperativeTaskWorker) and blocking workers
- *       (BlockingWorker).
- *   <li>Class loader management for connector jars.
- *   <li>Task cancellation and cleanup.
- *   <li>Metrics collection and reporting.
- * </ul>
- *
- * <p>The service supports two execution modes:
- *
- * <ul>
- *   <li>Thread-share mode: Tasks share a common thread pool and are executed cooperatively.
- *   <li>Blocking mode: Tasks run in dedicated threads for blocking operations.
- * </ul>
- *
- * <p>Tasks are organized into TaskGroups, each tracked by a TaskGroupExecutionTracker that monitors
- * execution state and handles completion/cancellation.
+ * Owns the Worker's deployment registry and routes task commands to the selected backend. A JVM
+ * that runs tasks also has one {@link TaskGroupRuntime}. A parent Worker that only coordinates
+ * isolated processes has no local task scheduler.
  */
 public class TaskExecutionService implements DynamicMetricsProvider {
 
@@ -167,7 +132,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     private final WorkerTerminalReporter terminalReporter;
     private final TaskRuntimeGateway runner;
     private final ExecutorService terminalExecutor;
-    private final SerializationService serializer;
+    private final TaskGroupRuntime runtime;
 
     /** Shared engine context exposing state-store abstractions. */
     private final SeaTunnelEngineContext engineContext;
@@ -181,17 +146,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     /** Flag indicating whether the service is running. */
     private volatile boolean isRunning = true;
 
-    /** Queue for tasks that can share threads (cooperative multitasking). */
-    private final LinkedBlockingDeque<TaskTracker> threadShareTaskQueue =
-            new LinkedBlockingDeque<>();
-
     /** Executor service for running task workers. */
     private final ExecutorService executorService =
             newCachedThreadPool(new BlockingTaskThreadFactory());
-
-    /** Supplier for creating and running new BusWork threads. */
-    private final RunBusWorkSupplier runBusWorkSupplier =
-            new RunBusWorkSupplier(executorService, threadShareTaskQueue);
 
     /**
      * The single active deployment for each logical task-group location.
@@ -260,9 +217,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     /** Scheduled executor for periodic tasks like metrics backup. */
     private final ScheduledExecutorService scheduledExecutorService;
 
-    /** Client for managing connector packages on the server. */
-    private final ScheduledThreadPoolExecutor timerFlushWorker;
-
+    /** Resolves connector packages on the Worker before a child receives its deployment. */
     private final ServerConnectorPackageClient serverConnectorPackageClient;
 
     /** Service for reporting events. */
@@ -293,7 +248,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         seaTunnelConfig = factory.config;
         this.runner = null;
         this.terminalExecutor = executorService;
-        this.serializer = nodeEngine.getSerializationService();
+
         this.hzInstanceName = nodeEngine.getHazelcastInstance().getName();
         this.nodeEngine = nodeEngine;
         this.terminalReporter = new WorkerTerminalReporter(nodeEngine, () -> isRunning);
@@ -307,27 +262,27 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         .withTag(MetricTags.SERVICE, this.getClass().getSimpleName());
         registry.registerStaticMetrics(descriptor, this);
 
-        scheduledExecutorService = Executors.newSingleThreadScheduledExecutor();
-        scheduledExecutorService.scheduleAtFixedRate(
-                this::updateMetricsContextInImap,
-                0,
-                seaTunnelConfig.getEngineConfig().getJobMetricsBackupInterval(),
-                TimeUnit.SECONDS);
-
         serverConnectorPackageClient =
                 new ServerConnectorPackageClient(nodeEngine, seaTunnelConfig);
-
         this.eventService = eventService;
         this.execution = factory.bind(this, engineContext, executorService);
-
-        int timerPoolSize = seaTunnelConfig.getEngineConfig().getTimerFlushPoolSize();
-        timerFlushWorker =
-                new ScheduledThreadPoolExecutor(timerPoolSize, new TimerFlushThreadFactory());
-        timerFlushWorker.setRemoveOnCancelPolicy(true);
-        timerFlushWorker.setRejectedExecutionHandler(new ThreadPoolExecutor.CallerRunsPolicy());
+        this.runtime =
+                factory.runsTasksLocally()
+                        ? new TaskGroupRuntime(
+                                seaTunnelConfig,
+                                classLoaderService,
+                                nodeEngine.getSerializationService(),
+                                hzInstanceName,
+                                false)
+                        : null;
+        // Publish the periodic callback only after all local services have been constructed.
+        scheduledExecutorService = scheduleMetrics(0);
     }
 
-    /** Child runtime uses the same task trackers, queues and class loaders without a member. */
+    /**
+     * A child binds the local runtime directly. Re-entering Worker discovery here could start
+     * another JVM for the very same deployment.
+     */
     public TaskExecutionService(
             TaskRuntimeGateway runner,
             SeaTunnelConfig config,
@@ -338,7 +293,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         this.terminalExecutor =
                 Executors.newSingleThreadExecutor(
                         task -> new Thread(task, "job-terminal-reporter"));
-        this.serializer = serializer;
+
         this.execution = localExecution();
         this.seaTunnelConfig = config;
         this.hzInstanceName = "job-" + ProcessHandle.current().pid();
@@ -351,17 +306,19 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 new DefaultClassLoaderService(
                         config.getEngineConfig().isClassloaderCacheMode(), null);
         this.logger = Logger.getLogger(TaskExecutionService.class);
-        this.timerFlushWorker =
-                new ScheduledThreadPoolExecutor(
-                        config.getEngineConfig().getTimerFlushPoolSize(),
-                        new TimerFlushThreadFactory());
-        timerFlushWorker.setRemoveOnCancelPolicy(true);
-        this.scheduledExecutorService = Executors.newSingleThreadScheduledExecutor();
-        scheduledExecutorService.scheduleAtFixedRate(
+        this.runtime =
+                new TaskGroupRuntime(config, classLoaderService, serializer, hzInstanceName, true);
+        this.scheduledExecutorService = scheduleMetrics(1);
+    }
+
+    private ScheduledExecutorService scheduleMetrics(long delaySeconds) {
+        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+        scheduler.scheduleAtFixedRate(
                 this::updateMetricsContextInImap,
-                1,
-                config.getEngineConfig().getJobMetricsBackupInterval(),
+                delaySeconds,
+                seaTunnelConfig.getEngineConfig().getJobMetricsBackupInterval(),
                 TimeUnit.SECONDS);
+        return scheduler;
     }
 
     private TaskExecutionContext createTaskExecutionContext(
@@ -416,16 +373,21 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     }
 
     public Object probeExecution(TaskGroupLocation location, Long expectedId) {
-        return execution.probe.apply(location, expectedId);
+        return execution.probe.apply(location, expectedId).probe(expectedId);
     }
 
-    final Object probeLocalExecution(TaskGroupLocation location, Long expectedId) {
+    /** A deployment may be owned and cancelable before the child confirms acceptance. */
+    public Object probeDeployment(TaskGroupLocation location, Long expectedId) {
+        return execution.probe.apply(location, expectedId).deploymentProbe(expectedId);
+    }
+
+    final ExecutionSnapshot probeLocalExecution(TaskGroupLocation location, Long expectedId) {
         TaskGroupContext current = executionContexts.get(location);
-        if (current != null) {
-            return expectedId == null || current.getExecutionId() == expectedId;
-        }
-        Long pending = pendingTerminals.get(location);
-        return pending == null ? Boolean.FALSE : pending;
+        TaskGroupContext retained = finishedExecutionContexts.get(location);
+        return new ExecutionSnapshot(
+                current == null ? null : current.getExecutionId(),
+                pendingTerminals.get(location),
+                retained == null ? null : retained.getExecutionId());
     }
 
     /** Include live subprocess deployments in master-side reconciliation and cancellation. */
@@ -446,9 +408,11 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         return nodeEngine;
     }
 
-    /** Starts the task execution service by creating initial cooperative task worker threads. */
+    /** Start the cooperative scheduler only in a JVM that executes tasks. */
     public void start() {
-        runBusWorkSupplier.runNewBusWork(false);
+        if (runtime != null) {
+            new RunBusWorkSupplier(executorService, runtime.sharedQueue()).runNewBusWork(false);
+        }
     }
 
     /**
@@ -465,7 +429,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             }
             executorService.shutdownNow();
             scheduledExecutorService.shutdown();
-            timerFlushWorker.shutdown();
+            if (runtime != null) {
+                runtime.close();
+            }
         }
     }
 
@@ -513,103 +479,6 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     }
 
     /**
-     * Submits tasks to the thread-share queue for cooperative execution. Each task is wrapped in a
-     * TaskTracker and initialized before being added to the queue.
-     *
-     * @param taskGroupExecutionTracker the tracker for the task group execution
-     * @param tasks the list of tasks to submit
-     */
-    private void submitThreadShareTask(
-            TaskGroupExecutionTracker taskGroupExecutionTracker, List<Task> tasks) {
-        if (runner != null) {
-            // Cancellation may arrive as soon as the context is published. Every child task
-            // must either reach a worker or count down its group here, even during startup.
-            for (Task task : tasks) {
-                if (!taskGroupExecutionTracker.isStopping()) {
-                    try {
-                        task.init();
-                        threadShareTaskQueue.add(new TaskTracker(task, taskGroupExecutionTracker));
-                        continue;
-                    } catch (Exception e) {
-                        taskGroupExecutionTracker.exception(e);
-                        closeUnfinishedTask(task);
-                    }
-                }
-                taskGroupExecutionTracker.taskDone(task);
-            }
-            return;
-        }
-        Stream<TaskTracker> taskTrackerStream =
-                tasks.stream()
-                        .map(
-                                t -> {
-                                    if (!taskGroupExecutionTracker
-                                            .executionCompletedExceptionally()) {
-                                        try {
-                                            TaskTracker taskTracker =
-                                                    new TaskTracker(t, taskGroupExecutionTracker);
-                                            taskTracker.task.init();
-                                            return taskTracker;
-                                        } catch (Exception e) {
-                                            taskGroupExecutionTracker.exception(e);
-                                            taskGroupExecutionTracker.taskDone(t);
-                                        }
-                                    }
-                                    return null;
-                                });
-        if (!taskGroupExecutionTracker.executionCompletedExceptionally()) {
-            taskTrackerStream.forEach(threadShareTaskQueue::add);
-        }
-    }
-
-    /**
-     * Submits tasks to the executor service for blocking execution. Each task runs in a dedicated
-     * thread using BlockingWorker. A CountDownLatch is used to ensure all workers have started
-     * before returning.
-     *
-     * @param taskGroupExecutionTracker the tracker for the task group execution
-     * @param tasks the list of tasks to submit
-     */
-    private void submitBlockingTask(
-            TaskGroupExecutionTracker taskGroupExecutionTracker, List<Task> tasks) {
-        MDCExecutorService mdcExecutorService = MDCTracer.tracing(executorService);
-
-        CountDownLatch startedLatch = new CountDownLatch(tasks.size());
-        List<Future<?>> blockingFutures =
-                tasks.stream()
-                        .map(
-                                t ->
-                                        new BlockingWorker(
-                                                new TaskTracker(t, taskGroupExecutionTracker),
-                                                startedLatch))
-                        .map(
-                                r ->
-                                        new NamedTaskWrapper(
-                                                r,
-                                                "BlockingWorker-"
-                                                        + taskGroupExecutionTracker.taskGroup
-                                                                .getTaskGroupLocation()))
-                        .map(mdcExecutorService::submit)
-                        .collect(toList());
-
-        // Do not return from this method until all workers have started. Otherwise,
-        // on cancellation there is a race where the executor might not have started
-        // the worker yet. This would result in taskletDone() never being called for
-        // a worker.
-        try {
-            uncheckRun(startedLatch::await);
-        } finally {
-            // Early failure cleanup must not cancel a worker before run() releases startedLatch.
-            // Publish the futures after startup, then honor any failure or cancellation received
-            // while waiting so already-running tasks are still interrupted.
-            taskGroupExecutionTracker.blockingFutures = blockingFutures;
-            if (taskGroupExecutionTracker.executionCompletedExceptionally()) {
-                taskGroupExecutionTracker.cancelAllTask();
-            }
-        }
-    }
-
-    /**
      * Deploys a task from serialized data.
      *
      * @param taskImmutableInformation serialized task information
@@ -638,6 +507,24 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 throw new WrongTargetSlotException("Another execution owns allocation " + sequence);
             }
         }
+    }
+
+    /**
+     * Close admission before cancelling the exact deployment. A child can finish or fail startup
+     * during cancellation, so only its post-cancel snapshot can tell the Master to keep waiting.
+     * The thread backend keeps its original pre-cancel reply.
+     */
+    public boolean cancelAllocated(TaskGroupLocation location, long executionId, String sequence) {
+        closeAllocation(sequence, location, executionId);
+        if (runtime == null) {
+            cancelTaskGroup(location, executionId);
+            return Boolean.TRUE.equals(probeExecution(location, executionId));
+        }
+        boolean active = Boolean.TRUE.equals(probeExecution(location, executionId));
+        if (active) {
+            cancelTaskGroup(location, executionId);
+        }
+        return active;
     }
 
     /** Preserve the allocation token on remote deployments. */
@@ -690,153 +577,75 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     }
 
     private TaskDeployState deployTaskLocal(
-            TaskGroupImmutableInformation taskImmutableInfo, SlotAllocation allocation) {
-        logger.info(
-                String.format(
-                        "received deploying task executionId [%s]",
-                        taskImmutableInfo.getExecutionId()));
-        TaskGroup taskGroup = null;
-        // References owned by this deployment attempt until TaskGroupContext is published.
-        List<Collection<URL>> acquiredClassLoaderJars = new ArrayList<>();
+            TaskGroupImmutableInformation info, SlotAllocation allocation) {
         try {
-            List<Set<ConnectorJarIdentifier>> connectorJarIdentifiersList =
-                    taskImmutableInfo.getConnectorJarIdentifiers();
-            List<Data> taskData = taskImmutableInfo.getTasksData();
-            ConcurrentHashMap<Long, ClassLoader> classLoaders = new ConcurrentHashMap<>();
-            List<Task> tasks = new ArrayList<>();
-            ConcurrentHashMap<Long, Collection<URL>> taskJars = new ConcurrentHashMap<>();
-            for (int i = 0; i < taskData.size(); i++) {
-                Set<URL> jars = new HashSet<>();
-                Set<ConnectorJarIdentifier> connectorJarIdentifiers =
-                        connectorJarIdentifiersList.get(i);
-                if (runner == null && !CollectionUtils.isEmpty(connectorJarIdentifiers)) {
-                    // Prioritize obtaining the jar package file required for the current task
-                    // execution
-                    // from the local, if it does not exist locally, it will be downloaded from the
-                    // master node.
-                    jars =
-                            serverConnectorPackageClient.getConnectorJarFromLocal(
-                                    connectorJarIdentifiers);
-                } else if (!CollectionUtils.isEmpty(taskImmutableInfo.getJars().get(i))) {
-                    jars = taskImmutableInfo.getJars().get(i);
+            TaskGroupContext context =
+                    runtime.load(info, allocation, index -> localJars(info, index));
+            Runnable launch;
+            try {
+                synchronized (this) {
+                    // Only one command can reserve a location. No connector is started here.
+                    launch =
+                            alreadyDeployed(context)
+                                    ? null
+                                    : prepareLocalTask(context, new CompletableFuture<>());
                 }
-                List<URL> classLoaderJars = Lists.newArrayList(jars);
-                ClassLoader classLoader =
-                        classLoaderService.getClassLoader(
-                                taskImmutableInfo.getJobId(), classLoaderJars);
-                acquiredClassLoaderJars.add(classLoaderJars);
-                Task task;
-                if (jars.isEmpty()) {
-                    task = serializer.toObject(taskData.get(i));
-                } else {
-                    task =
-                            CustomClassLoadedObject.deserializeWithCustomClassLoader(
-                                    serializer, classLoader, taskData.get(i));
-                }
-                tasks.add(task);
-                classLoaders.put(task.getTaskID(), classLoader);
-                taskJars.put(task.getTaskID(), classLoaderJars);
+            } catch (Throwable failure) {
+                runtime.recycleClassLoader(context);
+                throw failure;
             }
-            taskGroup =
-                    TaskGroupUtils.createTaskGroup(
-                            taskImmutableInfo.getTaskGroupType(),
-                            taskImmutableInfo.getTaskGroupLocation(),
-                            taskImmutableInfo.getTaskGroupName(),
-                            tasks);
-
-            logger.info(
-                    String.format(
-                            "deploying task %s, executionId [%s]",
-                            taskGroup.getTaskGroupLocation(), taskImmutableInfo.getExecutionId()));
-
-            synchronized (this) {
-                TaskGroupLocation location = taskGroup.getTaskGroupLocation();
-                long id = taskImmutableInfo.getExecutionId();
-                TaskGroupContext active = executionContexts.get(location);
-                TaskGroupContext prior = active;
-                Long pending = pendingTerminals.get(location);
-                if (prior == null) {
-                    prior = finishedExecutionContexts.get(location);
-                }
-                // A replay may arrive after local completion but before the terminal RPC returns.
-                // A different execution must never be acknowledged on behalf of the old one.
-                if (pending != null && pending != id) {
-                    throw new WrongTargetSlotException(
-                            "Terminal report outstanding for " + location);
-                }
-                if (prior != null && (prior.getExecutionId() == id || active != null)) {
-                    if (prior.getExecutionId() != id || prior.getAllocation() != allocation) {
-                        throw new WrongTargetSlotException("Another execution owns " + location);
-                    }
-                    publishIfAssigned(allocation, location, id, () -> {});
-                    for (Collection<URL> jars : taskJars.values()) {
-                        classLoaderService.releaseClassLoader(taskImmutableInfo.getJobId(), jars);
-                    }
-                    acquiredClassLoaderJars.clear();
-                    return TaskDeployState.success();
-                }
-                if (pending != null) {
-                    throw new WrongTargetSlotException("Execution already retired for " + location);
-                }
-                AtomicBoolean classLoaderOwnershipTransferred = new AtomicBoolean();
-                deployLocalTask(
-                        taskImmutableInfo.getExecutionId(),
-                        taskGroup,
-                        classLoaders,
-                        taskJars,
-                        allocation,
-                        () -> classLoaderOwnershipTransferred.set(true),
-                        failure -> {
-                            releaseClassLoadersAfterFailedDeployment(
-                                    taskImmutableInfo.getJobId(), acquiredClassLoaderJars, failure);
-                            acquiredClassLoaderJars.clear();
-                        });
-                // Publication is a monotonic ownership transfer. The context may already have
-                // completed and left executionContexts by the time deployment returns.
-                if (classLoaderOwnershipTransferred.get()) {
-                    // Clearing this local bookkeeping list does not release the classloaders. It
-                    // records that their ownership moved to TaskGroupContext, whose tracker will
-                    // release them when this exact execution finishes.
-                    acquiredClassLoaderJars.clear();
-                }
-                return TaskDeployState.success();
+            if (launch == null) {
+                // A replay or failed initialization published no new tracker to own these jars.
+                runtime.recycleClassLoader(context);
+            } else {
+                launch.run();
             }
-        } catch (Throwable t) {
-            releaseClassLoadersAfterFailedDeployment(
-                    taskImmutableInfo.getJobId(), acquiredClassLoaderJars, t);
+            return TaskDeployState.success();
+        } catch (Throwable failure) {
             logger.severe(
-                    String.format(
-                            "TaskGroupID : %s  deploy error with Exception: %s",
-                            taskGroup != null && taskGroup.getTaskGroupLocation() != null
-                                    ? taskGroup.getTaskGroupLocation().toString()
-                                    : "taskGroupLocation is null",
-                            ExceptionUtils.getMessage(t)));
-            return TaskDeployState.failed(t);
+                    "Task group "
+                            + info.getTaskGroupLocation()
+                            + " deployment failed for execution "
+                            + info.getExecutionId(),
+                    failure);
+            return TaskDeployState.failed(failure);
         }
     }
 
-    /**
-     * Releases classloader references acquired by the current deployment attempt.
-     *
-     * <p>This cleanup only releases references that have not been transferred to a published {@link
-     * TaskGroupContext}. Cleanup failures are added to the deployment failure so all references are
-     * attempted without replacing the original error.
-     */
-    private void releaseClassLoadersAfterFailedDeployment(
-            long jobId,
-            List<Collection<URL>> acquiredClassLoaderJars,
-            Throwable deploymentFailure) {
-        // Release in reverse acquisition order, matching the ownership stack built above.
-        for (int i = acquiredClassLoaderJars.size() - 1; i >= 0; i--) {
-            Collection<URL> jars = acquiredClassLoaderJars.get(i);
-            try {
-                classLoaderService.releaseClassLoader(jobId, jars);
-            } catch (Throwable cleanupFailure) {
-                deploymentFailure.addSuppressed(cleanupFailure);
-                logger.severe(
-                        "Release classloader after failed task deployment failed", cleanupFailure);
-            }
+    /** The parent resolves uploaded connectors once. The child only receives local URLs. */
+    private Collection<URL> localJars(TaskGroupImmutableInformation info, int index) {
+        Set<ConnectorJarIdentifier> identifiers = info.getConnectorJarIdentifiers().get(index);
+        if (runner == null && !CollectionUtils.isEmpty(identifiers)) {
+            return serverConnectorPackageClient.getConnectorJarFromLocal(identifiers);
         }
+        Set<URL> jars = info.getJars().get(index);
+        return jars == null ? emptyList() : jars;
+    }
+
+    /**
+     * A takeover may resend a deployment after its last task finished. Match the original
+     * allocation and execution even when only an outstanding terminal report is visible.
+     */
+    private boolean alreadyDeployed(TaskGroupContext context) {
+        TaskGroupLocation location = context.getTaskGroup().getTaskGroupLocation();
+        long id = context.getExecutionId();
+        TaskGroupContext active = executionContexts.get(location);
+        TaskGroupContext prior = active == null ? finishedExecutionContexts.get(location) : active;
+        Long pending = pendingTerminals.get(location);
+        if (pending != null && pending != id) {
+            throw new WrongTargetSlotException("Terminal report outstanding for " + location);
+        }
+        if (prior != null && (prior.getExecutionId() == id || active != null)) {
+            if (prior.getExecutionId() != id || prior.getAllocation() != context.getAllocation()) {
+                throw new WrongTargetSlotException("Another execution owns " + location);
+            }
+            publishIfAssigned(context.getAllocation(), location, id, () -> {});
+            return true;
+        }
+        if (pending != null) {
+            throw new WrongTargetSlotException("Execution already retired for " + location);
+        }
+        return false;
     }
 
     /**
@@ -868,25 +677,86 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             ConcurrentHashMap<Long, Collection<URL>> jars,
             Runnable onContextPublished,
             Consumer<Throwable> onFailureBeforeContextPublished) {
-        return deployLocalTask(
-                executionId,
-                taskGroup,
-                classLoaders,
-                jars,
-                null,
-                onContextPublished,
-                onFailureBeforeContextPublished);
+        TaskGroupContext context = new TaskGroupContext(executionId, taskGroup, classLoaders, jars);
+        CompletableFuture<TaskExecutionState> result = new CompletableFuture<>();
+        Runnable launch;
+        try {
+            launch = prepareLocalTask(context, result);
+        } catch (WrongTargetSlotException expired) {
+            onFailureBeforeContextPublished.accept(expired);
+            throw expired;
+        }
+        if (launch != null) {
+            onContextPublished.run();
+            launch.run();
+        } else {
+            result.whenComplete(
+                    (state, failure) -> onFailureBeforeContextPublished.accept(failure));
+        }
+        return new PassiveCompletableFuture<>(result);
     }
 
-    private PassiveCompletableFuture<TaskExecutionState> deployLocalTask(
-            long executionId,
+    /**
+     * Publish the cancellation handle and execution-scoped buckets before exposing the active
+     * context. The returned launch runs outside the Worker registry and Slot locks. Initialization
+     * failures before publication use the existing asynchronous terminal reporting path.
+     */
+    private Runnable prepareLocalTask(
+            TaskGroupContext context, CompletableFuture<TaskExecutionState> resultFuture) {
+        TaskGroup taskGroup = context.getTaskGroup();
+        TaskGroupLocation location = taskGroup.getTaskGroupLocation();
+        long executionId = context.getExecutionId();
+        observeCompletion(taskGroup, executionId, resultFuture);
+        TaskGroupRuntime.PreparedTasks prepared;
+        try {
+            prepared =
+                    runtime.prepare(
+                            taskGroup,
+                            task -> createTaskExecutionContext(task, location, executionId));
+        } catch (WrongTargetSlotException expired) {
+            // The expired attempt never started. Do not publish a terminal for it.
+            throw expired;
+        } catch (Throwable failure) {
+            if (runner != null) {
+                runner.finishExecution(location, executionId, false);
+            }
+            resultFuture.completeExceptionally(failure);
+            return null;
+        }
+        CompletableFuture<Void> cancellation = new CompletableFuture<>();
+        TaskGroupExecutionTracker tracker =
+                new TaskGroupExecutionTracker(cancellation, context, resultFuture);
+        publishIfAssigned(
+                context.getAllocation(),
+                location,
+                executionId,
+                () -> {
+                    cancellationFutures.put(context, cancellation);
+                    asyncTasks.put(context, ConcurrentHashMap.newKeySet());
+                    timerFlushFutures.put(context, new ConcurrentHashMap<>());
+                    executionContexts.put(location, context);
+                });
+        return () -> {
+            try {
+                // A replacement was authorized only after the predecessor's callbacks drained.
+                // A lost CLEAN must not strand its loader in a surviving sibling's JVM.
+                if (runner != null) {
+                    TaskGroupContext previous = finishedExecutionContexts.remove(location);
+                    if (previous != null) {
+                        runtime.recycleClassLoader(previous);
+                    }
+                }
+                runtime.submit(tracker, prepared, executorService);
+            } catch (Throwable failure) {
+                resultFuture.completeExceptionally(failure);
+            }
+        };
+    }
+
+    private void observeCompletion(
             TaskGroup taskGroup,
-            ConcurrentHashMap<Long, ClassLoader> classLoaders,
-            ConcurrentHashMap<Long, Collection<URL>> jars,
-            SlotAllocation allocation,
-            Runnable onContextPublished,
-            Consumer<Throwable> onFailureBeforeContextPublished) {
-        CompletableFuture<TaskExecutionState> resultFuture = new CompletableFuture<>();
+            long executionId,
+            CompletableFuture<TaskExecutionState> resultFuture) {
         resultFuture.whenCompleteAsync(
                 withTryCatch(
                         logger,
@@ -918,98 +788,6 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                             }
                         }),
                 MDCTracer.tracing(terminalExecutor));
-        boolean contextPublished = false;
-        try {
-            taskGroup.init();
-            logger.info(
-                    String.format(
-                            "deploying TaskGroup %s init success",
-                            taskGroup.getTaskGroupLocation()));
-            Collection<Task> tasks = taskGroup.getTasks();
-            CompletableFuture<Void> cancellationFuture = new CompletableFuture<>();
-            ConcurrentMap<Long, TaskExecutionContext> taskExecutionContextMap =
-                    new ConcurrentHashMap<>();
-            final Map<Boolean, List<Task>> byCooperation =
-                    tasks.stream()
-                            .peek(
-                                    task -> {
-                                        TaskExecutionContext taskExecutionContext =
-                                                createTaskExecutionContext(
-                                                        task,
-                                                        taskGroup.getTaskGroupLocation(),
-                                                        executionId);
-                                        task.setTaskExecutionContext(taskExecutionContext);
-                                        taskExecutionContextMap.put(
-                                                task.getTaskID(), taskExecutionContext);
-                                    })
-                            .collect(
-                                    partitioningBy(
-                                            t -> {
-                                                ThreadShareMode mode =
-                                                        seaTunnelConfig
-                                                                .getEngineConfig()
-                                                                .getTaskExecutionThreadShareMode();
-                                                if (mode.equals(ThreadShareMode.ALL)) {
-                                                    return true;
-                                                }
-                                                if (mode.equals(ThreadShareMode.OFF)) {
-                                                    return false;
-                                                }
-                                                if (mode.equals(ThreadShareMode.PART)) {
-                                                    return t.isThreadsShare();
-                                                }
-                                                return true;
-                                            }));
-            TaskGroupLocation taskGroupLocation = taskGroup.getTaskGroupLocation();
-            TaskGroupContext context =
-                    new TaskGroupContext(executionId, taskGroup, classLoaders, jars, allocation);
-            TaskGroupExecutionTracker executionTracker =
-                    new TaskGroupExecutionTracker(cancellationFuture, context, resultFuture);
-
-            // Publish a deployment in two phases:
-            //
-            // 1. Register every execution-scoped resource under the new context. These entries are
-            //    invisible to location-based callers because the context is not active yet.
-            // 2. Publish location -> context in executionContexts. All callers first resolve the
-            //    active context from executionContexts and then use that context to find its
-            //    cancellation future, async functions, or timer-flush tasks.
-            //
-            // The executionContexts write must remain last. Once another thread observes this
-            // context through ConcurrentHashMap#get, the preceding resource registrations are also
-            // visible to that thread. Reversing the order would allow cancelTaskGroup() to observe
-            // an active context before its cancellation future exists and lose the cancel request.
-            // Release can race deserialization and task initialization after slot lookup.
-            // Only serialize publication with slot reassignment, never plugin code or startup.
-            publishIfAssigned(
-                    allocation,
-                    taskGroupLocation,
-                    executionId,
-                    () -> {
-                        cancellationFutures.put(context, cancellationFuture);
-                        asyncTasks.put(context, ConcurrentHashMap.newKeySet());
-                        timerFlushFutures.put(context, new ConcurrentHashMap<>());
-                        executionContexts.put(taskGroupLocation, context);
-                    });
-            contextPublished = true;
-            onContextPublished.run();
-            submitThreadShareTask(executionTracker, byCooperation.get(true));
-            submitBlockingTask(executionTracker, byCooperation.get(false));
-            taskGroup.setTasksContext(taskExecutionContextMap);
-            logger.info(
-                    String.format(
-                            "deploying TaskGroup %s success", taskGroup.getTaskGroupLocation()));
-        } catch (Throwable t) {
-            logger.severe(ExceptionUtils.getMessage(t));
-            if (!contextPublished) {
-                onFailureBeforeContextPublished.accept(t);
-                if (t instanceof WrongTargetSlotException) {
-                    // The expired attempt never started. Do not send a terminal event for it.
-                    throw (WrongTargetSlotException) t;
-                }
-            }
-            resultFuture.completeExceptionally(t);
-        }
-        return new PassiveCompletableFuture<>(resultFuture);
     }
 
     /** Order the final publication against release and reset on the worker's slot monitor. */
@@ -1249,10 +1027,13 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             if (active != null && active.getExecutionId() == executionId) {
                 throw new IllegalStateException("Cleanup before execution stopped: " + executionId);
             }
-            finishedExecutionContexts.computeIfPresent(
-                    taskGroupLocation,
-                    (location, context) ->
-                            context.getExecutionId() == executionId ? null : context);
+            TaskGroupContext retained = finishedExecutionContexts.get(taskGroupLocation);
+            if (retained != null
+                    && retained.getExecutionId() == executionId
+                    && finishedExecutionContexts.remove(taskGroupLocation, retained)
+                    && runner != null) {
+                runtime.recycleClassLoader(retained);
+            }
             return java.util.concurrent.CompletableFuture.completedFuture(null);
         }
 
@@ -1436,7 +1217,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         if (logger.isFineEnabled()) {
             ThreadPoolExecutor threadPoolExecutor = (ThreadPoolExecutor) executorService;
             int activeCount = threadPoolExecutor.getActiveCount();
-            int taskQueueSize = threadShareTaskQueue.size();
+            int taskQueueSize = runtime == null ? 0 : runtime.sharedQueue().size();
             long completedTaskCount = threadPoolExecutor.getCompletedTaskCount();
             long taskCount = threadPoolExecutor.getTaskCount();
             logger.fine(
@@ -1491,11 +1272,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             existing.cancel(false);
         }
 
-        MDCScheduledExecutorService mdcTimerFlushWorker = MDCTracer.tracing(timerFlushWorker);
-        Runnable namedCallback = new NamedTaskWrapper(callback, "TimerFlush-" + taskLocation);
-        ScheduledFuture<?> future =
-                mdcTimerFlushWorker.scheduleWithFixedDelay(
-                        namedCallback, intervalMs, intervalMs, TimeUnit.MILLISECONDS);
+        ScheduledFuture<?> future = runtime.scheduleFlush(taskLocation, callback, intervalMs);
         groupFutures.put(taskLocation, future);
         logger.info(
                 String.format(
@@ -1589,100 +1366,6 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      */
     public SeaTunnelConfig getSeaTunnelConfig() {
         return seaTunnelConfig;
-    }
-
-    /** Run fallback close on the task owner, preserving the original failure. */
-    private void closeUnfinishedTask(Task task) {
-        try {
-            task.close();
-        } catch (Throwable failure) {
-            logger.severe("Close task error: " + task, failure);
-        }
-    }
-
-    /**
-     * Worker that executes blocking tasks in a dedicated thread. Each BlockingWorker runs a single
-     * task to completion, suitable for I/O-bound operations that may block.
-     */
-    private final class BlockingWorker implements Runnable {
-
-        private final TaskTracker tracker;
-        private final CountDownLatch startedLatch;
-
-        private BlockingWorker(TaskTracker tracker, CountDownLatch startedLatch) {
-            this.tracker = tracker;
-            this.startedLatch = startedLatch;
-        }
-
-        /**
-         * Executes the blocking task in a dedicated thread. The task runs to completion (or
-         * failure/cancellation) without preemption.
-         *
-         * <p>Execution flow:
-         *
-         * <ol>
-         *   <li>Set up the class loader for the task
-         *   <li>Signal that the worker has started via CountDownLatch
-         *   <li>Initialize the task via {@link Task#init()}
-         *   <li>Execute the task repeatedly via {@link Task#call()} until done
-         *   <li>Handle interrupts and exceptions, notifying the execution tracker
-         *   <li>Clean up by calling {@link Task#close()} if not completed
-         * </ol>
-         */
-        @Override
-        public void run() {
-            TaskExecutionService.TaskGroupExecutionTracker taskGroupExecutionTracker =
-                    tracker.taskGroupExecutionTracker;
-            ClassLoader classLoader =
-                    taskGroupExecutionTracker.context.getClassLoader(tracker.task.getTaskID());
-            ClassLoader oldClassLoader = Thread.currentThread().getContextClassLoader();
-            Thread.currentThread().setContextClassLoader(classLoader);
-            final Task t = tracker.task;
-            ProgressState result = null;
-            try {
-                startedLatch.countDown();
-                t.init();
-                do {
-                    result = t.call();
-                } while (!result.isDone()
-                        && isRunning
-                        && !taskGroupExecutionTracker.executionCompletedExceptionally());
-            } catch (InterruptedException e) {
-                logger.warning(String.format("Interrupted task %d - %s", t.getTaskID(), t));
-                if (taskGroupExecutionTracker.executionException.get() == null
-                        && !taskGroupExecutionTracker.isCancel.get()) {
-                    taskGroupExecutionTracker.exception(e);
-                }
-            } catch (Throwable e) {
-                if (taskGroupExecutionTracker.isCancel.get()) {
-                    logger.warning(String.format("Interrupted task %d - %s", t.getTaskID(), t));
-                } else {
-                    logger.warning("Exception in " + t, e);
-                }
-                taskGroupExecutionTracker.exception(e);
-            } finally {
-                try {
-                    boolean unfinished = result == null || !result.isDone();
-                    if (runner != null) {
-                        // Stop siblings promptly. A replacement must never overlap an old writer.
-                        if (!taskGroupExecutionTracker.isCancel.get()
-                                && taskGroupExecutionTracker.executionCompletedExceptionally()) {
-                            taskGroupExecutionTracker.cancelAllTask();
-                        }
-                        if (unfinished) {
-                            closeUnfinishedTask(t);
-                        }
-                    }
-                    taskGroupExecutionTracker.taskDone(t);
-                    if (runner == null && unfinished) {
-                        // Preserve the thread backend's historical completion order.
-                        closeUnfinishedTask(t);
-                    }
-                } finally {
-                    Thread.currentThread().setContextClassLoader(oldClassLoader);
-                }
-            }
-        }
     }
 
     /**
@@ -1885,7 +1568,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     }
                 }
                 if (!done && group.isStopping()) {
-                    closeUnfinishedTask(tracker.task);
+                    runtime.closeUnfinishedTask(tracker.task);
                     Thread.interrupted();
                     return true;
                 }
@@ -2039,7 +1722,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         /**
          * Cancels tasks and background work owned by this tracker, regardless of active generation.
          */
-        private void cancelAllTask() {
+        void cancelAllTask() {
             if (runner != null) {
                 runner.finishExecution(
                         taskGroup.getTaskGroupLocation(), context.getExecutionId(), false);
@@ -2169,14 +1852,6 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             }
         }
 
-        private void recycleClassLoader(
-                TaskGroupLocation taskGroupLocation, TaskGroupContext context) {
-            context.setClassLoaders(null);
-            for (Collection<URL> jars : context.getJars().values()) {
-                classLoaderService.releaseClassLoader(taskGroupLocation.getJobId(), jars);
-            }
-        }
-
         /**
          * Finishes this deployment without removing a newer deployment at the same location.
          *
@@ -2215,10 +1890,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                 "Task group %s execution %s finished after it was superseded",
                                 taskGroupLocation, context.getExecutionId()));
             }
-            try {
-                recycleClassLoader(taskGroupLocation, context);
-            } catch (Throwable t) {
-                logger.severe("recycle classloader failed", t);
+            // Successful child callbacks still use this context until exact cleanup.
+            if (runner == null || !activeGeneration.get() || isStopping()) {
+                runtime.recycleClassLoader(context);
             }
             try {
                 cancelAsyncFunctionFutures(context);
@@ -2232,7 +1906,19 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             }
         }
 
-        private boolean isStopping() {
+        TaskGroupContext context() {
+            return context;
+        }
+
+        boolean canContinue() {
+            return isRunning && !isStopping();
+        }
+
+        boolean isCancelled() {
+            return isCancel.get();
+        }
+
+        boolean isStopping() {
             return isCancel.get() || executionCompletedExceptionally();
         }
 
@@ -2250,23 +1936,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         return serverConnectorPackageClient;
     }
 
-    /**
-     * A Runnable wrapper that sets a custom thread name before executing the task and restores the
-     * original name afterward.
-     */
-    private final class TimerFlushThreadFactory implements ThreadFactory {
-        private final AtomicInteger seq = new AtomicInteger();
-
-        @Override
-        public Thread newThread(@NonNull Runnable r) {
-            return new Thread(
-                    r,
-                    String.format(
-                            "hz.%s.seaTunnel.timer-flush-%d",
-                            hzInstanceName, seq.getAndIncrement()));
-        }
-    }
-
+    /** Restore the original thread name even if a task or timer callback throws. */
     public static class NamedTaskWrapper implements Runnable {
         private final Runnable task;
         private final String threadName;

@@ -88,6 +88,19 @@ class MultiTableSinkCommitterTest {
                                             }
                                         })));
         Assertions.assertEquals(1, target.committed.size());
+        Assertions.assertSame(
+                revoked,
+                Assertions.assertThrows(
+                        IllegalStateException.class,
+                        () ->
+                                committer.abort(
+                                        List.of(info),
+                                        () -> {
+                                            if (!target.aborted.isEmpty()) {
+                                                throw revoked;
+                                            }
+                                        })));
+        Assertions.assertEquals(1, target.aborted.size());
     }
 
     private static class RecordingSinkCommitter implements SinkCommitter<Object> {

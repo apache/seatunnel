@@ -38,6 +38,7 @@ public class RequestSlotOperation extends TracingOperation implements Identified
     // Only peers advertising process admission use the extended operation type.
     private String requestId;
     private JobRunIdentity run;
+    private Integer requestedHeapMb;
     private SlotAndWorkerProfile result;
 
     public RequestSlotOperation() {}
@@ -54,15 +55,25 @@ public class RequestSlotOperation extends TracingOperation implements Identified
 
     public RequestSlotOperation(
             long jobID, ResourceProfile resourceProfile, String requestId, JobRunIdentity run) {
+        this(jobID, resourceProfile, requestId, run, null);
+    }
+
+    public RequestSlotOperation(
+            long jobID,
+            ResourceProfile resourceProfile,
+            String requestId,
+            JobRunIdentity run,
+            Integer requestedHeapMb) {
         this(jobID, resourceProfile, requestId);
         this.run = run;
+        this.requestedHeapMb = requestedHeapMb;
     }
 
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
         var issuer = SlotRequestId.issuer(requestId);
-        if (issuer != null && !ConfirmSlotOperation.currentIssuer(this, issuer)) {
+        if (requestId != null && !ConfirmSlotOperation.currentIssuer(this, issuer)) {
             result = new SlotAndWorkerProfile(server.getSlotService().getWorkerProfile(), null);
             return;
         }
@@ -70,7 +81,8 @@ public class RequestSlotOperation extends TracingOperation implements Identified
                 requestId == null
                         ? server.getSlotService().requestSlot(jobID, resourceProfile)
                         : server.getSlotService()
-                                .requestSlot(jobID, resourceProfile, requestId, run);
+                                .requestSlot(
+                                        jobID, resourceProfile, requestId, run, requestedHeapMb);
     }
 
     @Override
@@ -84,6 +96,7 @@ public class RequestSlotOperation extends TracingOperation implements Identified
             if (run != null) {
                 run.write(out);
             }
+            out.writeObject(requestedHeapMb);
         }
     }
 
@@ -100,6 +113,7 @@ public class RequestSlotOperation extends TracingOperation implements Identified
         if (requestId != null) {
             requestId = in.readString();
             run = in.readBoolean() ? JobRunIdentity.read(in) : null;
+            requestedHeapMb = in.readObject();
         }
     }
 

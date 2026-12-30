@@ -1061,6 +1061,9 @@ public class MultiTableSinkWriter
             synchronized (runnable.get(i)) {
                 for (SinkWriter<SeaTunnelRow, ?, ?> sinkWriter :
                         sinkWritersWithIndex.get(i).values()) {
+                    // abortPrepare may roll back an external transaction. Only close remains
+                    // unconditional when the execution has lost its permission.
+                    writerAccess.check();
                     try {
                         sinkWriter.abortPrepare();
                     } catch (Throwable e) {

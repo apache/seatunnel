@@ -1477,6 +1477,11 @@ public class JobMasterMasterFailoverResourceTest
                             });
             old.releasePipelineResource(pipeline);
             Mockito.verify(delayed).releaseResources(id, List.of(a));
+            // Repeat after the old runner lost authority. Even a fresh read of B must
+            // never result in a release request from that runner.
+            old.interrupt();
+            old.releasePipelineResource(pipeline);
+            Mockito.verify(delayed, Mockito.never()).releaseResources(id, List.of(b));
             Assertions.assertEquals(Map.of(location, b), owners.get(key));
             Assertions.assertTrue(resources.slotActiveCheck(b));
         } finally {

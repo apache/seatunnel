@@ -742,6 +742,44 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
     }
 
     @Test
+    void failedSavepointInitializationReleasesTheJobIdForRetry() throws Exception {
+        CoordinatorService coordinator = server.getCoordinatorService();
+        long id = System.currentTimeMillis();
+        Data data = createJobData(id, true, "stream_fake_to_console.conf");
+        IMap<Long, JobInfo> registrations =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+        IMap<Object, Object> states =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
+        IMap<Object, Long[]> timestamps =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_STATE_TIMESTAMPS);
+        IMap<Object, Object> flaky = Mockito.spy(states);
+        // PhysicalPlan has written the pipeline state and job timestamps, but not CREATED.
+        doThrow(new RetryableHazelcastException("job status unavailable"))
+                .doCallRealMethod()
+                .when(flaky)
+                .get(id);
+        try {
+            ReflectionUtils.setField(coordinator, "runningJobStateIMap", flaky);
+            CompletionException failure =
+                    Assertions.assertThrows(
+                            CompletionException.class,
+                            () -> coordinator.submitJob(id, data, true).join());
+            Assertions.assertTrue(
+                    failure.getCause().getMessage().contains("job status unavailable"));
+            Assertions.assertEquals(JobStatus.FAILED, coordinator.getJobStatus(id));
+            Assertions.assertFalse(registrations.containsKey(id));
+            Assertions.assertFalse(states.containsKey(new PipelineLocation(id, 1)));
+            Assertions.assertFalse(timestamps.containsKey(id));
+
+            coordinator.submitJob(id, data, true).get(15, TimeUnit.SECONDS);
+            Assertions.assertNotNull(coordinator.getJobMaster(id));
+        } finally {
+            ReflectionUtils.setField(coordinator, "runningJobStateIMap", states);
+            coordinator.cancelJob(id).get(15, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
     void failedQueueInsertionAfterInitializationCannotResurrectOnTakeover() throws Exception {
         verifySubmissionFailure(false, false);
     }
@@ -1772,6 +1810,7 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
             Map<String, Object> envOptions) {
         LogicalDag logicalDag =
                 TestUtils.createTestLogicalPlan(configFile, "job-cleanup-submit-test", jobId);
+        logicalDag.setStartWithSavePoint(isStartWithSavePoint);
         logicalDag.getJobConfig().getEnvOptions().putAll(envOptions);
         JobImmutableInformation jobImmutableInformation =
                 new JobImmutableInformation(

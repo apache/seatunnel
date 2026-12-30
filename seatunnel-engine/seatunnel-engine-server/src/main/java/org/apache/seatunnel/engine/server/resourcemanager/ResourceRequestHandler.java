@@ -67,6 +67,7 @@ public class ResourceRequestHandler {
 
     private final long jobId;
     private final JobRunIdentity run;
+    private final Integer requestedHeapMb;
     // A handler is scoped to one pre-application attempt. Each index is a distinct allocation.
     private final String requestPrefix;
 
@@ -106,6 +107,7 @@ public class ResourceRequestHandler {
                 () -> registerWorker,
                 resourceManager,
                 slotAllocationStrategy,
+                null,
                 null);
     }
 
@@ -115,7 +117,8 @@ public class ResourceRequestHandler {
             Supplier<Map<Address, WorkerProfile>> workerSupplier,
             AbstractResourceManager resourceManager,
             SlotAllocationStrategy slotAllocationStrategy,
-            JobRunIdentity run) {
+            JobRunIdentity run,
+            Integer requestedHeapMb) {
         this(
                 jobId,
                 resourceProfile,
@@ -125,7 +128,8 @@ public class ResourceRequestHandler {
                 MAX_RETRY_TIMES,
                 INITIAL_RETRY_BACKOFF_MILLIS,
                 MAX_RETRY_BACKOFF_MILLIS,
-                run);
+                run,
+                requestedHeapMb);
     }
 
     @VisibleForTesting
@@ -147,6 +151,7 @@ public class ResourceRequestHandler {
                 maxRetryTimes,
                 initialRetryBackoffMillis,
                 maxRetryBackoffMillis,
+                null,
                 null);
     }
 
@@ -159,8 +164,10 @@ public class ResourceRequestHandler {
             int maxRetryTimes,
             long initialRetryBackoffMillis,
             long maxRetryBackoffMillis,
-            JobRunIdentity run) {
+            JobRunIdentity run,
+            Integer requestedHeapMb) {
         this.run = run;
+        this.requestedHeapMb = requestedHeapMb;
         this.requestPrefix = resourceManager.processSlots().prefix(UUID.randomUUID().toString());
         this.completableFuture = new CompletableFuture<>();
         this.resultSlotProfiles = new ConcurrentHashMap<>();
@@ -296,8 +303,9 @@ public class ResourceRequestHandler {
         }
         String message = "can't apply resource request with retry times: " + maxRetryTimes;
         for (WorkerProfile worker : workerSupplier.get().values()) {
-            if (!worker.accepts(jobId)) {
-                message += ", worker " + worker.getAddress() + ": " + worker.processRejection();
+            String rejection = rejectionReason(worker);
+            if (rejection != null) {
+                message += ", worker " + worker.getAddress() + ": " + rejection;
                 break;
             }
         }
@@ -551,7 +559,8 @@ public class ResourceRequestHandler {
             future =
                     Objects.requireNonNull(
                             resourceManager.sendToMember(
-                                    new RequestSlotOperation(jobId, r, requestId, run),
+                                    new RequestSlotOperation(
+                                            jobId, r, requestId, run, requestedHeapMb),
                                     workerProfile.getAddress()));
             if (SlotRequestId.issuer(requestId) != null) {
                 future =
@@ -637,13 +646,25 @@ public class ResourceRequestHandler {
         return preCheckWorkerResource(r, workerSupplier.get());
     }
 
+    /**
+     * Both fixed and dynamic slots must satisfy the same job-level constraints before selection.
+     * The Worker repeats admission against live capacity while granting the slot.
+     */
+    private String rejectionReason(WorkerProfile worker) {
+        if (!worker.supportsProcessAdmission()) {
+            return null;
+        }
+        if (run == null || run.getRunId() == null) {
+            return "process slots require a job run ID";
+        }
+        return worker.processRejection(jobId, requestedHeapMb);
+    }
+
     private Optional<WorkerProfile> preCheckWorkerResource(
             ResourceProfile r, Map<Address, WorkerProfile> workers) {
         List<WorkerProfile> workerProfiles =
                 workers.values().stream()
-                        .filter(
-                                worker ->
-                                        !worker.supportsProcessAdmission() || worker.accepts(jobId))
+                        .filter(worker -> rejectionReason(worker) == null)
                         .collect(Collectors.toList());
 
         List<WorkerProfile> availableWorkers =
@@ -675,9 +696,10 @@ public class ResourceRequestHandler {
                 needApplyIndex.stream().map(resourceProfile::get).collect(Collectors.toList());
         resourceManager.findNewWorker(resources, tags);
         checkRunning();
-        (run == null
+        (run == null && requestedHeapMb == null
                         ? resourceManager.applyResources(jobId, resources, tags)
-                        : resourceManager.applyResources(jobId, resources, tags, run))
+                        : resourceManager.applyResources(
+                                jobId, resources, tags, run, requestedHeapMb))
                 .whenComplete(
                         (slots, error) -> {
                             try {

@@ -23,6 +23,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.HashSet;
@@ -115,6 +116,40 @@ public final class JobProcessCgroup {
 
     public boolean hasPriorGenerations() {
         return priorActive;
+    }
+
+    /**
+     * Called only after a local launch record proves its JVM has exited. A startup scan alone
+     * cannot distinguish a retired leaf from a new launch awaiting placement. Never signal an old
+     * generation. The kernel rejects removal if another process enters before deletion.
+     */
+    public static boolean removeRetired(Path leaf, Path root) {
+        if (!leaf.isAbsolute()
+                || leaf.getParent() == null
+                || !leaf.equals(leaf.normalize())
+                || !leaf.getFileName()
+                        .toString()
+                        .matches("seatunnel--?[0-9]+-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")) {
+            return false;
+        }
+        if (Files.notExists(leaf, LinkOption.NOFOLLOW_LINKS)) {
+            return true;
+        }
+        try {
+            if (root == null
+                    || !root.isAbsolute()
+                    || !leaf.getParent().equals(root.toRealPath())
+                    || !Files.isDirectory(leaf, LinkOption.NOFOLLOW_LINKS)
+                    || !Files.getFileStore(leaf).type().equals("cgroup2")
+                    || !isEmpty(leaf)) {
+                return false;
+            }
+            Files.deleteIfExists(leaf);
+            return true;
+        } catch (IOException busy) {
+            log.debug("Cannot retire job cgroup {}", leaf, busy);
+            return Files.notExists(leaf, LinkOption.NOFOLLOW_LINKS);
+        }
     }
 
     /** Configure the leaf before starting the launcher so JVM initialization is also charged. */

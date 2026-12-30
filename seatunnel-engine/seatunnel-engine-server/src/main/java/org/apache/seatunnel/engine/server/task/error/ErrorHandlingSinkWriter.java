@@ -24,6 +24,7 @@ import org.apache.seatunnel.api.sink.multitablesink.MultiTableSinkWriter;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.utils.function.RunnableWithException;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionLease;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -75,9 +76,18 @@ public class ErrorHandlingSinkWriter<T, CommT, StateT> implements SinkWriter<T, 
     }
 
     public WriteOutcome writeWithOutcome(T element) throws IOException {
+        return writeWithOutcome(element, TaskExecutionLease.UNRESTRICTED);
+    }
+
+    /**
+     * Counter updates can wait for the parent Worker. Recheck ownership after the response and
+     * outside row-error classification so a revoked execution cannot write or skip the row.
+     */
+    public WriteOutcome writeWithOutcome(T element, TaskExecutionLease lease) throws IOException {
         if (errorHandler != null) {
             errorHandler.incrementTotalRecords();
         }
+        lease.awaitPermission();
         try {
             delegate.write(element);
             return WriteOutcome.WRITTEN;

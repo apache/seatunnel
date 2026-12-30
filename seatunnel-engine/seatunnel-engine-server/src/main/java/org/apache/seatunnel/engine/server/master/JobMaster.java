@@ -753,6 +753,9 @@ public class JobMaster {
             Set<SlotProfile> reusedSlotProfiles,
             boolean reattach) {
 
+        Integer requestedHeapMb =
+                ResourceUtils.requestedHeapMb(
+                        jobImmutableInformation.getJobConfig().getEnvOptions());
         // Preserve the deployment order. Both kinds of vertex use the same grant and rollback
         // rules.
         vertices(subPlan)
@@ -774,7 +777,8 @@ public class JobMaster {
                                                 resourceManager,
                                                 vertex,
                                                 subPlan.getTags(),
-                                                runIdentity));
+                                                runIdentity,
+                                                requestedHeapMb));
                             }
                         });
         LOGGER.fine("preApplyResourceFutures size: " + preApplyResourceFutures.size());
@@ -1079,7 +1083,9 @@ public class JobMaster {
         try {
             Map<TaskGroupLocation, SlotProfile> taskGroupLocationSlotProfileMap =
                     ownedSlotProfilesIMap.get(subPlan.getPipelineLocation());
-            if (taskGroupLocationSlotProfileMap == null) {
+            // A former Master can wake from restart backoff after a successor published its
+            // assignments. Recheck after the remote read, before recording any release intent.
+            if (!isRunning || taskGroupLocationSlotProfileMap == null) {
                 return;
             }
             List<SlotProfile> alreadyReleased = new ArrayList<>();

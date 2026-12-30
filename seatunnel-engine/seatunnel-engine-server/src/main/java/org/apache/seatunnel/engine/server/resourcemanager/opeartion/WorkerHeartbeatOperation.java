@@ -17,7 +17,9 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager.opeartion;
 
+import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 
@@ -27,10 +29,13 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.io.IOException;
+import java.util.Set;
+import java.util.UUID;
 
 public class WorkerHeartbeatOperation extends Operation implements IdentifiedDataSerializable {
 
     private WorkerProfile workerProfile;
+    private Set<String> previousGrants;
 
     public WorkerHeartbeatOperation() {}
 
@@ -41,7 +46,29 @@ public class WorkerHeartbeatOperation extends Operation implements IdentifiedDat
     @Override
     public void run() throws Exception {
         SeaTunnelServer server = getService();
-        server.getCoordinatorService().getResourceManager().onWorkerHeartbeat(workerProfile);
+        CoordinatorService coordinator = server.getCoordinatorService();
+        ResourceManager manager = coordinator.getResourceManager();
+        manager.onWorkerHeartbeat(workerProfile);
+        if (!workerProfile.supportsProcessAdmission()) {
+            return;
+        }
+        UUID activation = coordinator.currentMasterActivation();
+        if (activation == null
+                || !coordinator.hasRestoredJobs()
+                || manager != coordinator.getInitializedResourceManager()) {
+            return;
+        }
+        Set<String> candidates =
+                manager.previousProcessGrants(
+                        workerProfile, job -> !coordinator.isRecoveryUnresolved(job));
+        if (!candidates.isEmpty() && activation.equals(coordinator.currentMasterActivation())) {
+            previousGrants = candidates;
+        }
+    }
+
+    @Override
+    public Object getResponse() {
+        return previousGrants;
     }
 
     @Override

@@ -27,9 +27,12 @@ import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOp
 import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.services.MembershipServiceEvent;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentMap;
+import java.util.function.LongPredicate;
 
 /**
  * Master-side registry and allocator for slots supplied by registered Engine workers.
@@ -81,6 +84,20 @@ public interface ResourceManager {
     }
 
     /**
+     * Apply a per-job heap constraint to process workers without charging it once per slot.
+     * Resource managers that only support in-process execution keep the original path.
+     */
+    default CompletableFuture<SlotProfile> applyResource(
+            long jobId,
+            ResourceProfile resourceProfile,
+            Map<String, String> tagFilter,
+            JobRunIdentity run,
+            Integer requestedHeapMb)
+            throws NoEnoughResourceException {
+        return applyResource(jobId, resourceProfile, tagFilter, run);
+    }
+
+    /**
      * Requests the slots needed by a job's task groups from matching registered workers.
      *
      * <p>Completion requires all requested assignments. The existing request handler attempts to
@@ -100,6 +117,21 @@ public interface ResourceManager {
     CompletableFuture<List<SlotProfile>> applyResources(
             long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException;
+
+    /**
+     * Requests one batch for the same job run. A process-capable manager must bind every grant to
+     * the run and reserve the requested heap only once per Worker. Managers with only thread
+     * execution retain the existing batch contract.
+     */
+    default CompletableFuture<List<SlotProfile>> applyResources(
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            Map<String, String> tagFilter,
+            JobRunIdentity run,
+            Integer requestedHeapMb)
+            throws NoEnoughResourceException {
+        return applyResources(jobId, resourceProfile, tagFilter);
+    }
 
     /**
      * Drops the job-scoped allocation bookkeeping kept by the slot allocation strategy.
@@ -167,6 +199,11 @@ public interface ResourceManager {
     /** Receives the Worker's periodic heartbeat. Slot RPC replies only refresh its profile. */
     default void onWorkerHeartbeat(WorkerProfile workerProfile) {
         heartbeat(workerProfile);
+    }
+
+    /** Return prior grants that need a Worker-side ownership check after a successful takeover. */
+    default Set<String> previousProcessGrants(WorkerProfile worker, LongPredicate recovered) {
+        return Collections.emptySet();
     }
 
     /**

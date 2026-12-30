@@ -32,7 +32,7 @@ public class CheckTaskGroupIsExecutingOperation extends TracingOperation
 
     private TaskGroupLocation taskGroupLocation;
     private Long expectedExecutionId;
-    // A pending terminal carries its original execution ID. Cancellation treats it as inactive.
+    // Pending deployment and terminal replies carry their original execution ID.
     private Object response;
 
     public CheckTaskGroupIsExecutingOperation() {}
@@ -48,7 +48,7 @@ public class CheckTaskGroupIsExecutingOperation extends TracingOperation
         SeaTunnelServer server = getService();
         response =
                 server.getTaskExecutionService()
-                        .probeExecution(taskGroupLocation, expectedExecutionId);
+                        .probeDeployment(taskGroupLocation, expectedExecutionId);
     }
 
     @Override

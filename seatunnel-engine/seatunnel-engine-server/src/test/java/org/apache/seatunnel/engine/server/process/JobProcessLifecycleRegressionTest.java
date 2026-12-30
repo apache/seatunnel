@@ -77,6 +77,7 @@ import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel;
+import org.apache.seatunnel.engine.server.process.launcher.JobProcessDirectory;
 import org.apache.seatunnel.engine.server.process.resource.JobProcessCgroup;
 import org.apache.seatunnel.engine.server.process.resource.WorkerLoadProtection;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
@@ -151,7 +152,9 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -341,8 +344,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         CountDownLatch started = new CountDownLatch(1);
         CountDownLatch proceed = new CountDownLatch(1);
         AtomicReference<Process> child = new AtomicReference<>();
-        ProcessBackend.LaunchHook hook =
-                new ProcessBackend.LaunchHook() {
+        JobProcessBackend.LaunchHook hook =
+                new JobProcessBackend.LaunchHook() {
                     @Override
                     public void beforeLaunch(long id) throws IOException {
                         started.countDown();
@@ -373,8 +376,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         Mockito.when(owner.getNodeEngine())
                 .thenReturn(server.getTaskExecutionService().getNodeEngine());
         var pool = Executors.newFixedThreadPool(2);
-        try (ProcessBackend manager =
-                new ProcessBackend(
+        try (JobProcessBackend manager =
+                new JobProcessBackend(
                         owner,
                         config,
                         Mockito.mock(EngineStateStores.class),
@@ -546,17 +549,17 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                         new GetTaskGroupAddressOperation(loc),
                         new CloseIdleReaderOperation(job, loc),
                         new LastCheckpointNotifyOperation(job, loc))) {
-            assertTrue(ProcessEndpoint.permitsMasterOperation(request, job));
-            assertFalse(ProcessEndpoint.permitsMasterOperation(request, job + 1));
+            assertTrue(JobProcessRequestHandler.permitsMasterOperation(request, job));
+            assertFalse(JobProcessRequestHandler.permitsMasterOperation(request, job + 1));
         }
         assertFalse(
-                ProcessEndpoint.permitsMasterOperation(
+                JobProcessRequestHandler.permitsMasterOperation(
                         new CloseIdleReaderOperation(job + 1, loc), job));
         assertFalse(
-                ProcessEndpoint.permitsMasterOperation(
+                JobProcessRequestHandler.permitsMasterOperation(
                         new LastCheckpointNotifyOperation(job + 1, loc), job));
         assertFalse(
-                ProcessEndpoint.permitsMasterOperation(
+                JobProcessRequestHandler.permitsMasterOperation(
                         new CheckpointFinishedOperation(loc, 1L, true), job));
     }
 
@@ -584,8 +587,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                         })
                 .when(owner)
                 .notifyTaskStatusToMaster(Mockito.eq(group), Mockito.any());
-        try (ProcessBackend manager =
-                new ProcessBackend(owner, config, stores, CompletableFuture.EXECUTOR, null)) {
+        try (JobProcessBackend manager =
+                new JobProcessBackend(owner, config, stores, CompletableFuture.EXECUTOR, null)) {
             // Counter access happens on the task thread after deployment is accepted.
             assertTrue(
                     manager.deploy(
@@ -611,8 +614,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         config.setJobProcessHeapMb(256);
         EngineStateStores stores =
                 Mockito.mock(EngineStateStores.class, Mockito.RETURNS_DEEP_STUBS);
-        try (ProcessBackend manager =
-                new ProcessBackend(
+        try (JobProcessBackend manager =
+                new JobProcessBackend(
                         server.getTaskExecutionService(),
                         config,
                         stores,
@@ -676,8 +679,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                         })
                 .when(owner)
                 .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
-        try (ProcessBackend manager =
-                new ProcessBackend(owner, config, stores, CompletableFuture.EXECUTOR, null)) {
+        try (JobProcessBackend manager =
+                new JobProcessBackend(owner, config, stores, CompletableFuture.EXECUTOR, null)) {
             SlotAllocation original = new SlotAllocation(job, "allocated");
             assertTrue(manager.reserve(job, original.sequence()));
             TaskGroupImmutableInformation replay =
@@ -732,9 +735,11 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                 }
             }
             manager.releaseSlot(job, null, original.sequence());
+            // The other reservation never deployed. It keeps a healthy generation reusable until
+            // the grant is explicitly released, even when its sibling finishes first.
+            manager.releaseSlot(job, null, other.sequence());
             child.onExit().get(9, TimeUnit.SECONDS);
             assertEquals(!releaseEarly, Files.exists(temp.resolve("commit")));
-            manager.releaseSlot(job, null, other.sequence());
             await().atMost(5, TimeUnit.SECONDS).until(() -> manager.reserve(job + 1, "next"));
             manager.releaseSlot(job + 1, null, "next");
             await().atMost(5, TimeUnit.SECONDS).until(() -> !manager.active(group));
@@ -751,7 +756,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         config.setJobProcessHeapMb(192);
         WorkerLoadProtection gate = new WorkerLoadProtection(config);
         gate.update(.6, .1, .2, .3, false, 1024L << 20, Map.of());
-        assertTrue(gate.remaining(0, 0, 0) > 0);
+        assertTrue(gate.remaining(0, 0, 0, config.getJobProcessHeapMb()) > 0);
         OperatingSystemMXBean os = Mockito.mock(OperatingSystemMXBean.class);
         Mockito.when(os.getTotalPhysicalMemorySize()).thenReturn(256L << 20);
         Mockito.when(os.getFreePhysicalMemorySize()).thenReturn(32L << 20);
@@ -762,7 +767,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             gate.sample(Map.of(), WorkerLoadProtection.Trigger.EXIT);
         }
         assertEquals("system memory", gate.busy());
-        assertEquals(-1L, gate.remaining(0, 0, 0));
+        assertEquals(-1L, gate.remaining(0, 0, 0, config.getJobProcessHeapMb()));
         assertEquals(.6, gate.systemLoad().getCpuPercentage());
         assertTrue(gate.systemLoad().getMemPercentage() >= .875);
     }
@@ -838,10 +843,10 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
 
     // The launch path samples the OS again after a synthetic heartbeat. Keep host pressure
     // deterministic even on busy CI machines, while still reading any test cgroup files.
-    private static WorkerLoadProtection withIdleHost(ProcessBackend manager) {
+    private static WorkerLoadProtection withIdleHost(JobProcessBackend manager) {
         WorkerLoadProtection load =
                 (WorkerLoadProtection)
-                        ReflectionUtils.getField(manager, ProcessBackend.class, "protection")
+                        ReflectionUtils.getField(manager, JobProcessBackend.class, "protection")
                                 .orElseThrow();
         GlobalMemory memory = Mockito.mock(GlobalMemory.class);
         Mockito.when(memory.getTotal()).thenReturn(512L << 20);
@@ -864,8 +869,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         Path current = Files.writeString(directory.resolve("memory.current"), "0");
         CountDownLatch launching = new CountDownLatch(2);
         var pool = Executors.newFixedThreadPool(2);
-        try (ProcessBackend manager =
-                new ProcessBackend(
+        try (JobProcessBackend manager =
+                new JobProcessBackend(
                         server.getTaskExecutionService(),
                         config,
                         Mockito.mock(EngineStateStores.class, Mockito.RETURNS_DEEP_STUBS),
@@ -926,8 +931,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         config.setJobProcessHeapMb(256);
         config.setWorkerLoadEnabled(true);
         config.setJobProcessMaxConcurrentStarts(1);
-        try (ProcessBackend manager =
-                new ProcessBackend(
+        try (JobProcessBackend manager =
+                new JobProcessBackend(
                         server.getTaskExecutionService(),
                         config,
                         Mockito.mock(EngineStateStores.class, Mockito.RETURNS_DEEP_STUBS),
@@ -975,8 +980,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                             return 1L;
                         });
         var pool = Executors.newFixedThreadPool(33);
-        try (ProcessBackend manager =
-                new ProcessBackend(
+        try (JobProcessBackend manager =
+                new JobProcessBackend(
                         server.getTaskExecutionService(),
                         config,
                         stores,
@@ -1082,8 +1087,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         var pool = Executors.newFixedThreadPool(count);
         var replies = new ExecutorCompletionService<Void>(pool);
         CountDownLatch submitted = new CountDownLatch(count);
-        try (ProcessBackend manager =
-                new ProcessBackend(
+        try (JobProcessBackend manager =
+                new JobProcessBackend(
                         server.getTaskExecutionService(),
                         config,
                         stores,
@@ -1149,8 +1154,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                             return 1L;
                         });
         var pool = Executors.newFixedThreadPool(totalCallbacks);
-        try (ProcessBackend manager =
-                new ProcessBackend(
+        try (JobProcessBackend manager =
+                new JobProcessBackend(
                         server.getTaskExecutionService(),
                         config,
                         stores,
@@ -1219,8 +1224,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                 .when(owner)
                 .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
 
-        try (ProcessBackend manager =
-                new ProcessBackend(
+        try (JobProcessBackend manager =
+                new JobProcessBackend(
                         owner,
                         config,
                         Mockito.mock(EngineStateStores.class, Mockito.RETURNS_DEEP_STUBS),
@@ -1351,6 +1356,62 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
     }
 
     @Test
+    void retiredCgroupRequiresARealLeafOrConfirmedAbsence(@TempDir Path directory)
+            throws Exception {
+        Path root = directory.toRealPath();
+        Path leaf = Files.createDirectory(root.resolve("seatunnel-71117-" + UUID.randomUUID()));
+        assertFalse(JobProcessCgroup.removeRetired(leaf, root));
+        assertTrue(Files.isDirectory(leaf));
+        Files.delete(leaf);
+        assertTrue(JobProcessCgroup.removeRetired(leaf, root));
+        assertFalse(JobProcessCgroup.removeRetired(root.resolve("seatunnel-unrelated"), root));
+        assertFalse(JobProcessCgroup.removeRetired(leaf.getFileName(), root));
+        Path alias = root.resolve("other/..").resolve(leaf.getFileName());
+        assertFalse(JobProcessCgroup.removeRetired(alias, root));
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "SEATUNNEL_TEST_CGROUP_ROOT", matches = ".+")
+    void restartedWorkerRetiresOnlyItsOwnEmptyCgroup(@TempDir Path directory) throws Exception {
+        Path root = Path.of(System.getenv("SEATUNNEL_TEST_CGROUP_ROOT")).toRealPath();
+        Path leaf = Files.createDirectory(root.resolve("seatunnel-71117-" + UUID.randomUUID()));
+        try {
+            assertFalse(JobProcessCgroup.removeRetired(leaf, null));
+            assertFalse(JobProcessCgroup.removeRetired(leaf, root.getParent()));
+            ProcessHandle process = ProcessHandle.current();
+            Path record = directory.resolve("old.jvm");
+            Files.write(
+                    record,
+                    List.of(
+                            "test-run/" + UUID.randomUUID(),
+                            leaf.toString(),
+                            Long.toString(process.pid()),
+                            process.info()
+                                    .startInstant()
+                                    .orElseThrow()
+                                    .minusSeconds(1)
+                                    .toString()));
+            Path blocker = Files.createDirectory(leaf.resolve("busy"));
+            JobProcessDirectory restarted;
+            try {
+                restarted = new JobProcessDirectory(directory, root);
+                assertTrue(restarted.blocked());
+                assertTrue(Files.exists(record));
+                assertTrue(Files.isDirectory(blocker));
+            } finally {
+                Files.delete(blocker);
+            }
+            restarted.recheck();
+            assertFalse(restarted.blocked());
+            assertTrue(Files.notExists(record));
+            assertTrue(Files.notExists(leaf));
+            assertTrue(JobProcessCgroup.removeRetired(leaf, root));
+        } finally {
+            Files.deleteIfExists(leaf);
+        }
+    }
+
+    @Test
     @EnabledIfEnvironmentVariable(named = "SEATUNNEL_TEST_CGROUP_ROOT", matches = ".+")
     void deadChildDoesNotLookAliveWhenItsEmptyCgroupIsBusy() throws Exception {
         long job = 71116L;
@@ -1373,8 +1434,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                             return 1L;
                         });
         TaskGroupLocation group = new TaskGroupLocation(job, 1, 1L);
-        try (ProcessBackend manager =
-                new ProcessBackend(
+        try (JobProcessBackend manager =
+                new JobProcessBackend(
                         server.getTaskExecutionService(),
                         config,
                         stores,
@@ -1391,6 +1452,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             ProcessHandle child = ProcessHandle.of(started.get(10, TimeUnit.SECONDS)).orElseThrow();
             try (var dirs = Files.newDirectoryStream(Path.of(root), "seatunnel-" + job + "-*")) {
                 Path leaf = dirs.iterator().next();
+                assertFalse(JobProcessCgroup.removeRetired(leaf.toRealPath(), Path.of(root)));
+                assertTrue(child.isAlive());
                 Path blocker = Files.createDirectory(leaf.resolve("busy"));
                 try {
                     assertTrue(child.destroyForcibly());
@@ -1416,12 +1479,12 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         JobInfo second = JobInfo.newRun(42L, nodeEngine.getSerializationService().toData("second"));
         JobRunIdentity a = first.identity();
         JobRunIdentity b = second.identity();
-        ProcessAdmission admission = new ProcessAdmission(1024L << 20, 2, 512L << 20);
-        admission.reserve(1L, a, "one");
-        admission.reserve(1L, a, "one");
+        JobProcessRegistry admission = new JobProcessRegistry(1024L << 20, 2, 512);
+        admission.reserve(1L, a, "one", 512);
+        admission.reserve(1L, a, "one", 512);
         assertEquals(1, admission.slotCount(1L));
         assertFalse(admission.owns(1L, b, "one"));
-        ProcessGeneration previous = admission.beginLaunch(1L);
+        JobProcessGeneration previous = admission.beginLaunch(1L);
         previous.verifyRegistration(first);
         assertThrows(IllegalStateException.class, () -> previous.verifyRegistration(null));
         assertThrows(IllegalStateException.class, () -> previous.verifyRegistration(second));
@@ -1438,8 +1501,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         assertFalse(admission.canJoin(1L, b));
         admission.cleaned(1L, leaf);
         assertTrue(admission.canJoin(1L, b));
-        admission.reserve(1L, b, "two");
-        ProcessGeneration current = admission.beginLaunch(1L);
+        admission.reserve(1L, b, "two", 512);
+        JobProcessGeneration current = admission.beginLaunch(1L);
         assertFalse(admission.retired(previous));
         assertEquals(current, admission.generation(1L));
         assertTrue(admission.owns(1L, b, "two"));
@@ -1456,8 +1519,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         config.setJobProcessLimit(2);
         config.setJobProcessMaxConcurrentStarts(1);
         config.setJobProcessMaxSlots(2);
-        try (ProcessBackend manager =
-                new ProcessBackend(
+        try (JobProcessBackend manager =
+                new JobProcessBackend(
                         server.getTaskExecutionService(),
                         config,
                         Mockito.mock(EngineStateStores.class),
@@ -1489,8 +1552,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
     void concurrentJobsCannotBothClaimTheLastProcess() throws Exception {
         EngineConfig config = new EngineConfig();
         config.setJobProcessLimit(1);
-        try (ProcessBackend manager =
-                new ProcessBackend(
+        try (JobProcessBackend manager =
+                new JobProcessBackend(
                         server.getTaskExecutionService(),
                         config,
                         Mockito.mock(EngineStateStores.class),
@@ -1533,12 +1596,12 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         assertNotNull(gate.busy());
         gate.update(.2, .2, .4, .5, false, available, Map.of());
         assertNull(gate.busy());
-        assertEquals(1L, gate.remaining(0, 0, 0));
-        assertEquals(0L, gate.remaining(1, 1, 0));
-        assertEquals(1L, gate.remaining(1, 0, 512L * 1024 * 1024));
+        assertEquals(1L, gate.remaining(0, 0, 0, config.getJobProcessHeapMb()));
+        assertEquals(0L, gate.remaining(1, 1, 0, config.getJobProcessHeapMb()));
+        assertEquals(1L, gate.remaining(1, 0, 512L * 1024 * 1024, config.getJobProcessHeapMb()));
         gate.update(.2, .2, .95, .5, false, available, Map.of());
         assertEquals("system memory", gate.busy());
-        assertTrue(gate.remaining(1, 0, available) < 0);
+        assertTrue(gate.remaining(1, 0, available, config.getJobProcessHeapMb()) < 0);
     }
 
     /**
@@ -1601,8 +1664,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         config.setTaskExecutionThreadShareMode(mode);
         boolean failOnCall = mode == ThreadShareMode.ALL;
 
-        try (ProcessBackend manager =
-                new ProcessBackend(owner, config, stores, CompletableFuture.EXECUTOR, null)) {
+        try (JobProcessBackend manager =
+                new JobProcessBackend(owner, config, stores, CompletableFuture.EXECUTOR, null)) {
             assertTrue(
                     manager.deploy(
                                     singleTaskInfo(
@@ -1700,8 +1763,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         EngineConfig config = new EngineConfig();
         config.setJobProcessLimit(1);
         config.setTaskExecutionThreadShareMode(ThreadShareMode.OFF);
-        try (ProcessBackend manager =
-                new ProcessBackend(owner, config, stores, CompletableFuture.EXECUTOR, null)) {
+        try (JobProcessBackend manager =
+                new JobProcessBackend(owner, config, stores, CompletableFuture.EXECUTOR, null)) {
             String pidKey = probeKey(jobId, "sibling");
             assertTrue(
                     manager.deploy(
@@ -1715,6 +1778,10 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             assertEquals(Boolean.FALSE, manager.probeExecution(sibling, 199L));
             assertEquals(Boolean.TRUE, manager.probeExecution(sibling, 200L));
             manager.cancel(sibling, 199L);
+            SlotAllocation first = new SlotAllocation(jobId, "first");
+            SlotAllocation second = new SlotAllocation(jobId, "second");
+            assertTrue(manager.reserve(jobId, first.sequence()));
+            assertTrue(manager.reserve(jobId, second.sequence()));
             for (long execution : new long[] {201L, 202L}) {
                 TaskDeployState deployment =
                         manager.deploy(
@@ -1723,7 +1790,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                                         execution,
                                         group,
                                         new IdleFinishingTask(
-                                                jobId, task.getTaskID(), execution + "-cp-")));
+                                                jobId, task.getTaskID(), execution + "-cp-")),
+                                execution == 201L ? first : second);
                 assertTrue(deployment.isSuccess(), deployment.getThrowableMsg());
                 await().atMost(10, TimeUnit.SECONDS)
                         .until(
@@ -1734,12 +1802,26 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             manager.invoke(task, new CheckpointFinishedOperation(task, 11L, true));
             assertTrue(callbacks.contains(probeKey(jobId, "202-cp-11")));
             ProcessHandle child = ProcessHandle.of(pid.get()).orElseThrow();
+            assertFalse(
+                    manager.deploy(
+                                    singleTaskInfo(
+                                            jobId,
+                                            201L,
+                                            group,
+                                            new IdleFinishingTask(
+                                                    jobId, task.getTaskID(), "stale-")),
+                                    first)
+                            .isSuccess());
+            manager.cancel(group, 201L);
+            assertTrue(manager.snapshot(group, 202L).retained(202L));
             manager.clean(group, 201L);
             manager.clean(group, 201L);
             assertTrue(manager.active(sibling));
             manager.invoke(task, new CheckpointFinishedOperation(task, 12L, true));
             assertTrue(callbacks.contains(probeKey(jobId, "202-cp-12")));
             manager.clean(group, 202L);
+            manager.releaseSlot(jobId, null, first.sequence());
+            manager.releaseSlot(jobId, null, second.sequence());
             assertTrue(child.isAlive());
             assertTrue(manager.active(sibling));
             manager.cancel(sibling);
@@ -1796,8 +1878,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         config.setJobProcessLimit(1);
         config.setTaskExecutionThreadShareMode(ThreadShareMode.OFF);
 
-        try (ProcessBackend manager =
-                new ProcessBackend(owner, config, stores, CompletableFuture.EXECUTOR, null)) {
+        try (JobProcessBackend manager =
+                new JobProcessBackend(owner, config, stores, CompletableFuture.EXECUTOR, null)) {
             assertTrue(
                     manager.deploy(
                                     singleTaskInfo(
@@ -1937,8 +2019,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         config.setJobProcessLimit(1);
         config.setTaskExecutionThreadShareMode(ThreadShareMode.OFF);
         BlockingQueue<Runnable> callbacks = new LinkedBlockingQueue<>();
-        try (ProcessBackend manager =
-                new ProcessBackend(owner, config, stores, callbacks::add, null)) {
+        try (JobProcessBackend manager =
+                new JobProcessBackend(owner, config, stores, callbacks::add, null)) {
             assertTrue(
                     manager.deploy(
                                     singleTaskInfo(
@@ -2369,8 +2451,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         config.setJobProcessLimit(2);
         config.setTaskExecutionThreadShareMode(ThreadShareMode.OFF);
 
-        try (ProcessBackend manager =
-                new ProcessBackend(
+        try (JobProcessBackend manager =
+                new JobProcessBackend(
                         owner,
                         config,
                         stores,
@@ -2614,8 +2696,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                             pid.complete(call.getArgument(1));
                             return 1L;
                         });
-        try (ProcessBackend manager =
-                new ProcessBackend(owner, config, stores, CompletableFuture.EXECUTOR, null)) {
+        try (JobProcessBackend manager =
+                new JobProcessBackend(owner, config, stores, CompletableFuture.EXECUTOR, null)) {
             TaskGroupLocation sibling = new TaskGroupLocation(job, 1, 1L);
             assertTrue(
                     manager.deploy(
@@ -2647,47 +2729,235 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
     }
 
     @Test
+    void workerRecordsIsolateHostsAndStillGuardLegacyLaunches(@TempDir Path directory)
+            throws Exception {
+        Properties properties = new Properties();
+        properties.setProperty("java.io.tmpdir", directory.toString());
+        properties.setProperty("seatunnel.logs.path", " ");
+        int port = 58871;
+        Path legacy = directory.resolve("seatunnel-job-process-" + port);
+        Path host = legacy.resolve("worker-127.0.0.1");
+        Files.createDirectories(host);
+        List<String> live =
+                List.of(
+                        "test-session",
+                        "",
+                        Long.toString(ProcessHandle.current().pid()),
+                        "1970-01-01T00:00:00Z");
+        Path current = Files.write(host.resolve("current.jvm"), live);
+        assertTrue(JobProcessDirectory.forWorker("127.0.0.1", port, properties, null).blocked());
+        assertFalse(JobProcessDirectory.forWorker("127.0.0.2", port, properties, null).blocked());
+        assertTrue(Files.exists(current));
+
+        Path old = Files.write(legacy.resolve("old.jvm"), live);
+        properties.remove("seatunnel.logs.path");
+        JobProcessDirectory restarted =
+                JobProcessDirectory.forWorker("127.0.0.2", port, properties, null);
+        assertTrue(restarted.blocked());
+        assertTrue(Files.exists(old));
+        Files.delete(old);
+        restarted.recheck();
+        assertFalse(restarted.blocked());
+        assertTrue(Files.exists(current));
+        assertThrows(
+                IllegalStateException.class,
+                () -> JobProcessDirectory.forWorker("127.0.0.1", port, new Properties(), null));
+    }
+
+    @Test
+    void restartWaitsForAnOldProcessButNeverSignalsAReusedPid(@TempDir Path directory)
+            throws Exception {
+        ProcessHandle process = ProcessHandle.current();
+        String session = "test-run/" + java.util.UUID.randomUUID();
+        Path record = directory.resolve("old.jvm");
+        Files.write(
+                record,
+                List.of(
+                        session,
+                        "",
+                        Long.toString(process.pid()),
+                        process.info().startInstant().orElse(java.time.Instant.EPOCH).toString()));
+        JobProcessDirectory restarted = new JobProcessDirectory(directory, null);
+        assertTrue(restarted.blocked());
+        assertTrue(Files.exists(record));
+        assertTrue(process.isAlive());
+        Files.write(
+                record,
+                List.of(
+                        session,
+                        "",
+                        Long.toString(process.pid()),
+                        java.time.Instant.ofEpochMilli(1000).toString()));
+        restarted.recheck();
+        if (process.info().startInstant().isPresent()) {
+            assertFalse(restarted.blocked());
+            assertFalse(Files.exists(record));
+        } else {
+            assertTrue(restarted.blocked());
+        }
+        assertTrue(process.isAlive());
+    }
+
+    @Test
+    void aReservationFreezesHeapAndOwnsOnlyItsNegotiatedBudget() {
+        JobProcessRegistry registry = new JobProcessRegistry(1024L << 20, 2, 512);
+        registry.reserve(1, null, "first", 128);
+        registry.reserve(1, null, "next", 128);
+        assertEquals(128L << 20, registry.reservedHeapBytes());
+        assertThrows(IllegalStateException.class, () -> registry.reserve(1, null, "mismatch", 256));
+        assertEquals(2, registry.slotCount(1));
+        JobProcessGeneration generation = registry.beginLaunch(1);
+        assertEquals(128, generation.heapMb);
+        assertEquals(JobProcessGeneration.Phase.STARTING, generation.phase());
+        registry.consume(1, "first");
+        registry.reserve(1, null, "first", 128);
+        assertTrue(registry.consumed(1, "first"));
+        assertTrue(registry.awaitingDeployment(1));
+        registry.release(1, null, "next");
+        assertFalse(registry.awaitingDeployment(1));
+        int available = registry.availableChannels(128);
+        registry.confirm(generation, 4 << 20);
+        assertTrue(registry.availableChannels(128) > available);
+        generation.stop();
+        assertEquals(JobProcessGeneration.Phase.STOPPING, generation.phase());
+        assertTrue(registry.retired(generation));
+        assertEquals(JobProcessGeneration.Phase.TERMINATED, generation.phase());
+        assertEquals(128L << 20, registry.reservedHeapBytes());
+        registry.release(1, null, "first");
+        assertEquals(0L, registry.reservedHeapBytes());
+    }
+
+    @Test
+    void aSlowMasterCannotConsumeAWorkerThreadPerReceipt() throws Exception {
+        TaskExecutionService owner = Mockito.mock(TaskExecutionService.class);
+        JobProcessBackend backend = Mockito.mock(JobProcessBackend.class);
+        BlockingQueue<Runnable> submissions = new LinkedBlockingQueue<>();
+        JobProcessReportHandler handler =
+                new JobProcessReportHandler(
+                        backend, new JobProcessMetrics(), owner, submissions::add);
+        TaskGroupLocation group = new TaskGroupLocation(77191L, 1, 1L);
+        int limit = JobProcessReportHandler.MAX_REPORT_CALLS;
+        for (long id = 1; id <= limit + 1; id++) {
+            JobProcessGeneration.Deployment attempt =
+                    new JobProcessGeneration.Deployment(id, null, null);
+            attempt.reporting = true;
+            assertTrue(handler.reserve(group, attempt));
+            handler.submitTerminal(new TaskExecutionState(group, ExecutionState.CANCELED, id));
+        }
+        assertEquals(limit, submissions.size());
+        long last = limit + 1L;
+        assertNotNull(handler.pending(group, last));
+        for (int i = 0; i < limit; i++) {
+            submissions.remove().run();
+        }
+        assertNull(handler.pending(group, 1L));
+        assertNotNull(handler.pending(group, last));
+        Runnable deferred = submissions.poll(10, TimeUnit.SECONDS);
+        assertNotNull(deferred);
+        deferred.run();
+        assertNull(handler.pending(group, last));
+        Mockito.verify(owner, Mockito.times(limit + 1))
+                .notifyTaskStatusToMaster(Mockito.eq(group), Mockito.any());
+    }
+
+    @Test
+    void workerRetainsEncodingFailureSeparatelyFromOversizedSamples() throws Exception {
+        JobProcessBackend backend = Mockito.mock(JobProcessBackend.class);
+        JobProcessReportHandler handler =
+                new JobProcessReportHandler(
+                        backend,
+                        new JobProcessMetrics(),
+                        Mockito.mock(TaskExecutionService.class),
+                        Runnable::run);
+        JobProcessGeneration generation = new JobProcessGeneration(188L, null, 512, 0);
+        Mockito.when(backend.isCurrent(generation)).thenReturn(true);
+        JobProcess child = Mockito.mock(JobProcess.class);
+        ReflectionUtils.setField(child, "jobId", generation.jobId);
+        ReflectionUtils.setField(child, "generation", generation);
+        ReflectionUtils.setField(child, "groups", generation.groups);
+        ReflectionUtils.setField(child, "liveMetrics", new JobProcessMetrics.Live());
+        TaskGroupLocation group = new TaskGroupLocation(generation.jobId, 1, 1);
+        for (long id = 1; id <= 2; id++) {
+            JobProcessGeneration.Deployment attempt =
+                    new JobProcessGeneration.Deployment(id, null, null);
+            attempt.dispatched = true;
+            generation.groups.put(group, attempt);
+            TaskExecutionState state = new TaskExecutionState(group, ExecutionState.FINISHED, id);
+            if (id == 1) {
+                handler.acceptEncodingFailure(child, state, "NotSerializableException");
+                assertEquals("NotSerializableException", attempt.terminal.encodingFailure);
+            } else {
+                handler.acceptTerminal(child, state, null);
+                assertNull(attempt.terminal.encodingFailure);
+            }
+            assertTrue(attempt.resolveDeploy(TaskDeployState.pending()).isSuccess());
+            assertEquals(ExecutionState.FINISHED, state.getExecutionState());
+        }
+    }
+
+    @Test
+    void terminalReceiptWinsOverLostDeployReplyButNotAnEarlierRejection() {
+        JobProcessGeneration.Deployment accepted =
+                new JobProcessGeneration.Deployment(11L, null, null);
+        accepted.dispatched = true;
+        accepted.terminal = new JobProcessMetrics.Terminal(null, null, true);
+        TaskDeployState lostReply = TaskDeployState.failed(new IOException("deploy response lost"));
+        assertTrue(accepted.resolveDeploy(lostReply).isSuccess());
+        assertTrue(accepted.dispatched);
+        JobProcessGeneration.Deployment rejected =
+                new JobProcessGeneration.Deployment(12L, null, null);
+        rejected.dispatched = true;
+        assertSame(lostReply, rejected.resolveDeploy(lostReply));
+        assertFalse(rejected.dispatched);
+    }
+
+    @Test
     void jobIpcBudgetBelongsToAllocationThroughExitAndCleanup() {
-        ProcessAdmission admission = new ProcessAdmission(192L << 20, 12, 512L << 20);
-        int capacity = admission.availableChannels();
+        JobProcessRegistry admission = new JobProcessRegistry(192L << 20, 12, 512);
+        int capacity = admission.availableChannels(512);
         assertEquals(3, capacity);
-        admission.reserve(1, null, "one");
-        admission.reserve(1, null, "two");
-        assertEquals(capacity - 1, admission.availableChannels());
+        admission.reserve(1, null, "one", 512);
+        admission.reserve(1, null, "two", 512);
+        assertEquals(capacity - 1, admission.availableChannels(512));
         var generation = admission.beginLaunch(1);
         admission.confirm(generation, 4 << 20);
         admission.release(1, null, "one");
         admission.release(1, null, "two");
-        admission.reserve(2, null, "next");
-        admission.reserve(3, null, "last");
-        assertThrows(IllegalStateException.class, () -> admission.reserve(4, null, "over"));
+        admission.reserve(2, null, "next", 512);
+        admission.reserve(3, null, "last", 512);
+        assertThrows(IllegalStateException.class, () -> admission.reserve(4, null, "over", 512));
         Path leaf = Path.of("old-generation");
         admission.retainCleanup(generation, leaf);
         assertTrue(admission.retired(generation));
-        assertEquals(0, admission.availableChannels());
+        assertEquals(0, admission.availableChannels(512));
         admission.cleaned(1, leaf);
-        assertEquals(1, admission.availableChannels());
+        assertEquals(1, admission.availableChannels(512));
         admission.release(2, null, "next");
         admission.release(3, null, "last");
-        assertEquals(capacity, admission.availableChannels());
+        assertEquals(capacity, admission.availableChannels(512));
     }
 
     @Test
     void jobHeapRespectsWorkerAndCgroupLimitsWithoutChangingDefaults() {
         EngineConfig config = new EngineConfig();
         String key = "job.process.heap.mb";
-        assertEquals(512, ProcessBackend.jobHeapMb(config, Map.of()));
-        assertEquals(192, ProcessBackend.jobHeapMb(config, Map.of(key, 192)));
+        assertEquals(512, JobProcessBackend.jobHeapMb(config, null));
+        assertEquals(512, JobProcessBackend.jobHeapMb(config, Map.of()));
+        assertEquals(192, JobProcessBackend.jobHeapMb(config, Map.of(key, 192)));
+        assertEquals(192, JobProcessBackend.jobHeapMb(config, Map.of(key, " 192 ")));
         assertThrows(
                 IllegalArgumentException.class,
-                () -> ProcessBackend.jobHeapMb(config, Map.of(key, 513)));
+                () -> JobProcessBackend.jobHeapMb(config, Collections.singletonMap(key, null)));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> JobProcessBackend.jobHeapMb(config, Map.of(key, 513)));
         config.setJobProcessMaxHeapMb(1024);
-        assertEquals(1024, ProcessBackend.jobHeapMb(config, Map.of(key, "1024")));
-        assertEquals(512, ProcessBackend.jobHeapMb(config, Map.of()));
-        for (Object value : List.of(0, -1, 1025, "2g", 1.5, 4294967297L)) {
+        assertEquals(1024, JobProcessBackend.jobHeapMb(config, Map.of(key, "1024")));
+        assertEquals(512, JobProcessBackend.jobHeapMb(config, Map.of()));
+        for (Object value : List.of(0, -1, 1025, " ", "2g", 1.5, 4294967297L)) {
             assertThrows(
                     IllegalArgumentException.class,
-                    () -> ProcessBackend.jobHeapMb(config, Map.of(key, value)));
+                    () -> JobProcessBackend.jobHeapMb(config, Map.of(key, value)));
         }
         config.setJobProcessLimit(1);
         config.setJobProcessCpuMillis(500);
@@ -2724,7 +2994,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
     // Inject a periodic frame with more active executions than sampled groups. The PID probes
     // used to exercise real JVM teardown do not produce counters themselves.
     private static void reportPeriodic(
-            ProcessBackend backend,
+            JobProcessBackend backend,
             Object child,
             Map<TaskGroupLocation, Long> executions,
             TaskLocation... samples)
@@ -2738,8 +3008,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         ObjectDataInput input = Mockito.mock(ObjectDataInput.class);
         Mockito.doReturn(snapshot, names, executions).when(input).readObject();
         try {
-            ProcessEndpoint endpoint =
-                    (ProcessEndpoint) ReflectionUtils.getField(backend, "endpoint").get();
+            JobProcessRequestHandler endpoint =
+                    (JobProcessRequestHandler) ReflectionUtils.getField(backend, "endpoint").get();
             endpoint.handle((JobProcess) child, "report", input);
         } catch (Exception failure) {
             throw new IOException("Unable to inject metrics report", failure);
@@ -2752,8 +3022,12 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             CompletableFuture<Void> reply,
             JobProcessMetrics.Backup expireDuringPreparation) {
         InvocationBuilder request = metricsRequest(reply);
-        try (MockedStatic<ProcessReports> worker = Mockito.mockStatic(ProcessReports.class)) {
-            worker.when(() -> ProcessReports.prepareMetrics(Mockito.any(), Mockito.anyMap()))
+        try (MockedStatic<JobProcessReportHandler> worker =
+                Mockito.mockStatic(JobProcessReportHandler.class)) {
+            worker.when(
+                            () ->
+                                    JobProcessReportHandler.prepareMetrics(
+                                            Mockito.any(), Mockito.anyMap()))
                     .thenAnswer(
                             call -> {
                                 Map<TaskLocation, SeaTunnelMetricsContext> batch =
@@ -2765,7 +3039,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                                 return request;
                             });
             queued.run();
-            worker.verify(() -> ProcessReports.prepareMetrics(Mockito.any(), Mockito.anyMap()));
+            worker.verify(
+                    () -> JobProcessReportHandler.prepareMetrics(Mockito.any(), Mockito.anyMap()));
             Mockito.verify(request, Mockito.times(expireDuringPreparation == null ? 1 : 0))
                     .invoke();
         }
@@ -2807,8 +3082,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         Thread caller = Thread.currentThread();
         AtomicBoolean capture = new AtomicBoolean();
         List<Runnable> queued = new ArrayList<>();
-        try (ProcessBackend manager =
-                new ProcessBackend(
+        try (JobProcessBackend manager =
+                new JobProcessBackend(
                         owner,
                         config,
                         stores,
@@ -2842,8 +3117,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             assertEquals(1, new HashSet<>(pids).size());
             Object child;
             synchronized (manager) {
-                ProcessAdmission admission =
-                        (ProcessAdmission) ReflectionUtils.getField(manager, "admission").get();
+                JobProcessRegistry admission =
+                        (JobProcessRegistry) ReflectionUtils.getField(manager, "registry").get();
                 child = ReflectionUtils.getField(admission.generation(job), "child").get();
             }
             Map<TaskGroupLocation, Long> executions = new HashMap<>();
@@ -2920,7 +3195,7 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                                             new PidReportingTask(1L, probeKey(job, "retry"))))
                             .isSuccess());
             assertEquals(pids.get(0), pids.get(10));
-            assertNull(manager.pendingTerminalExecution(groups.get(0)));
+            assertEquals(Long.valueOf(1L), manager.pendingTerminalExecution(groups.get(0)));
             manager.cancel(groups.get(0));
             await().atMost(10, TimeUnit.SECONDS).until(() -> !manager.active(groups.get(0)));
             manager.cancel(groups.get(8));
@@ -3131,10 +3406,10 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         next.group(
                 Map.of(task, old), Map.of(task, "next"), Map.of(task.getTaskGroupLocation(), 12L));
         JobProcessMetrics.Group replacement = metrics.seal(live, group, 12L, next, ignored -> true);
-        metrics.rollback(live, group, frozen);
+        metrics.removeExecution(group, 11L, live);
         assertTrue(metrics.current(live, group, replacement));
         assertEquals(replacement, metrics.seal(live, group, 12L, null, ignored -> true));
-        metrics.rollback(live, group, replacement);
+        metrics.removeExecution(group, 12L, live);
         assertTrue(metrics.snapshot(Stream.of(live)).isEmpty());
     }
 
@@ -3364,14 +3639,28 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         processConfig.setJobProcessLimit(2);
         processConfig.setJobMetricsBackupInterval(60);
         TaskExecutionService executionService = server.getTaskExecutionService();
-        try (ProcessBackend manager =
-                new ProcessBackend(
+        try (JobProcessBackend manager =
+                new JobProcessBackend(
                         executionService,
                         processConfig,
                         server.getEngineContext().getStateStores(),
                         CompletableFuture.EXECUTOR,
                         null)) {
             try (AutoCloseable ignored = TestUtils.useProcessBackend(executionService, manager)) {
+                // This fixture switches a live Worker from threads to processes. Production
+                // selects the backend before the first heartbeat. Publish the new capabilities
+                // before the Master picks the slot request format.
+                var resources = server.getCoordinatorService().getResourceManager();
+                await().atMost(15, TimeUnit.SECONDS)
+                        .until(
+                                () -> {
+                                    var profile = server.getSlotService().getWorkerProfile();
+                                    resources.heartbeat(profile);
+                                    var published =
+                                            resources.getRegisterWorker().get(profile.getAddress());
+                                    return published != null
+                                            && published.supportsProcessAdmission();
+                                });
                 long processJobId =
                         instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
                 runBatchJobToCompletion(processJobId, "batch_fake_to_console.conf");
@@ -3453,14 +3742,14 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         config.setJobProcessHeapMb(256);
         var stores = Mockito.mock(EngineStateStores.class, Mockito.RETURNS_DEEP_STUBS);
         var hook =
-                new ProcessBackend.LaunchHook() {
+                new JobProcessBackend.LaunchHook() {
                     @Override
                     public void beforeLaunch(long id) {
                         assertTrue(allocation.close(group, 1L));
                     }
                 };
         try (var manager =
-                new ProcessBackend(
+                new JobProcessBackend(
                         server.getTaskExecutionService(),
                         config,
                         stores,
@@ -3472,6 +3761,111 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             assertFalse(manager.deploy(info, allocation).isSuccess());
             assertFalse(manager.active(group));
             manager.releaseSlot(job, null, allocation.sequence());
+        }
+    }
+
+    /**
+     * A rejected deployment never reached the child. Keep the sibling running through both a
+     * permanent size rejection and temporary exhaustion of the ordinary request byte budget.
+     */
+    @Test
+    @Timeout(60)
+    void rejectedDeploymentsPreserveSiblingAndReturnOrdinaryCredit() throws Exception {
+        long job = 71136L;
+        var sibling = new TaskGroupLocation(job, 1, 1L);
+        var holding = new TaskGroupLocation(job, 2, 2L);
+        var target = new TaskGroupLocation(job, 3, 3L);
+        var config = new EngineConfig();
+        config.setJobProcessLimit(1);
+        config.setJobProcessHeapMb(192);
+        config.setTaskExecutionThreadShareMode(ThreadShareMode.OFF);
+        var owner = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(owner.getNodeEngine())
+                .thenReturn(server.getTaskExecutionService().getNodeEngine());
+        var stores = Mockito.mock(EngineStateStores.class, Mockito.RETURNS_DEEP_STUBS);
+        var entered = new CountDownLatch(1);
+        var proceed = new CountDownLatch(1);
+        List<Long> pids = new CopyOnWriteArrayList<>();
+        Mockito.when(
+                        stores.errorHandlerCounterStore()
+                                .addAndGet(Mockito.anyString(), Mockito.anyLong()))
+                .thenAnswer(
+                        call -> {
+                            pids.add(call.getArgument(1));
+                            if (probeKey(job, "hold").equals(call.getArgument(0))) {
+                                entered.countDown();
+                                assertTrue(proceed.await(15, TimeUnit.SECONDS));
+                            }
+                            return 1L;
+                        });
+        try (var manager =
+                new JobProcessBackend(owner, config, stores, CompletableFuture.EXECUTOR, null)) {
+            var first =
+                    singleTaskInfo(
+                            job, 1L, sibling, new PidReportingTask(1L, probeKey(job, "sibling")));
+            assertTrue(manager.deploy(first).isSuccess());
+            ProcessHandle child = ProcessHandle.of(pids.get(0)).orElseThrow();
+            int ordinaryBytes;
+            synchronized (manager) {
+                var registry =
+                        (JobProcessRegistry) ReflectionUtils.getField(manager, "registry").get();
+                ordinaryBytes = registry.generation(job).child.channel.maxFrameBytes() / 2;
+            }
+            var rejected =
+                    singleTaskInfo(
+                            job, 2L, target, new PidReportingTask(2L, probeKey(job, "rejected")));
+            rejected.setTaskGroupName("x".repeat(ordinaryBytes));
+            TaskDeployState oversized = manager.deploy(rejected);
+            assertFalse(oversized.isSuccess());
+            assertTrue(
+                    oversized.getThrowableMsg().contains("frame exceeds"),
+                    oversized.getThrowableMsg());
+            assertTrue(child.isAlive());
+            assertTrue(manager.active(sibling));
+            assertFalse(manager.active(target));
+
+            // The first request holds its byte credit until the child returns from initialization.
+            // Both payloads fit individually, but together they exceed the negotiated window.
+            String padding = "x".repeat(ordinaryBytes * 3 / 5);
+            var held =
+                    singleTaskInfo(
+                            job, 3L, holding, new PidReportingTask(3L, probeKey(job, "hold")));
+            held.setTaskGroupName(padding);
+            var blocked = CompletableFuture.supplyAsync(() -> manager.deploy(held));
+            try {
+                assertTrue(entered.await(10, TimeUnit.SECONDS));
+                var next =
+                        singleTaskInfo(
+                                job, 4L, target, new PidReportingTask(4L, probeKey(job, "busy")));
+                next.setTaskGroupName(padding);
+                TaskDeployState busy = manager.deploy(next);
+                assertFalse(busy.isSuccess());
+                assertTrue(
+                        busy.getThrowableMsg().contains("JobProcessBusyException"),
+                        busy.getThrowableMsg());
+                assertFalse(manager.active(target));
+                assertTrue(manager.active(sibling));
+                assertTrue(child.isAlive());
+            } finally {
+                proceed.countDown();
+            }
+            assertTrue(blocked.get(10, TimeUnit.SECONDS).isSuccess());
+            var retry =
+                    singleTaskInfo(
+                            job, 5L, target, new PidReportingTask(5L, probeKey(job, "retry")));
+            retry.setTaskGroupName(padding);
+            TaskDeployState accepted = manager.deploy(retry);
+            assertTrue(accepted.isSuccess(), accepted.getThrowableMsg());
+            assertEquals(List.of(child.pid(), child.pid(), child.pid()), pids);
+            manager.cancel(target);
+            manager.cancel(holding);
+            await().atMost(10, TimeUnit.SECONDS)
+                    .until(() -> !manager.active(target) && !manager.active(holding));
+            assertTrue(child.isAlive());
+            manager.cancel(sibling);
+            child.onExit().get(15, TimeUnit.SECONDS);
+            await().atMost(10, TimeUnit.SECONDS).until(() -> manager.reserve(job + 1, "next"));
+            manager.releaseSlot(job + 1, null, "next");
         }
     }
 }

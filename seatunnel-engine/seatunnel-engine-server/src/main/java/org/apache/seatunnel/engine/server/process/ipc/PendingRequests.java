@@ -40,6 +40,13 @@ import static org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel.R
  * reader claims each response once. The completion worker retires it after delivery.
  */
 final class PendingRequests {
+    // The physical drain bound is also the entire budget of a single terminal transfer.
+    static final long DRAIN_TIMEOUT_MILLIS = TimeUnit.MINUTES.toMillis(1);
+
+    /**
+     * One terminal has its own request slot, even when every ordinary and checkpoint slot is in
+     * use.
+     */
     enum TrafficClass {
         ORDINARY(MAX_ORDINARY_PENDING),
         CHECKPOINT(MAX_PENDING - RESERVED_CONTROL_PENDING),
@@ -56,6 +63,7 @@ final class PendingRequests {
         }
     }
 
+    /** Owns the request slot until the peer returns both the result and the encoded byte credit. */
     static final class Request {
         final long id;
         final String command;
@@ -76,6 +84,10 @@ final class PendingRequests {
             this.trafficClass = trafficClass;
         }
 
+        /**
+         * An ordinary RPC may time out its caller while the channel continues to drain the original
+         * request. A terminal uses only the physical deadline.
+         */
         void expireAfter(long timeoutMillis, Executor delivery, Consumer<Throwable> disconnect) {
             deadline.orTimeout(timeoutMillis, TimeUnit.MILLISECONDS)
                     .whenComplete(
@@ -83,25 +95,30 @@ final class PendingRequests {
                                 if (!(failure instanceof TimeoutException)) {
                                     return;
                                 }
-                                // A timed-out caller still owns its frame until the peer drains.
-                                // The drain timeout must run independently of reply delivery.
-                                drained.orTimeout(60, TimeUnit.SECONDS)
-                                        .whenCompleteAsync(
-                                                (value, stalled) -> {
-                                                    if (stalled instanceof TimeoutException) {
-                                                        disconnect.accept(
-                                                                new TimeoutException(
-                                                                        "Job IPC did not drain "
-                                                                                + command));
-                                                    }
-                                                },
-                                                CompletableFuture.EXECUTOR);
+                                watchDrain(DRAIN_TIMEOUT_MILLIS, disconnect);
                                 delivery.execute(
                                         () ->
                                                 result.completeExceptionally(
                                                         new TimeoutException(
                                                                 "Job IPC request timed out: "
                                                                         + command)));
+                            });
+        }
+
+        /**
+         * The watchdog must progress even if an encoder or the reply executor is blocked. A
+         * heartbeat from another execution cannot extend this request's lifetime.
+         */
+        void watchDrain(long timeoutMillis, Consumer<Throwable> disconnect) {
+            drained.orTimeout(timeoutMillis, TimeUnit.MILLISECONDS)
+                    .whenComplete(
+                            (ignored, failure) -> {
+                                if (failure instanceof TimeoutException) {
+                                    String message =
+                                            "Job IPC did not drain " + command + " request " + id;
+                                    CompletableFuture.EXECUTOR.execute(
+                                            () -> disconnect.accept(new TimeoutException(message)));
+                                }
                             });
         }
 
@@ -117,8 +134,22 @@ final class PendingRequests {
 
     private final Map<Long, Request> outstanding = new HashMap<>();
     private long nextId;
+    // Remember only the last claimed terminal request number. No payload or receipt is cached.
+    private long lastTerminalReply;
     private boolean closed;
     private final Map<TrafficClass, Integer> counts = new EnumMap<>(TrafficClass.class);
+
+    /**
+     * Only the child reporter calls this method. It can see the previous receipt before the
+     * previous byte credit. The active terminal's drain deadline bounds this wait. Its retirement
+     * or a channel disconnect wakes the reporter without blocking any handler.
+     */
+    synchronized Request acquireTerminal() throws InterruptedException {
+        while (!closed && count(TrafficClass.TERMINAL) != 0) {
+            wait();
+        }
+        return admit(JobProcessChannel.TERMINAL, TrafficClass.TERMINAL);
+    }
 
     synchronized Request admit(String command, TrafficClass traffic) {
         if (closed || outstanding.size() >= MAX_PENDING || count(traffic) >= traffic.limit) {
@@ -171,7 +202,18 @@ final class PendingRequests {
             return null;
         }
         request.claimed = true;
+        if (request.trafficClass == TrafficClass.TERMINAL) {
+            lastTerminalReply = id;
+        }
         return request;
+    }
+
+    /**
+     * A repeated acknowledgement on the ordered pipe may cross retirement of the original slot.
+     * Unknown request numbers are still protocol errors.
+     */
+    synchronized boolean isDuplicateTerminalReply(long id) {
+        return id != 0 && id == lastTerminalReply;
     }
 
     /** Both the response and the credit must arrive. Either may pass a large frame. */
@@ -188,6 +230,9 @@ final class PendingRequests {
         }
         request.release();
         counts.put(request.trafficClass, count(request.trafficClass) - 1);
+        if (request.trafficClass == TrafficClass.TERMINAL) {
+            notifyAll();
+        }
     }
 
     void reject(Request request, Throwable failure) {

@@ -33,6 +33,22 @@ public class TaskDeployState implements Serializable {
 
     private final boolean success;
     private final String throwableMsg;
+    private final boolean pending;
+
+    public TaskDeployState(boolean success, String throwableMsg) {
+        this(success, throwableMsg, false);
+    }
+
+    private TaskDeployState(boolean success, String throwableMsg, boolean pending) {
+        this.success = success;
+        this.throwableMsg = throwableMsg;
+        this.pending = pending;
+    }
+
+    /** The Worker still owns this request. Query the same attempt without resubmitting it. */
+    public static TaskDeployState pending() {
+        return new TaskDeployState(false, null, true);
+    }
 
     public static TaskDeployState success() {
         return new TaskDeployState(true, null);

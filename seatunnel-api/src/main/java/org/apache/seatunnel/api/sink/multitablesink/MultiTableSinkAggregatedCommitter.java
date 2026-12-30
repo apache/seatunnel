@@ -163,6 +163,16 @@ public class MultiTableSinkAggregatedCommitter
 
     @Override
     public void abort(List<MultiTableAggregatedCommitInfo> aggregatedCommitInfo) throws Exception {
+        abort(aggregatedCommitInfo, () -> {});
+    }
+
+    /**
+     * Connector errors keep their usual best-effort semantics. Lost permission stops all later
+     * aborts, even if an earlier table failed.
+     */
+    public void abort(
+            List<MultiTableAggregatedCommitInfo> aggregatedCommitInfo, Runnable checkAccess)
+            throws Exception {
         Throwable firstE = null;
         for (String sinkIdentifier : aggCommitters.keySet()) {
             SinkAggregatedCommitter<?, ?> sinkCommitter = aggCommitters.get(sinkIdentifier);
@@ -176,6 +186,7 @@ public class MultiTableSinkAggregatedCommitter
                                                         .get(sinkIdentifier))
                                 .filter(Objects::nonNull)
                                 .collect(Collectors.toList());
+                checkAccess.run();
                 try {
                     sinkCommitter.abort(commitInfo);
                 } catch (Throwable e) {

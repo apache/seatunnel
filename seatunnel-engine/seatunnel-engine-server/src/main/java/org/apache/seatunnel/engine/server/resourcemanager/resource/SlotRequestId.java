@@ -18,10 +18,17 @@
 package org.apache.seatunnel.engine.server.resourcemanager.resource;
 
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Carries the coordinator identity in an opaque Worker-minted allocation token. */
 public final class SlotRequestId {
     private static final String PREFIX = "slot:";
+    private static final String ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+    private static final Pattern REQUEST =
+            Pattern.compile(PREFIX + "(" + ID + "):" + ID + ":" + ID + ":(0|[1-9][0-9]{0,9})");
+    private static final Pattern ALLOCATION =
+            Pattern.compile(ID + "/" + ID + "/(" + PREFIX + ".+)");
 
     private SlotRequestId() {}
 
@@ -35,11 +42,16 @@ public final class SlotRequestId {
         if (request == null || !request.startsWith(PREFIX)) {
             return null;
         }
-        int end = request.indexOf(':', PREFIX.length());
-        if (end < 0) {
+        Matcher match = REQUEST.matcher(request);
+        if (!match.matches()) {
             return null;
         }
-        return UUID.fromString(request.substring(PREFIX.length(), end));
+        try {
+            Integer.parseInt(match.group(2));
+            return UUID.fromString(match.group(1));
+        } catch (NumberFormatException invalidIndex) {
+            return null;
+        }
     }
 
     /** Untracked calls keep the legacy token. A replay can never reuse a released token. */
@@ -49,10 +61,14 @@ public final class SlotRequestId {
     }
 
     public static String fromAllocation(String sequence) {
-        if (sequence == null) {
+        if (sequence == null || !sequence.contains("/" + PREFIX)) {
             return null;
         }
-        int start = sequence.indexOf("/" + PREFIX);
-        return start < 0 ? null : sequence.substring(start + 1);
+        Matcher match = ALLOCATION.matcher(sequence);
+        if (!match.matches()) {
+            return null;
+        }
+        String request = match.group(1);
+        return issuer(request) == null ? null : request;
     }
 }

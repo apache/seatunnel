@@ -780,6 +780,18 @@ public class CoordinatorService {
         return recovery == null || !recovery.isDone();
     }
 
+    /**
+     * Missing slot ownership is meaningful only after a successful restoration scan. A failed scan
+     * also completes its future, but cannot authorize reclaiming any previous grant.
+     */
+    public boolean hasRestoredJobs() {
+        PassiveCompletableFuture<Void> recovery = restoreAllJobFromMasterNodeSwitchFuture;
+        return isActive
+                && recovery != null
+                && recovery.isDone()
+                && !recovery.isCompletedExceptionally();
+    }
+
     /** A lease lookup is authoritative only within one uninterrupted master activation. */
     public UUID currentMasterActivation() {
         UUID owner = activation;
@@ -2026,6 +2038,7 @@ public class CoordinatorService {
                 Object status = runningJobStateIMap.get(id);
                 if (status == null) {
                     recoverMissingStatus(id, registration);
+                    retireFailedRestore();
                     return true;
                 }
                 if (status == JobStatus.CREATED
@@ -2040,6 +2053,29 @@ public class CoordinatorService {
                 return true;
             } finally {
                 runningJobInfoIMap.unlock(id);
+            }
+        }
+
+        /**
+         * Only the submitting master knows that init returned with an error. A restore DAG skips
+         * cluster SaveMode, so its partial plan can be removed after recording the failure. Keep
+         * the registration on takeover or when SaveMode may have run.
+         */
+        private void retireFailedRestore() {
+            JobImmutableInformation job =
+                    deserializeJobImmutableInformation(registration.getJobImmutableInformation());
+            if (!job.isRestoreJob()) {
+                return;
+            }
+            LogicalDag dag = nodeEngine.getSerializationService().toObject(job.getLogicalDag());
+            if (!dag.isStartWithSavePoint() || !ownsRecovery(owner, id, registration)) {
+                return;
+            }
+            JobCleanupRecord cleanup =
+                    createTerminalZombieCleanupRecord(id, registration, JobStatus.FAILED);
+            if (!runningJobStateIMap.containsKey(id)
+                    && pendingJobCleanupIMap.putIfAbsent(id, cleanup) == null) {
+                retireJobRegistration(id, cleanup);
             }
         }
     }

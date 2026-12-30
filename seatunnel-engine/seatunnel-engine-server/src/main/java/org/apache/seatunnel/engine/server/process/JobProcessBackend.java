@@ -33,6 +33,7 @@ import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestore
 import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskStartOperation;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.execution.ExecutionBackend;
+import org.apache.seatunnel.engine.server.execution.ExecutionSnapshot;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.SlotAdmission;
 import org.apache.seatunnel.engine.server.execution.SlotAllocation;
@@ -40,10 +41,11 @@ import org.apache.seatunnel.engine.server.execution.TaskDeployState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
-import org.apache.seatunnel.engine.server.process.ProcessGeneration.Deployment;
-import org.apache.seatunnel.engine.server.process.ProcessGeneration.RetainedExecution;
+import org.apache.seatunnel.engine.server.process.JobProcessGeneration.Deployment;
+import org.apache.seatunnel.engine.server.process.JobProcessGeneration.RetainedExecution;
 import org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel;
-import org.apache.seatunnel.engine.server.process.launcher.ProcessLauncher;
+import org.apache.seatunnel.engine.server.process.launcher.JobProcessDirectory;
+import org.apache.seatunnel.engine.server.process.launcher.JobProcessLauncher;
 import org.apache.seatunnel.engine.server.process.lease.JobProcessLease;
 import org.apache.seatunnel.engine.server.process.lease.OwnershipClient;
 import org.apache.seatunnel.engine.server.process.resource.JobProcessCgroup;
@@ -53,8 +55,9 @@ import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupOwnershipOperation.OwnershipClaim;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
+import org.apache.seatunnel.engine.server.task.operation.source.RestoredSplitOperation;
 
-import com.hazelcast.core.HazelcastOverloadException;
+import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.MetricsCollectionContext;
 import com.hazelcast.internal.serialization.InternalSerializationService;
@@ -90,7 +93,7 @@ import java.util.function.Supplier;
  * <p>Locking and capacity invariants (all guarded by {@code synchronized (this)}):
  *
  * <ul>
- *   <li>Each entry in {@link #admission} owns the same group registry from launch to exit. Capacity
+ *   <li>Each entry in {@link #registry} owns the same group registry from launch to exit. Capacity
  *       includes distinct jobs with granted slots, pending launches and processes awaiting cleanup.
  *   <li>Blocking launch work (cgroup preparation, OS process start, pipe bootstrap, settings write,
  *       and launch-failure cleanup) always runs outside {@code synchronized (this)} so slow startup
@@ -104,7 +107,7 @@ import java.util.function.Supplier;
  * </ul>
  */
 @Slf4j
-public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
+public final class JobProcessBackend implements ExecutionBackend, SlotAdmission {
 
     @FunctionalInterface
     interface LaunchHook {
@@ -115,17 +118,17 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
         default void beforeReaderStart(Process process) {}
     }
 
-    private final ProcessAdmission admission;
-    // A local receipt outlives the child. Recovery must still find it until the Master responds.
-    private final Map<TaskGroupLocation, Deployment> pendingTerminals = new HashMap<>();
+    private final JobProcessRegistry registry;
+    private final JobProcessDirectory directory;
+    private final JobProcessReportHandler reports;
     // A failed rmdir must keep the reservation, but an empty leaf cannot run a task.
     // Only generations whose OS exit observer failed need a heartbeat fallback.
-    private final Set<ProcessGeneration> unconfirmedExits = new HashSet<>();
+    private final Set<JobProcessGeneration> unconfirmedExits = new HashSet<>();
     private final JobProcessMetrics metrics = new JobProcessMetrics();
-    private final ProcessEndpoint endpoint;
+    private final JobProcessRequestHandler endpoint;
 
     private final WorkerLoadProtection protection;
-    private final ProcessCapacity capacity;
+    private final JobProcessCapacity capacity;
     private final TaskExecutionService owner;
     private final NodeEngineImpl node;
     private final EngineStateStores stores;
@@ -141,7 +144,7 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
     /** Guarded by {@code this}: set on {@link #close()} to block new deployments and launches. */
     private boolean stopped;
 
-    public ProcessBackend(
+    public JobProcessBackend(
             TaskExecutionService owner,
             EngineConfig config,
             EngineStateStores stores,
@@ -150,7 +153,7 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
         this(owner, config, stores, executor, limits, jobId -> {});
     }
 
-    ProcessBackend(
+    JobProcessBackend(
             TaskExecutionService owner,
             EngineConfig config,
             EngineStateStores stores,
@@ -159,15 +162,24 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
             LaunchHook launchHook) {
         this.limits = limits;
         int processLimit = WorkerLoadProtection.capacity(config);
-        this.admission =
-                new ProcessAdmission(
+        this.registry =
+                new JobProcessRegistry(
                         Runtime.getRuntime().maxMemory(),
                         processLimit,
-                        (long) config.jobProcessHeapLimitMb() << 20);
+                        config.getJobProcessHeapMb());
         this.protection = new WorkerLoadProtection(config, this);
-        capacity = new ProcessCapacity(config, limits, admission, protection, processLimit);
         this.owner = owner;
         this.node = owner.getNodeEngine();
+        Address address = node.getThisAddress();
+        directory =
+                JobProcessDirectory.forWorker(
+                        address.getHost(),
+                        address.getPort(),
+                        System.getProperties(),
+                        limits == null ? null : Path.of(config.getJobProcessCgroupRoot()));
+        capacity =
+                new JobProcessCapacity(
+                        config, limits, registry, protection, processLimit, directory);
         this.stores = stores;
         this.config = config;
         this.executor = executor;
@@ -178,14 +190,15 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
                         node.getProperties().getMillis(ClusterProperty.MAX_NO_HEARTBEAT_SECONDS)
                                 / 2);
         leaseMillis = JobProcessLease.writeMillis(haltMillis);
-        ProcessReports reports = new ProcessReports(this, metrics, node, executor);
-        endpoint = new ProcessEndpoint(this, reports, node, owner, stores, leaseMillis);
+        reports = new JobProcessReportHandler(this, metrics, owner, executor);
+        endpoint = new JobProcessRequestHandler(this, reports, node, owner, stores, leaseMillis);
     }
 
     /** Sample outside the registry monitor. Never perform filesystem IO on the renewal path. */
     @Override
     public void sampleLoad() {
         retryUnconfirmedExits();
+        directory.recheck();
         if (limits != null) {
             limits.checkPriorGenerations();
             retryCleanup();
@@ -203,14 +216,14 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
     }
 
     private void retryUnconfirmedExits() {
-        List<ProcessGeneration> pending;
+        List<JobProcessGeneration> pending;
         synchronized (this) {
             if (unconfirmedExits.isEmpty()) {
                 return;
             }
             pending = List.copyOf(unconfirmedExits);
         }
-        for (ProcessGeneration generation : pending) {
+        for (JobProcessGeneration generation : pending) {
             Process process = generation.driver.process();
             if (process != null && process.isAlive()) {
                 continue;
@@ -228,7 +241,7 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
     private void retryCleanup() {
         Map<Long, Path> pending;
         synchronized (this) {
-            pending = admission.pendingCleanup();
+            pending = registry.pendingCleanup();
         }
         pending.forEach(
                 (jobId, leaf) -> {
@@ -246,7 +259,7 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
                     try {
                         Files.deleteIfExists(leaf);
                         synchronized (this) {
-                            admission.cleaned(jobId, leaf);
+                            registry.cleaned(jobId, leaf);
                         }
                     } catch (IOException busy) {
                         log.debug("Job cgroup is still busy: {}", leaf, busy);
@@ -257,7 +270,7 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
     private Map<Long, Path> liveLeaves() {
         Map<Long, Path> leaves = new HashMap<>();
         synchronized (this) {
-            for (ProcessGeneration generation : admission.generations()) {
+            for (JobProcessGeneration generation : registry.generations()) {
                 JobProcess child = generation.child;
                 if (child != null && child.leaf != null) {
                     leaves.put(generation.jobId, child.leaf);
@@ -271,36 +284,83 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
      * Reserve once for all slots of a local job, including parallel requests between heartbeats.
      */
     @Override
-    public synchronized boolean reserve(long jobId, JobRunIdentity run, String sequence) {
-        if (owns(jobId, run, sequence)) {
-            return true;
-        }
-        if (!admission.canJoin(jobId, run)
-                || capacity.pressure(stopped) != null
-                || capacity.refusal(jobId) != null) {
+    public synchronized boolean reserve(
+            long jobId, JobRunIdentity run, String sequence, Integer requestedHeapMb) {
+        int heapMb = requestedHeapMb == null ? config.getJobProcessHeapMb() : requestedHeapMb;
+        if (stopped
+                || heapMb <= 0
+                || heapMb > config.jobProcessHeapLimitMb()
+                || !registry.matches(jobId, run, heapMb)) {
             capacity.rejectSlot();
             return false;
         }
-        admission.reserve(jobId, run, sequence);
-        return true;
+        if (registry.allocated(jobId, sequence)) {
+            return true;
+        }
+        try {
+            if (capacity.pressure(false) == null && capacity.refusal(jobId, heapMb) == null) {
+                registry.reserve(jobId, run, sequence, heapMb);
+                return true;
+            }
+        } catch (IllegalArgumentException insufficientHeap) {
+            log.warn(
+                    "Cannot reserve {} MiB for job {}: {}",
+                    heapMb,
+                    jobId,
+                    insufficientHeap.getMessage());
+        }
+        capacity.rejectSlot();
+        return false;
+    }
+
+    @Override
+    public long leaseHardLimitMillis() {
+        return haltMillis;
     }
 
     @Override
     public synchronized boolean owns(long jobId, JobRunIdentity run, String sequence) {
-        return !stopped && admission.owns(jobId, run, sequence);
+        return !stopped && registry.owns(jobId, run, sequence);
     }
 
     /** Release only the matching allocation. Process exit has an independent lifetime. */
     @Override
-    public synchronized void releaseSlot(long jobId, JobRunIdentity run, String sequence) {
-        admission.release(jobId, run, sequence);
+    public void releaseSlot(long jobId, JobRunIdentity run, String sequence) {
+        JobProcess child;
+        synchronized (this) {
+            if (!registry.owns(jobId, run, sequence)) {
+                return;
+            }
+            registry.release(jobId, run, sequence);
+            child = liveChild(jobId);
+            if (child == null || !beginIdleStop(child)) {
+                return;
+            }
+        }
+        // Slot release may be called under the slot lock. Never wait for process exit here.
+        try {
+            executor.execute(() -> stop(child));
+        } catch (RejectedExecutionException shuttingDown) {
+            child.channel.close();
+        }
+    }
+
+    private boolean beginIdleStop(JobProcess child) {
+        if (child.generation.stopping()
+                || !child.groups.isEmpty()
+                || !child.retained.isEmpty()
+                || registry.awaitingDeployment(child.jobId)) {
+            return false;
+        }
+        child.generation.stop();
+        return true;
     }
 
     // Cancellation revokes execution immediately. Keep the JVM alive for close() until
     // the slot is released. Direct deployments have no slot.
     boolean hasAllocation(long jobId, Deployment deployment) {
         return deployment.allocation == null
-                || admission.allocated(jobId, deployment.allocation.sequence());
+                || registry.allocated(jobId, deployment.allocation.sequence());
     }
 
     boolean canExecute(long jobId, Deployment deployment) {
@@ -337,39 +397,43 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
         long jobId = info.getJobId();
         Deployment deployment;
         JobProcess child;
-        ProcessGeneration pending;
+        JobProcessGeneration pending;
         boolean launcher;
         Deployment previous;
 
         synchronized (this) {
             if (stopped
-                    || admission.hasCleanup(jobId)
+                    || registry.hasCleanup(jobId)
                     || location.getJobId() != jobId
+                    || (allocation == null && !registry.canJoin(jobId, null))
                     || (allocation != null
-                            && (!admission.allocated(jobId, sequence)
+                            && (!registry.allocated(jobId, sequence)
                                     || !allocation.admit(location, info.getExecutionId())))) {
                 return TaskDeployState.failed(
                         new IllegalStateException("Cannot deploy " + location));
             }
             // A new Master can replay DEPLOYING after the child finished and was released.
-            Deployment ending = pendingTerminals.get(location);
-            if (ending != null
-                    && ending.executionId == info.getExecutionId()
-                    && !active(location)
-                    && ending.result.isDone()) {
+            Deployment ending = reports.pending(location, info.getExecutionId());
+            if (ending != null && ending.result.isDone()) {
+                // A closed attempt may still owe the canceling Master its terminal.
+                // That receipt must never acknowledge a new deployment as running.
+                if (ending.cancelRequested) {
+                    return TaskDeployState.failed(
+                            new IllegalStateException("Canceled deployment for " + location));
+                }
                 return Objects.equals(ending.claim.getSequence(), sequence)
                         ? ending.result.getNow(null)
                         : TaskDeployState.failed(
                                 new IllegalStateException("Another grant owns " + location));
             }
-            pending = admission.generation(jobId);
+            pending = registry.generation(jobId);
             launcher = pending == null;
             if (launcher) {
                 // An accepted slot already passed admission. Direct deployments still need it.
-                if (admission.slotCount(jobId) == 0) {
+                if (registry.slotCount(jobId) == 0) {
                     String reason = capacity.pressure(stopped);
                     if (reason == null) {
-                        reason = capacity.refusal(jobId);
+                        reason = capacity.refusal(jobId, config.getJobProcessHeapMb());
                     }
                     if (reason != null) {
                         return TaskDeployState.failed(
@@ -377,7 +441,7 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
                                         "Worker " + reason + " reached for " + location));
                     }
                 }
-                pending = admission.beginLaunch(jobId);
+                pending = registry.beginLaunch(jobId);
             }
             deployment =
                     new Deployment(
@@ -391,21 +455,33 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
                                     pending.run == null ? null : node.getLocalMember().getUuid(),
                                     false));
             child = pending.child;
-            if (pending.aborted
-                    || (child != null
-                            && (child.draining
-                                    || !child.process.isAlive()
-                                    || (child.groups.isEmpty() && child.retained.isEmpty())))) {
+            if (pending.stopping() || (child != null && !child.process.isAlive())) {
                 return TaskDeployState.failed(
                         new IllegalStateException("Previous process is exiting for " + location));
             }
-            previous = pending.groups.putIfAbsent(location, deployment);
+            RetainedExecution retained = child == null ? null : child.retained.get(location);
+            if (retained != null && retained.executionId == deployment.executionId) {
+                return Objects.equals(retained.claim.getSequence(), sequence)
+                        ? TaskDeployState.success()
+                        : TaskDeployState.failed(
+                                new IllegalStateException("Another grant owns " + location));
+            }
+            previous = pending.groups.get(location);
             if (previous == null) {
-                pendingTerminals.remove(location);
-                if (child != null) {
-                    child.retained.remove(location);
+                if (registry.consumed(jobId, sequence)
+                        || pending.groups.values().stream().anyMatch(group -> group.awaitingReply)
+                        || !reports.reserve(location, deployment)) {
+                    if (launcher) {
+                        // This generation never started. There is no process to wait for.
+                        registry.retired(pending);
+                    }
+                    return TaskDeployState.failed(
+                            new IllegalStateException(
+                                    "Closed assignment or pending outcome prevents deployment of "
+                                            + location));
                 }
-                metrics.remove(location, child == null ? null : child.liveMetrics);
+                pending.groups.put(location, deployment);
+                registry.consume(jobId, sequence);
             }
         }
 
@@ -416,7 +492,7 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
                 return TaskDeployState.failed(
                         new IllegalStateException("Another deployment still owns " + location));
             }
-            return previous.result.join();
+            return previous.result.getNow(TaskDeployState.pending());
         }
         if (child != null) {
             return deployReserved(child, location, deployment, info);
@@ -433,7 +509,7 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
      * canceled during launch.
      */
     private TaskDeployState launchAndDeploy(
-            ProcessGeneration pending,
+            JobProcessGeneration pending,
             TaskGroupLocation location,
             Deployment deployment,
             TaskGroupImmutableInformation info) {
@@ -449,7 +525,7 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
                             node.getThisAddress().equals(node.getMasterAddress())
                                     && config.getClusterRole() != EngineConfig.ClusterRole.WORKER,
                             leaseMillis);
-            ProcessLauncher launcher = pending.driver;
+            JobProcessLauncher launcher = pending.driver;
             SupplierWithException<InputStream, IOException> replies =
                     launcher.launch(
                             config,
@@ -457,6 +533,7 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
                             node.getThisAddress().getPort(),
                             haltMillis,
                             limits,
+                            directory,
                             () -> checkLaunchMemory(pending));
             launchHook.afterLaunch(launcher.process());
             launched =
@@ -482,15 +559,18 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
     }
 
     /** Only a started channel can own deployments. No IPC request is awaited under this lock. */
-    private synchronized boolean publish(ProcessGeneration pending, JobProcess launched)
+    private synchronized boolean publish(JobProcessGeneration pending, JobProcess launched)
             throws IOException {
-        if (stopped || admission.generation(pending.jobId) != pending || pending.aborted) {
+        if (stopped
+                || registry.generation(pending.jobId) != pending
+                || pending.stopping()
+                || !launched.process.isAlive()) {
             throw new IOException(
                     "Job process manager stopped during launch for job " + pending.jobId);
         }
         if (!pending.groups.isEmpty()
                 && pending.groups.values().stream().allMatch(d -> d.cancelRequested)) {
-            pending.aborted = true;
+            pending.stop();
             return false;
         }
         if (!pending.groups.isEmpty()
@@ -498,8 +578,8 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
             throw new IOException(
                     "All slot allocations closed during launch for job " + pending.jobId);
         }
-        admission.confirm(pending, launched.channel.maxFrameBytes());
-        pending.child = launched;
+        registry.confirm(pending, launched.channel.maxFrameBytes());
+        pending.publish(launched);
         launched.cleanup.whenCompleteAsync(
                 (clean, error) -> observeExit(pending, clean, error), executor);
         return true;
@@ -507,11 +587,19 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
 
     /** Resolve every waiter before terminal delivery. A null failure means all groups canceled. */
     private TaskDeployState abortLaunch(
-            ProcessGeneration pending, JobProcess child, Throwable failure) {
+            JobProcessGeneration pending, JobProcess child, Throwable failure) {
         Map<TaskGroupLocation, Deployment> groups;
         synchronized (this) {
-            pending.aborted = true;
+            pending.stop();
             groups = pending.detachGroups();
+            groups.forEach(
+                    (location, deployment) -> {
+                        if (deployment.cancelRequested) {
+                            deployment.reporting = true;
+                        } else {
+                            reports.forget(location, deployment);
+                        }
+                    });
         }
         try {
             if (child == null) {
@@ -540,7 +628,7 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
         groups.forEach(
                 (location, group) -> {
                     if (group.cancelRequested) {
-                        submitTerminal(
+                        reports.submitTerminal(
                                 new TaskExecutionState(
                                         location, ExecutionState.CANCELED, group.executionId));
                     }
@@ -552,7 +640,7 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
     }
 
     /** Read the submitted job options once per launch, outside the registry lock. */
-    private int jobHeapMb(ProcessGeneration launch) {
+    private int jobHeapMb(JobProcessGeneration launch) {
         long jobId = launch.jobId;
         JobInfo job =
                 node.getHazelcastInstance()
@@ -565,17 +653,22 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
         }
         JobImmutableInformation info =
                 node.getSerializationService().toObject(job.getJobImmutableInformation());
-        return jobHeapMb(config, info.getJobConfig().getEnvOptions());
+        int declared = jobHeapMb(config, info.getJobConfig().getEnvOptions());
+        if (launch.run != null && declared != launch.heapMb) {
+            throw new IllegalStateException(
+                    "Reserved heap differs from job configuration for " + launch.session);
+        }
+        return declared;
     }
 
     static int jobHeapMb(EngineConfig config, Map<String, Object> options) {
         String key = EnvCommonOptions.JOB_PROCESS_HEAP_MB.key();
-        if (!options.containsKey(key)) {
+        if (options == null || !options.containsKey(key)) {
             return config.getJobProcessHeapMb();
         }
         int requested;
         try {
-            requested = Integer.parseInt(String.valueOf(options.get(key)));
+            requested = Integer.parseInt(String.valueOf(options.get(key)).trim());
         } catch (NumberFormatException invalid) {
             throw new IllegalArgumentException(key + " must be an integer in MiB", invalid);
         }
@@ -591,28 +684,18 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
         return requested;
     }
 
-    private void checkLaunchMemory(ProcessGeneration pending) throws IOException {
-        if (!config.isWorkerLoadEnabled()) {
-            return;
+    private void checkLaunchMemory(JobProcessGeneration pending) throws IOException {
+        boolean sample = config.isWorkerLoadEnabled();
+        if (sample) {
+            // A sibling can grow between slot admission and fork. Do not sample under the lock.
+            protection.sample(liveLeaves(), WorkerLoadProtection.Trigger.LAUNCH);
         }
-        // A sibling JVM can grow between the slot grant and fork. Refresh outside the registry
-        // lock, without advancing the heartbeat or CPU/GC recovery counters.
-        protection.sample(liveLeaves(), WorkerLoadProtection.Trigger.LAUNCH);
         synchronized (this) {
-            // Slot grants still charge every claim. If memory shrank, commit only launches that
-            // fit now. Counting reservations that have not yet been approved could block
-            // every launch even when there is enough memory for one JVM.
-            int committed = 0;
-            for (ProcessGeneration other : admission.generations()) {
-                if (other.child != null || other.launchApproved) {
-                    committed++;
-                }
-            }
             if (stopped
-                    || pending.aborted
-                    || admission.generation(pending.jobId) != pending
-                    || admission.hasCleanup()
-                    || !capacity.hasMemoryForLaunch(committed)) {
+                    || pending.stopping()
+                    || registry.generation(pending.jobId) != pending
+                    || registry.hasCleanup()
+                    || (sample && !capacity.hasMemoryForLaunch(pending.heapMb))) {
                 throw new IOException(
                         "Unsafe worker load or insufficient memory for reserved job "
                                 + pending.jobId);
@@ -625,7 +708,7 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
      * The launcher owns OS exit and cgroup removal for the lifetime of a generation. Both bootstrap
      * failure and normal exit come here. Only a published child can lose live tasks.
      */
-    private void observeExit(ProcessGeneration generation, Boolean clean, Throwable failure) {
+    private void observeExit(JobProcessGeneration generation, Boolean clean, Throwable failure) {
         JobProcess child = generation.child;
         if (!Boolean.TRUE.equals(clean)) {
             Path leaf = generation.driver.leaf();
@@ -642,7 +725,7 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
                     unconfirmedExits.add(generation);
                     return;
                 }
-                admission.retainCleanup(generation, leaf);
+                registry.retainCleanup(generation, leaf);
             }
             if (child != null && !JobProcessCgroup.isEmpty(leaf)) {
                 return;
@@ -652,14 +735,14 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
             exited(child);
         } else {
             synchronized (this) {
-                admission.retired(generation);
+                registry.retired(generation);
             }
         }
     }
 
     /** Joins an in-flight startup for a sibling group of the same job outside the manager lock. */
     private TaskDeployState awaitLaunchAndDeploy(
-            ProcessGeneration pending,
+            JobProcessGeneration pending,
             TaskGroupLocation location,
             Deployment deployment,
             TaskGroupImmutableInformation info) {
@@ -710,27 +793,21 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
             deployment.result.complete(failed);
             return failed;
         }
+        boolean unavailable;
         boolean released;
         synchronized (this) {
-            if (stopped
-                    || admission.generation(child.jobId) != child.generation
-                    || child.draining
-                    || !child.process.isAlive()) {
-                TaskDeployState failed =
-                        TaskDeployState.failed(
-                                new IOException(
-                                        "Job process stopped before dispatch for " + location));
-                deployment.result.complete(failed);
-                return failed;
-            }
-            deployment.dispatched = canExecute(child.jobId, deployment);
+            unavailable =
+                    !isCurrent(child.generation)
+                            || child.generation.stopping()
+                            || !child.process.isAlive();
+            deployment.dispatched = !unavailable && canExecute(child.jobId, deployment);
             released = !deployment.cancelRequested && !deployment.dispatched;
         }
-        if (released) {
+        if (unavailable || released) {
+            String reason = unavailable ? "Job process stopped" : "Slot released";
             TaskDeployState failed =
                     TaskDeployState.failed(
-                            new IllegalStateException(
-                                    "Slot released before dispatch for " + location));
+                            new IllegalStateException(reason + " before dispatch for " + location));
             release(child, location, deployment, null);
             deployment.result.complete(failed);
             return failed;
@@ -751,40 +828,70 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
                                             deployment.executionId)));
             return accepted;
         }
-        TaskDeployState result;
+        CompletableFuture<TaskDeployState> reply =
+                child.channel.request("deploy", child.generation.session, local);
         try {
-            result =
-                    child.channel
-                            .<TaskDeployState>request("deploy", child.generation.session, local)
-                            .join();
-            if (result.isSuccess()) {
-                synchronized (this) {
-                    if (child.readyAt == 0) {
-                        child.readyAt = System.nanoTime();
-                    }
-                }
+            return finishDispatch(
+                    child, location, deployment, reply.get(15, TimeUnit.SECONDS), null);
+        } catch (ExecutionException failure) {
+            return finishDispatch(child, location, deployment, null, failure.getCause());
+        } catch (InterruptedException | TimeoutException uncertain) {
+            if (uncertain instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
             }
-        } catch (CompletionException e) {
-            // A lost reply does not prove that the child rejected the deployment. Keep the
-            // reservation until the exit callback has fenced every writer in this generation.
-            child.channel.close();
-            // PhysicalVertex also initiates recovery on a synchronous deployment failure.
-            // Wait for the same cleanup as exited(), never for its executor or a master RPC.
+            synchronized (this) {
+                deployment.awaitingReply = deployment.terminal == null;
+            }
+            if (!deployment.awaitingReply) {
+                return finishDispatch(child, location, deployment, TaskDeployState.success(), null);
+            }
+            // A caller timeout is neither rejection nor cancellation. The Master probes this
+            // attempt while the channel retains its physical request and drain deadline.
+            reply.whenCompleteAsync(
+                    (result, error) -> finishDispatch(child, location, deployment, result, error),
+                    CompletableFuture.EXECUTOR);
+            return TaskDeployState.pending();
+        }
+    }
+
+    /**
+     * A pre-dispatch rejection (including BUSY or an oversized payload) affects this attempt only.
+     * Only an actual disconnect requires the OS exit fence. A receipt that won the race survives.
+     */
+    private TaskDeployState finishDispatch(
+            JobProcess child,
+            TaskGroupLocation location,
+            Deployment deployment,
+            TaskDeployState reply,
+            Throwable failure) {
+        if (failure != null && child.channel.isClosed()) {
             try {
-                // Allow the ten-second drain plus time for OS exit, without pinning a
-                // deployment thread forever if the operating system cannot reap the JVM.
                 if (!child.cleanup.toCompletableFuture().get(15, TimeUnit.SECONDS)) {
-                    e.addSuppressed(new IOException("Cannot confirm cleanup for " + location));
+                    failure.addSuppressed(
+                            new IOException("Cannot confirm cleanup for " + location));
                 }
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
-                e.addSuppressed(interrupted);
+                failure.addSuppressed(interrupted);
             } catch (ExecutionException | TimeoutException cleanupError) {
-                e.addSuppressed(cleanupError);
+                failure.addSuppressed(cleanupError);
             }
-            result = TaskDeployState.failed(e);
-            deployment.result.complete(result);
-            return result;
+        }
+        TaskDeployState result = failure == null ? reply : TaskDeployState.failed(failure);
+        synchronized (this) {
+            result = deployment.resolveDeploy(result);
+            deployment.awaitingReply = false;
+            if (result.isSuccess()
+                    && isCurrent(child.generation)
+                    && child.groups.get(location) == deployment) {
+                child.retained.remove(location);
+                if (child.readyAt == 0) {
+                    child.readyAt = System.nanoTime();
+                }
+                if (deployment.terminal == null) {
+                    metrics.removePredecessor(location, deployment.executionId, child.liveMetrics);
+                }
+            }
         }
         if (!result.isSuccess()) {
             release(child, location, deployment, null);
@@ -826,34 +933,38 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
         return probeExecution(location, null);
     }
 
-    public synchronized Object probeExecution(TaskGroupLocation location, Long expectedId) {
-        ProcessGeneration generation = admission.generation(location.getJobId());
-        if (generation != null) {
-            Deployment active = generation.groups.get(location);
-            if (active != null) {
-                return expectedId == null || active.executionId == expectedId;
-            }
-            JobProcess child = generation.child;
-            if (child != null && location.equals(child.lastGroup)) {
-                return expectedId == null || expectedId.equals(child.lastExecutionId);
-            }
+    public Object probeExecution(TaskGroupLocation location, Long expectedId) {
+        return snapshot(location, expectedId).probe(expectedId);
+    }
+
+    public synchronized ExecutionSnapshot snapshot(TaskGroupLocation location, Long expectedId) {
+        JobProcessGeneration generation = registry.generation(location.getJobId());
+        Deployment active = generation == null ? null : generation.groups.get(location);
+        JobProcess child = generation == null ? null : generation.child;
+        Long current = active == null ? null : active.executionId;
+        if (child != null && child.draining(location)) {
+            current = child.draining.executionId;
         }
-        Long pending = pendingTerminalExecution(location);
-        return pending == null ? Boolean.FALSE : pending;
+        RetainedExecution retained = child == null ? null : child.retained.get(location);
+        Deployment pending = reports.pending(location, expectedId);
+        return new ExecutionSnapshot(
+                current,
+                pending == null ? null : pending.executionId,
+                retained == null ? null : retained.executionId,
+                active != null && !active.result.isDone());
     }
 
     /** A pending notification is neither an active task nor a retained checkpoint callback. */
     public synchronized Long pendingTerminalExecution(TaskGroupLocation location) {
-        Deployment pending = pendingTerminals.get(location);
+        Deployment pending = reports.pending(location, null);
         return pending == null ? null : pending.executionId;
     }
 
     synchronized boolean active(TaskGroupLocation location) {
-        ProcessGeneration generation = admission.generation(location.getJobId());
+        JobProcessGeneration generation = registry.generation(location.getJobId());
         return generation != null
                 && (generation.groups.containsKey(location)
-                        || (generation.child != null
-                                && location.equals(generation.child.lastGroup)));
+                        || (generation.child != null && generation.child.draining(location)));
     }
 
     public void invoke(TaskLocation target, TracingOperation operation) {
@@ -886,7 +997,33 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
             }
             return;
         }
-        child.commands.invoke(operation, operation.getCallerAddress()).join();
+        forward(child, operation, operation.getCallerAddress()).join();
+    }
+
+    /**
+     * Local and remote readers must both pin the enumerator before waiting for its restore. A
+     * replacement at the same location cannot receive the original reader's splits.
+     */
+    CompletableFuture<Object> forward(
+            JobProcess child, TracingOperation operation, Address caller) {
+        if (!(operation instanceof RestoredSplitOperation)) {
+            return child.commands.invoke(operation, caller);
+        }
+        RestoredSplitOperation splits = (RestoredSplitOperation) operation;
+        TaskGroupLocation location = splits.getTaskLocation().getTaskGroupLocation();
+        long executionId;
+        synchronized (this) {
+            Deployment target = child.groups.get(location);
+            if (!isCurrent(child.generation)
+                    || target == null
+                    || !target.dispatched
+                    || target.cancelRequested
+                    || target.terminal != null) {
+                throw new IllegalStateException("No active enumerator for " + location);
+            }
+            executionId = target.executionId;
+        }
+        return child.commands.invoke(splits, caller, executionId);
     }
 
     public void cancel(TaskGroupLocation location) {
@@ -899,7 +1036,7 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
         JobProcess child;
         Deployment deployment;
         synchronized (this) {
-            ProcessGeneration generation = admission.generation(location.getJobId());
+            JobProcessGeneration generation = registry.generation(location.getJobId());
             if (generation == null) {
                 return;
             }
@@ -907,14 +1044,15 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
             deployment = generation.groups.get(location);
             if (deployment == null) {
                 if (child != null
-                        && location.equals(child.lastGroup)
-                        && (expectedId == null || expectedId.equals(child.lastExecutionId))
+                        && child.draining(location)
+                        && (expectedId == null || expectedId.equals(child.draining.executionId))
                         && child.finalState == null
-                        && child.finalReceipt == null) {
+                        && child.draining.terminal == null) {
                     // Deployment was rejected, but the master saw an active group during cleanup.
+                    child.draining.reporting = true;
                     child.finalState =
                             new TaskExecutionState(
-                                    location, ExecutionState.CANCELED, child.lastExecutionId);
+                                    location, ExecutionState.CANCELED, child.draining.executionId);
                 }
                 return;
             }
@@ -955,10 +1093,9 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
     }
 
     /**
-     * Releases worker-retained final metrics and any retained {@code FINISHED} task group context.
-     * Stops the child JVM once the last retained group is cleaned and no active groups remain.
+     * Releases only the original execution's metrics and retained callback context. Keep the
+     * Hazelcast operation thread free while the last child drains.
      */
-    /** Keep the Hazelcast operation thread free while the last child drains. */
     @Override
     public CompletableFuture<Void> cleanAsync(TaskGroupLocation location, long executionId) {
         return CompletableFuture.runAsync(() -> clean(location, executionId), executor);
@@ -967,7 +1104,7 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
     public void clean(TaskGroupLocation location, long executionId) {
         JobProcess child;
         synchronized (this) {
-            ProcessGeneration generation = admission.generation(location.getJobId());
+            JobProcessGeneration generation = registry.generation(location.getJobId());
             Deployment active = generation == null ? null : generation.groups.get(location);
             if (active != null && active.executionId == executionId) {
                 throw new IllegalStateException("Cleanup before execution stopped: " + executionId);
@@ -977,7 +1114,7 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
                 metrics.removeExecution(location, executionId, null);
                 return;
             }
-            if (child.draining) {
+            if (child.generation.stopping()) {
                 throw new IllegalStateException("Process still draining for " + location);
             }
         }
@@ -995,10 +1132,9 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
             if (target != null && target.executionId == executionId) {
                 child.retained.remove(location);
             }
-            if (child.draining || !child.groups.isEmpty() || !child.retained.isEmpty()) {
+            if (!beginIdleStop(child)) {
                 return;
             }
-            child.draining = true;
         }
         stop(child);
     }
@@ -1008,9 +1144,10 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
         List<JobProcess> remaining;
         synchronized (this) {
             stopped = true;
-            pendingTerminals.clear();
+            reports.clear();
             // Keep ownership visible to concurrent probes until each exit is confirmed.
             remaining = liveChildren();
+            registry.generations().forEach(JobProcessGeneration::stop);
         }
         Throwable first = null;
         for (JobProcess child : remaining) {
@@ -1037,7 +1174,7 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
             // The coordinator executor may stop before the exit notification is delivered.
             synchronized (this) {
                 if (stopped) {
-                    admission.retired(child.generation);
+                    registry.retired(child.generation);
                 }
             }
         }
@@ -1047,24 +1184,16 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
         return stopped;
     }
 
-    boolean isCurrent(ProcessGeneration generation) {
+    boolean isCurrent(JobProcessGeneration generation) {
         return !stopped && ownsGeneration(generation);
     }
 
-    boolean ownsGeneration(ProcessGeneration generation) {
-        return admission.generation(generation.jobId) == generation;
+    boolean ownsGeneration(JobProcessGeneration generation) {
+        return registry.generation(generation.jobId) == generation;
     }
 
     void recordSlowLease(long time) {
         capacity.recordSlowLease(time);
-    }
-
-    void rememberTerminal(TaskGroupLocation group, Deployment deployment) {
-        pendingTerminals.put(group, deployment);
-    }
-
-    void discardTerminal(TaskGroupLocation group, Deployment deployment) {
-        pendingTerminals.remove(group, deployment);
     }
 
     private synchronized JobProcess lookup(TaskGroupLocation location) {
@@ -1072,13 +1201,13 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
     }
 
     private JobProcess liveChild(long jobId) {
-        ProcessGeneration generation = admission.generation(jobId);
+        JobProcessGeneration generation = registry.generation(jobId);
         return generation == null ? null : generation.child;
     }
 
     private List<JobProcess> liveChildren() {
         List<JobProcess> result = new ArrayList<>();
-        for (ProcessGeneration generation : admission.generations()) {
+        for (JobProcessGeneration generation : registry.generations()) {
             if (generation.child != null) {
                 result.add(generation.child);
             }
@@ -1111,7 +1240,7 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
         boolean rejected = terminal == null;
         synchronized (this) {
             if (stopped
-                    || admission.generation(child.jobId) != child.generation
+                    || registry.generation(child.jobId) != child.generation
                     || !child.groups.remove(group, deployment)) {
                 return;
             }
@@ -1122,28 +1251,21 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
             } else if (terminal != null) {
                 terminal = terminal.withExecutionId(deployment.executionId);
             }
+            deployment.reporting = terminal != null;
             boolean retainFinished =
                     terminal != null && terminal.getExecutionState() == ExecutionState.FINISHED;
             if (retainFinished) {
                 child.retained.put(group, new RetainedExecution(deployment));
-            } else if (child.groups.isEmpty()) {
-                boolean otherPipelineRetained =
-                        child.retained.keySet().stream()
-                                .anyMatch(r -> r.getPipelineId() != group.getPipelineId());
-                if (!otherPipelineRetained) {
-                    // A bounded stop may time out or be interrupted. The exit callback owns the
-                    // reservation and final notification even when stop returns before OS exit.
-                    child.retained.clear();
-                    child.draining = true;
-                    child.lastGroup = group;
-                    child.lastExecutionId = deployment.executionId;
-                    if (!rejected && deployment.terminal != null) {
-                        child.finalReceipt = deployment.terminal;
-                    } else {
-                        child.finalState = terminal;
-                    }
-                    stopChild = true;
+            } else if (beginIdleStop(child)) {
+                // A bounded stop may time out or be interrupted. The exit callback owns the
+                // reservation and final notification even when stop returns before OS exit.
+                child.draining = deployment;
+                if (deployment.terminal == null) {
+                    child.finalState = terminal;
                 }
+                stopChild = true;
+            } else if (terminal == null) {
+                reports.forget(group, deployment);
             }
         }
         if (stopChild) {
@@ -1151,13 +1273,13 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
         } else if (!rejected && deployment.terminal != null) {
             deployment.terminal.fenced.complete(null);
         } else if (terminal != null) {
-            submitTerminal(terminal);
+            reports.submitTerminal(terminal);
         }
     }
 
     /**
      * Runs after OS exit once the managed group is empty, even if its directory is still busy.
-     * Removes {@code child} from {@link #admission}, delivers {@link JobProcess#finalState} if
+     * Removes {@code child} from {@link #registry}, delivers {@link JobProcess#finalState} if
      * present, and asynchronously reports {@code FAILED} (carrying each group's {@code
      * executionId}) only for active deployments that did not already return a synchronous deploy
      * failure. Retained {@code FINISHED} groups are never reported as failed.
@@ -1165,12 +1287,19 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
     private void exited(JobProcess child) {
         List<Map.Entry<TaskGroupLocation, Deployment>> lost;
         TaskExecutionState finalState;
+        boolean requestedStop;
         synchronized (this) {
-            if (!admission.retired(child.generation) || stopped) {
+            requestedStop = child.generation.stopping();
+            if (!registry.retired(child.generation) || stopped) {
                 return;
             }
             lost = new ArrayList<>(child.groups.entrySet());
+            // Between OS exit and a deploy reply, takeover must wait for that same execution.
+            child.groups.values().forEach(deployment -> deployment.reporting = true);
             finalState = child.finalState;
+            if (child.draining != null && !child.draining.reporting) {
+                reports.forget(child.draining.claim.getLocation(), child.draining);
+            }
         }
         child.channel.close();
         if (config.isWorkerLoadEnabled() && !lost.isEmpty()) {
@@ -1179,13 +1308,13 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
             CompletableFuture.runAsync(
                     () -> protection.sample(liveLeaves(), WorkerLoadProtection.Trigger.EXIT));
         }
-        if (child.finalReceipt != null) {
-            child.finalReceipt.fenced.complete(null);
+        if (child.draining != null && child.draining.terminal != null) {
+            child.draining.terminal.fenced.complete(null);
         } else if (finalState != null) {
-            submitTerminal(finalState);
+            reports.submitTerminal(finalState);
         }
         // An early OS exit can win before the deploy continuation removes the group. The
-        // receipt, conditional on deploy success, already owns its only terminal notification.
+        // receipt already owns the only terminal notification, even if the deploy reply was lost.
         lost.removeIf(
                 entry -> {
                     JobProcessMetrics.Terminal receipt = entry.getValue().terminal;
@@ -1222,7 +1351,7 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
             TaskGroupLocation group = entry.getKey();
             Deployment deployment = entry.getValue();
             TaskExecutionState state =
-                    child.draining && deployment.cancelRequested
+                    requestedStop && deployment.cancelRequested
                             ? new TaskExecutionState(
                                     group, ExecutionState.CANCELED, deployment.executionId)
                             : new TaskExecutionState(
@@ -1237,7 +1366,19 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
             deployment.result.thenAccept(
                     result -> {
                         if (result.isSuccess()) {
-                            submitTerminal(state);
+                            reports.submitTerminal(state);
+                        } else if (deployment.cancelRequested) {
+                            // The canceling Master may never see the original deploy reply.
+                            // Its positive active probe obliges us to report cancellation.
+                            reports.submitTerminal(
+                                    new TaskExecutionState(
+                                            group,
+                                            ExecutionState.CANCELED,
+                                            deployment.executionId));
+                        } else {
+                            synchronized (this) {
+                                reports.forget(group, deployment);
+                            }
                         }
                     });
         }
@@ -1249,7 +1390,7 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
         return child != null
                 && (child.groups.containsKey(group)
                         || child.retained.containsKey(group)
-                        || group.equals(child.lastGroup));
+                        || child.draining(group));
     }
 
     public void provideMetrics(MetricDescriptor descriptor, MetricsCollectionContext context) {
@@ -1258,50 +1399,5 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
             snapshot = metrics.snapshot(liveChildren().stream().map(child -> child.liveMetrics));
         }
         snapshot.forEach(group -> group.provideMetrics(descriptor, context));
-    }
-
-    /** Resolve the current Master on each attempt. Only Backup may invoke the prepared request. */
-    void submitTerminal(TaskExecutionState state) {
-        synchronized (this) {
-            if (stopped) {
-                return;
-            }
-        }
-        try {
-            executor.execute(
-                    () -> {
-                        TaskGroupLocation group = state.getTaskGroupLocation();
-                        boolean retrying = false;
-                        try {
-                            owner.notifyTaskStatusToMaster(group, state);
-                        } catch (HazelcastOverloadException refused) {
-                            // The invocation could not register. No Future exists for the usual
-                            // retry loop.
-                            retrying = true;
-                            retryTerminal(state, refused);
-                        } finally {
-                            if (!retrying) {
-                                synchronized (this) {
-                                    if (Objects.equals(
-                                            pendingTerminalExecution(group),
-                                            state.getExecutionId())) {
-                                        pendingTerminals.remove(group);
-                                    }
-                                }
-                            }
-                        }
-                    });
-        } catch (RejectedExecutionException rejected) {
-            retryTerminal(state, rejected);
-        }
-    }
-
-    private void retryTerminal(TaskExecutionState state, RuntimeException cause) {
-        log.warn(
-                "Retrying terminal submission for {} execution {}",
-                state.getTaskGroupLocation(),
-                state.getExecutionId(),
-                cause);
-        CompletableFuture.delayedExecutor(1, TimeUnit.SECONDS).execute(() -> submitTerminal(state));
     }
 }

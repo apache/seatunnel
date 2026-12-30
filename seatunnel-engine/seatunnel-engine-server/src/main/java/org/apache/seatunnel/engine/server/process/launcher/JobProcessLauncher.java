@@ -45,7 +45,7 @@ import java.util.concurrent.TimeoutException;
 
 /** Owns startup and termination of one local JVM. It never decides which tasks may run. */
 @Slf4j
-public final class ProcessLauncher {
+public final class JobProcessLauncher {
     private static final boolean WINDOWS = File.separatorChar == '\\';
     // Only remember files created by this launcher. A job JVM can outlive the worker, so
     // remove its classpath as soon as it reaches main(), keeping onExit as a startup fallback.
@@ -54,7 +54,7 @@ public final class ProcessLauncher {
     static Process start(ProcessBuilder builder, Path leaf) throws IOException {
         if (WINDOWS) {
             builder.redirectOutput(ProcessBuilder.Redirect.INHERIT);
-            return startWindows(builder);
+            return startWithWindowsClassPath(builder);
         }
         // Pass paths positionally. Move into the cgroup before exec, and preserve the PID and
         // inherited stdout pipe on fd 3 before the JVM can write even its first byte.
@@ -73,6 +73,16 @@ public final class ProcessLauncher {
 
     /** Keep a long expanded driver/connector class path below the Windows command line limit. */
     public static Process startWindows(ProcessBuilder builder) throws IOException {
+        Process standalone = startWithWindowsClassPath(builder);
+        if (ARGUMENT_FILES.containsKey(standalone)) {
+            standalone.onExit().thenRun(() -> removeArgs(standalone));
+        }
+        return standalone;
+    }
+
+    // The managed path must publish the handle before installing an exit observer. Its
+    // existing observer owns the argument file even if startup fails before the handshake.
+    private static Process startWithWindowsClassPath(ProcessBuilder builder) throws IOException {
         List<String> command = builder.command();
         if (String.join(" ", command).length() < 30_000) {
             return builder.start();
@@ -100,7 +110,6 @@ public final class ProcessLauncher {
             command.set(index, "@" + args);
             Process process = builder.start();
             ARGUMENT_FILES.put(process, args);
-            process.onExit().thenRun(() -> removeArgs(process));
             return process;
         } catch (IOException | RuntimeException error) {
             removeArgs(args);
@@ -157,7 +166,7 @@ public final class ProcessLauncher {
     // No OS resources have been allocated yet. Once forked, this also waits for OS exit.
     private CompletionStage<Boolean> cleanup = CompletableFuture.completedFuture(true);
 
-    public ProcessLauncher(long jobId, String session) {
+    public JobProcessLauncher(long jobId, String session) {
         this.session = session;
         this.jobId = jobId;
     }
@@ -168,6 +177,7 @@ public final class ProcessLauncher {
             int port,
             long haltMillis,
             JobProcessCgroup limits,
+            JobProcessDirectory directory,
             MemoryCheck check)
             throws IOException {
         ProcessBuilder builder = command(heapMb, port, haltMillis);
@@ -180,27 +190,40 @@ public final class ProcessLauncher {
                                 cleanup = CompletableFuture.completedFuture(false);
                             });
         }
+        Path record = null;
         try {
             check.verify();
+            record = directory.prepare(session, leaf);
             process = start(builder, leaf);
         } catch (IOException | RuntimeException | Error error) {
-            cleanup =
-                    CompletableFuture.completedFuture(
-                            leaf == null || JobProcessCgroup.remove(leaf));
+            boolean cleaned = leaf == null || JobProcessCgroup.remove(leaf);
+            cleanup = CompletableFuture.completedFuture(cleaned);
+            directory.release(record, cleaned);
             throw error;
         }
         // If neither observer can be installed, retain the charge until OS death is verified.
         cleanup = CompletableFuture.completedFuture(false);
+        Path intent = record;
         try {
-            cleanup = ProcessMonitor.observe(process, leaf);
+            cleanup = JobProcessExitMonitor.observe(process, leaf);
         } catch (RuntimeException | Error failure) {
             try {
-                cleanup = ProcessMonitor.observeHandle(process, leaf);
+                cleanup = JobProcessExitMonitor.observeHandle(process, leaf);
             } catch (RuntimeException | Error fallbackFailure) {
                 failure.addSuppressed(fallbackFailure);
             }
             throw failure;
+        } finally {
+            cleanup =
+                    cleanup.whenComplete(
+                            (clean, error) -> {
+                                if (WINDOWS) {
+                                    removeArgs(process);
+                                }
+                                directory.release(intent, Boolean.TRUE.equals(clean));
+                            });
         }
+        directory.started(intent, process);
         SupplierWithException<InputStream, IOException> replies =
                 WINDOWS ? listenForWindowsReply(process) : process::getInputStream;
         writeSettings(config, leaf, session, process.getOutputStream());
@@ -274,6 +297,7 @@ public final class ProcessLauncher {
                         Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                         "-Xmx" + heapMb + "m",
                         "-XX:+ExitOnOutOfMemoryError",
+                        JobProcessDirectory.SESSION + session,
                         "-Dseatunnel.logs.file_name=worker-process-" + port + "-" + jobId,
                         "-cp",
                         System.getProperty(

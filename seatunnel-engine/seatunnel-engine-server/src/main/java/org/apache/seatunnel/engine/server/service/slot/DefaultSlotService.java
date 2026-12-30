@@ -37,6 +37,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInf
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
+import com.hazelcast.cluster.Member;
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
 import com.hazelcast.map.IMap;
@@ -96,6 +97,8 @@ public class DefaultSlotService implements SlotService {
         final UUID issuer;
         long since = System.nanoTime();
         boolean confirmed;
+        UUID checkRequestedBy;
+        UUID ownershipVerifiedBy;
 
         UnclaimedSlot(UUID issuer) {
             this.issuer = issuer;
@@ -205,7 +208,14 @@ public class DefaultSlotService implements SlotService {
                         Optional.ofNullable(systemLoadInfo)
                                 .ifPresent(workerProfile::setSystemLoadInfo);
 
-                        sendToMaster(new WorkerHeartbeatOperation(workerProfile)).join();
+                        UUID master = admission == null ? null : currentMaster();
+                        Set<String> previous =
+                                this.<Set<String>>sendToMaster(
+                                                new WorkerHeartbeatOperation(workerProfile))
+                                        .join();
+                        if (previous != null && master != null && master.equals(currentMaster())) {
+                            requestOwnershipChecks(master, previous);
+                        }
                     } catch (Exception e) {
                         LOGGER.warning(
                                 "failed send heartbeat to resource manager, will retry later. this address: "
@@ -217,41 +227,56 @@ public class DefaultSlotService implements SlotService {
                 TimeUnit.MILLISECONDS);
     }
 
+    private UUID currentMaster() {
+        var address = nodeEngine.getMasterAddress();
+        Member master = address == null ? null : nodeEngine.getClusterService().getMember(address);
+        return master == null ? null : master.getUuid();
+    }
+
+    private synchronized void requestOwnershipChecks(UUID master, Set<String> previous) {
+        for (String sequence : previous) {
+            UnclaimedSlot pending = unclaimed.get(sequence);
+            if (pending != null) {
+                pending.checkRequestedBy = master;
+            }
+        }
+    }
+
     /**
-     * Only inspect unconsumed grants past the grace period. Distributed reads must never hold the
-     * slot monitor. An intervening deployment or release invalidates the candidate.
+     * Only a recovered Master can identify grants from an earlier activation. Check them promptly.
+     * The grace period merely limits rechecks of known owners. A deployment or a confirmation
+     * during the distributed read invalidates the candidate.
      */
     private void reconcileUnclaimed() {
+        UUID master = currentMaster();
         long now = System.nanoTime();
-        Map<String, Long> expired = new HashMap<>();
+        Map<String, Long> candidates = new HashMap<>();
         Set<Long> jobs = new HashSet<>();
         synchronized (this) {
+            if (unclaimed.isEmpty()) {
+                return;
+            }
             for (SlotProfile slot : new ArrayList<>(assignedSlots.values())) {
                 UnclaimedSlot pending = unclaimed.get(slot.getSequence());
-                // A coordinator must confirm at the Worker before it can publish ownership.
-                // A departed issuer therefore cannot have published an unconfirmed grant.
-                if (pending != null
-                        && !pending.confirmed
+                if (pending == null) {
+                    continue;
+                }
+                // Only confirmed grants can have been published by a departed issuer.
+                if (!pending.confirmed
                         && pending.issuer != null
                         && nodeEngine.getClusterService().getMember(pending.issuer) == null) {
                     releaseSlot(slot.getOwnerJobID(), slot);
-                }
-            }
-            unclaimed.forEach(
-                    (sequence, pending) -> {
-                        if (now - pending.since >= RECONCILE_AFTER) {
-                            expired.put(sequence, pending.since);
-                        }
-                    });
-            if (!expired.isEmpty()) {
-                for (SlotProfile slot : assignedSlots.values()) {
-                    if (expired.containsKey(slot.getSequence())) {
-                        jobs.add(slot.getOwnerJobID());
-                    }
+                } else if (master != null
+                        && master.equals(pending.checkRequestedBy)
+                        && (!master.equals(pending.ownershipVerifiedBy)
+                                || now - pending.since >= RECONCILE_AFTER)) {
+                    pending.checkRequestedBy = null;
+                    candidates.put(slot.getSequence(), pending.since);
+                    jobs.add(slot.getOwnerJobID());
                 }
             }
         }
-        if (expired.isEmpty()) {
+        if (candidates.isEmpty()) {
             return;
         }
         Set<String> owned = new HashSet<>();
@@ -266,17 +291,21 @@ public class DefaultSlotService implements SlotService {
                 continue;
             }
             for (SlotProfile slot : pipeline.values()) {
-                if (slot != null && expired.containsKey(slot.getSequence())) {
+                if (slot != null && candidates.containsKey(slot.getSequence())) {
                     owned.add(slot.getSequence());
                 }
             }
         }
         synchronized (this) {
+            if (!master.equals(currentMaster())) {
+                return;
+            }
             for (SlotProfile slot : new ArrayList<>(assignedSlots.values())) {
                 String sequence = slot.getSequence();
                 UnclaimedSlot pending = unclaimed.get(sequence);
-                if (pending != null && Objects.equals(expired.get(sequence), pending.since)) {
+                if (pending != null && Objects.equals(candidates.get(sequence), pending.since)) {
                     if (owned.contains(sequence)) {
+                        pending.ownershipVerifiedBy = master;
                         pending.since = now;
                     } else {
                         releaseSlot(slot.getOwnerJobID(), slot);
@@ -321,17 +350,31 @@ public class DefaultSlotService implements SlotService {
     @Override
     public synchronized SlotAndWorkerProfile requestSlot(
             long jobId, ResourceProfile resourceProfile, String requestId, JobRunIdentity run) {
+        return requestSlot(jobId, resourceProfile, requestId, run, null);
+    }
+
+    @Override
+    public synchronized SlotAndWorkerProfile requestSlot(
+            long jobId,
+            ResourceProfile resourceProfile,
+            String requestId,
+            JobRunIdentity run,
+            Integer requestedHeapMb) {
         SlotAdmission admission = admission();
+        if (admission != null && (run == null || run.getRunId() == null)) {
+            throw new IllegalArgumentException("Process slot requires a run ID for job " + jobId);
+        }
         initStatus = false;
         if (admission != null && requestId != null) {
             SlotProfile previous = processRequests.get(requestId);
             if (previous != null) {
-                return new SlotAndWorkerProfile(
-                        getWorkerProfile(),
+                String sequence = previous.getSequence();
+                SlotAllocation original = contexts.get(sequence).allocation();
+                boolean matches =
                         previous.getOwnerJobID() == jobId
-                                        && admission.owns(jobId, run, previous.getSequence())
-                                ? previous
-                                : null);
+                                && Objects.equals(original.requestedHeapMb(), requestedHeapMb)
+                                && admission.owns(jobId, run, sequence);
+                return new SlotAndWorkerProfile(getWorkerProfile(), matches ? previous : null);
             }
         }
         SlotProfile profile = selectBestMatchSlot(resourceProfile);
@@ -340,17 +383,25 @@ public class DefaultSlotService implements SlotService {
             // new identity instead of reusing the worker-service sequence.
             String sequence =
                     SlotRequestId.allocation(nodeEngine.getLocalMember().getUuid(), requestId);
-            if (admission != null && !admission.reserve(jobId, run, sequence)) {
-                return new SlotAndWorkerProfile(getWorkerProfile(), null);
+            long leaseHardLimitMillis = 0;
+            if (admission != null) {
+                leaseHardLimitMillis = admission.leaseHardLimitMillis();
+                if (leaseHardLimitMillis <= 0) {
+                    throw new IllegalStateException("Invalid process lease limit for job " + jobId);
+                }
+                if (!admission.reserve(jobId, run, sequence, requestedHeapMb)) {
+                    return new SlotAndWorkerProfile(getWorkerProfile(), null);
+                }
             }
-            if (!config.isDynamicSlot()) {
+            if (admission != null || !config.isDynamicSlot()) {
                 // Do not mutate a previous response retained by a same-member coordinator.
                 profile =
                         new SlotProfile(
                                 profile.getWorker(),
                                 profile.getSlotID(),
                                 profile.getResourceProfile(),
-                                sequence);
+                                sequence,
+                                leaseHardLimitMillis);
             }
             profile.assign(jobId, sequence);
             if (admission != null && requestId != null) {
@@ -368,7 +419,7 @@ public class DefaultSlotService implements SlotService {
                             profile.getSlotID(),
                             taskExecutionService,
                             run,
-                            new SlotAllocation(jobId, sequence)));
+                            new SlotAllocation(jobId, sequence, requestedHeapMb)));
         }
         LOGGER.fine(
                 String.format(
@@ -380,13 +431,16 @@ public class DefaultSlotService implements SlotService {
     @Override
     public synchronized boolean confirmSlot(SlotProfile slot) {
         SlotProfile assigned = assignedSlots.get(slot.getSlotID());
-        if (!slot.equals(assigned) || slot.getOwnerJobID() != assigned.getOwnerJobID()) {
+        if (!slot.equals(assigned)
+                || slot.getOwnerJobID() != assigned.getOwnerJobID()
+                || slot.getLeaseHardLimitMillis() != assigned.getLeaseHardLimitMillis()) {
             return false;
         }
         UnclaimedSlot pending = unclaimed.get(slot.getSequence());
         if (pending != null) {
             pending.confirmed = true;
-            // Invalidate any snapshot of an expired provisional grant taken before confirmation.
+            pending.checkRequestedBy = null;
+            // Invalidate any ownership check taken before confirmation.
             pending.since = System.nanoTime();
         }
         return true;
@@ -557,6 +611,9 @@ public class DefaultSlotService implements SlotService {
         workerProfile.setDynamicSlot(config.isDynamicSlot());
         if (admission != null) {
             admission.describe(workerProfile);
+            for (String sequence : unclaimed.keySet()) {
+                workerProfile.markUnclaimed(contexts.get(sequence).getSlotID());
+            }
         } else {
             workerProfile.recordSnapshot(
                     nodeEngine.getLocalMember().getUuid().toString(), ++snapshotSequence);

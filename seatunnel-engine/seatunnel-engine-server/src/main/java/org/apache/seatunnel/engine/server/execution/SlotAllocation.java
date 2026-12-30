@@ -25,13 +25,23 @@ package org.apache.seatunnel.engine.server.execution;
 public final class SlotAllocation {
     private final long jobId;
     private final String sequence;
+    private final Integer requestedHeapMb;
     private TaskGroupLocation location;
     private long executionId;
     private boolean closed;
 
     public SlotAllocation(long jobId, String sequence) {
+        this(jobId, sequence, null);
+    }
+
+    public SlotAllocation(long jobId, String sequence, Integer requestedHeapMb) {
         this.jobId = jobId;
         this.sequence = sequence;
+        this.requestedHeapMb = requestedHeapMb;
+    }
+
+    public Integer requestedHeapMb() {
+        return requestedHeapMb;
     }
 
     public String sequence() {

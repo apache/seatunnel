@@ -24,8 +24,8 @@ import java.nio.file.Path;
 import java.util.concurrent.CompletionStage;
 
 /** Observes one process, never the current process for a job ID. */
-final class ProcessMonitor {
-    private ProcessMonitor() {}
+final class JobProcessExitMonitor {
+    private JobProcessExitMonitor() {}
 
     /** Register before bootstrap I/O. A fallback observer still requires abandoning the launch. */
     static CompletionStage<Boolean> observe(Process process, Path leaf) {

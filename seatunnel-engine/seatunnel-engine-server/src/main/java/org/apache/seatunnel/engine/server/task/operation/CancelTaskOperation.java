@@ -56,12 +56,9 @@ public class CancelTaskOperation extends TracingOperation implements IdentifiedD
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        var tasks = server.getTaskExecutionService();
-        tasks.closeAllocation(sequence, taskGroupLocation, expectedExecutionId);
-        active = Boolean.TRUE.equals(tasks.probeExecution(taskGroupLocation, expectedExecutionId));
-        if (active) {
-            tasks.cancelTaskGroup(taskGroupLocation, expectedExecutionId);
-        }
+        active =
+                server.getTaskExecutionService()
+                        .cancelAllocated(taskGroupLocation, expectedExecutionId, sequence);
     }
 
     @Override

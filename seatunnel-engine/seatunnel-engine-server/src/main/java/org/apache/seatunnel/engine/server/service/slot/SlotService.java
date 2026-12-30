@@ -42,6 +42,18 @@ public interface SlotService {
         return requestSlot(jobID, resourceProfile, requestId);
     }
 
+    /**
+     * The extra heap request belongs to the job. It does not change the per-slot resource profile.
+     */
+    default SlotAndWorkerProfile requestSlot(
+            long jobID,
+            ResourceProfile resourceProfile,
+            String requestId,
+            JobRunIdentity run,
+            Integer requestedHeapMb) {
+        return requestSlot(jobID, resourceProfile, requestId, run);
+    }
+
     /** Records receipt of an exact live process grant before the coordinator can use it. */
     default boolean confirmSlot(SlotProfile slotProfile) {
         return false;

@@ -153,9 +153,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
     private final Counter sinkCommitNs;
     private final Counter sinkAbortNs;
 
-    private transient StageErrorConfig stageErrorConfig;
     private transient ErrorHandler<T> stageErrorHandler;
-    private transient RowErrorClassifier<T> stageRowErrorClassifier;
     private transient RowErrorCollector stageRowErrorCollector;
     private transient boolean multiTableTerminalOutcomeCallbackEnabled;
     private transient boolean deferTerminalWriteOutcomes;
@@ -375,19 +373,21 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
             try {
                 TaskExecutionLease permission = lease.checkpoint(checkpointId, commit);
                 permission.awaitPermission();
-                if (commit) {
-                    SinkCommitter<?> target = committer.get();
-                    if (target instanceof MultiTableSinkCommitter
-                            && permission != TaskExecutionLease.UNRESTRICTED) {
-                        ((MultiTableSinkCommitter) target)
-                                .commit(
-                                        Collections.singletonList((MultiTableCommitInfo) info),
-                                        permission::awaitPermission);
+                SinkCommitter<CommitInfoT> target = committer.get();
+                if (target instanceof MultiTableSinkCommitter
+                        && permission != TaskExecutionLease.UNRESTRICTED) {
+                    MultiTableSinkCommitter tables = (MultiTableSinkCommitter) target;
+                    List<MultiTableCommitInfo> infos =
+                            Collections.singletonList((MultiTableCommitInfo) info);
+                    if (commit) {
+                        tables.commit(infos, permission::awaitPermission);
                     } else {
-                        committer.get().commit(Collections.singletonList(info));
+                        tables.abort(infos, permission::awaitPermission);
                     }
+                } else if (commit) {
+                    target.commit(Collections.singletonList(info));
                 } else {
-                    committer.get().abort(Collections.singletonList(info));
+                    target.abort(Collections.singletonList(info));
                 }
                 resolved = true;
             } catch (Exception error) {
@@ -454,7 +454,33 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                                                                     .deserialize(bytes)))
                             .collect(Collectors.toList());
         }
-        initRowErrorCollectorIfNeed();
+        StageErrorConfig stageConfig =
+                ErrorHandlerConfigUtil.buildStageConfig(
+                        runningTask.getEnvOptions(),
+                        StageType.SINK,
+                        getJobIdOrDefault(runningTask));
+        if (stageConfig.getMode() == ErrorHandlerMode.DISABLE) {
+            createOrRestoreWriter(states);
+            return;
+        }
+
+        // Keep the route local until the wrapper can take over its close lifecycle. Either
+        // counter initialization or a permission check can fail before the main writer exists.
+        ErrorSinkRowWriter<T> route = createErrorSinkWriter(runningTask, stageConfig);
+        try {
+            stageErrorHandler =
+                    createErrorHandler(runningTask, stageConfig, route, sinkAction.getId(), "SINK");
+            initRowErrorCollector(stageErrorHandler);
+            createOrRestoreWriter(states);
+            wrapWriter(stageErrorHandler);
+        } catch (Exception | Error failure) {
+            closeUnclaimedErrorSink(route, failure);
+            throw failure;
+        }
+    }
+
+    /** Bind the task lease before any queued writes can reach the restored sub-writers. */
+    private void createOrRestoreWriter(List<StateT> states) throws Exception {
         this.writerContext =
                 new SinkWriterContext(
                         sinkAction.getParallelism(),
@@ -473,74 +499,18 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
             ((MultiTableSinkWriter) writer).setWriterAccessCheck(lease::awaitPermission);
         }
         this.deferTerminalWriteOutcomes = writerContext.isDeferredTerminalWriteOutcomesEnabled();
-        wrapWriterIfNeed();
     }
 
     @SuppressWarnings("unchecked")
-    private void initRowErrorCollectorIfNeed() {
-        if (!(runningTask instanceof SeaTunnelTask)) {
-            return;
-        }
-        SeaTunnelTask seaTunnelTask = (SeaTunnelTask) runningTask;
-        StageErrorConfig stageConfig =
-                ErrorHandlerConfigUtil.buildStageConfig(
-                        seaTunnelTask.getEnvOptions(),
-                        StageType.SINK,
-                        getJobIdOrDefault(seaTunnelTask));
-        this.stageErrorConfig = stageConfig;
-        if (stageConfig.getMode() == ErrorHandlerMode.DISABLE) {
-            return;
-        }
-
-        ErrorSinkRowWriter<T> errorSinkWriter = createErrorSinkWriter(seaTunnelTask, stageConfig);
-        ErrorHandler<T> handler =
-                createErrorHandler(
-                        seaTunnelTask, stageConfig, errorSinkWriter, sinkAction.getId(), "SINK");
-        RowErrorClassifier<T> classifier = new DefaultRowErrorClassifier<>();
-
-        this.stageErrorHandler = handler;
-        this.stageRowErrorClassifier = classifier;
-
+    private void initRowErrorCollector(ErrorHandler<T> handler) {
         // Expose collector for row-level errors during flush/commit/close.
         String pluginName = sinkAction.getSink().getPluginName();
         ErrorHandler<SeaTunnelRow> rowHandler = (ErrorHandler<SeaTunnelRow>) handler;
         this.stageRowErrorCollector = new EngineRowErrorCollector(rowHandler, pluginName);
     }
 
-    private void wrapWriterIfNeed() {
-        if (!(runningTask instanceof SeaTunnelTask)) {
-            return;
-        }
-        SeaTunnelTask seaTunnelTask = (SeaTunnelTask) runningTask;
-        StageErrorConfig stageConfig = stageErrorConfig;
-        if (stageConfig == null) {
-            stageConfig =
-                    ErrorHandlerConfigUtil.buildStageConfig(
-                            seaTunnelTask.getEnvOptions(),
-                            StageType.SINK,
-                            getJobIdOrDefault(seaTunnelTask));
-            stageErrorConfig = stageConfig;
-        }
-        if (stageConfig.getMode() == ErrorHandlerMode.DISABLE) {
-            return;
-        }
-
-        ErrorHandler<T> handler = stageErrorHandler;
-        RowErrorClassifier<T> classifier = stageRowErrorClassifier;
-        if (handler == null || classifier == null) {
-            ErrorSinkRowWriter<T> errorSinkWriter =
-                    createErrorSinkWriter(seaTunnelTask, stageConfig);
-            handler =
-                    createErrorHandler(
-                            seaTunnelTask,
-                            stageConfig,
-                            errorSinkWriter,
-                            sinkAction.getId(),
-                            "SINK");
-            classifier = new DefaultRowErrorClassifier<>();
-            stageErrorHandler = handler;
-            stageRowErrorClassifier = classifier;
-        }
+    private void wrapWriter(ErrorHandler<T> handler) {
+        RowErrorClassifier<T> classifier = new DefaultRowErrorClassifier<>();
         String pluginName = sinkAction.getSink().getPluginName();
 
         if (this.writer instanceof MultiTableSinkWriter) {
@@ -632,7 +602,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
         if (writer instanceof ErrorHandlingSinkWriter) {
             writeOutcome =
                     ((ErrorHandlingSinkWriter<T, CommitInfoT, StateT>) writer)
-                            .writeWithOutcome((T) record.getData());
+                            .writeWithOutcome((T) record.getData(), lease);
         } else {
             writer.write((T) record.getData());
             writeOutcome = ErrorHandlingSinkWriter.WriteOutcome.WRITTEN;
@@ -859,9 +829,9 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
      * <p>Snapshot barriers prepare commit information, flush delayed row outcomes, seal pending
      * metrics, and add serialized writer state to the running task. Commit information is also sent
      * to the aggregate committer when configured. A failure invokes {@link
-     * SinkWriter#abortPrepare()} before it is propagated. When an aggregate committer is
-     * configured, non-snapshot barriers are forwarded to it. The task acknowledges the barrier
-     * after processing succeeds.
+     * SinkWriter#abortPrepare()} only while the writer still owns the execution. When an aggregate
+     * committer is configured, non-snapshot barriers are forwarded to it. The task acknowledges the
+     * barrier after processing succeeds.
      *
      * @param barrier the barrier to process
      * @throws IOException if writer preparation or state snapshotting fails
@@ -947,9 +917,13 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
 
     private void abortPreparedWriter(Exception originalException) {
         try {
+            // A local prepare failure cannot borrow a retained checkpoint callback's permission.
+            lease.awaitPermission();
             writer.abortPrepare();
         } catch (RuntimeException abortException) {
-            originalException.addSuppressed(abortException);
+            if (abortException != originalException) {
+                originalException.addSuppressed(abortException);
+            }
         }
     }
 

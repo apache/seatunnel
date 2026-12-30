@@ -53,6 +53,7 @@ import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.io.IOException;
+import java.io.ObjectOutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.util.ArrayList;
@@ -69,6 +70,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -80,6 +82,64 @@ class JobProcessRunnerTest extends AbstractSeaTunnelServerTest {
         // Long backup interval ensures batch jobs finish well before any periodic report tick.
         config.getEngineConfig().setJobMetricsBackupInterval(60);
         return config;
+    }
+
+    /**
+     * Reject the original metrics payload before the transport can enqueue it. The sender must
+     * preserve the original execution, distinguish an encoding error from oversized metrics, and
+     * keep the channel usable by its siblings.
+     */
+    @Test
+    @Timeout(30)
+    void unencodableSampleHandsOffOnlyTheFailureOfItsOriginalExecution() throws Exception {
+        InternalSerializationService serializer =
+                (InternalSerializationService) nodeEngine.getSerializationService();
+        TaskGroupLocation group = new TaskGroupLocation(75005L, 1, 1L);
+        TaskLocation task = new TaskLocation(group, 1L, 0);
+        TaskExecutionState terminal = new TaskExecutionState(group, ExecutionState.FINISHED, 9L);
+        AtomicInteger received = new AtomicInteger();
+        try (PipedInputStream toWorker = new PipedInputStream(65536);
+                PipedOutputStream upload = new PipedOutputStream(toWorker);
+                PipedInputStream toChild = new PipedInputStream(65536);
+                PipedOutputStream download = new PipedOutputStream(toChild);
+                JobProcessChannel worker =
+                        new JobProcessChannel(serializer, toWorker, download, e -> {});
+                JobProcessChannel child =
+                        new JobProcessChannel(serializer, toChild, upload, e -> {})) {
+            worker.start(
+                    (command, input) -> {
+                        if (JobProcessChannel.TERMINAL.equals(command)) {
+                            TaskExecutionState delivered = input.readObject();
+                            assertEquals(group, delivered.getTaskGroupLocation());
+                            assertEquals(9L, delivered.getExecutionId());
+                            assertEquals(ExecutionState.FINISHED, delivered.getExecutionState());
+                            assertNull(input.readObject());
+                            assertEquals(
+                                    "Cannot encode terminal before IPC dispatch",
+                                    input.<String>readObject());
+                            received.incrementAndGet();
+                        }
+                        return command;
+                    });
+            child.start((command, input) -> null);
+            JobProcessRunner runner =
+                    Mockito.mock(JobProcessRunner.class, Mockito.CALLS_REAL_METHODS);
+            ReflectionUtils.setField(runner, "commands", new TaskIpc(child));
+            runner.reportMetricsSnapshot(
+                    Map.of(task, new UnencodableMetrics()),
+                    Map.of(task, "sink"),
+                    Map.of(group, 9L),
+                    terminal);
+            assertEquals(1, received.get());
+            assertEquals("lease", child.request("lease").get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    /** Deliberately fail Java serialization without manufacturing an IPC exception. */
+    private static final class UnencodableMetrics extends SeaTunnelMetricsContext {
+        private void writeObject(ObjectOutputStream out) throws IOException {
+            throw new IOException("Connector details must stay local");
+        }
     }
 
     /** A full terminal frame bypasses lifecycle permits, without consuming control capacity. */

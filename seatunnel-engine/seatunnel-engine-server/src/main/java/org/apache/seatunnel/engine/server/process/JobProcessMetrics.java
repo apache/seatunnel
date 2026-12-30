@@ -54,7 +54,7 @@ import java.util.stream.Stream;
 @Slf4j
 final class JobProcessMetrics {
     // A master may disappear before it sends the final clean.
-    private static final int MAX_RETAINED_GROUPS = 4096;
+    static final int MAX_RETAINED_GROUPS = 4096;
     private final Semaphore pending = new Semaphore(MAX_RETAINED_GROUPS);
     private final Map<TaskGroupLocation, Group> retained = new LinkedHashMap<>();
 
@@ -211,11 +211,18 @@ final class JobProcessMetrics {
         private final Backup previous;
         private final Backup backup = new Backup();
         private final boolean missing;
+        // A bounded diagnostic, separate from a legitimately oversized final sample.
+        final String encodingFailure;
 
         Terminal(Backup previous, Group sample, boolean missing) {
+            this(previous, sample, missing, null);
+        }
+
+        Terminal(Backup previous, Group sample, boolean missing, String encodingFailure) {
             this.sample = sample;
             this.previous = previous;
             this.missing = missing;
+            this.encodingFailure = encodingFailure;
         }
     }
 
@@ -390,14 +397,6 @@ final class JobProcessMetrics {
                         || retained.get(location) == group);
     }
 
-    /** A rejected deployment may have handed off its terminal report before the deploy reply. */
-    void rollback(Live live, TaskGroupLocation location, Group group) {
-        if (group != null) {
-            live.groups.remove(location, group);
-            retained.remove(location, group);
-        }
-    }
-
     private void retain(TaskGroupLocation location, Group group) {
         retained.remove(location);
         retained.put(location, group);
@@ -416,6 +415,18 @@ final class JobProcessMetrics {
             if (eligible.test(oldest.next())) {
                 oldest.remove();
             }
+        }
+    }
+
+    /** Publication may race a fast first sample of the replacement. Never clear that sample. */
+    void removePredecessor(TaskGroupLocation group, long executionId, Live live) {
+        Group previous = retained.get(group);
+        if (previous != null && previous.executionId != executionId) {
+            retained.remove(group, previous);
+        }
+        previous = live.groups.get(group);
+        if (previous != null && previous.executionId != executionId) {
+            live.groups.remove(group, previous);
         }
     }
 

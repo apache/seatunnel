@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.LongPredicate;
 
 /** Tracks live process-slot requests within one resource manager activation. */
 final class ProcessSlotRequests {
@@ -75,16 +76,44 @@ final class ProcessSlotRequests {
         grants.keySet().removeIf(sequence -> SlotProfile.issuedBy(sequence, member));
     }
 
+    /**
+     * A different activation can have persisted a confirmed slot before losing the Master role. Its
+     * absence here only authorizes a check against pipeline ownership on the Worker.
+     */
+    Set<String> previousGrants(WorkerProfile worker, UUID member, LongPredicate recovered) {
+        Set<String> candidates = new HashSet<>();
+        if (namespace != null) {
+            for (SlotProfile slot : worker.getAssignedSlots()) {
+                String request = unclaimedRequest(worker, member, slot);
+                if (request != null
+                        && !ownsRequest(request)
+                        && recovered.test(slot.getOwnerJobID())) {
+                    candidates.add(slot.getSequence());
+                }
+            }
+        }
+        return candidates;
+    }
+
+    private static String unclaimedRequest(WorkerProfile worker, UUID member, SlotProfile slot) {
+        if (slot == null
+                || !worker.isUnclaimed(slot.getSlotID())
+                || !worker.getAddress().equals(slot.getWorker())
+                || !SlotProfile.issuedBy(slot.getSequence(), member)) {
+            return null;
+        }
+        return SlotRequestId.fromAllocation(slot.getSequence());
+    }
+
     /** Only this activation may use absence of a tracked request as proof of abandonment. */
-    synchronized List<SlotProfile> claimOrphans(WorkerProfile worker) {
+    synchronized List<SlotProfile> claimOrphans(WorkerProfile worker, UUID member) {
         List<SlotProfile> orphans = new ArrayList<>();
         for (SlotProfile slot : worker.getAssignedSlots()) {
-            String sequence = slot.getSequence();
-            String request = SlotRequestId.fromAllocation(sequence);
+            String request = unclaimedRequest(worker, member, slot);
             if (ownsRequest(request)
                     && !pending.contains(request.substring(0, request.lastIndexOf(':')))
-                    && !grants.containsKey(sequence)
-                    && releasing.add(sequence)) {
+                    && !grants.containsKey(slot.getSequence())
+                    && releasing.add(slot.getSequence())) {
                 orphans.add(slot);
             }
         }

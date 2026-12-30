@@ -30,6 +30,7 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.mockito.Mockito;
 
 import java.io.IOException;
@@ -124,8 +125,17 @@ public class SinkAggregatedCommitterTaskTest {
     }
 
     @Test
-    @SuppressWarnings("unchecked")
     void revokedBeforeFirstTableAllowsSafeRetryButPartialCommitCannotReplay() throws Exception {
+        assertPartialDecisionCannotReplay(true);
+    }
+
+    @Test
+    void revokedBeforeFirstTableAllowsSafeRetryButPartialAbortCannotReplay() throws Exception {
+        assertPartialDecisionCannotReplay(false);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void assertPartialDecisionCannotReplay(boolean commit) throws Exception {
         SinkAggregatedCommitter<String, String> first = Mockito.mock(SinkAggregatedCommitter.class);
         SinkAggregatedCommitter<String, String> second =
                 Mockito.mock(SinkAggregatedCommitter.class);
@@ -155,18 +165,27 @@ public class SinkAggregatedCommitterTaskTest {
                                 throw new IllegalStateException("revoked at table");
                             }
                         });
+        Executable notification =
+                commit
+                        ? () -> multi.notifyCheckpointComplete(13L)
+                        : () -> multi.notifyCheckpointAborted(13L);
         // First grant covers only notification admission. No connector has started.
-        Assertions.assertThrows(
-                IllegalStateException.class, () -> multi.notifyCheckpointComplete(13L));
+        Assertions.assertThrows(IllegalStateException.class, notification);
         Mockito.verifyNoInteractions(first, second);
         // A fresh grant covers admission and table A. Losing B now forbids a replay.
         remaining.set(2);
-        Assertions.assertThrows(
-                IllegalStateException.class, () -> multi.notifyCheckpointComplete(13L));
-        Mockito.verify(first).commit(List.of("first"));
+        Assertions.assertThrows(IllegalStateException.class, notification);
+        if (commit) {
+            Mockito.verify(first).commit(List.of("first"));
+        } else {
+            Mockito.verify(first).abort(List.of("first"));
+        }
+        Assertions.assertTrue(pendingCommits(multi).containsKey(13L));
         remaining.set(10);
         Assertions.assertThrows(
                 IllegalStateException.class, () -> multi.notifyCheckpointComplete(13L));
+        Assertions.assertThrows(
+                IllegalStateException.class, () -> multi.notifyCheckpointAborted(13L));
         Mockito.verifyNoMoreInteractions(first, second);
     }
 

@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.core.job.JobRunIdentity;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
@@ -49,6 +50,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.UUID;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -58,6 +60,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** A separate-JVM test node for run-process-slot-failover.sh. Its control port is loopback only. */
 public final class ProcessSlotFailoverProbe {
     private static final long JOB = 91L;
+    // The probe runs one job across multiple Master JVMs. A takeover keeps its original run.
+    private static final JobRunIdentity RUN = new JobRunIdentity(1L, new UUID(0L, JOB));
     private static final int PORT = 5801;
     private static final int CONTROL_PORT = 18080;
 
@@ -175,7 +179,8 @@ public final class ProcessSlotFailoverProbe {
             case "/allocate":
                 SlotProfile slot =
                         manager()
-                                .applyResource(JOB, new ResourceProfile(), Collections.emptyMap())
+                                .applyResource(
+                                        JOB, new ResourceProfile(), Collections.emptyMap(), RUN)
                                 .get(25, TimeUnit.SECONDS);
                 if (slot == null) {
                     throw new IllegalStateException("Expected a fixed process slot");

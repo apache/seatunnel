@@ -27,6 +27,7 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.core.job.JobRunIdentity;
 import org.apache.seatunnel.engine.e2e.TestUtils;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
@@ -50,6 +51,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -377,7 +379,9 @@ public class TagFilterLateWorkerPlacementIT {
                     manager.applyResources(
                                     jobId,
                                     List.of(new ResourceProfile(), new ResourceProfile()),
-                                    Map.of("team", MATCHING_TEAM))
+                                    Map.of("team", MATCHING_TEAM),
+                                    new JobRunIdentity(1L, new UUID(0L, jobId)),
+                                    null)
                             .get(CLIENT_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             try {
                 Assertions.assertEquals(2, slots.size());

@@ -36,8 +36,7 @@ import java.util.concurrent.CompletionStage;
 
 public class TaskExecutionContext {
     private final Task task;
-    private final NodeEngineImpl nodeEngine;
-    private final SeaTunnelEngineContext engineContext;
+    private final MemberServices memberServices;
     private final TaskExecutionService taskExecutionService;
 
     public TaskExecutionContext(
@@ -46,9 +45,18 @@ public class TaskExecutionContext {
             SeaTunnelEngineContext engineContext,
             TaskExecutionService taskExecutionService) {
         this.task = task;
-        this.nodeEngine = nodeEngine;
-        this.engineContext = engineContext;
+        this.memberServices = new MemberServices(nodeEngine, engineContext);
         this.taskExecutionService = taskExecutionService;
+    }
+
+    /**
+     * A child provides task capabilities through its Worker. It has no Hazelcast membership and
+     * cannot use the Worker-only accessors.
+     */
+    protected TaskExecutionContext(Task task, TaskExecutionService taskExecutionService) {
+        this.task = task;
+        this.taskExecutionService = taskExecutionService;
+        this.memberServices = null;
     }
 
     /** The thread backend uses the original synchronous writer lifecycle. */
@@ -65,20 +73,19 @@ public class TaskExecutionContext {
     }
 
     public <E> CompletionStage<E> sendToMaster(Operation operation) {
-        return NodeEngineUtil.sendOperationToMasterNode(nodeEngine, operation);
+        return NodeEngineUtil.sendOperationToMasterNode(member().nodeEngine, operation);
     }
 
     public <E> CompletionStage<E> sendToMember(Operation operation, Address memberID) {
-        return NodeEngineUtil.sendOperationToMemberNode(nodeEngine, operation, memberID);
+        return NodeEngineUtil.sendOperationToMemberNode(member().nodeEngine, operation, memberID);
     }
 
     public ILogger getLogger() {
-        return nodeEngine.getLogger(task.getClass());
+        return member().nodeEngine.getLogger(task.getClass());
     }
 
     public SeaTunnelMetricsContext getOrCreateMetricsContext(TaskLocation taskLocation) {
-        return engineContext
-                .getStateStores()
+        return getStateStores()
                 .metricsSnapshotStore()
                 .getOrDefault(taskLocation, new SeaTunnelMetricsContext());
     }
@@ -89,7 +96,7 @@ public class TaskExecutionContext {
     }
 
     public EngineStateStores getStateStores() {
-        return engineContext.getStateStores();
+        return member().engineContext.getStateStores();
     }
 
     public <T> T getTask() {
@@ -105,6 +112,25 @@ public class TaskExecutionContext {
     }
 
     public HazelcastInstance getInstance() {
-        return nodeEngine.getHazelcastInstance();
+        return member().nodeEngine.getHazelcastInstance();
+    }
+
+    private MemberServices member() {
+        if (memberServices == null) {
+            throw new UnsupportedOperationException(
+                    "Cluster services are only available on the owning Worker");
+        }
+        return memberServices;
+    }
+
+    /** Only the local execution context can perform cluster operations directly. */
+    private static final class MemberServices {
+        private final NodeEngineImpl nodeEngine;
+        private final SeaTunnelEngineContext engineContext;
+
+        private MemberServices(NodeEngineImpl nodeEngine, SeaTunnelEngineContext engineContext) {
+            this.nodeEngine = nodeEngine;
+            this.engineContext = engineContext;
+        }
     }
 }

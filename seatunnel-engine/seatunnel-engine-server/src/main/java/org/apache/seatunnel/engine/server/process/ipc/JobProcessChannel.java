@@ -71,6 +71,9 @@ public final class JobProcessChannel implements AutoCloseable {
     private final IpcWriter writer;
     private final Consumer<Throwable> disconnected;
     private final long timeoutMillis;
+    // A 64 MiB frame needs eight seconds at 8 MiB/s. The existing one-minute drain budget
+    // covers the previous window owner, encoding, transmission and both small acknowledgements.
+    private final long terminalTimeoutMillis;
     private final AtomicBoolean closed = new AtomicBoolean();
     // Separate outbound byte pools prevent saturated ordinary traffic from starving multi-MiB
     // checkpoint acknowledgements, control commands, leases, or peer replies.
@@ -106,7 +109,25 @@ public final class JobProcessChannel implements AutoCloseable {
             OutputStream output,
             Consumer<Throwable> disconnected,
             long timeoutMillis) {
+        this(
+                serializer,
+                openInput,
+                output,
+                disconnected,
+                timeoutMillis,
+                PendingRequests.DRAIN_TIMEOUT_MILLIS);
+    }
+
+    /** Keep the drain budget independent of the caller timeout, including on slow test pipes. */
+    JobProcessChannel(
+            InternalSerializationService serializer,
+            SupplierWithException<InputStream, IOException> openInput,
+            OutputStream output,
+            Consumer<Throwable> disconnected,
+            long timeoutMillis,
+            long terminalTimeoutMillis) {
         this.timeoutMillis = timeoutMillis;
+        this.terminalTimeoutMillis = terminalTimeoutMillis;
         this.serializer = serializer;
         this.openInput = openInput;
         this.writer = new IpcWriter(output, this::fail);
@@ -167,6 +188,14 @@ public final class JobProcessChannel implements AutoCloseable {
         return exchange(pending.admit(command, trafficClass), command, args);
     }
 
+    /**
+     * Only the child reporter may wait for the terminal slot. All other traffic keeps its
+     * nonblocking admission path, including early failure notifications from sibling groups.
+     */
+    void sendTerminal(Object[] payload) throws InterruptedException {
+        exchange(pending.acquireTerminal(), TERMINAL, payload).join();
+    }
+
     private <T> CompletableFuture<T> exchange(Request request, String command, Object[] args) {
         if (request == null) {
             CompletableFuture<T> rejected = new CompletableFuture<>();
@@ -176,7 +205,15 @@ public final class JobProcessChannel implements AutoCloseable {
                             : new JobProcessBusyException("Job channel overloaded: " + command));
             return rejected;
         }
-        request.expireAfter(timeoutMillis, dispatcher.replies(command), this::fail);
+        if ("deploy".equals(command)) {
+            // The backend can stop waiting without abandoning a late deployment reply.
+            request.watchDrain(timeoutMillis + PendingRequests.DRAIN_TIMEOUT_MILLIS, this::fail);
+        } else if (request.trafficClass == TrafficClass.TERMINAL) {
+            // Start before serialization can wait for a large reply to drain.
+            request.watchDrain(terminalTimeoutMillis, this::fail);
+        } else {
+            request.expireAfter(timeoutMillis, dispatcher.replies(command), this::fail);
+        }
         sendRequest(request, args);
         return (CompletableFuture<T>) (CompletableFuture<?>) request.result;
     }
@@ -191,6 +228,10 @@ public final class JobProcessChannel implements AutoCloseable {
                 || checkpointOutboundBytes.availablePermits() < budget.frame / 4
                 || priorityOutboundBytes.availablePermits() < MAX_PRIORITY_BYTES / 4
                 || inboundBytes.availablePermits() < budget.frame / 4;
+    }
+
+    public boolean isClosed() {
+        return closed.get();
     }
 
     @Override
@@ -243,7 +284,10 @@ public final class JobProcessChannel implements AutoCloseable {
         IpcFrame frame =
                 terminal
                         ? new IpcFrame(
-                                maxFrameBytes(), bytes -> true, IpcFrame.PAGE, replies::reserve)
+                                maxFrameBytes(),
+                                bytes -> true,
+                                IpcFrame.PAGE,
+                                this::reserveTerminalWindow)
                         : new IpcFrame(
                                 maxFrameBytesFor(trafficClass),
                                 checkpoint
@@ -279,6 +323,19 @@ public final class JobProcessChannel implements AutoCloseable {
             if (checkpoint) {
                 checkpointEncoder.release();
             }
+        }
+    }
+
+    /**
+     * Distinguish a stalled pipe from a serializer failure before Hazelcast wraps either cause. An
+     * interrupted or expired reservation cannot safely fall back to a small result.
+     */
+    private void reserveTerminalWindow() {
+        try {
+            replies.reserve();
+        } catch (RejectedExecutionException failure) {
+            fail(failure);
+            throw failure;
         }
     }
 
@@ -333,12 +390,7 @@ public final class JobProcessChannel implements AutoCloseable {
             // Hazelcast wraps exceptions thrown by the destination stream. Only the stream
             // can distinguish temporary pressure from an intrinsically oversized frame.
             Throwable cause = ExceptionUtils.getRootException(failure);
-            if (cause instanceof IpcFrame.OutOfCredit) {
-                pending.reject(
-                        request,
-                        new JobProcessBusyException(
-                                "Job channel outbound byte budget saturated: " + command));
-            } else if (cause instanceof IpcFrame.LimitExceeded) {
+            if (cause instanceof IpcFrame.LimitExceeded) {
                 pending.reject(
                         request,
                         new IOException(
@@ -347,6 +399,17 @@ public final class JobProcessChannel implements AutoCloseable {
                                         + "-byte limit: "
                                         + command,
                                 cause));
+            } else if (trafficClass == TrafficClass.TERMINAL) {
+                if (closed.get() || failure instanceof Error) {
+                    fail(failure);
+                } else {
+                    pending.reject(request, new TaskIpc.TerminalEncodingException(failure));
+                }
+            } else if (cause instanceof IpcFrame.OutOfCredit) {
+                pending.reject(
+                        request,
+                        new JobProcessBusyException(
+                                "Job channel outbound byte budget saturated: " + command));
             } else {
                 pending.reject(
                         request,
@@ -368,10 +431,12 @@ public final class JobProcessChannel implements AutoCloseable {
         enqueueFrame(frame, trafficClass, key);
     }
 
-    private void sendReply(long id, String command, Object value, boolean priority) {
-        if (closed.get()) {
-            return;
-        }
+    /**
+     * Each reserved control request has its own fixed reply allowance. In particular the terminal
+     * receipt cannot wait for a large reply or another request slot.
+     */
+    private IpcFrame encodeReply(long id, String command, Object value, boolean priority)
+            throws IOException {
         // Lease and control replies have their own reserved bytes, including failures.
         // Ordinary errors must still fit the small reply pool without waiting for credit.
         int limit =
@@ -379,34 +444,36 @@ public final class JobProcessChannel implements AutoCloseable {
                         ? MAX_PRIORITY_BYTES / RESERVED_CONTROL_PENDING
                         : (RESPONSE.equals(command) ? budget.frame : IpcFrame.SMALL_REPLY);
         try {
-            IpcFrame frame = replies.encode(serializer, id, command, value, limit, priority);
-            enqueueFrame(
-                    frame,
-                    priority
-                            ? TrafficClass.CONTROL
-                            : frame.size() <= IpcFrame.SMALL_REPLY
-                                    ? TrafficClass.NOTICE
-                                    : TrafficClass.ORDINARY,
-                    null);
-        } catch (Throwable failure) {
+            return replies.encode(serializer, id, command, value, limit, priority);
+        } catch (IOException | RuntimeException failure) {
             // Hazelcast wraps errors thrown by the frame stream during serialization.
             if (!(ExceptionUtils.getRootException(failure) instanceof IpcFrame.LimitExceeded)) {
-                fail(failure);
-                return;
+                throw failure;
             }
             String message =
                     FAILURE.equals(command)
                             ? "Job IPC error detail truncated"
                             : "Job IPC reply exceeds byte limit";
-            if (message.equals(value)) {
-                fail(failure);
-            } else {
-                sendReply(id, FAILURE, message, priority);
-            }
+            return replies.encode(serializer, id, FAILURE, message, IpcFrame.SMALL_REPLY, priority);
         }
     }
 
-    /** Only header fields. Credits use reserved writer positions, without recursive ACKs. */
+    private void sendReply(IpcFrame frame, boolean priority) {
+        enqueueFrame(
+                frame,
+                priority
+                        ? TrafficClass.CONTROL
+                        : frame.size() <= IpcFrame.SMALL_REPLY
+                                ? TrafficClass.NOTICE
+                                : TrafficClass.ORDINARY,
+                null);
+    }
+
+    /**
+     * Release the inbound charge exactly once. A header-only credit needs no recursive ACK. The
+     * writer allows four frames per pending slot for a local request, a peer response and both
+     * credit directions. Failing to enqueue any of them breaks the channel.
+     */
     private void returnCredit(long id, boolean reply, String kind, int length) {
         inboundBytes.release(length);
         if (closed.get() || (reply && length <= IpcFrame.SMALL_REPLY)) {
@@ -487,7 +554,13 @@ public final class JobProcessChannel implements AutoCloseable {
             if (RESPONSE.equals(command) || FAILURE.equals(command) || BUSY.equals(command)) {
                 Request request = pending.claim(id);
                 if (request == null) {
+                    if (!BUSY.equals(command) && pending.isDuplicateTerminalReply(id)) {
+                        return;
+                    }
                     throw new IOException("Unexpected IPC reply " + id);
+                }
+                if (request.trafficClass == TrafficClass.TERMINAL && BUSY.equals(command)) {
+                    throw new IOException("Peer rejected reserved terminal request " + id);
                 }
                 dispatcher
                         .replies(request.command)
@@ -500,9 +573,15 @@ public final class JobProcessChannel implements AutoCloseable {
                             () -> handle(handler, id, command, data, length, priority),
                             () -> inboundBytes.release(length));
                 } catch (RejectedExecutionException busy) {
+                    if (TERMINAL.equals(command)) {
+                        // There is exactly one reserved receiver for the only in-flight terminal.
+                        throw new IOException("Reserved terminal handler unavailable", busy);
+                    }
                     transferred = true;
                     returnCredit(id, false, command, length);
-                    sendReply(id, BUSY, "Job process busy handling " + command, priority);
+                    sendReply(
+                            encodeReply(id, BUSY, "Job process busy handling " + command, priority),
+                            priority);
                     return;
                 }
             }
@@ -514,6 +593,11 @@ public final class JobProcessChannel implements AutoCloseable {
         }
     }
 
+    /**
+     * The handler still references the inbound frame while encoding its reply, including any wait
+     * for the shared large-frame window. Keep that request charged until encoding finishes. The
+     * opposite decoder returns reply credit independently of this handler pool.
+     */
     private void handle(
             Handler handler,
             long id,
@@ -521,23 +605,30 @@ public final class JobProcessChannel implements AutoCloseable {
             ObjectDataInput data,
             int length,
             boolean priority) {
+        IpcFrame reply;
         try {
+            if (closed.get()) {
+                return;
+            }
+            String response = RESPONSE;
             Object result;
             try {
-                if (closed.get()) {
-                    return;
-                }
                 result = handler.handle(command, data);
-            } finally {
-                returnCredit(id, false, command, length);
+            } catch (Exception failure) {
+                response = FAILURE;
+                result = failure.toString();
             }
-            sendReply(id, RESPONSE, result, priority);
-        } catch (Exception failure) {
-            sendReply(id, FAILURE, failure.toString(), priority);
+            reply = encodeReply(id, response, result, priority);
+        } catch (IOException | RuntimeException failure) {
+            fail(failure);
+            return;
         } catch (Error fatal) {
             fail(fatal);
             throw fatal;
+        } finally {
+            returnCredit(id, false, command, length);
         }
+        sendReply(reply, priority);
     }
 
     private void deliver(Request request, String command, ObjectDataInput data, int length) {

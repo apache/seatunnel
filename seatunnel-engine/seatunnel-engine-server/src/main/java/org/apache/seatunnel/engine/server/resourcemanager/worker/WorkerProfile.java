@@ -46,8 +46,12 @@ public class WorkerProfile implements IdentifiedDataSerializable {
     // Keep the existing wire layout. The versioned worker-only entries travel in a copy
     // of the attributes map, never in the Hazelcast member or the user's scheduling tags.
     private static final String PROCESS = "__seatunnel.process.v1.";
+    private static final String USER_TAG = PROCESS + "tag.";
     private static final String AVAILABLE = PROCESS + "available";
     private static final String REASON = PROCESS + "reason";
+    private static final String UNCLAIMED = PROCESS + "unclaimed.";
+    private static final String HEAP_LIMIT_MB = PROCESS + "heapLimitMb";
+    private static final String NEW_JOB_HEAP_LIMIT_MB = PROCESS + "newJobHeapLimitMb";
     private static final String INSTANCE = PROCESS + "workerId";
     private static final String SEQUENCE = PROCESS + "sequence";
     private static final String SAMPLE_AGE = PROCESS + "sampleAgeMillis";
@@ -121,11 +125,67 @@ public class WorkerProfile implements IdentifiedDataSerializable {
      * through the existing slot selection logic.
      */
     public boolean accepts(long jobId) {
+        return processRejection(jobId, null) == null;
+    }
+
+    /**
+     * Advertise the per-job ceiling independently from free slots and transient memory pressure.
+     */
+    public void setProcessHeapLimitMb(int limitMb) {
+        metadata.put(HEAP_LIMIT_MB, Integer.toString(limitMb));
+    }
+
+    public int processHeapLimitMb() {
+        return metadata == null ? 0 : Integer.parseInt(metadata.getOrDefault(HEAP_LIMIT_MB, "0"));
+    }
+
+    /**
+     * A smaller explicit heap may still fit when there is no room for the default-sized process.
+     */
+    public void setNewJobHeapLimitMb(int limitMb) {
+        metadata.put(NEW_JOB_HEAP_LIMIT_MB, Integer.toString(limitMb));
+    }
+
+    /**
+     * Only a new job needs headroom for another JVM. A job already charged to this Worker uses the
+     * per-job reuse decision even when no more JVMs can start.
+     */
+    public String processRejection(long jobId, Integer requestedHeapMb) {
         if (!supportsProcessAdmission()) {
-            return true;
+            return null;
         }
         String local = metadata.get(PROCESS + jobId);
-        return local != null ? Boolean.parseBoolean(local) : !"0".equals(metadata.get(AVAILABLE));
+        if (requestedHeapMb != null) {
+            if (requestedHeapMb <= 0) {
+                return "job.process.heap.mb must be a positive integer";
+            }
+            int limit = processHeapLimitMb();
+            if (requestedHeapMb > limit) {
+                return "job.process.heap.mb " + requestedHeapMb + " exceeds worker limit " + limit;
+            }
+            String headroom = metadata.get(NEW_JOB_HEAP_LIMIT_MB);
+            if (local == null && headroom != null) {
+                return requestedHeapMb <= Integer.parseInt(headroom)
+                        ? null
+                        : metadata.getOrDefault(
+                                REASON, "insufficient memory for requested process heap");
+            }
+        }
+        boolean accepted =
+                local != null ? Boolean.parseBoolean(local) : !"0".equals(metadata.get(AVAILABLE));
+        return accepted ? null : processRejection();
+    }
+
+    /**
+     * Mark slots still awaiting deployment in this snapshot. The allocation sequence travels in the
+     * corresponding assigned slot and must be checked again before the Worker releases it.
+     */
+    public void markUnclaimed(int slotId) {
+        metadata.put(UNCLAIMED + slotId, "true");
+    }
+
+    public boolean isUnclaimed(int slotId) {
+        return metadata != null && metadata.containsKey(UNCLAIMED + slotId);
     }
 
     public void recordProcessUsage(
@@ -214,16 +274,7 @@ public class WorkerProfile implements IdentifiedDataSerializable {
             out.writeObject(unassignedSlot);
         }
         out.writeBoolean(dynamicSlot);
-        if (metadata == null) {
-            out.writeObject(attributes);
-        } else {
-            Map<String, String> wire = new HashMap<>();
-            if (attributes != null) {
-                wire.putAll(attributes);
-            }
-            wire.putAll(metadata);
-            out.writeObject(wire);
-        }
+        out.writeObject(wireAttributes());
         out.writeObject(systemLoadInfo);
     }
 
@@ -243,29 +294,60 @@ public class WorkerProfile implements IdentifiedDataSerializable {
             unassignedSlots[i] = in.readObject();
         }
         dynamicSlot = in.readBoolean();
-        attributes = in.readObject();
-        metadata = null;
-        if (attributes != null
-                && (attributes.containsKey(AVAILABLE)
-                        || (attributes.containsKey(INSTANCE)
-                                && attributes.containsKey(SEQUENCE)))) {
-            boolean process = attributes.containsKey(AVAILABLE);
-            metadata = new HashMap<>();
-            attributes = new HashMap<>(attributes);
-            attributes
-                    .entrySet()
-                    .removeIf(
-                            entry -> {
-                                String key = entry.getKey();
-                                if (INSTANCE.equals(key)
-                                        || SEQUENCE.equals(key)
-                                        || (process && key.startsWith(PROCESS))) {
-                                    metadata.put(entry.getKey(), entry.getValue());
-                                    return true;
-                                }
-                                return false;
-                            });
-        }
+        readAttributes(in.readObject());
         systemLoadInfo = in.readObject();
+    }
+
+    /**
+     * Keep the existing map layout for ordinary tags. Escape a user key in the metadata namespace
+     * exactly once, even if the key itself starts with the escape prefix.
+     */
+    private Map<String, String> wireAttributes() {
+        boolean escape = hasReservedKeys(attributes);
+        if (metadata == null && !escape) {
+            return attributes;
+        }
+        Map<String, String> wire = new HashMap<>();
+        if (escape) {
+            attributes.forEach(
+                    (key, value) ->
+                            wire.put(key.startsWith(PROCESS) ? USER_TAG + key : key, value));
+        } else if (attributes != null) {
+            wire.putAll(attributes);
+        }
+        if (metadata != null) {
+            wire.putAll(metadata);
+        }
+        return wire;
+    }
+
+    /**
+     * Only Worker metadata may advertise process admission. Restored tags go directly to the
+     * scheduling attributes, without being interpreted again as protocol fields.
+     */
+    private void readAttributes(Map<String, String> wire) {
+        metadata = null;
+        if (!hasReservedKeys(wire)) {
+            attributes = wire;
+            return;
+        }
+        attributes = new HashMap<>();
+        for (Map.Entry<String, String> entry : wire.entrySet()) {
+            String key = entry.getKey();
+            if (key.startsWith(USER_TAG)) {
+                attributes.put(key.substring(USER_TAG.length()), entry.getValue());
+            } else if (key.startsWith(PROCESS)) {
+                if (metadata == null) {
+                    metadata = new HashMap<>();
+                }
+                metadata.put(key, entry.getValue());
+            } else {
+                attributes.put(key, entry.getValue());
+            }
+        }
+    }
+
+    private static boolean hasReservedKeys(Map<String, String> values) {
+        return values != null && values.keySet().stream().anyMatch(key -> key.startsWith(PROCESS));
     }
 }

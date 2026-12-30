@@ -428,9 +428,19 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
             return;
         }
         ErrorSinkRowWriter<T> errorSinkWriter = createErrorSinkWriter(seaTunnelTask, stageConfig);
-        ErrorHandler<T> handler =
-                createErrorHandler(
-                        seaTunnelTask, stageConfig, errorSinkWriter, action.getId(), "TRANSFORM");
+        ErrorHandler<T> handler;
+        try {
+            handler =
+                    createErrorHandler(
+                            seaTunnelTask,
+                            stageConfig,
+                            errorSinkWriter,
+                            action.getId(),
+                            "TRANSFORM");
+        } catch (RuntimeException | Error failure) {
+            closeUnclaimedErrorSink(errorSinkWriter, failure);
+            throw failure;
+        }
         this.errorHandler = handler;
         RowErrorClassifier<T> classifier = new DefaultRowErrorClassifier<>();
 

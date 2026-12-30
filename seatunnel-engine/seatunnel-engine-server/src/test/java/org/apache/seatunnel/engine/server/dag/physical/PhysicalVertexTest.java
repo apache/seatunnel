@@ -203,6 +203,77 @@ class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest>
     }
 
     @Test
+    void uncertainDeploymentProbesOriginalAttemptWithoutSubmittingAgain() throws Exception {
+        NodeEngine node = mock(NodeEngine.class, Mockito.RETURNS_DEEP_STUBS);
+        when(node.getThisAddress()).thenReturn(nodeEngine.getThisAddress());
+        when(node.getClusterService()).thenReturn(nodeEngine.getClusterService());
+        var server = mock(SeaTunnelServer.class, Mockito.RETURNS_DEEP_STUBS);
+        when(node.getService(SeaTunnelServer.SERVICE_NAME)).thenReturn(server);
+        var master = mock(JobMaster.class);
+        when(master.isActive()).thenReturn(true);
+        var vertex = newPhysicalVertex(node, 85L, ExecutionState.DEPLOYING, "delayed-deploy");
+        var group = vertex.getTaskGroupLocation();
+        var slot =
+                new SlotProfile(
+                        nodeEngine.getThisAddress(),
+                        1,
+                        null,
+                        SlotProfile.newAllocationSequence(nodeEngine.getLocalMember().getUuid()));
+        when(master.getOwnedSlotProfiles(group)).thenReturn(slot);
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> slots =
+                node.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+        when(slots.get(group.getPipelineLocation())).thenReturn(Map.of(group, slot));
+        var tasks = server.getSlotService().getSlotContext(slot).getTaskExecutionService();
+        when(tasks.deployAllocated(
+                        Mockito.any(TaskGroupImmutableInformation.class), Mockito.anyString()))
+                .thenReturn(TaskDeployState.pending());
+        InvocationBuilder request = mock(InvocationBuilder.class);
+        InvocationFuture<Object> response = mock(InvocationFuture.class);
+        Mockito.doReturn(response).when(request).invoke();
+        when(node.getOperationService()
+                        .createInvocationBuilder(
+                                Mockito.anyString(),
+                                Mockito.any(CheckTaskGroupIsExecutingOperation.class),
+                                Mockito.eq(nodeEngine.getThisAddress())))
+                .thenReturn(request);
+        when(response.get()).thenReturn(85L, Boolean.TRUE);
+        vertex.setJobMaster(master);
+        vertex.startPhysicalVertex();
+        vertex.stateProcess();
+        Assertions.assertEquals(ExecutionState.DEPLOYING, vertex.getExecutionState());
+        Mockito.verify(request, Mockito.timeout(10000).times(2)).invoke();
+        org.awaitility.Awaitility.await()
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        ExecutionState.RUNNING, vertex.getExecutionState()));
+        Assertions.assertEquals(85L, vertex.currentDeploymentId());
+        Mockito.verify(tasks)
+                .deployAllocated(
+                        Mockito.any(TaskGroupImmutableInformation.class), Mockito.anyString());
+    }
+
+    @Test
+    void firstDeploymentRejectsReplayedTerminalFromPreviousRun() {
+        var previous = newPhysicalVertex(ExecutionState.RUNNING, "reused-location");
+        var report =
+                new TaskExecutionState(
+                        previous.getTaskGroupLocation(), ExecutionState.FINISHED, 201L);
+        // Legacy running tasks can reattach without a persisted execution ID.
+        previous.restoreExecutionState();
+        Assertions.assertTrue(previous.updateStateByExecutionService(report));
+        Assertions.assertEquals(ExecutionState.FINISHED, previous.getExecutionState());
+
+        var replacement = newPhysicalVertex(ExecutionState.CREATED, "reused-location");
+        var completion = replacement.initStateFuture();
+        Assertions.assertEquals(
+                previous.getTaskGroupLocation(), replacement.getTaskGroupLocation());
+        Assertions.assertFalse(replacement.updateStateByExecutionService(report));
+        Assertions.assertEquals(ExecutionState.CREATED, replacement.getExecutionState());
+        Assertions.assertFalse(completion.isDone());
+    }
+
+    @Test
     void takeoverWaitsOnlyForTheMatchingProcessReceipt() throws Exception {
         NodeEngine master = mock(NodeEngine.class, Mockito.RETURNS_DEEP_STUBS);
         when(master.getClusterService()).thenReturn(nodeEngine.getClusterService());

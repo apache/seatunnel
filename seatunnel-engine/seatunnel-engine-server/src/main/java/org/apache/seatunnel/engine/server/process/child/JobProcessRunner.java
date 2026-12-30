@@ -27,6 +27,7 @@ import org.apache.seatunnel.engine.server.common.statestore.counter.CounterState
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TaskRuntimeGateway;
@@ -39,8 +40,10 @@ import org.apache.seatunnel.engine.server.process.ipc.TaskIpc;
 import org.apache.seatunnel.engine.server.process.lease.ExecutionLeases;
 import org.apache.seatunnel.engine.server.process.lease.JobProcessLease;
 import org.apache.seatunnel.engine.server.process.resource.JobProcessCgroup;
+import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
+import org.apache.seatunnel.engine.server.task.operation.source.RestoredSplitOperation;
 
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
@@ -154,7 +157,10 @@ public final class JobProcessRunner implements CounterStateStore<String>, TaskRu
         lease.watchCleanup(completion, System.nanoTime());
     }
 
-    /** A terminal result and its frozen metrics share one delivery and one receipt. */
+    /**
+     * A terminal result and its frozen metrics share one delivery and one receipt. Only a known
+     * pre-dispatch encoding failure can be replaced with a diagnostic for the same execution.
+     */
     @Override
     public void reportMetricsSnapshot(
             Map<TaskLocation, SeaTunnelMetricsContext> snapshot,
@@ -164,7 +170,20 @@ public final class JobProcessRunner implements CounterStateStore<String>, TaskRu
         if (terminal == null) {
             commands.request("report", snapshot, names, executions).join();
         } else {
-            commands.handOffTerminal(TaskIpc.statusForWire(terminal), true, snapshot, names);
+            TaskExecutionState result = TaskIpc.statusForWire(terminal);
+            try {
+                commands.handOffTerminal(result, true, snapshot, names);
+            } catch (TaskIpc.TerminalEncodingException failure) {
+                // No bytes were dispatched. Keep the exact execution and a fixed diagnostic
+                // without serializing the failed sample or an arbitrary exception tree.
+                try {
+                    commands.handOffTerminal(result, null, failure.getMessage());
+                } catch (TaskRuntimeGateway.TerminalMetricsTooLarge rejected) {
+                    // A rejected diagnostic cannot be retried as a missing metrics sample.
+                    throw new IllegalStateException(
+                            "Cannot hand off terminal encoding error", rejected);
+                }
+            }
         }
     }
 
@@ -291,6 +310,18 @@ public final class JobProcessRunner implements CounterStateStore<String>, TaskRu
         channel.request("remove", key).join();
     }
 
+    /** Both the small readiness check and the payload must address the same live deployment. */
+    private TaskGroupContext enumerator(TaskLocation target, long executionId) throws IOException {
+        if (target.getJobId() != jobId) {
+            throw new IOException("Unexpected enumerator for job " + jobId);
+        }
+        TaskGroupContext group = tasks.getActiveExecutionContext(target.getTaskGroupLocation());
+        if (group.getExecutionId() != executionId || !tasks.isActiveExecution(group)) {
+            throw new IOException("Stale enumerator " + target + " execution " + executionId);
+        }
+        return group;
+    }
+
     /**
      * Handles parent-to-child IPC commands for this single-job JVM:
      *
@@ -337,6 +368,14 @@ public final class JobProcessRunner implements CounterStateStore<String>, TaskRu
                     executions.finish(info.getTaskGroupLocation(), info.getExecutionId(), false);
                 }
                 return result;
+            case TaskIpc.AWAIT_ENUMERATOR:
+                TaskLocation location = input.readObject();
+                long expected = input.readObject();
+                TaskGroupContext group = enumerator(location, expected);
+                SourceSplitEnumeratorTask<?> task =
+                        group.getTaskGroup().getTask(location.getTaskID());
+                task.getSplitSerializer();
+                return enumerator(location, expected).getExecutionId();
             case JobProcessChannel.CHECKPOINT_CALLBACK:
             case "invoke":
                 TracingOperation operation = input.readObject();
@@ -345,6 +384,10 @@ public final class JobProcessRunner implements CounterStateStore<String>, TaskRu
                 }
                 operation.setService(services);
                 OperationAccessor.setCallerAddress(operation, input.readObject());
+                if (operation instanceof RestoredSplitOperation) {
+                    RestoredSplitOperation splits = (RestoredSplitOperation) operation;
+                    splits.bindReceiver(enumerator(splits.getTaskLocation(), input.readObject()));
+                }
                 operation.run();
                 return operation.getResponse();
             case "cancel":
