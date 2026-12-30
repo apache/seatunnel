@@ -58,7 +58,6 @@ import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnaps
 import org.apache.seatunnel.engine.server.dag.DAGUtils;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
-import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.diagnostic.PendingDiagnosticsCollector;
 import org.apache.seatunnel.engine.server.diagnostic.PendingJobDiagnostic;
 import org.apache.seatunnel.engine.server.diagnostic.PendingJobsResponse;
@@ -224,6 +223,10 @@ public class CoordinatorService {
     private IMap<PipelineLocation, PipelineCleanupRecord> pendingPipelineCleanupIMap;
 
     private IMap<Long, JobCleanupRecord> pendingJobCleanupIMap;
+
+    // Accessed only by the synchronized master monitor.
+    private boolean suspendedForMembers;
+    private volatile boolean resumedAfterMemberLoss;
 
     /** If this node is a master node */
     private volatile boolean isActive = false;
@@ -505,7 +508,10 @@ public class CoordinatorService {
                                 jobMaster
                                         .getPhysicalPlan()
                                         .getPipelineList()
-                                        .forEach(SubPlan::restorePipelineState);
+                                        .forEach(
+                                                plan ->
+                                                        plan.restorePipelineState(
+                                                                resumedAfterMemberLoss));
                             }
                             logger.info(
                                     String.format(
@@ -1268,12 +1274,44 @@ public class CoordinatorService {
      */
     private synchronized void checkNewActiveMaster() {
         try {
+            // Every hybrid node runs this monitor, including followers with local sink tasks.
+            if (seaTunnelServer.isBelowMemberMinimum()) {
+                if (!suspendedForMembers) {
+                    logger.warning("Cluster below min-active-members; suspending job execution");
+                    boolean wasActive = isActive;
+                    isActive = false;
+                    try {
+                        seaTunnelServer.reset();
+                    } finally {
+                        if (wasActive) {
+                            seaTunnelServer.stopRealtimeMetricsService();
+                            clearCoordinatorService();
+                        }
+                    }
+                    suspendedForMembers = true;
+                }
+                return;
+            }
+            boolean resuming = suspendedForMembers;
+            if (suspendedForMembers) {
+                // Wait for partition ownership to settle before taking the recovery snapshot.
+                if (seaTunnelServer.isMasterNode()
+                        && !nodeEngine
+                                .getHazelcastInstance()
+                                .getPartitionService()
+                                .isClusterSafe()) {
+                    return;
+                }
+                logger.info("Cluster reached min-active-members; resuming normal master election");
+                suspendedForMembers = false;
+            }
             if (!isActive && this.seaTunnelServer.isMasterNode()) {
                 logger.info(
                         "This node become a new active master node, begin init coordinator service");
                 if (this.executorService.isShutdown() || this.executorService.isTerminated()) {
                     this.executorService = createCoordinatorExecutor();
                 }
+                resumedAfterMemberLoss = resuming;
                 initCoordinatorService();
                 pendingJobScheduleEpoch.incrementAndGet();
                 isActive = true;

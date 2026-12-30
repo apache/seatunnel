@@ -169,7 +169,7 @@ public class JobMaster {
 
     private final EngineConfig engineConfig;
 
-    private boolean isRunning = true;
+    private volatile boolean isRunning = true;
 
     private Map<Integer, CheckpointPlan> checkpointPlanMap;
 
@@ -876,6 +876,10 @@ public class JobMaster {
     }
 
     public void handleCheckpointError(long pipelineId, boolean neverRestore) {
+        // Late callbacks from a retired coordinator must not cancel the new master's tasks.
+        if (!isRunning) {
+            return;
+        }
         if (neverRestore) {
             this.neverNeedRestore();
         }
@@ -1650,6 +1654,9 @@ public class JobMaster {
 
     public void interrupt() {
         isRunning = false;
+        if (checkpointManager != null) {
+            checkpointManager.retire();
+        }
         jobMasterCompleteFuture.completeExceptionally(new InterruptedException());
     }
 

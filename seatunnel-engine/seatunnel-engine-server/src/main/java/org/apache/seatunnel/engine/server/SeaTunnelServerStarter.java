@@ -17,13 +17,18 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.engine.server.telemetry.metrics.ExportsInstanceInitializer;
 
+import com.hazelcast.config.Config;
+import com.hazelcast.config.MapConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceFactory;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.instance.impl.HazelcastInstanceProxy;
@@ -67,6 +72,7 @@ public class SeaTunnelServerStarter {
         // set the default async executor for Hazelcast InvocationFuture
         ConcurrencyUtil.setDefaultAsyncExecutor(CompletableFuture.EXECUTOR);
 
+        configureRecoveryBackups(seaTunnelConfig);
         boolean condition = checkTelemetryConfig(seaTunnelConfig);
         String instanceName =
                 customInstanceName != null
@@ -88,6 +94,36 @@ public class SeaTunnelServerStarter {
         }
 
         return original;
+    }
+
+    /** Preserve job metadata when a suspended partition loses multiple replica owners. */
+    static void configureRecoveryBackups(SeaTunnelConfig config) {
+        EngineConfig engine = config.getEngineConfig();
+        if (engine.getMinActiveMembers() <= 1
+                || engine.getMode() != ExecutionMode.CLUSTER
+                || engine.getClusterRole() != EngineConfig.ClusterRole.MASTER_AND_WORKER
+                || engine.getBackupCount() <= 1) {
+            return;
+        }
+        Config hazelcast = config.getHazelcastConfig();
+        for (String name :
+                new String[] {
+                    Constant.IMAP_RUNNING_JOB_INFO, Constant.IMAP_RUNNING_JOB_STATE,
+                    Constant.IMAP_STATE_TIMESTAMPS, Constant.IMAP_OWNED_SLOT_PROFILES,
+                    Constant.IMAP_PENDING_PIPELINE_CLEANUP, Constant.IMAP_PENDING_JOB_CLEANUP,
+                    EngineStateStoreNames.CHECKPOINT_ID
+                }) {
+            // Named and wildcard map policies take precedence over the engine default.
+            MapConfig current = hazelcast.findMapConfig(name);
+            if ("default".equals(current.getName())
+                    && current.getBackupCount() < engine.getBackupCount()
+                    && current.getAsyncBackupCount() == 0) {
+                hazelcast.addMapConfig(
+                        new MapConfig(current)
+                                .setName(name)
+                                .setBackupCount(engine.getBackupCount()));
+            }
+        }
     }
 
     public static HazelcastInstanceImpl createMasterAndWorkerHazelcastInstance(

@@ -184,6 +184,8 @@ public class CheckpointCoordinator {
     /** Flag marking the coordinator as shut down (not accepting any messages anymore). */
     private volatile boolean shutdown;
 
+    private volatile boolean retired;
+
     /**
      * Marks whether all pipeline subtasks have reached the READY state.
      *
@@ -364,7 +366,19 @@ public class CheckpointCoordinator {
         handleCoordinatorError(reason, e);
     }
 
+    /** Retire the local scheduler without changing the new master's distributed state. */
+    void retire() {
+        retired = true;
+        synchronized (lock) {
+            shutdown = true;
+            scheduler.shutdownNow();
+        }
+    }
+
     private void handleCoordinatorError(CheckpointCloseReason reason, Throwable e) {
+        if (retired) {
+            return;
+        }
         CheckpointException checkpointException = new CheckpointException(reason, e);
         errorByPhysicalVertex.compareAndSet(null, ExceptionUtils.getMessage(checkpointException));
 
@@ -724,6 +738,9 @@ public class CheckpointCoordinator {
     }
 
     protected void restoreCoordinator(boolean alreadyStarted) {
+        if (retired) {
+            return;
+        }
         LOG.info("received restore CheckpointCoordinator with alreadyStarted: {}", alreadyStarted);
         errorByPhysicalVertex = new AtomicReference<>();
         checkpointCoordinatorFuture = new CompletableFuture<>();
@@ -732,6 +749,9 @@ public class CheckpointCoordinator {
         Set<TaskLocation> restoredReadyToClose = loadReadyToCloseStartingTask();
 
         cleanPendingCheckpoint(CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET);
+        if (retired) {
+            return;
+        }
         shutdown = false;
 
         if (restoredReadyToClose != null && !restoredReadyToClose.isEmpty()) {
@@ -1320,7 +1340,7 @@ public class CheckpointCoordinator {
             // Non-reset cleanup leaves the scheduler shut down, so late callbacks cannot start
             // workers on a replacement after the pipeline ends. restoreCoordinator() revives it
             // through RESET for either pipeline restore or master failover.
-            if (closedReason == CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET) {
+            if (!retired && closedReason == CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET) {
                 scheduler = createScheduler();
             }
         }

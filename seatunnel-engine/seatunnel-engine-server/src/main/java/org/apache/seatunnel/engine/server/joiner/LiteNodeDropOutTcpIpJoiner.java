@@ -18,6 +18,8 @@
 package org.apache.seatunnel.engine.server.joiner;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.cluster.MembershipEvent;
+import com.hazelcast.cluster.MembershipListener;
 import com.hazelcast.config.Config;
 import com.hazelcast.config.InterfacesConfig;
 import com.hazelcast.config.JoinConfig;
@@ -35,6 +37,7 @@ import com.hazelcast.internal.util.AddressUtil;
 import com.hazelcast.internal.util.Clock;
 import com.hazelcast.spi.impl.operationservice.impl.OperationServiceImpl;
 import com.hazelcast.spi.properties.ClusterProperty;
+import com.hazelcast.spi.properties.HazelcastProperty;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
@@ -44,6 +47,8 @@ import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
@@ -59,6 +64,16 @@ public class LiteNodeDropOutTcpIpJoiner extends TcpIpJoiner {
     private static final long JOIN_RETRY_WAIT_TIME = 1000L;
     private static final int MASTERSHIP_CLAIM_TIMEOUT = 10;
 
+    // Match Hazelcast 5.3's retention policy without requiring its newer ClusterProperty constant.
+    private static final HazelcastProperty ADDRESS_RETENTION =
+            new HazelcastProperty(
+                    "hazelcast.tcp.join.previously.joined.member.address.retention.seconds",
+                    14400,
+                    TimeUnit.SECONDS);
+
+    private final ConcurrentMap<Address, Long> departedMembers = new ConcurrentHashMap<>();
+    private final long retentionNanos;
+    private boolean trackingMembers;
     private final int maxPortTryCount;
     private volatile boolean claimingMastership;
     private final JoinConfig joinConfig;
@@ -74,6 +89,51 @@ public class LiteNodeDropOutTcpIpJoiner extends TcpIpJoiner {
         }
         maxPortTryCount = tryCount;
         joinConfig = getActiveMemberNetworkConfig(config).getJoin();
+        retentionNanos = node.getProperties().getNanos(ADDRESS_RETENTION);
+    }
+
+    /**
+     * Hazelcast's TCP membership callbacks do not cover custom joiners. Keep departed data members
+     * available to the split-brain search when the only configured seed is offline.
+     */
+    private synchronized void trackDepartedMembers() {
+        if (trackingMembers
+                || node.isLiteMember()
+                || !joinConfig.getTcpIpConfig().isEnabled()
+                || retentionNanos <= 0) {
+            return;
+        }
+        clusterService.addMembershipListener(
+                new MembershipListener() {
+                    @Override
+                    public void memberAdded(MembershipEvent event) {
+                        departedMembers.remove(event.getMember().getAddress());
+                    }
+
+                    @Override
+                    public void memberRemoved(MembershipEvent event) {
+                        if (!event.getMember().isLiteMember() && !event.getMember().localMember()) {
+                            expireDepartedMembers();
+                            departedMembers.put(event.getMember().getAddress(), System.nanoTime());
+                        }
+                    }
+                });
+        trackingMembers = true;
+    }
+
+    private void expireDepartedMembers() {
+        long now = System.nanoTime();
+        departedMembers.values().removeIf(left -> now - left >= retentionNanos);
+    }
+
+    /** Keep initial discovery and mastership decisions limited to the configured candidates. */
+    Collection<Address> getMergeCandidates() {
+        Collection<Address> candidates = getPossibleAddresses();
+        if (!departedMembers.isEmpty()) {
+            expireDepartedMembers();
+            candidates.addAll(departedMembers.keySet());
+        }
+        return candidates;
     }
 
     @Override
@@ -130,6 +190,8 @@ public class LiteNodeDropOutTcpIpJoiner extends TcpIpJoiner {
 
     @Override
     public void doJoin() {
+        // Cluster services start after the joiner is constructed. Register once, before joining.
+        trackDepartedMembers();
         final Address targetAddress = getTargetAddress();
         if (targetAddress != null) {
             long maxJoinMergeTargetMillis =
@@ -640,7 +702,7 @@ public class LiteNodeDropOutTcpIpJoiner extends TcpIpJoiner {
     public void searchForOtherClusters() {
         final Collection<Address> possibleAddresses;
         try {
-            possibleAddresses = getPossibleAddresses();
+            possibleAddresses = getMergeCandidates();
         } catch (Throwable e) {
             logger.severe(e);
             return;

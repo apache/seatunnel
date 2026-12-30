@@ -35,6 +35,18 @@ import static com.hazelcast.internal.config.DeclarativeConfigUtil.YAML_ACCEPTED_
 public class YamlSeaTunnelConfigParserTest {
 
     @Test
+    public void testMinimumActiveMembers() {
+        Assertions.assertEquals(1, new EngineConfig().getMinActiveMembers());
+        SeaTunnelConfig config =
+                ConfigProvider.locateAndGetSeaTunnelConfigFromString(
+                        "seatunnel:\n  engine:\n    min-active-members: 2\n");
+        Assertions.assertEquals(2, config.getEngineConfig().getMinActiveMembers());
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> config.getEngineConfig().setMinActiveMembers(0));
+    }
+
+    @Test
     public void testSeaTunnelConfig() {
         YamlSeaTunnelConfigLocator yamlConfigLocator = new YamlSeaTunnelConfigLocator();
         SeaTunnelConfig config;

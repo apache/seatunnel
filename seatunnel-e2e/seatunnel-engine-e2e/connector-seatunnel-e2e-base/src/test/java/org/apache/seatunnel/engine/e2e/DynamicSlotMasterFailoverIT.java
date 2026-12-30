@@ -49,7 +49,11 @@ import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
 /**
@@ -107,6 +111,126 @@ public class DynamicSlotMasterFailoverIT {
     private static final long STATE_TIMEOUT_SECONDS = 120L;
 
     private static final long SLOT_TIMEOUT_SECONDS = 60L;
+
+    /**
+     * A lone hybrid member must remain discoverable without becoming an active coordinator.
+     * Rejoining with a new UUID must restore the same job and advance its checkpoints.
+     */
+    @Test
+    public void testHybridMemberMinimumAcrossWorkerLoss() throws Exception {
+        String name = "HybridMemberMinimum_" + System.nanoTime();
+        int port = TestUtils.getAvailablePort(2);
+        HazelcastInstanceImpl first = startProtectedMember(name, port, port);
+        HazelcastInstanceImpl peer = null;
+        SeaTunnelClient client = null;
+        try {
+            SeaTunnelServer server = getServer(first);
+            // Check the actual Hazelcast policy. Parsing backup-count alone does not configure
+            // IMap.
+            Assertions.assertEquals(
+                    2,
+                    first.getConfig()
+                            .findMapConfig(Constant.IMAP_RUNNING_JOB_INFO)
+                            .getBackupCount());
+            Assertions.assertEquals(
+                    2,
+                    first.getConfig()
+                            .findMapConfig(Constant.IMAP_RUNNING_JOB_STATE)
+                            .getBackupCount());
+            Assertions.assertTrue(server.isBelowMemberMinimum());
+            Assertions.assertFalse(server.isCoordinatorActive());
+            peer = startProtectedMember(name, port + 1, port);
+            awaitClusterSize(first, 2);
+            awaitCoordinatorActive(first, 60);
+            awaitWorkerRegistered(first);
+            Common.setDeployMode(DeployMode.CLIENT);
+            ClientConfig cc = ConfigProvider.locateAndGetClientConfig();
+            cc.setClusterName(TestUtils.getClusterName(name));
+            cc.getNetworkConfig()
+                    .setAddresses(Arrays.asList("127.0.0.1:" + port, "127.0.0.1:" + (port + 1)));
+            client = new SeaTunnelClient(cc);
+            JobConfig job = new JobConfig();
+            job.setName(name);
+            ClientJobProxy proxy =
+                    client.createExecutionContext(
+                                    TestUtils.getResource(CONF_FILE), job, newSeaTunnelConfig(name))
+                            .execute();
+            long jobId = proxy.getJobId();
+            long previous = awaitCheckpointAtLeast(first, jobId, 2L);
+
+            peer.getLifecycleService().terminate();
+            peer = null;
+            awaitClusterSize(first, 1);
+            Awaitility.await()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .until(() -> server.isBelowMemberMinimum() && !server.isCoordinatorActive());
+            Assertions.assertThrows(SeaTunnelEngineException.class, server::getCoordinatorService);
+
+            // A new client connects during suspension. Its submission must remain pending
+            // until the same cluster can safely execute jobs again.
+            ExecutorService submitter = Executors.newSingleThreadExecutor();
+            try (SeaTunnelClient fresh = new SeaTunnelClient(cc)) {
+                JobConfig second = new JobConfig();
+                second.setName(name + "_second");
+                Future<ClientJobProxy> pending =
+                        submitter.submit(
+                                () ->
+                                        fresh.createExecutionContext(
+                                                        TestUtils.getResource(CONF_FILE),
+                                                        second,
+                                                        newSeaTunnelConfig(name))
+                                                .execute());
+                Assertions.assertThrows(
+                        TimeoutException.class, () -> pending.get(2, TimeUnit.SECONDS));
+                peer = startProtectedMember(name, port + 1, port);
+                awaitClusterSize(first, 2);
+                awaitCoordinatorActive(first, 60);
+                ClientJobProxy submitted = pending.get(60, TimeUnit.SECONDS);
+                Assertions.assertNotEquals(jobId, submitted.getJobId());
+                awaitJobStatus(submitted, JobStatus.RUNNING);
+                awaitJobStatus(proxy, JobStatus.RUNNING);
+                awaitCheckpointAbove(first, jobId, previous);
+                submitted.cancelJob();
+                awaitJobStatus(submitted, JobStatus.CANCELED);
+            } finally {
+                submitter.shutdownNow();
+            }
+            proxy.cancelJob();
+            awaitJobStatus(proxy, JobStatus.CANCELED);
+        } finally {
+            try {
+                if (client != null) {
+                    client.close();
+                }
+            } finally {
+                if (peer != null) {
+                    peer.getLifecycleService().terminate();
+                }
+                first.getLifecycleService().terminate();
+            }
+        }
+    }
+
+    private static HazelcastInstanceImpl startProtectedMember(String name, int port, int seed) {
+        SeaTunnelConfig config = newSeaTunnelConfig(name);
+        config.getEngineConfig().setMinActiveMembers(2);
+        config.getEngineConfig().setBackupCount(2);
+        config.getHazelcastConfig()
+                .getNetworkConfig()
+                .setPort(port)
+                .setPortAutoIncrement(false)
+                .getJoin()
+                .getTcpIpConfig()
+                .setMembers(Arrays.asList("127.0.0.1:" + seed, "127.0.0.1:" + (seed + 1)));
+        config.getHazelcastConfig()
+                .getNetworkConfig()
+                .getInterfaces()
+                .setEnabled(true)
+                .addInterface("127.0.0.1");
+        config.getHazelcastConfig().setProperty("hazelcast.wait.seconds.before.join", "1");
+        config.getHazelcastConfig().setProperty("hazelcast.operation.generic.thread.count", "6");
+        return SeaTunnelServerStarter.createMasterAndWorkerHazelcastInstance(config);
+    }
 
     @Test
     public void testDynamicSlotsAreReusedAcrossMasterFailover() throws Exception {

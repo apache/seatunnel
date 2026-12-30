@@ -52,6 +52,22 @@ seatunnel:
         # Other configurations
 ```
 
+#### Minimum active members
+
+Set `seatunnel.engine.min-active-members` to the same positive integer on every hybrid node. The default is `1`, which leaves execution unchanged. The setting applies to `MASTER_AND_WORKER` clusters only. It counts visible non-lite members, not TCP seed addresses or task slots.
+
+```yaml
+seatunnel:
+    engine:
+        min-active-members: 2
+```
+
+Use a strict majority of the intended membership to prevent two disjoint partitions from both meeting the threshold. Set 2 for two or three nodes, and 3 for four or five nodes. With two nodes, losing either member suspends work even if the other is healthy. With four nodes, a threshold of 2 allows both halves of a 2+2 partition to run.
+
+After a node observes too few members, it stops local task groups and coordinator activity. Member discovery continues. Once membership recovers, the active coordinator restores jobs using available job metadata and checkpoints. Use shared checkpoint storage. For a four-node 2+2 split, configure both `min-active-members: 3` and `backup-count: 2`. With the guard enabled, a backup count above one raises the synchronous backup count for recovery maps using the default policy. Check named, wildcard and asynchronous map policies separately as these take precedence. Actual replicas are limited by available members. Checkpoints alone may not recover a job if its metadata is lost. Recovery may replay data. Detection and cancellation take time, and the threshold cannot fence external writes already in flight.
+
+A connected CLI or Java client can retry a submission rejected before admission under the existing invocation retry limits. Waiting for an accepted job keeps its job ID. Connection loss and invocation timeouts can still terminate a request. REST submission returns HTTP 503 when the threshold check rejects the request before admission. Respect `Retry-After` and retry with backoff. If the outcome is uncertain, check the original job ID before resubmitting.
+
 ### 4.2 Slot Configuration
 
 The number of slots determines the number of task groups that the cluster node can run in parallel. The formula for the number of slots required for a task is N = 2 + P (the parallelism configured by the task). By default, the number of slots in the SeaTunnel Engine is dynamic, that is, there is no limit on the number.

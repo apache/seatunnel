@@ -276,6 +276,11 @@ public class CheckpointManager {
         }
     }
 
+    /** Stop local scheduling after losing mastership without deleting shared recovery state. */
+    public void retire() {
+        coordinatorMap.values().forEach(CheckpointCoordinator::retire);
+    }
+
     protected void handleCheckpointError(int pipelineId, boolean neverRestore) {
         jobMaster.handleCheckpointError(pipelineId, neverRestore);
     }

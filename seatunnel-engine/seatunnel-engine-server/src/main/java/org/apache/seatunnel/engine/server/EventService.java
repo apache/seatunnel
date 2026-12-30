@@ -24,6 +24,7 @@ import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.server.event.JobEventReportOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
+import com.hazelcast.cluster.Address;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 
@@ -33,6 +34,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.BooleanSupplier;
 
 @Slf4j
 public class EventService {
@@ -42,10 +44,17 @@ public class EventService {
 
     private final NodeEngineImpl nodeEngine;
 
+    private final BooleanSupplier belowMemberMinimum;
+
     public EventService(NodeEngineImpl nodeEngine) {
+        this(nodeEngine, () -> false);
+    }
+
+    EventService(NodeEngineImpl nodeEngine, BooleanSupplier belowMemberMinimum) {
+        this.belowMemberMinimum = belowMemberMinimum;
         eventBuffer = new ArrayBlockingQueue<>(2048);
-        initEventForwardService();
         this.nodeEngine = nodeEngine;
+        initEventForwardService();
     }
 
     private void initEventForwardService() {
@@ -56,7 +65,8 @@ public class EventService {
                 () -> {
                     List<Event> events = new ArrayList<>();
                     RetryUtils.RetryMaterial retryMaterial =
-                            new RetryUtils.RetryMaterial(2, true, e -> true);
+                            new RetryUtils.RetryMaterial(
+                                    2, true, e -> !(e instanceof InterruptedException));
                     while (!Thread.currentThread().isInterrupted()) {
                         try {
                             events.clear();
@@ -69,8 +79,8 @@ public class EventService {
 
                             RetryUtils.retryWithException(
                                     () ->
-                                            NodeEngineUtil.sendOperationToMasterNode(
-                                                            nodeEngine, operation)
+                                            NodeEngineUtil.sendOperationToMemberNode(
+                                                            nodeEngine, operation, awaitMaster())
                                                     .join(),
                                     retryMaterial);
 
@@ -83,6 +93,16 @@ public class EventService {
                         }
                     }
                 });
+    }
+
+    /** Hold this batch while execution is suspended or a merge clears the master address. */
+    private Address awaitMaster() throws InterruptedException {
+        Address master;
+        while (belowMemberMinimum.getAsBoolean()
+                || (master = nodeEngine.getMasterAddress()) == null) {
+            Thread.sleep(100);
+        }
+        return master;
     }
 
     public void reportEvent(Event e) {

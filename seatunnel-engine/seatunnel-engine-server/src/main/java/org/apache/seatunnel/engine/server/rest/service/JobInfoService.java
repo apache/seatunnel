@@ -450,7 +450,26 @@ public class JobInfoService extends BaseService {
         return jsonResponse;
     }
 
+    /**
+     * Reject an entire REST request before admitting any jobs. Never return a retry signal for an
+     * already partially accepted batch.
+     */
+    private void checkSubmissionCapacity() {
+        SeaTunnelServer server = nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+        if (server != null && server.isBelowMemberMinimum()) {
+            throw new InsufficientMembersException();
+        }
+    }
+
+    public static final class InsufficientMembersException extends IllegalStateException {
+        private InsufficientMembersException() {
+            super(
+                    "Cluster below min-active-members. No job was submitted. Retry after members rejoin.");
+        }
+    }
+
     public JsonObject submitJob(Map<String, String> requestParams, byte[] requestBody) {
+        checkSubmissionCapacity();
         validateSubmitRequestParams(requestParams);
         Config config;
         ConfigFormat configFormat = ConfigFormat.fromString(requestParams.get(CONFIG_FORMAT));
@@ -476,6 +495,7 @@ public class JobInfoService extends BaseService {
     }
 
     public JsonObject submitJob(Map<String, String> requestParams, Config config) {
+        checkSubmissionCapacity();
         validateSubmitRequestParams(requestParams);
         SeaTunnelServer seaTunnelServer = getSeaTunnelServer(false);
         return submitJobInternal(config, requestParams, seaTunnelServer, nodeEngine.getNode());
@@ -506,6 +526,7 @@ public class JobInfoService extends BaseService {
     }
 
     public JsonArray submitJobs(byte[] requestBody) {
+        checkSubmissionCapacity();
         List<Tuple2<Map<String, String>, Config>> configTuples =
                 RestUtil.buildConfigList(requestHandle(requestBody));
 

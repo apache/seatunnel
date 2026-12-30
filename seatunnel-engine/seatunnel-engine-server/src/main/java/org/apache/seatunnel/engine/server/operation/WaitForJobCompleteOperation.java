@@ -34,6 +34,10 @@ public class WaitForJobCompleteOperation extends AbstractJobAsyncOperation {
     @Override
     protected PassiveCompletableFuture<?> doRun() throws Exception {
         SeaTunnelServer service = getService();
+        if (service.isBelowMemberMinimum()) {
+            // Waiting is read-only. Retry the original job ID without submitting another job.
+            return retryWhenMembersRejoin();
+        }
         return new PassiveCompletableFuture<>(
                 service.getCoordinatorService()
                         .waitForJobComplete(jobId)
