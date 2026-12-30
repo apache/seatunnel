@@ -192,7 +192,7 @@ In a `+08:00` writer session, `2026-06-26 00:08:32` is the same instant as `2026
 SELECT id, updated_at FROM sync_demo.orders WHERE id = 1001;
 ```
 
-With `server-time-zone = "Asia/Shanghai"` in the example config ((the MySQL-CDC conversion zone)) and the `+08:00` writer session above, the expected Doris `updated_at` value depends on your `sink.datetime-timezone` (the values below are examples):
+With `server-time-zone = "Asia/Shanghai"` in the example config (the MySQL-CDC conversion zone) and the `+08:00` writer session above, the expected Doris `updated_at` value depends on your `sink.datetime-timezone` (the values below are examples):
 
 | `sink.datetime-timezone` | Expected Doris `updated_at` |
 |---|---|
