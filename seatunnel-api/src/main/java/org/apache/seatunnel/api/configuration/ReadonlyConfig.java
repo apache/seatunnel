@@ -17,20 +17,24 @@
 
 package org.apache.seatunnel.api.configuration;
 
-import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonProcessingException;
-import org.apache.seatunnel.shade.com.fasterxml.jackson.core.type.TypeReference;
-import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
-import org.apache.seatunnel.shade.com.typesafe.config.ConfigRenderOptions;
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigList;
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigObject;
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigValue;
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigValueType;
+import org.apache.seatunnel.shade.com.typesafe.config.impl.ConfigNumberUtils;
 
 import org.apache.seatunnel.api.configuration.util.ConfigMapPathUtils;
 
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.Serializable;
+import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -40,7 +44,6 @@ import static org.apache.seatunnel.api.configuration.util.ConfigUtil.convertValu
 @Slf4j
 public class ReadonlyConfig implements Serializable {
     private static final long serialVersionUID = 1L;
-    private static final ObjectMapper JACKSON_MAPPER = new ObjectMapper();
 
     /** Stores the concrete key/value pairs of this configuration object. */
     protected final Map<String, Object> confData;
@@ -54,14 +57,55 @@ public class ReadonlyConfig implements Serializable {
     }
 
     public static ReadonlyConfig fromConfig(Config config) {
-        try {
-            return fromMap(
-                    JACKSON_MAPPER.readValue(
-                            config.root().render(ConfigRenderOptions.concise()),
-                            new TypeReference<Map<String, Object>>() {}));
-        } catch (JsonProcessingException e) {
-            throw new IllegalArgumentException("Json parsing exception.", e);
+        return fromMap(unwrapConfigObject(config.root()));
+    }
+
+    private static Map<String, Object> unwrapConfigObject(ConfigObject configObject) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        for (Map.Entry<String, ConfigValue> entry : configObject.entrySet()) {
+            result.put(entry.getKey(), unwrapConfigValue(entry.getValue()));
         }
+        return result;
+    }
+
+    private static Object unwrapConfigValue(ConfigValue value) {
+        if (value instanceof ConfigObject) {
+            return unwrapConfigObject((ConfigObject) value);
+        }
+        if (value instanceof ConfigList) {
+            List<Object> list = new ArrayList<>(((ConfigList) value).size());
+            for (ConfigValue item : (ConfigList) value) {
+                list.add(unwrapConfigValue(item));
+            }
+            return list;
+        }
+        if (value.valueType() == ConfigValueType.NUMBER) {
+            return unwrapConfigNumber(value);
+        }
+        return value.unwrapped();
+    }
+
+    private static Object unwrapConfigNumber(ConfigValue value) {
+        String originalText = ConfigNumberUtils.getOriginalText(value);
+        if (originalText != null && isDecimalText(originalText)) {
+            try {
+                BigDecimal exact = new BigDecimal(originalText);
+                double asDouble = Double.parseDouble(originalText);
+                if (Double.isFinite(asDouble)) {
+                    if (BigDecimal.valueOf(asDouble).compareTo(exact) == 0) {
+                        return asDouble;
+                    }
+                    return exact;
+                }
+            } catch (NumberFormatException ignored) {
+                // Fall back to Typesafe Config's unwrapped value for non-decimal formats.
+            }
+        }
+        return value.unwrapped();
+    }
+
+    private static boolean isDecimalText(String text) {
+        return text.indexOf('.') >= 0 || text.indexOf('e') >= 0 || text.indexOf('E') >= 0;
     }
 
     public <T> T get(Option<T> option) {
