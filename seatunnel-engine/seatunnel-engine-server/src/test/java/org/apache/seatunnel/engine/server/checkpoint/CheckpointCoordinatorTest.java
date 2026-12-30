@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
+import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointIDCounter;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
@@ -74,6 +75,8 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.engine.common.Constant.IMAP_RUNNING_JOB_STATE;
@@ -141,6 +144,7 @@ public class CheckpointCoordinatorTest
                         })
                 .when(coordinator)
                 .triggerCheckpoint(Mockito.any(CheckpointBarrier.class));
+        Mockito.doReturn(new InvocationFuture<?>[0]).when(coordinator).notifyTaskStart();
         Mockito.doReturn(new InvocationFuture<?>[0])
                 .when(coordinator)
                 .notifyCheckpointCompleted(Mockito.any(CompletedCheckpoint.class));
@@ -2043,6 +2047,176 @@ public class CheckpointCoordinatorTest
         } finally {
             executorService.shutdownNow();
         }
+    }
+
+    @Test
+    void testSavepointDoesNotDeadlockWithPeriodicCheckpointTimeoutWhenToleranceIsZero()
+            throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        ExecutorService savepointCaller = Executors.newSingleThreadExecutor();
+        TaskLocation workerTask = new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 101L, 0);
+        CompletableFuture<CheckpointBarrier> periodicTriggered = new CompletableFuture<>();
+        CheckpointCoordinator coordinator =
+                buildRealTimerCoordinator(
+                        executorService,
+                        workerTask,
+                        0,
+                        barrier -> {
+                            if (barrier.getCheckpointType() == CheckpointType.CHECKPOINT_TYPE) {
+                                periodicTriggered.complete(barrier);
+                            }
+                        });
+        try {
+            coordinator.reportedTask(
+                    new TaskReportStatusOperation(workerTask, SeaTunnelTaskState.READY_START));
+            coordinator.scheduleTriggerPendingCheckpoint(CheckpointType.CHECKPOINT_TYPE, 0L);
+
+            CheckpointBarrier periodicBarrier = periodicTriggered.get(5, TimeUnit.SECONDS);
+            Assertions.assertEquals(
+                    CheckpointType.CHECKPOINT_TYPE, periodicBarrier.getCheckpointType());
+
+            // Start savepoint while the periodic checkpoint is waiting for ACK; the periodic
+            // timeout must not block on startSavepoint's lock even with default tolerance 0.
+            Future<PassiveCompletableFuture<CompletedCheckpoint>> savepointCall =
+                    savepointCaller.submit(coordinator::startSavepoint);
+
+            CheckpointCoordinatorState coordinatorState =
+                    coordinator.waitCheckpointCoordinatorComplete().get(5, TimeUnit.SECONDS);
+            Assertions.assertEquals(
+                    CheckpointCoordinatorStatus.FAILED,
+                    coordinatorState.getCheckpointCoordinatorStatus());
+
+            PassiveCompletableFuture<CompletedCheckpoint> savepointFuture =
+                    savepointCall.get(5, TimeUnit.SECONDS);
+            ExecutionException savepointError =
+                    Assertions.assertThrows(
+                            ExecutionException.class,
+                            () -> savepointFuture.get(5, TimeUnit.SECONDS));
+            Assertions.assertInstanceOf(CheckpointException.class, savepointError.getCause());
+        } finally {
+            coordinator.cleanPendingCheckpoint(CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET);
+            savepointCaller.shutdownNow();
+            executorService.shutdownNow();
+        }
+    }
+
+    @Test
+    void testSavepointProceedsAfterToleratedPeriodicCheckpointTimeout() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        ExecutorService savepointCaller = Executors.newSingleThreadExecutor();
+        TaskLocation workerTask = new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 102L, 0);
+        CompletableFuture<CheckpointBarrier> periodicTriggered = new CompletableFuture<>();
+        CompletableFuture<CheckpointBarrier> savepointTriggered = new CompletableFuture<>();
+        AtomicReference<CheckpointCoordinator> coordinatorRef = new AtomicReference<>();
+        CheckpointCoordinator coordinator =
+                buildRealTimerCoordinator(
+                        executorService,
+                        workerTask,
+                        1,
+                        barrier -> {
+                            if (barrier.getCheckpointType() == CheckpointType.CHECKPOINT_TYPE) {
+                                periodicTriggered.complete(barrier);
+                            } else if (barrier.getCheckpointType()
+                                    == CheckpointType.SAVEPOINT_TYPE) {
+                                savepointTriggered.complete(barrier);
+                                executorService.execute(
+                                        () ->
+                                                coordinatorRef
+                                                        .get()
+                                                        .acknowledgeTask(
+                                                                new TaskAcknowledgeOperation(
+                                                                        workerTask,
+                                                                        barrier,
+                                                                        Collections.emptyList())));
+                            }
+                        });
+        coordinatorRef.set(coordinator);
+        try {
+            coordinator.reportedTask(
+                    new TaskReportStatusOperation(workerTask, SeaTunnelTaskState.READY_START));
+            coordinator.scheduleTriggerPendingCheckpoint(CheckpointType.CHECKPOINT_TYPE, 0L);
+
+            CheckpointBarrier periodicBarrier = periodicTriggered.get(5, TimeUnit.SECONDS);
+            Assertions.assertEquals(
+                    CheckpointType.CHECKPOINT_TYPE, periodicBarrier.getCheckpointType());
+
+            Future<PassiveCompletableFuture<CompletedCheckpoint>> savepointCall =
+                    savepointCaller.submit(coordinator::startSavepoint);
+
+            CheckpointBarrier savepointBarrier = savepointTriggered.get(5, TimeUnit.SECONDS);
+            Assertions.assertEquals(
+                    CheckpointType.SAVEPOINT_TYPE, savepointBarrier.getCheckpointType());
+
+            CompletedCheckpoint completedSavepoint =
+                    savepointCall.get(5, TimeUnit.SECONDS).get(5, TimeUnit.SECONDS);
+            Assertions.assertEquals(
+                    CheckpointType.SAVEPOINT_TYPE, completedSavepoint.getCheckpointType());
+            Assertions.assertEquals(2L, completedSavepoint.getCheckpointId());
+
+            CheckpointCoordinatorState coordinatorState =
+                    coordinator.waitCheckpointCoordinatorComplete().get(5, TimeUnit.SECONDS);
+            Assertions.assertEquals(
+                    CheckpointCoordinatorStatus.SUSPEND,
+                    coordinatorState.getCheckpointCoordinatorStatus());
+            Assertions.assertEquals(0, coordinator.getConsecutiveFailedCounter());
+        } finally {
+            coordinator.cleanPendingCheckpoint(CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET);
+            savepointCaller.shutdownNow();
+            executorService.shutdownNow();
+        }
+    }
+
+    private CheckpointCoordinator buildRealTimerCoordinator(
+            ExecutorService executorService,
+            TaskLocation workerTask,
+            int tolerableFailedCheckpoints,
+            Consumer<CheckpointBarrier> onTriggerBarrier)
+            throws Exception {
+        CheckpointPlan plan =
+                CheckpointPlan.builder()
+                        .pipelineId(1)
+                        .pipelineSubtasks(Collections.singleton(workerTask))
+                        .startingSubtasks(Collections.singleton(workerTask))
+                        .build();
+        CheckpointConfig config = new CheckpointConfig();
+        config.setStorage(new CheckpointStorageConfig());
+        config.setCheckpointInterval(60_000L);
+        config.setCheckpointTimeout(300L);
+        config.setTolerableFailedCheckpoints(tolerableFailedCheckpoints);
+
+        CheckpointIDCounter idCounter = Mockito.mock(CheckpointIDCounter.class);
+        Mockito.when(idCounter.getAndIncrement()).thenReturn(1L, 2L, 3L);
+        @SuppressWarnings("unchecked")
+        IMap<Object, Object> runningJobStateIMap = Mockito.mock(IMap.class);
+        CheckpointCoordinator coordinator =
+                Mockito.spy(
+                        new CheckpointCoordinator(
+                                Mockito.mock(CheckpointManager.class),
+                                Mockito.mock(CheckpointStorage.class),
+                                config,
+                                1L,
+                                plan,
+                                idCounter,
+                                null,
+                                executorService,
+                                runningJobStateIMap,
+                                false,
+                                null));
+        Mockito.doAnswer(
+                        invocation -> {
+                            onTriggerBarrier.accept(invocation.getArgument(0));
+                            return new InvocationFuture<?>[0];
+                        })
+                .when(coordinator)
+                .triggerCheckpoint(Mockito.any(CheckpointBarrier.class));
+        Mockito.doReturn(new InvocationFuture<?>[0]).when(coordinator).notifyTaskStart();
+        Mockito.doReturn(new InvocationFuture<?>[0])
+                .when(coordinator)
+                .notifyCheckpointCompleted(Mockito.any(CompletedCheckpoint.class));
+        Mockito.doReturn(new InvocationFuture<?>[0])
+                .when(coordinator)
+                .notifyCheckpointEnd(Mockito.any(CompletedCheckpoint.class));
+        return coordinator;
     }
 
     @SuppressWarnings("unchecked")

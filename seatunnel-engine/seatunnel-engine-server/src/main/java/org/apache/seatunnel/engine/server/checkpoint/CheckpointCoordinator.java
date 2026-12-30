@@ -1154,16 +1154,22 @@ public class CheckpointCoordinator {
             return savepointPendingCheckpoint.getCompletableFuture();
         }
         CompletableFuture<PendingCheckpoint> savepoint;
-        synchronized (lock) {
-            while (pendingCounter.get() > 0 && !shutdown) {
+        while (true) {
+            while (pendingCounter.get() > 0 && !shutdown && !isCompleted()) {
                 Thread.sleep(500);
             }
-            if (shutdown || isCompleted()) {
-                return completableFutureWithError(
-                        CheckpointCloseReason.CHECKPOINT_COORDINATOR_SHUTDOWN);
+            synchronized (lock) {
+                if (shutdown || isCompleted()) {
+                    return completableFutureWithError(
+                            CheckpointCloseReason.CHECKPOINT_COORDINATOR_SHUTDOWN);
+                }
+                if (pendingCounter.get() > 0) {
+                    continue;
+                }
+                savepoint = createPendingCheckpoint(Instant.now().toEpochMilli(), SAVEPOINT_TYPE);
+                startTriggerPendingCheckpoint(savepoint);
+                break;
             }
-            savepoint = createPendingCheckpoint(Instant.now().toEpochMilli(), SAVEPOINT_TYPE);
-            startTriggerPendingCheckpoint(savepoint);
         }
         savepointPendingCheckpoint = savepoint.join();
         LOG.info(
