@@ -80,7 +80,23 @@ public class HttpClientProvider implements AutoCloseable {
     private final Retryer<CloseableHttpResponse> retryer;
 
     public HttpClientProvider(HttpParameter httpParameter) {
-        this.httpClient = HttpClients.createDefault();
+        this(httpParameter, null);
+    }
+
+    /**
+     * @param requestPacer optional hook run before every wire attempt, including automatic
+     *     transport retries inside the HTTP client and retries by this provider, so callers can
+     *     enforce a per-request rate limit that no retry path can bypass.
+     */
+    public HttpClientProvider(HttpParameter httpParameter, Runnable requestPacer) {
+        this.httpClient =
+                requestPacer == null
+                        ? HttpClients.createDefault()
+                        : HttpClients.custom()
+                                .addInterceptorFirst(
+                                        (org.apache.http.HttpRequestInterceptor)
+                                                (request, context) -> requestPacer.run())
+                                .build();
         this.retryer = buildRetryer(httpParameter);
         this.requestConfig =
                 RequestConfig.custom()
