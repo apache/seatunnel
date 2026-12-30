@@ -997,13 +997,13 @@ class AwinAdvertiserIT extends TestSuiteBase {
         String actor =
                 other
                         ? " FakeSource {\n plugin_output=anchor\n row.num=1000\n split.num=1000\n"
-                                + " split.read-interval=250\n schema.fields.value=\"string\"\n }\n"
+                                + " split.read-interval=250\n schema { fields { value = \"string\" } }\n }\n"
                         : "";
         String drain = other ? " Console { plugin_input=anchor }\n" : "";
         String hocon =
                 "env {\n job.mode="
                         + (streaming ? "STREAMING" : "BATCH")
-                        + "\n parallelism=1\n checkpoint.interval=350\n}\n"
+                        + "\n parallelism=1\n job.retry.times=0\n checkpoint.interval=350\n}\n"
                         + "source {\n AwinAdvertiser "
                         + settings
                         + "\n"
