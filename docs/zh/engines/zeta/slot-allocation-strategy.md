@@ -89,10 +89,9 @@ $$
 
 ## SLOT_RATIO
 
-Slot比例策略是根据Slot的使用率来进行调度，使用率越低的Slot优先级越高。
+`SLOT_RATIO` 优先选择已占用 Slot 数占总 Slot 数比例最低的 Worker。
 
-**计算逻辑**：
-1. 获取Worker总Slot数
-2. 获取未分配Slot数。
-3. 使用率 = (总插槽数 - 未分配插槽数) / 总插槽数。
+每次申请固定 Slot 时，调度器根据 Worker 最新上报的信息统计其他作业占用的 Slot，同时计入当前作业已预留的 Slot，包括仍在等待确认的申请。Worker 上报已预留的 Slot 后，调度器只计一次。
+
+例如，两个 Worker 各有 10 个 Slot。作业 A 在第一个 Worker 上预留了 1 个 Slot，随后作业 B 在第二个 Worker 上占用了 3 个 Slot。作业 A 再次申请时，调度器会选择第一个 Worker，因为它的使用率为 1/10，低于第二个 Worker 的 3/10。
 

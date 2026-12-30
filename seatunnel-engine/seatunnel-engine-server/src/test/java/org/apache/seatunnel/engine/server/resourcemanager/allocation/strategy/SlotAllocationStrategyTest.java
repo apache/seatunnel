@@ -86,6 +86,52 @@ class SlotAllocationStrategyTest {
     }
 
     @Test
+    void slotRatioUsesNewAssignmentsFromOtherJobsDuringTheRound() {
+        SlotRatioStrategy strategy = new SlotRatioStrategy();
+        assertSame(workerOne, strategy.selectWorker(workers, JOB_ONE).orElseThrow());
+
+        reportAssignments(workerOne, JOB_ONE);
+        reportAssignments(workerTwo, JOB_TWO, JOB_TWO, JOB_TWO);
+
+        assertSame(workerOne, strategy.selectWorker(workers, JOB_ONE).orElseThrow());
+    }
+
+    @Test
+    void slotRatioUsesReleasesFromOtherJobsDuringTheRound() {
+        SlotRatioStrategy strategy = new SlotRatioStrategy();
+        reportAssignments(workerTwo, JOB_TWO, JOB_TWO, JOB_TWO);
+        assertSame(workerOne, strategy.selectWorker(workers, JOB_ONE).orElseThrow());
+
+        // The first reservation is still in flight when the other job releases its slots.
+        reportAssignments(workerTwo);
+        assertSame(workerTwo, strategy.selectWorker(workers, JOB_ONE).orElseThrow());
+    }
+
+    @Test
+    void slotRatioKeepsAnInFlightSelectionWhenAnotherWorkerBecomesEligible() {
+        SlotRatioStrategy strategy = new SlotRatioStrategy();
+        reportAssignments(workerOne, JOB_TWO, JOB_TWO);
+        assertSame(workerOne, strategy.selectWorker(List.of(workerOne), JOB_ONE).orElseThrow());
+
+        // One of the other job's slots was released. Worker one still has our reservation.
+        reportAssignments(workerOne, JOB_TWO);
+        reportAssignments(workerTwo, JOB_TWO);
+        assertSame(workerTwo, strategy.selectWorker(workers, JOB_ONE).orElseThrow());
+    }
+
+    @Test
+    void slotRatioCountsAcknowledgedSelectionsOnlyOnce() {
+        SlotRatioStrategy strategy = new SlotRatioStrategy();
+        reportAssignments(workerOne, JOB_ONE);
+        reportAssignments(workerTwo, JOB_TWO, JOB_TWO);
+        assertSame(workerOne, strategy.selectWorker(workers, JOB_ONE).orElseThrow());
+
+        // A sibling pipeline held one slot before this round. The new grant makes it a tie.
+        reportAssignments(workerOne, JOB_ONE, JOB_ONE);
+        assertSame(workerOne, strategy.selectWorker(workers, JOB_ONE).orElseThrow());
+    }
+
+    @Test
     void slotRatioResettingOneJobKeepsAnotherJobsCounters() {
         SlotRatioStrategy strategy = new SlotRatioStrategy();
         assertSame(workerOne, strategy.selectWorker(workers, JOB_TWO).orElseThrow());
@@ -259,6 +305,17 @@ class SlotAllocationStrategyTest {
         when(worker.getAssignedSlots()).thenReturn(new SlotProfile[0]);
         when(worker.getUnassignedSlots()).thenReturn(new SlotProfile[SLOTS_PER_WORKER]);
         return worker;
+    }
+
+    private void reportAssignments(WorkerProfile worker, long... owners) {
+        SlotProfile[] assigned = new SlotProfile[owners.length];
+        for (int i = 0; i < owners.length; i++) {
+            assigned[i] = new SlotProfile(worker.getAddress(), i, null, "allocation-" + i);
+            assigned[i].assign(owners[i]);
+        }
+        when(worker.getAssignedSlots()).thenReturn(assigned);
+        when(worker.getUnassignedSlots())
+                .thenReturn(new SlotProfile[SLOTS_PER_WORKER - owners.length]);
     }
 
     private int recordedSlots(SlotRatioStrategy strategy, long jobId) {

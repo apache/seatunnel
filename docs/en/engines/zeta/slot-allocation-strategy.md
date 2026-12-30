@@ -106,10 +106,8 @@ $$
 
 ## SLOT_RATIO
 
-The slot ratio strategy schedules based on the slot usage rate, with higher priority given to slots with lower usage rates.
+`SLOT_RATIO` selects the worker with the lowest fraction of occupied slots.
 
-**Calculation logic**:
+For each fixed-slot request, the scheduler uses the latest worker report to count slots held by other jobs. It also counts slots reserved for the current job, including requests still in flight. Once the worker reports a reservation, it counts only once.
 
-1. Get the total number of slots of the worker.
-2. Get the number of unallocated slots.
-3. Usage rate = (Total number of slots - Number of unallocated slots) / Total number of slots.
+For example, suppose two workers have ten slots each. Job A reserves one slot on the first worker. If job B then takes three slots on the second worker, job A's next request goes to the first worker (1/10 versus 3/10).

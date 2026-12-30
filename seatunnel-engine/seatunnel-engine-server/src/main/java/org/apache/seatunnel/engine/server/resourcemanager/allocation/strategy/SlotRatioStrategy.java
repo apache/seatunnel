@@ -20,11 +20,11 @@ package org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy;
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAssignedProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 
 import com.hazelcast.cluster.Address;
 
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -64,23 +64,27 @@ public class SlotRatioStrategy implements SlotAllocationStrategy {
     @Override
     public Optional<WorkerProfile> selectWorker(List<WorkerProfile> availableWorkers, long jobId) {
         Map<Address, SlotAssignedProfile> workerAssignedSlots = assignedSlotsForJob(jobId);
-        Optional<WorkerProfile> workerProfile =
-                availableWorkers.stream()
-                        .min(
-                                Comparator.comparingDouble(
-                                        worker -> calculateSlotUsage(worker, workerAssignedSlots)));
-        workerProfile.ifPresent(
-                profile -> {
-                    workerAssignedSlots.merge(
-                            profile.getAddress(),
-                            new SlotAssignedProfile(0.0, 1, profile.getAssignedSlots().length),
-                            (oldVal, newVal) ->
-                                    new SlotAssignedProfile(
-                                            0.0,
-                                            oldVal.getCurrentTaskAssignedSlotsNum() + 1,
-                                            oldVal.getAssignedSlotsNum()));
-                });
-        return workerProfile;
+        // Read each worker's slot owners once, including when only one worker is eligible.
+        WorkerProfile selected = null;
+        double lowestUsage = Double.POSITIVE_INFINITY;
+        for (WorkerProfile worker : availableWorkers) {
+            double usage = calculateSlotUsage(worker, workerAssignedSlots, jobId);
+            if (usage < lowestUsage) {
+                selected = worker;
+                lowestUsage = usage;
+            }
+        }
+        if (selected == null) {
+            return Optional.empty();
+        }
+        workerAssignedSlots.computeIfPresent(
+                selected.getAddress(),
+                (address, previous) ->
+                        new SlotAssignedProfile(
+                                0.0,
+                                previous.getCurrentTaskAssignedSlotsNum() + 1,
+                                previous.getAssignedSlotsNum()));
+        return Optional.of(selected);
     }
 
     @Override
@@ -159,28 +163,43 @@ public class SlotRatioStrategy implements SlotAllocationStrategy {
      *
      * @param worker WorkerProfile
      * @param workerAssignedSlots counters of the job the worker is evaluated for
+     * @param jobId job making the selection
      * @return slot usage rate, range 0.0-1.0
      */
     private double calculateSlotUsage(
-            WorkerProfile worker, Map<Address, SlotAssignedProfile> workerAssignedSlots) {
-        // computeIfAbsent seeds the counter atomically, so concurrent selections cannot overwrite
-        // each other with a stale worker profile count, and a strategy that is used before any
-        // job-level reset cannot dereference a null map.
+            WorkerProfile worker,
+            Map<Address, SlotAssignedProfile> workerAssignedSlots,
+            long jobId) {
+        SlotProfile[] assigned = worker.getAssignedSlots();
+        int reportedByOthers = jobId == UNSCOPED_JOB_ID ? 0 : countOtherJobsSlots(assigned, jobId);
         SlotAssignedProfile slotAssignedProfile =
                 workerAssignedSlots.computeIfAbsent(
                         worker.getAddress(),
-                        address ->
-                                new SlotAssignedProfile(0.0, worker.getAssignedSlots().length, 0));
-        // If we manually record the number of assigned slots, we use that number, since
-        // worker.getAssignedSlots is not updated in real time.
+                        address -> new SlotAssignedProfile(0.0, assigned.length, reportedByOthers));
         int assignedSlots = slotAssignedProfile.getCurrentTaskAssignedSlotsNum();
+        if (jobId != UNSCOPED_JOB_ID) {
+            // Replace just the other jobs' baseline. Our own selections can be in flight or
+            // already visible in the worker report, so each counts at most once.
+            int ownSlots = assignedSlots - slotAssignedProfile.getAssignedSlotsNum();
+            assignedSlots = Math.max(assigned.length, ownSlots + reportedByOthers);
+        }
 
-        int totalSlots = worker.getUnassignedSlots().length + worker.getAssignedSlots().length;
+        int totalSlots = worker.getUnassignedSlots().length + assigned.length;
         if (totalSlots == 0) {
             // When using dynamic slots, the default usage rate is 50%
             return 0.5;
         }
 
         return (double) assignedSlots / totalSlots;
+    }
+
+    private static int countOtherJobsSlots(SlotProfile[] assigned, long jobId) {
+        int count = 0;
+        for (SlotProfile slot : assigned) {
+            if (slot != null && slot.getOwnerJobID() != jobId) {
+                count++;
+            }
+        }
+        return count;
     }
 }

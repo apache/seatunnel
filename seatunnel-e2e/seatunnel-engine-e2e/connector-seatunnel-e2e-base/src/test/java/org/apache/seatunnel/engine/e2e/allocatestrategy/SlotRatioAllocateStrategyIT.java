@@ -37,8 +37,11 @@ import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAssignedProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.service.slot.SlotService;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
@@ -148,6 +151,8 @@ public class SlotRatioAllocateStrategyIT {
                                         "Node2 has not registered yet");
                             });
 
+            assertPlacementAfterOtherJobAllocates(resourceManager, node1, node2);
+
             Common.setDeployMode(DeployMode.CLIENT);
             JobConfig jobConfig = new JobConfig();
             jobConfig.setName(testCaseName);
@@ -237,6 +242,33 @@ public class SlotRatioAllocateStrategyIT {
                 node2.shutdown();
             }
         }
+    }
+
+    /** Keep both workers eligible while a second job changes the balance mid-round. */
+    private static void assertPlacementAfterOtherJobAllocates(
+            ResourceManager manager, HazelcastInstanceImpl node1, HazelcastInstanceImpl node2)
+            throws Exception {
+        long jobId = 11L;
+        long otherJobId = 12L;
+        ResourceProfile request = new ResourceProfile();
+        SlotProfile first = manager.applyResource(jobId, request, null).get(10, TimeUnit.SECONDS);
+        HazelcastInstanceImpl other = first.getWorker().equals(node1.node.address) ? node2 : node1;
+        SeaTunnelServer server = other.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+        SlotService slots = server.getSlotService();
+        List<SlotProfile> held = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            held.add(slots.requestSlot(otherJobId, request).getSlotProfile());
+        }
+        manager.heartbeat(slots.getWorkerProfile());
+        SlotProfile next = manager.applyResource(jobId, request, null).get(10, TimeUnit.SECONDS);
+        Assertions.assertEquals(first.getWorker(), next.getWorker());
+
+        for (SlotProfile slot : held) {
+            manager.releaseResource(otherJobId, slot).get(10, TimeUnit.SECONDS);
+        }
+        manager.releaseResource(jobId, first).get(10, TimeUnit.SECONDS);
+        manager.releaseResource(jobId, next).get(10, TimeUnit.SECONDS);
+        manager.resetSlotAllocationState(jobId);
     }
 
     /** Template with two independent FakeSource -> Console pipelines inside one job. */
