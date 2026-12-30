@@ -691,8 +691,7 @@ class EventbriteIT extends TestSuiteBase {
         Settings s = new Settings("cancel");
         program(s.name, List.of(page("categories", null, null, null, null).put("mode", "trickle")));
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.runJob(engine, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -748,7 +747,7 @@ class EventbriteIT extends TestSuiteBase {
                                 page("events", "o", null, null, null, event)
                                         .put("mode", "partial")));
         program("org-restored", List.of(page("events", "o", null, null, null, event)));
-        success(engine.restoreJob(org.file(), orgId, org.variables()));
+        success(org.runJob(engine, orgId, true));
         consumed("org-restored", 1);
         assertRows(org.name, List.of(expected("events", "o", "e", "e", FIRST, event)));
         Settings child = new Settings("event-savepoint");
@@ -763,7 +762,7 @@ class EventbriteIT extends TestSuiteBase {
                                 page("ticket_classes", "o", "e", null, null, ticket)
                                         .put("mode", "partial")));
         program("event-restored", List.of(page("ticket_classes", "o", "e", null, null, ticket)));
-        success(engine.restoreJob(child.file(), childId, child.variables()));
+        success(child.runJob(engine, childId, true));
         consumed("event-restored", 1);
         assertRows(child.name, List.of(expected("ticket_classes", "o", "e", "t", null, ticket)));
     }
@@ -790,7 +789,7 @@ class EventbriteIT extends TestSuiteBase {
                                 page("ticket_classes", "o", "e2", null, null, b)
                                         .put("mode", "partial")));
         program("parent-restored", List.of(page("ticket_classes", "o", "e2", null, null, b)));
-        success(engine.restoreJob(parent.file(), parentId, parent.variables()));
+        success(parent.runJob(engine, parentId, true));
         consumed("parent-restored", 1);
         assertRows(
                 parent.name,
@@ -806,7 +805,7 @@ class EventbriteIT extends TestSuiteBase {
                                 page("categories", null, null, CURSOR, null, b)
                                         .put("mode", "partial")));
         program("cursor-restored", List.of(page("categories", null, null, CURSOR, null, b)));
-        success(engine.restoreJob(cursor.file(), cursorId, cursor.variables()));
+        success(cursor.runJob(engine, cursorId, true));
         consumed("cursor-restored", 1);
         assertRows(
                 cursor.name,
@@ -822,8 +821,7 @@ class EventbriteIT extends TestSuiteBase {
         String raw = record("a", EXTRA);
         program(s.name, List.of(page("categories", null, null, null, null, raw)));
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.runJob(engine, id, false));
         try {
             Awaitility.await()
                     .atMost(45, TimeUnit.SECONDS)
@@ -840,8 +838,7 @@ class EventbriteIT extends TestSuiteBase {
             }
         }
         program("terminal-restored", List.of());
-        Future<Container.ExecResult> restored =
-                tasks.submit(() -> engine.restoreJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> restored = tasks.submit(() -> s.runJob(engine, id, true));
         try {
             Awaitility.await()
                     .atMost(45, TimeUnit.SECONDS)
@@ -1043,8 +1040,7 @@ class EventbriteIT extends TestSuiteBase {
     private String saveBlocked(Settings s, List<ObjectNode> steps) throws Exception {
         program(s.name, steps);
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.runJob(engine, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -1117,7 +1113,7 @@ class EventbriteIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob(settings.file(), jobId(), settings.variables());
+        return settings.runJob(engine, jobId(), false);
     }
 
     private void fails(Settings settings, List<ObjectNode> steps, String reason) throws Exception {
@@ -1188,8 +1184,7 @@ class EventbriteIT extends TestSuiteBase {
     /**
      * Supplies native resource selections, UTC windows and bounded ownership discovery options.
      *
-     * <p>Synthetic API keys stay in argv JSON values and are never interpolated into a shell
-     * command.
+     * <p>Synthetic API keys are passed as individual command arguments.
      */
     private static final class Settings {
         final String name;
@@ -1215,17 +1210,36 @@ class EventbriteIT extends TestSuiteBase {
             this.name = name;
         }
 
-        String file() {
-            return config;
+        private Container.ExecResult runJob(Engine engine, String id, boolean restore)
+                throws Exception {
+            // The container discovers plugins before the CLI applies job variables.
+            Path template = ContainerUtil.getResourcesFile(config).toPath();
+            String document = Files.readString(template);
+            String marker = "Eventbrite {}";
+            if (!document.contains(marker)) {
+                throw new IOException("Missing Eventbrite source in " + config);
+            }
+            Path job = Files.createTempFile(template.getParent(), "eventbrite-job-", ".conf");
+            try {
+                Files.writeString(job, document.replace(marker, "Eventbrite " + source()));
+                String resource = "/" + job.getFileName();
+                String[] variables = {
+                    "api.output=" + name, "api.private_token=" + EventbritePeer.SECRET
+                };
+                return restore
+                        ? engine.restoreJob(resource, id, variables)
+                        : engine.executeJob(resource, id, variables);
+            } finally {
+                Files.deleteIfExists(job);
+            }
         }
 
-        String[] variables() {
+        private ObjectNode source() {
             ObjectNode source =
                     JSON.createObjectNode()
-                            .put("plugin_name", "Eventbrite")
                             .put("parallelism", 1)
                             .put("plugin_output", "eventbrite_rows")
-                            .put("private_token", EventbritePeer.SECRET)
+                            .put("private_token", "${api.private_token}")
                             .put("tls_trust_certificate", trust)
                             .put("start_date", start)
                             .put("page_size", page)
@@ -1247,7 +1261,7 @@ class EventbriteIT extends TestSuiteBase {
                 if (overrideValue instanceof Integer) source.put(override, (Integer) overrideValue);
                 else source.put(override, (String) overrideValue);
             }
-            return new String[] {"api.output=" + name, "api.source=" + source};
+            return source;
         }
     }
     /**
@@ -1348,8 +1362,9 @@ class EventbriteIT extends TestSuiteBase {
         }
 
         private Container.ExecResult probe(String mode) throws Exception {
-            ContainerUtil.copyAllConnectorJarToContainer(
+            ContainerUtil.copyConnectorJarToContainer(
                     server,
+                    "/eventbrite.conf",
                     getConnectorModulePath(),
                     getConnectorNamePrefix(),
                     getConnectorType(),
