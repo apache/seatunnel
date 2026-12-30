@@ -138,7 +138,9 @@ public class PendingJobWorkerJoinAdmissionIT {
     public void testQueuedJobIsAdmittedWhenTheFirstWorkerJoins() throws Exception {
         String testClusterName = "PendingJobWorkerJoinAdmissionIT_" + System.currentTimeMillis();
 
-        HazelcastInstanceImpl masterNode = null;
+        HazelcastInstanceImpl masterNode1 = null;
+        HazelcastInstanceImpl masterNode2 = null;
+        HazelcastInstanceImpl activeMaster = null;
         HazelcastInstanceImpl workerNode = null;
         SeaTunnelClient engineClient = null;
         // The cancel and status calls join master-bound futures. Run them on a test-owned daemon
@@ -156,12 +158,16 @@ public class PendingJobWorkerJoinAdmissionIT {
                     .getHazelcastConfig()
                     .setClusterName(TestUtils.getClusterName(testClusterName));
             masterConfig.getEngineConfig().getHttpConfig().setEnabled(false);
-            masterNode = SeaTunnelServerStarter.createMasterHazelcastInstance(masterConfig);
-            awaitClusterSize(masterNode, 1);
-            awaitActiveCoordinator(masterNode);
+            masterNode1 = SeaTunnelServerStarter.createMasterHazelcastInstance(masterConfig);
+            masterNode2 =
+                    SeaTunnelServerStarter.createMasterHazelcastInstance(
+                            getSeaTunnelConfig(testClusterName));
+            awaitClusterSize(masterNode1, 2);
+            awaitClusterSize(masterNode2, 2);
+            activeMaster = awaitActiveCoordinator(masterNode1, masterNode2);
             Assertions.assertEquals(
                     0,
-                    workerCount(masterNode),
+                    workerCount(activeMaster),
                     "A master-only cluster must not register any worker slot");
 
             Common.setDeployMode(DeployMode.CLIENT);
@@ -182,37 +188,48 @@ public class PendingJobWorkerJoinAdmissionIT {
 
             // Submission must succeed and queue the job even though no worker can provide a slot.
             awaitJobStatus(clientCalls, queuedProxy, JobStatus.PENDING);
-            JobMaster queuedJobMaster = awaitJobMaster(masterNode, jobId);
-            awaitPendingQueueContains(masterNode, jobId);
+            JobMaster queuedJobMaster = awaitJobMaster(activeMaster, jobId);
+            awaitPendingQueueContains(activeMaster, jobId);
             log.warn("Job {} is queued while the cluster has no worker", jobId);
 
             // The job must keep waiting, unchanged, while the cluster cannot place it: no state
             // transition, no replacement of the job master, no failure.
-            assertStaysQueued(clientCalls, masterNode, queuedProxy, jobId, queuedJobMaster);
+            assertStaysQueued(clientCalls, activeMaster, queuedProxy, jobId, queuedJobMaster);
+
+            // The queued job must survive coordinator loss before capacity appears.
+            HazelcastInstanceImpl standbyMaster =
+                    activeMaster == masterNode1 ? masterNode2 : masterNode1;
+            activeMaster.shutdown();
+            awaitActiveCoordinator(standbyMaster, CLUSTER_FORMATION_TIMEOUT_SECONDS);
+            activeMaster = standbyMaster;
+            Assertions.assertNotNull(
+                    awaitJobMaster(activeMaster, jobId),
+                    "The queued job must be restored on the promoted master");
+            Assertions.assertTrue(
+                    pendingQueueContains(activeMaster, jobId),
+                    "The queued job must remain pending after master failover");
 
             // The first worker registering is the only event that makes capacity available.
             workerNode =
                     SeaTunnelServerStarter.createWorkerHazelcastInstance(
                             getSeaTunnelConfig(testClusterName));
             awaitClusterSize(masterNode, 2);
-            awaitWorkerCount(masterNode, 1);
+            awaitWorkerCount(activeMaster, 1);
 
             awaitJobStatus(clientCalls, queuedProxy, JobStatus.RUNNING);
-            Assertions.assertSame(
-                    queuedJobMaster,
-                    getJobMaster(masterNode, jobId),
-                    "The job admitted from the pending queue must run on the JobMaster created at"
-                            + " submission");
-            awaitPendingQueueReleased(masterNode, jobId);
+            Assertions.assertNotNull(
+                    getJobMaster(activeMaster, jobId),
+                    "The admitted job must have a live JobMaster after failover");
+            awaitPendingQueueReleased(activeMaster, jobId);
             // Admission has to start the checkpoint scheduling on the same job, not only the tasks.
-            awaitCompletedCheckpointAbove(masterNode, jobId, 0L);
+            awaitCompletedCheckpointAbove(activeMaster, jobId, 0L);
             log.warn("Job {} was admitted after the first worker joined", jobId);
 
             // The admitted job must be a fully operable job: cancel it and wait for the terminal
             // cleanup that removes its job master.
             cancelJobWithinDeadline(clientCalls, queuedProxy);
             awaitJobStatus(clientCalls, queuedProxy, JobStatus.CANCELED);
-            awaitJobMasterRemoved(masterNode, jobId);
+            awaitJobMasterRemoved(activeMaster, jobId);
 
             // The worker's whole slot budget must be usable again: a second identical job has to
             // run immediately, without another worker registration or a second capacity event.
@@ -240,8 +257,11 @@ public class PendingJobWorkerJoinAdmissionIT {
                     }
                 } finally {
                     try {
-                        if (masterNode != null) {
-                            masterNode.shutdown();
+                        if (masterNode2 != null) {
+                            masterNode2.shutdown();
+                        }
+                        if (masterNode1 != null) {
+                            masterNode1.shutdown();
                         }
                     } finally {
                         clientCalls.shutdownNow();
@@ -465,15 +485,38 @@ public class PendingJobWorkerJoinAdmissionIT {
                         });
     }
 
-    private static void awaitActiveCoordinator(HazelcastInstanceImpl masterNode) {
+    private static HazelcastInstanceImpl awaitActiveCoordinator(
+            HazelcastInstanceImpl masterNode1, HazelcastInstanceImpl masterNode2) {
         Awaitility.await()
                 .atMost(CLUSTER_FORMATION_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .pollInterval(200, TimeUnit.MILLISECONDS)
                 .untilAsserted(
+                        () -> {
+                            Assertions.assertTrue(
+                                    isCoordinatorActive(masterNode1)
+                                            || isCoordinatorActive(masterNode2),
+                                    "One master must activate its coordinator service");
+                        });
+        return isCoordinatorActive(masterNode1) ? masterNode1 : masterNode2;
+    }
+
+    private static void awaitActiveCoordinator(
+            HazelcastInstanceImpl masterNode, long timeoutSeconds) {
+        Awaitility.await()
+                .atMost(timeoutSeconds, TimeUnit.SECONDS)
+                .pollInterval(200, TimeUnit.MILLISECONDS)
+                .untilAsserted(
                         () ->
-                                Assertions.assertNotNull(
-                                        seaTunnelServer(masterNode).getCoordinatorService(),
-                                        "The master node must activate its coordinator service"));
+                                Assertions.assertTrue(
+                                        isCoordinatorActive(masterNode),
+                                        "The standby master must activate its coordinator service"));
+    }
+
+    private static boolean isCoordinatorActive(HazelcastInstanceImpl masterNode) {
+        return masterNode != null
+                && masterNode.getLifecycleService().isRunning()
+                && seaTunnelServer(masterNode).getCoordinatorService() != null
+                && seaTunnelServer(masterNode).getCoordinatorService().isCoordinatorActive();
     }
 
     private static SeaTunnelServer seaTunnelServer(HazelcastInstanceImpl node) {
@@ -538,6 +581,7 @@ public class PendingJobWorkerJoinAdmissionIT {
         // exactly the whole capacity of the single worker that joins later.
         seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setDynamicSlot(false);
         seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(2);
+        seaTunnelConfig.getEngineConfig().setScheduleStrategy(ScheduleStrategy.WAIT);
         // The REST endpoint is irrelevant here and would otherwise contend for a fixed port.
         seaTunnelConfig.getEngineConfig().getHttpConfig().setEnabled(false);
         return seaTunnelConfig;
