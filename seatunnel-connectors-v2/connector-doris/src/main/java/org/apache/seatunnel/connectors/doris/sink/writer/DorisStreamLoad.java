@@ -85,7 +85,7 @@ public class DorisStreamLoad implements Serializable {
     private final boolean directToBe;
     private final Properties streamLoadProp;
     private final RecordStream recordStream;
-    @Getter private Future<CloseableHttpResponse> pendingLoadFuture;
+    private volatile PendingLoad pendingLoad;
     private final CloseableHttpClient httpClient;
     // Dedicated client for the stream-load upload path. Unlike the control requests that share
     // httpClient, the upload sends a non-repeatable body and needs HttpUtil's longer
@@ -93,7 +93,6 @@ public class DorisStreamLoad implements Serializable {
     private final CloseableHttpClient streamLoadHttpClient;
     private final ExecutorService executorService;
     private volatile boolean loadBatchFirstRecord;
-    private volatile boolean loading = false;
     private String label;
     @Getter private long recordCount = 0;
 
@@ -216,24 +215,76 @@ public class DorisStreamLoad implements Serializable {
         recordCount++;
     }
 
+    /** Returns the current upload future, or null before the first record and after stopLoad. */
+    public Future<CloseableHttpResponse> getPendingLoadFuture() {
+        PendingLoad load = pendingLoad;
+        return load == null ? null : load.upload;
+    }
+
+    /** Propagates an early upload failure to a producer waiting for a free record buffer. */
     public String getLoadFailedMsg() {
-        if (!loading) {
+        PendingLoad load = pendingLoad;
+        if (load == null || !load.upload.isDone()) {
             return null;
         }
-        if (this.getPendingLoadFuture() != null && this.getPendingLoadFuture().isDone()) {
-            String errorMessage;
-            try {
-                errorMessage =
-                        handlePreCommitResponse(
-                                        pendingLoadFuture.get(), "stream-load-write", loadUrlStr)
-                                .getMessage();
-            } catch (Exception e) {
-                errorMessage = ExceptionUtils.getMessage(e);
+        String errorMessage;
+        try {
+            RespContent result = load.getResult();
+            if (isSuccessful(result)) {
+                return null;
             }
-            recordStream.setErrorMessageByStreamLoad(errorMessage);
-            return errorMessage;
-        } else {
+            errorMessage = result.getMessage();
+            if (errorMessage == null) {
+                errorMessage = "Doris stream load failed with status " + result.getStatus();
+            }
+        } catch (Exception e) {
+            errorMessage = ExceptionUtils.getMessage(e);
+        }
+        if (pendingLoad != load) {
             return null;
+        }
+        recordStream.setErrorMessageByStreamLoad(errorMessage);
+        return errorMessage;
+    }
+
+    static boolean isSuccessful(RespContent result) {
+        return LoadStatus.SUCCESS.equals(result.getStatus())
+                || LoadStatus.PUBLISH_TIMEOUT.equals(result.getStatus());
+    }
+
+    /** Each upload owns one single-use HTTP entity, shared by the checker and stopLoad. */
+    private final class PendingLoad {
+        private final Future<CloseableHttpResponse> upload;
+        private RespContent result;
+        private Exception parseFailure;
+
+        private PendingLoad(Future<CloseableHttpResponse> upload) {
+            this.upload = upload;
+        }
+
+        private RespContent getResult() throws Exception {
+            // Wait outside the lock so either thread can process a completed upload.
+            return parseOnce(upload.get());
+        }
+
+        private synchronized RespContent parseOnce(CloseableHttpResponse response)
+                throws Exception {
+            if (parseFailure != null) {
+                throw parseFailure;
+            }
+            if (result == null) {
+                try (response) {
+                    result = handlePreCommitResponse(response, "stream-load-write", loadUrlStr);
+                    if (result == null) {
+                        throw new IOException("Doris stream load returned a null response body");
+                    }
+                } catch (Exception e) {
+                    // A failed parse consumes the entity too. Preserve the original error.
+                    parseFailure = e;
+                    throw e;
+                }
+            }
+            return result;
         }
     }
 
@@ -261,9 +312,10 @@ public class DorisStreamLoad implements Serializable {
                 DorisConnectorErrorCode.STREAM_LOAD_FAILED, response.getStatusLine().toString());
     }
 
+    /** Keeps the upload visible to the checker until the producer has finished draining. */
     public RespContent stopLoad() throws IOException {
-        if (pendingLoadFuture == null) {
-            loading = false;
+        PendingLoad load = pendingLoad;
+        if (load == null) {
             return null;
         }
         log.info("stream load stopped.");
@@ -272,14 +324,12 @@ public class DorisStreamLoad implements Serializable {
             // upload failure reaches the blocked producer even during shutdown.
             recordStream.endInput();
             try {
-                return handlePreCommitResponse(
-                        pendingLoadFuture.get(), "stream-load-write", loadUrlStr);
+                return load.getResult();
             } catch (Exception e) {
                 throw new DorisConnectorException(DorisConnectorErrorCode.STREAM_LOAD_FAILED, e);
             }
         } finally {
-            loading = false;
-            pendingLoadFuture = null;
+            pendingLoad = null;
         }
     }
 
@@ -287,7 +337,6 @@ public class DorisStreamLoad implements Serializable {
         loadBatchFirstRecord = true;
         recordCount = 0;
         this.label = label;
-        this.loading = true;
     }
 
     public String getLabel() {
@@ -310,7 +359,7 @@ public class DorisStreamLoad implements Serializable {
             if (enable2PC) {
                 putBuilder.enable2PC();
             }
-            pendingLoadFuture =
+            Future<CloseableHttpResponse> upload =
                     executorService.submit(
                             () -> {
                                 log.info("start execute load");
@@ -322,6 +371,7 @@ public class DorisStreamLoad implements Serializable {
                                         enable2PC,
                                         "stream-load-write");
                             });
+            pendingLoad = new PendingLoad(upload);
         } catch (Exception e) {
             String err = "failed to stream load data with label: " + label;
             log.warn(err, e);
