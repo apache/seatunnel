@@ -94,6 +94,36 @@ public class SQLDateTimeFunctionsTest {
     }
 
     @Test
+    public void testDateAddLargeMillisecondIntervals() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"dt", "delta_ms", "tm", "offset_dt"},
+                        new SeaTunnelDataType[] {
+                            LocalTimeType.LOCAL_DATE_TIME_TYPE,
+                            BasicType.LONG_TYPE,
+                            LocalTimeType.LOCAL_TIME_TYPE,
+                            LocalTimeType.OFFSET_DATE_TIME_TYPE
+                        });
+
+        SeaTunnelRow outRow =
+                runSql(
+                        "select DATEADD(dt, delta_ms, 'MILLISECOND') as added,"
+                                + " TIMESTAMPADD(tm, delta_ms, 'MILLISECOND') as wrapped,"
+                                + " DATEADD(offset_dt, -253402300799001, 'MILLISECOND') as subtracted"
+                                + " from dual",
+                        rowType,
+                        LocalDateTime.of(1970, 1, 1, 0, 0),
+                        253_402_300_799_000L,
+                        LocalTime.MIDNIGHT,
+                        OffsetDateTime.parse("9999-12-31T23:59:59.001123456+05:30"));
+
+        Assertions.assertEquals(LocalDateTime.of(9999, 12, 31, 23, 59, 59), outRow.getField(0));
+        Assertions.assertEquals(LocalTime.of(23, 59, 59), outRow.getField(1));
+        Assertions.assertEquals(
+                OffsetDateTime.parse("1970-01-01T00:00:00.000123456+05:30"), outRow.getField(2));
+    }
+
+    @Test
     public void testDateDiffDays() {
         SeaTunnelRowType rowType =
                 new SeaTunnelRowType(
