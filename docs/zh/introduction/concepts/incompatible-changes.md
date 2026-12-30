@@ -4,15 +4,6 @@
 
 ## dev
 
-### Debezium JSON 时间戳的单位与精度
-
-回放同一批消息时，`TIMESTAMP` 的值可能发生变化。SeaTunnel 现在根据字段的逻辑类型解析数值时间戳，并保留微秒和纳秒精度。
-例如，`MicroTimestamp` 字段的值 `1000000` 现在解析为 UTC 时间 `1970-01-01 00:00:01`，此前会被推断为秒，得到 UTC 时间 `1970-01-12 13:46:40`。
-
-对于接近 Unix 纪元的时间戳，请在消息的 schema 中保留字段的逻辑类型，并设置 `debezium_record_include_schema = true`。
-逻辑类型缺失或无法识别时，读取器仍按数字长度推断单位。回放历史数据前，请检查下游存储的时间戳精度、基于时间戳的键和水位线。
-如果下游的键依赖毫秒精度，请在计算键之前显式将时间戳截断到毫秒。
-
 ### 脏数据收集器配置与扩展 SPI
 
 以下变化针对 #10502 引入的开发版脏数据 API。
@@ -22,6 +13,15 @@
 - 致命阈值异常改为直接抛出 `DirtyRecordThresholdExceededException`，不再使用嵌套的 `RuntimeException`。Flink 将其包装为 `SuppressRestartsException`，避免重启循环；Spark 重试仍由 `spark.task.maxFailures` 控制。请同步调整自定义异常处理。
 - 移除 `DirtyRecordCollector.init(Config, CatalogTable)` 和 `checkThreshold()`。请实现 `init(Config)`，在收集方法内执行自定义阈值检查，并使用收集方法接收的 `CatalogTable` 获取记录元数据。
 - 移除接收环境配置、Sink 配置和表元数据的六参数 `DefaultSinkWriterContext` 构造方法。请在规划阶段解析收集器，再传入四参数构造方法 `(subtask, parallelism, eventListener, collector)`。策略对象必须可序列化，Worker 资源应延迟创建；规划端和 Worker 的每个实例分别拥有自己的资源，并通过 `close()` 释放。
+
+### Debezium JSON 时间戳的单位与精度
+
+回放同一批消息时，`TIMESTAMP` 的值可能发生变化。SeaTunnel 现在根据字段的逻辑类型解析数值时间戳，并保留微秒和纳秒精度。
+例如，`MicroTimestamp` 字段的值 `1000000` 现在解析为 UTC 时间 `1970-01-01 00:00:01`，此前会被推断为秒，得到 UTC 时间 `1970-01-12 13:46:40`。
+
+对于接近 Unix 纪元的时间戳，请在消息的 schema 中保留字段的逻辑类型，并设置 `debezium_record_include_schema = true`。
+逻辑类型缺失或无法识别时，读取器仍按数字长度推断单位。回放历史数据前，请检查下游存储的时间戳精度、基于时间戳的键和水位线。
+如果下游的键依赖毫秒精度，请在计算键之前显式将时间戳截断到毫秒。
 
 ### IoTDB 与 IoTDBv2：`zone_id` 应用于时间戳转换
 
