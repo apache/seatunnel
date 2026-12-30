@@ -665,14 +665,12 @@ public class PostgresJdbcRowConverterTest {
 
         SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, new String[] {"ADMIN"}});
         PreparedStatement statement = mock(PreparedStatement.class);
-        Connection connection = mock(Connection.class);
-        Array sqlArray = mock(Array.class);
-        when(statement.getConnection()).thenReturn(connection);
-        when(connection.createArrayOf(eq("\"Role\""), any(Object[].class))).thenReturn(sqlArray);
+        stubCatalogTypeLookup(statement);
 
         converter.toExternal(tableSchema, null, row, statement);
 
-        verify(statement).setArray(2, sqlArray);
+        verify(statement).setObject(2, "{\"ADMIN\"}", Types.OTHER);
+        verify(statement, never()).setArray(eq(2), any(Array.class));
     }
 
     @Test
@@ -682,15 +680,27 @@ public class PostgresJdbcRowConverterTest {
 
         SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, new String[] {"ADMIN"}});
         PreparedStatement statement = mock(PreparedStatement.class);
-        Connection connection = mock(Connection.class);
-        Array sqlArray = mock(Array.class);
-        when(statement.getConnection()).thenReturn(connection);
-        when(connection.createArrayOf(eq("tenant.\"Role\""), any(Object[].class)))
-                .thenReturn(sqlArray);
+        stubCatalogTypeLookup(statement);
 
         converter.toExternal(tableSchema, null, row, statement);
 
-        verify(statement).setArray(2, sqlArray);
+        verify(statement).setObject(2, "{\"ADMIN\"}", Types.OTHER);
+        verify(statement, never()).setArray(eq(2), any(Array.class));
+    }
+
+    @Test
+    public void testToExternalBindsSchemaQualifiedUnquotedEnumArray() throws SQLException {
+        TableSchema tableSchema =
+                createTableSchema("moods", ArrayType.STRING_ARRAY_TYPE, "public.mood[]");
+
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, new String[] {"happy", "sad"}});
+        PreparedStatement statement = mock(PreparedStatement.class);
+        stubCatalogTypeLookup(statement);
+
+        converter.toExternal(tableSchema, null, row, statement);
+
+        verify(statement).setObject(2, "{\"happy\",\"sad\"}", Types.OTHER);
+        verify(statement, never()).setArray(eq(2), any(Array.class));
     }
 
     @Test

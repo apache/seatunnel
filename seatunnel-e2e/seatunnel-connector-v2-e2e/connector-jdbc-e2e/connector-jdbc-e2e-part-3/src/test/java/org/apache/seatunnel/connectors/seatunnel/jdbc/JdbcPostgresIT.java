@@ -1664,16 +1664,12 @@ public class JdbcPostgresIT extends TestSuiteBase implements TestResource {
             Assertions.assertEquals(
                     ArrayType.STRING_ARRAY_TYPE,
                     databaseTableSchema.getColumn("quote_statuses").getDataType());
-            Assertions.assertTrue(elementType.contains("enum_bind"));
-            Assertions.assertTrue(elementType.contains("ChapterElementType"));
-            Assertions.assertTrue(orderStatus.contains("Order Status"));
-            Assertions.assertTrue(roles.contains("enum_bind") && roles.endsWith("[]"));
-            Assertions.assertTrue(quoteStatus.contains("enum_bind"));
-            Assertions.assertTrue(quoteStatus.contains("Order\"\"Status"));
-            Assertions.assertTrue(
-                    quoteStatuses.contains("enum_bind") && quoteStatuses.endsWith("[]"));
-            Assertions.assertTrue(quoteStatuses.contains("Order\"\"Status"));
-            // format_type leaves a name unquoted when it needs no quotes.
+            Assertions.assertEquals("enum_bind.\"ChapterElementType\"", elementType);
+            Assertions.assertEquals("enum_bind.\"Order Status\"", orderStatus);
+            Assertions.assertEquals("enum_bind.\"Role\"[]", roles);
+            Assertions.assertEquals("enum_bind.\"Order\"\"Status\"", quoteStatus);
+            Assertions.assertEquals("enum_bind.\"Order\"\"Status\"[]", quoteStatuses);
+            // quote_ident leaves a name unquoted when it needs no quotes.
             Assertions.assertEquals("enum_bind.text", textEnum);
             Assertions.assertEquals("jsonb", databaseTableSchema.getColumn("note").getSourceType());
 
@@ -1772,6 +1768,182 @@ public class JdbcPostgresIT extends TestSuiteBase implements TestResource {
         } finally {
             executeSQL("DROP SCHEMA IF EXISTS enum_bind CASCADE");
             executeSQL("DROP SCHEMA IF EXISTS enum_bind_other CASCADE");
+        }
+    }
+
+    @Test
+    public void testEnumSinkBindingKeepsNamespaceWhenSearchPathSeesBothSchemas() throws Exception {
+        executeSQL("DROP TABLE IF EXISTS public.enum_path_sink");
+        executeSQL("DROP SCHEMA IF EXISTS enum_path_other CASCADE");
+        executeSQL("DROP TYPE IF EXISTS public.\"Role\"");
+        executeSQL("DROP TYPE IF EXISTS public.mood");
+        executeSQL("DROP TYPE IF EXISTS public.\"Order\"\"Status\"");
+        executeSQL("CREATE SCHEMA enum_path_other");
+        executeSQL("CREATE TYPE public.\"Role\" AS ENUM ('ADMIN', 'USER')");
+        executeSQL("CREATE TYPE enum_path_other.\"Role\" AS ENUM ('ADMIN', 'USER')");
+        executeSQL("CREATE TYPE public.mood AS ENUM ('happy', 'sad')");
+        executeSQL("CREATE TYPE enum_path_other.mood AS ENUM ('happy', 'sad')");
+        executeSQL("CREATE TYPE public.\"Order\"\"Status\" AS ENUM ('quoted', 'other')");
+        executeSQL("CREATE TYPE enum_path_other.\"Order\"\"Status\" AS ENUM ('quoted', 'other')");
+        executeSQL(
+                "CREATE TABLE public.enum_path_sink ("
+                        + "id INT PRIMARY KEY, "
+                        + "role public.\"Role\", "
+                        + "roles public.\"Role\"[], "
+                        + "mood public.mood, "
+                        + "moods public.mood[], "
+                        + "quote_status public.\"Order\"\"Status\", "
+                        + "quote_statuses public.\"Order\"\"Status\"[])");
+        executeSQL(
+                "CREATE TABLE enum_path_other.sink ("
+                        + "id INT PRIMARY KEY, "
+                        + "role enum_path_other.\"Role\", "
+                        + "roles enum_path_other.\"Role\"[])");
+        try {
+            String jdbcUrl = POSTGRESQL_CONTAINER.getJdbcUrl();
+            String separator = jdbcUrl.contains("?") ? "&" : "?";
+            TableSchema defaultPublicSchema =
+                    readPostgresTableSchema(jdbcUrl, "public", "enum_path_sink");
+            Assertions.assertEquals(
+                    "public.\"Role\"", defaultPublicSchema.getColumn("role").getSourceType());
+            Assertions.assertEquals(
+                    "public.mood[]", defaultPublicSchema.getColumn("moods").getSourceType());
+
+            String bothSchemasUrl = jdbcUrl + separator + "currentSchema=public,enum_path_other";
+            TableSchema publicSchema =
+                    readPostgresTableSchema(bothSchemasUrl, "public", "enum_path_sink");
+            Assertions.assertEquals(
+                    "public.\"Role\"", publicSchema.getColumn("role").getSourceType());
+            Assertions.assertEquals(
+                    "public.\"Role\"[]", publicSchema.getColumn("roles").getSourceType());
+            Assertions.assertEquals("public.mood", publicSchema.getColumn("mood").getSourceType());
+            Assertions.assertEquals(
+                    "public.mood[]", publicSchema.getColumn("moods").getSourceType());
+            Assertions.assertEquals(
+                    "public.\"Order\"\"Status\"",
+                    publicSchema.getColumn("quote_status").getSourceType());
+            Assertions.assertEquals(
+                    "public.\"Order\"\"Status\"[]",
+                    publicSchema.getColumn("quote_statuses").getSourceType());
+
+            TableSchema otherSchema =
+                    readPostgresTableSchema(bothSchemasUrl, "enum_path_other", "sink");
+            Assertions.assertEquals(
+                    "enum_path_other.\"Role\"", otherSchema.getColumn("role").getSourceType());
+            Assertions.assertEquals(
+                    "enum_path_other.\"Role\"[]", otherSchema.getColumn("roles").getSourceType());
+
+            writeEnumPathRow(
+                    bothSchemasUrl,
+                    publicSchema,
+                    "INSERT INTO public.enum_path_sink "
+                            + "(id, role, roles, mood, moods, quote_status, quote_statuses) "
+                            + "VALUES (?,?,?,?,?,?,?)",
+                    new SeaTunnelRow(
+                            new Object[] {
+                                1,
+                                "ADMIN",
+                                new String[] {"USER"},
+                                "happy",
+                                new String[] {"sad"},
+                                "quoted",
+                                new String[] {"other"}
+                            }));
+            writeEnumPathRow(
+                    bothSchemasUrl,
+                    otherSchema,
+                    "INSERT INTO enum_path_other.sink (id, role, roles) VALUES (?,?,?)",
+                    new SeaTunnelRow(new Object[] {1, "USER", new String[] {"ADMIN"}}));
+
+            String reverseUrl = jdbcUrl + separator + "currentSchema=enum_path_other,public";
+            TableSchema reversePublicSchema =
+                    readPostgresTableSchema(reverseUrl, "public", "enum_path_sink");
+            Assertions.assertEquals(
+                    "public.\"Role\"", reversePublicSchema.getColumn("role").getSourceType());
+            writeEnumPathRow(
+                    reverseUrl,
+                    reversePublicSchema,
+                    "INSERT INTO public.enum_path_sink "
+                            + "(id, role, roles, mood, moods, quote_status, quote_statuses) "
+                            + "VALUES (?,?,?,?,?,?,?)",
+                    new SeaTunnelRow(
+                            new Object[] {
+                                2,
+                                "USER",
+                                new String[] {"ADMIN"},
+                                "sad",
+                                new String[] {"happy"},
+                                "other",
+                                new String[] {"quoted"}
+                            }));
+
+            List<List<Object>> publicRows =
+                    querySql(
+                            "SELECT role::text, roles[1]::text, mood::text, moods[1]::text, "
+                                    + "quote_status::text, quote_statuses[1]::text "
+                                    + "FROM public.enum_path_sink ORDER BY id");
+            Assertions.assertEquals(2, publicRows.size());
+            Assertions.assertEquals("ADMIN", String.valueOf(publicRows.get(0).get(0)));
+            Assertions.assertEquals("USER", String.valueOf(publicRows.get(0).get(1)));
+            Assertions.assertEquals("happy", String.valueOf(publicRows.get(0).get(2)));
+            Assertions.assertEquals("sad", String.valueOf(publicRows.get(0).get(3)));
+            Assertions.assertEquals("quoted", String.valueOf(publicRows.get(0).get(4)));
+            Assertions.assertEquals("other", String.valueOf(publicRows.get(0).get(5)));
+            Assertions.assertEquals("USER", String.valueOf(publicRows.get(1).get(0)));
+            Assertions.assertEquals("ADMIN", String.valueOf(publicRows.get(1).get(1)));
+
+            List<List<Object>> otherRows =
+                    querySql(
+                            "SELECT role::text, roles[1]::text FROM enum_path_other.sink ORDER BY id");
+            Assertions.assertEquals("USER", String.valueOf(otherRows.get(0).get(0)));
+            Assertions.assertEquals("ADMIN", String.valueOf(otherRows.get(0).get(1)));
+        } finally {
+            executeSQL("DROP TABLE IF EXISTS public.enum_path_sink");
+            executeSQL("DROP SCHEMA IF EXISTS enum_path_other CASCADE");
+            executeSQL("DROP TYPE IF EXISTS public.\"Role\"");
+            executeSQL("DROP TYPE IF EXISTS public.mood");
+            executeSQL("DROP TYPE IF EXISTS public.\"Order\"\"Status\"");
+        }
+    }
+
+    private TableSchema readPostgresTableSchema(String jdbcUrl, String schema, String table)
+            throws Exception {
+        try (PostgresCatalog postgresCatalog =
+                new PostgresCatalog(
+                        DatabaseIdentifier.POSTGRESQL,
+                        POSTGRESQL_CONTAINER.getUsername(),
+                        POSTGRESQL_CONTAINER.getPassword(),
+                        JdbcUrlUtil.getUrlInfo(jdbcUrl),
+                        "public",
+                        null)) {
+            postgresCatalog.open();
+            return postgresCatalog
+                    .getTable(TablePath.of(POSTGRESQL_CONTAINER.getDatabaseName(), schema, table))
+                    .getTableSchema();
+        }
+    }
+
+    private void writeEnumPathRow(
+            String jdbcUrl, TableSchema databaseTableSchema, String sql, SeaTunnelRow row)
+            throws Exception {
+        TableSchema inputSchema =
+                TableSchema.builder()
+                        .columns(
+                                databaseTableSchema.getColumns().stream()
+                                        .map(
+                                                column ->
+                                                        PhysicalColumn.builder()
+                                                                .name(column.getName())
+                                                                .dataType(column.getDataType())
+                                                                .sourceType(column.getSourceType())
+                                                                .build())
+                                        .collect(Collectors.toList()))
+                        .build();
+        try (Connection connection = getJdbcConnection(jdbcUrl);
+                PreparedStatement statement = connection.prepareStatement(sql)) {
+            new PostgresJdbcRowConverter()
+                    .toExternal(inputSchema, databaseTableSchema, row, statement);
+            Assertions.assertEquals(1, statement.executeUpdate());
         }
     }
 

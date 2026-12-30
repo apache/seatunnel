@@ -87,12 +87,18 @@ class PostgresCatalogBuildColumnTest {
 
         Assertions.assertTrue(sql.contains("t.typtype as type_type"));
         Assertions.assertTrue(
-                sql.contains("WHEN t.typtype = 'e' THEN format_type(a.atttypid, NULL)"));
+                sql.contains(
+                        "WHEN t.typtype = 'e' THEN quote_ident(tn.nspname) || '.' || quote_ident(t.typname)"));
         Assertions.assertTrue(
                 sql.contains(
                         "WHEN t.typcategory = 'A' AND et.typtype = 'e'"
-                                + " THEN format_type(a.atttypid, NULL)"));
+                                + " THEN quote_ident(etn.nspname) || '.' || quote_ident(et.typname) || '[]'"));
+        Assertions.assertTrue(sql.contains("JOIN pg_namespace tn ON t.typnamespace = tn.oid"));
         Assertions.assertTrue(sql.contains("LEFT JOIN pg_type et ON t.typelem = et.oid"));
+        Assertions.assertTrue(
+                sql.contains("LEFT JOIN pg_namespace etn ON et.typnamespace = etn.oid"));
+        Assertions.assertFalse(
+                sql.contains("WHEN t.typtype = 'e' THEN format_type(a.atttypid, NULL)"));
     }
 
     @Test
@@ -105,6 +111,18 @@ class PostgresCatalogBuildColumnTest {
 
         Assertions.assertEquals(ArrayType.STRING_ARRAY_TYPE, column.getDataType());
         Assertions.assertEquals("\"Role\"[]", column.getSourceType());
+    }
+
+    @Test
+    void testBuildSchemaQualifiedQuotedEnumArrayKeepsSourceType() throws SQLException {
+        ResultSet resultSet = mockColumn("roles", "_Role", "public.\"Role\"[]", "b", true);
+        when(resultSet.getString("type_category")).thenReturn("A");
+        when(resultSet.getString("element_type_type")).thenReturn("e");
+
+        Column column = catalog.buildColumn(resultSet);
+
+        Assertions.assertEquals(ArrayType.STRING_ARRAY_TYPE, column.getDataType());
+        Assertions.assertEquals("public.\"Role\"[]", column.getSourceType());
     }
 
     @Test

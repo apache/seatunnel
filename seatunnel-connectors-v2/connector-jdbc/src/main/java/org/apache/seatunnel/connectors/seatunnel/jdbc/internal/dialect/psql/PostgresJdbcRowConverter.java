@@ -711,20 +711,16 @@ public class PostgresJdbcRowConverter extends AbstractJdbcRowConverter {
     }
 
     /**
-     * Binds an enum array. {@code setArray} asks pgjdbc to resolve {@code getBaseTypeName()} again,
-     * so an escaped-quote element type is sent as an unspecified array literal after the catalog
-     * lookup.
+     * Binds an enum array as an unspecified array literal after the catalog lookup. {@code
+     * setArray} asks pgjdbc to resolve {@code getBaseTypeName()} again. For a lowercase enum that
+     * is visible on {@code search_path}, pgjdbc returns that base name without its schema, and the
+     * second lookup can select a later type with the same name.
      */
     private void bindPostgresUserTypeArray(
             PreparedStatement statement, int statementIndex, String enumElementType, Object[] array)
             throws SQLException {
-        if (requiresCatalogIdentity(enumElementType)) {
-            resolveCatalogUserType(statement.getConnection(), enumElementType);
-            statement.setObject(statementIndex, postgresArrayLiteral(array), Types.OTHER);
-            return;
-        }
-        statement.setArray(
-                statementIndex, statement.getConnection().createArrayOf(enumElementType, array));
+        resolveCatalogUserType(statement.getConnection(), enumElementType);
+        statement.setObject(statementIndex, postgresArrayLiteral(array), Types.OTHER);
     }
 
     /**
@@ -804,11 +800,11 @@ public class PostgresJdbcRowConverter extends AbstractJdbcRowConverter {
     /**
      * Type name for {@code PGobject.setType}, or null when the value stays on {@code setString}.
      *
-     * <p>Catalog metadata is {@code format_type}: quotes, spaces, and the schema are part of the
-     * identity. pgjdbc lowercases an unquoted name and keeps case only inside quotes, and it
-     * resolves {@code schema."type"} on that same string. Stripping the schema makes {@code
-     * tenant."text"} look like builtin {@code text}, and it binds the wrong type when two schemas
-     * define the same enum name.
+     * <p>Catalog metadata keeps quotes, spaces, and the schema as part of the identity. pgjdbc
+     * lowercases an unquoted name and keeps case only inside quotes, and it resolves {@code
+     * schema."type"} on that same string. Stripping the schema makes {@code tenant."text"} look
+     * like builtin {@code text}, and it binds the wrong type when two schemas define the same enum
+     * name.
      */
     @Nullable private static String postgresUserTypeName(String sourceType) {
         if (sourceType == null) {
@@ -827,9 +823,8 @@ public class PostgresJdbcRowConverter extends AbstractJdbcRowConverter {
     }
 
     /**
-     * Element type for {@code Connection.createArrayOf}, or null when the array is not an enum. The
-     * {@code []} suffix is removed only when it sits outside the quoted name. pgjdbc appends {@code
-     * []} again while resolving the array type.
+     * Element type for an enum array bind, or null when the array is not an enum. The {@code []}
+     * suffix is removed only when it sits outside the quoted name.
      */
     @Nullable private static String postgresEnumArrayElementType(String sourceType) {
         if (sourceType == null) {

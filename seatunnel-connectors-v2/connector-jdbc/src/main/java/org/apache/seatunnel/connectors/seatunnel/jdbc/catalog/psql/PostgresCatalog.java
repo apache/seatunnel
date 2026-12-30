@@ -56,10 +56,11 @@ public class PostgresCatalog extends AbstractJdbcCatalog {
                     + "\t\tt.typcategory as type_category,\n"
                     + "\t\tet.typtype as element_type_type,\n"
                     + "    CASE \n"
-                    // Enum types are schema objects, format_type qualifies them when not on the
-                    // search_path. Enum arrays use the same form, for example "Role"[].
-                    + "        WHEN t.typtype = 'e' THEN format_type(a.atttypid, NULL)\n"
-                    + "        WHEN t.typcategory = 'A' AND et.typtype = 'e' THEN format_type(a.atttypid, NULL)\n"
+                    // Enum identity must keep the schema even when the type is visible on
+                    // search_path. format_type drops that schema, and pgjdbc then resolves a
+                    // quoted name or an array by the highest oid among current_schemas.
+                    + "        WHEN t.typtype = 'e' THEN quote_ident(tn.nspname) || '.' || quote_ident(t.typname)\n"
+                    + "        WHEN t.typcategory = 'A' AND et.typtype = 'e' THEN quote_ident(etn.nspname) || '.' || quote_ident(et.typname) || '[]'\n"
                     + "        WHEN a.atttypmod = -1 THEN t.typname\n"
                     + "        WHEN t.typname = 'varchar' THEN t.typname || '(' || (a.atttypmod - 4) || ')'\n"
                     + "        WHEN t.typname = 'bpchar' THEN 'char' || '(' || (a.atttypmod - 4) || ')'\n"
@@ -88,7 +89,9 @@ public class PostgresCatalog extends AbstractJdbcCatalog {
                     + "    JOIN pg_namespace n ON c.relnamespace = n.oid\n"
                     + "    JOIN pg_attribute a ON a.attrelid = c.oid\n"
                     + "    JOIN pg_type t ON a.atttypid = t.oid\n"
+                    + "    JOIN pg_namespace tn ON t.typnamespace = tn.oid\n"
                     + "    LEFT JOIN pg_type et ON t.typelem = et.oid\n"
+                    + "    LEFT JOIN pg_namespace etn ON et.typnamespace = etn.oid\n"
                     + "    LEFT JOIN pg_description d ON c.oid = d.objoid AND a.attnum = d.objsubid\n"
                     + "    LEFT JOIN pg_attrdef ad ON a.attnum = ad.adnum AND a.attrelid = ad.adrelid\n"
                     + "WHERE \n"
@@ -170,7 +173,7 @@ public class PostgresCatalog extends AbstractJdbcCatalog {
         String typeCategory = resultSet.getString("type_category");
         String elementTypeType = resultSet.getString("element_type_type");
         if ("A".equals(typeCategory) && PG_TYPTYPE_ENUM.equals(elementTypeType)) {
-            // Keep role_type[] (and quoted names such as "Role"[]) as the source type.
+            // Keep schema-qualified array names such as tenant."Role"[] as the source type.
             return PhysicalColumn.builder()
                     .name(columnName)
                     .dataType(ArrayType.STRING_ARRAY_TYPE)
