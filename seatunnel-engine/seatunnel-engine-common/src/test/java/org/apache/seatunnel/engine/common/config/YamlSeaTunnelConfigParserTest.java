@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.common.config;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
+import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
 
 import org.junit.jupiter.api.Assertions;
@@ -33,6 +34,50 @@ import java.io.IOException;
 import static com.hazelcast.internal.config.DeclarativeConfigUtil.YAML_ACCEPTED_SUFFIXES;
 
 public class YamlSeaTunnelConfigParserTest {
+
+    @Test
+    void masterHonorsWaitWhenOnlyWorkersConfigureSlots() {
+        EngineConfig engine =
+                ConfigProvider.locateAndGetSeaTunnelConfigFromString(
+                                "seatunnel:\n  engine:\n    job-schedule-strategy: WAIT\n")
+                        .getEngineConfig();
+
+        // The server reads YAML first, then applies the role selected on the command line.
+        Assertions.assertEquals(ScheduleStrategy.REJECT, engine.getScheduleStrategy());
+        engine.setClusterRole(EngineConfig.ClusterRole.MASTER);
+        Assertions.assertEquals(ScheduleStrategy.WAIT, engine.getScheduleStrategy());
+        engine.setClusterRole(EngineConfig.ClusterRole.MASTER_AND_WORKER);
+        Assertions.assertEquals(ScheduleStrategy.REJECT, engine.getScheduleStrategy());
+
+        engine.setScheduleStrategy(ScheduleStrategy.WAIT);
+        Assertions.assertEquals(ScheduleStrategy.WAIT, engine.getScheduleStrategy());
+        engine.setScheduleStrategy(ScheduleStrategy.REJECT);
+        engine.setClusterRole(EngineConfig.ClusterRole.MASTER);
+        Assertions.assertEquals(ScheduleStrategy.REJECT, engine.getScheduleStrategy());
+    }
+
+    @Test
+    void sharedYamlKeepsTheMasterPolicyIndependentOfWorkerSlotMode() {
+        String yaml = "seatunnel:\n  engine:\n    slot-service:\n      dynamic-slot: true\n";
+        EngineConfig master =
+                ConfigProvider.locateAndGetSeaTunnelConfigFromString(
+                                yaml + "    job-schedule-strategy: WAIT\n")
+                        .getEngineConfig();
+        master.setClusterRole(EngineConfig.ClusterRole.MASTER);
+        Assertions.assertEquals(ScheduleStrategy.WAIT, master.getScheduleStrategy());
+
+        EngineConfig defaults =
+                ConfigProvider.locateAndGetSeaTunnelConfigFromString(yaml).getEngineConfig();
+        defaults.setClusterRole(EngineConfig.ClusterRole.MASTER);
+        Assertions.assertEquals(ScheduleStrategy.REJECT, defaults.getScheduleStrategy());
+
+        EngineConfig fixed =
+                ConfigProvider.locateAndGetSeaTunnelConfigFromString(
+                                "seatunnel:\n  engine:\n    job-schedule-strategy: WAIT\n"
+                                        + "    slot-service:\n      dynamic-slot: false\n")
+                        .getEngineConfig();
+        Assertions.assertEquals(ScheduleStrategy.WAIT, fixed.getScheduleStrategy());
+    }
 
     @Test
     public void testSeaTunnelConfig() {

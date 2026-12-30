@@ -24,6 +24,7 @@ import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.YamlSeaTunnelConfigBuilder;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointInfo;
@@ -41,6 +42,8 @@ import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -143,9 +146,17 @@ public class PendingJobWorkerJoinAdmissionIT {
         // of stranding the sequence before the worker starts or before teardown runs.
         ExecutorService clientCalls = boundedClientCallExecutor();
         try {
-            masterNode =
-                    SeaTunnelServerStarter.createMasterHazelcastInstance(
-                            getSeaTunnelConfig(testClusterName));
+            // Parse WAIT before the launcher assigns the master role.
+            SeaTunnelConfig masterConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
+            String yaml = "seatunnel:\n  engine:\n    job-schedule-strategy: WAIT\n";
+            new YamlSeaTunnelConfigBuilder(
+                            new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)))
+                    .build(masterConfig);
+            masterConfig
+                    .getHazelcastConfig()
+                    .setClusterName(TestUtils.getClusterName(testClusterName));
+            masterConfig.getEngineConfig().getHttpConfig().setEnabled(false);
+            masterNode = SeaTunnelServerStarter.createMasterHazelcastInstance(masterConfig);
             awaitClusterSize(masterNode, 1);
             awaitActiveCoordinator(masterNode);
             Assertions.assertEquals(
@@ -527,9 +538,6 @@ public class PendingJobWorkerJoinAdmissionIT {
         // exactly the whole capacity of the single worker that joins later.
         seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setDynamicSlot(false);
         seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(2);
-        // WAIT is the strategy whose contract this test pins: queue the job instead of failing it
-        // when the resources are not there yet.
-        seaTunnelConfig.getEngineConfig().setScheduleStrategy(ScheduleStrategy.WAIT);
         // The REST endpoint is irrelevant here and would otherwise contend for a fixed port.
         seaTunnelConfig.getEngineConfig().getHttpConfig().setEnabled(false);
         return seaTunnelConfig;
