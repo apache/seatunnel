@@ -643,8 +643,7 @@ class DwollaIT extends TestSuiteBase {
                             : page("customers", 0L, null, 25).put("mode", "trickle"));
             program(s.name, steps);
             String id = jobId();
-            Future<Container.ExecResult> running =
-                    tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+            Future<Container.ExecResult> running = tasks.submit(() -> s.runJob(engine, id, false));
             try {
                 Awaitility.await()
                         .atMost(30, TimeUnit.SECONDS)
@@ -681,7 +680,7 @@ class DwollaIT extends TestSuiteBase {
         program(
                 "offset-restored",
                 List.of(grant(DwollaPeer.TOKEN, 3600), page("customers", 25L, null, 25, b)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(s.runJob(engine, id, true));
         consumed("offset-restored", 2);
         assertRows(s.name, List.of(expected("customers", null, a), expected("customers", null, b)));
     }
@@ -707,7 +706,7 @@ class DwollaIT extends TestSuiteBase {
                         grant(DwollaPeer.TOKEN, 3600),
                         page("customers", 0L, null, 25, parent),
                         funding(C1, 25L, null, 25, b)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(s.runJob(engine, id, true));
         consumed("child-offset-restored", 3);
         assertRows(
                 s.name,
@@ -745,7 +744,7 @@ class DwollaIT extends TestSuiteBase {
                             changed ? p2.replace("数据", "changed") : p2));
             if (!changed) steps.add(funding(C2, null, null, 25, b));
             program("parent-restored-" + changed, steps);
-            Container.ExecResult result = engine.restoreJob(s.file(), id, s.variables());
+            Container.ExecResult result = s.runJob(engine, id, true);
             if (changed) {
                 String output = result.getStdout() + result.getStderr();
                 assertNotEquals(0, result.getExitCode(), output);
@@ -772,8 +771,7 @@ class DwollaIT extends TestSuiteBase {
                 s.name,
                 List.of(grant(DwollaPeer.TOKEN, 3600), page("customers", 0L, null, 25, row)));
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.runJob(engine, id, false));
         try {
             Awaitility.await()
                     .atMost(35, TimeUnit.SECONDS)
@@ -789,8 +787,7 @@ class DwollaIT extends TestSuiteBase {
         }
         consumed(s.name, 2);
         program("terminal-restored", List.of());
-        Future<Container.ExecResult> resumed =
-                tasks.submit(() -> engine.restoreJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> resumed = tasks.submit(() -> s.runJob(engine, id, true));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -963,8 +960,7 @@ class DwollaIT extends TestSuiteBase {
     private String saveBlocked(Settings s, List<ObjectNode> steps) throws Exception {
         program(s.name, steps);
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.runJob(engine, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -1037,7 +1033,7 @@ class DwollaIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob(settings.file(), jobId(), settings.variables());
+        return settings.runJob(engine, jobId(), false);
     }
 
     private void fails(Settings settings, List<ObjectNode> steps, String reason) throws Exception {
@@ -1145,18 +1141,39 @@ class DwollaIT extends TestSuiteBase {
             this.name = name;
         }
 
-        String file() {
-            return config;
+        private Container.ExecResult runJob(Engine engine, String id, boolean restore)
+                throws Exception {
+            // The container discovers plugins before the CLI applies job variables.
+            Path template = ContainerUtil.getResourcesFile(config).toPath();
+            String document = Files.readString(template);
+            String marker = "Dwolla {}";
+            if (!document.contains(marker)) {
+                throw new IOException("Missing Dwolla source in " + config);
+            }
+            Path job = Files.createTempFile(template.getParent(), "dwolla-job-", ".conf");
+            try {
+                Files.writeString(job, document.replace(marker, "Dwolla " + source()));
+                String resource = "/" + job.getFileName();
+                String[] variables = {
+                    "api.output=" + name,
+                    "api.access_key=" + DwollaPeer.ACCESS_KEY,
+                    "api.secret_key=" + DwollaPeer.SECRET
+                };
+                return restore
+                        ? engine.restoreJob(resource, id, variables)
+                        : engine.executeJob(resource, id, variables);
+            } finally {
+                Files.deleteIfExists(job);
+            }
         }
 
-        String[] variables() {
+        private ObjectNode source() {
             ObjectNode source =
                     JSON.createObjectNode()
-                            .put("plugin_name", "Dwolla")
                             .put("parallelism", 1)
                             .put("plugin_output", "dwolla_rows")
-                            .put("access_key", DwollaPeer.ACCESS_KEY)
-                            .put("secret_key", DwollaPeer.SECRET)
+                            .put("access_key", "${api.access_key}")
+                            .put("secret_key", "${api.secret_key}")
                             .put("environment", environment)
                             .put("tls_trust_certificate", trust)
                             .put("page_size", page)
@@ -1179,7 +1196,7 @@ class DwollaIT extends TestSuiteBase {
                 if (overrideValue instanceof Integer) source.put(override, (Integer) overrideValue);
                 else source.put(override, (String) overrideValue);
             }
-            return new String[] {"api.output=" + name, "api.source=" + source};
+            return source;
         }
     }
     /**
@@ -1281,8 +1298,9 @@ class DwollaIT extends TestSuiteBase {
         }
 
         private Container.ExecResult probe(String mode) throws Exception {
-            ContainerUtil.copyAllConnectorJarToContainer(
+            ContainerUtil.copyConnectorJarToContainer(
                     server,
+                    "/dwolla.conf",
                     getConnectorModulePath(),
                     getConnectorNamePrefix(),
                     getConnectorType(),
