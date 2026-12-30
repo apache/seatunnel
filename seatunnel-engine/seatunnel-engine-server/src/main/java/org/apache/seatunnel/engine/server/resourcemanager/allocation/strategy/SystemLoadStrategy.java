@@ -72,6 +72,11 @@ public class SystemLoadStrategy implements SlotAllocationStrategy {
         workerLoadMap.computeIfAbsent(address, k -> EvictingQueue.create(5)).add(systemLoadInfo);
     }
 
+    /** Discard the departed member's samples before its address can be reused by another worker. */
+    public void removeWorkerLoad(Address address) {
+        workerLoadMap.remove(address);
+    }
+
     /**
      * Returns whether at least one load sample has been collected for the given worker. A worker
      * without load samples gets the lowest weight in {@link #selectWorker}, so callers that need

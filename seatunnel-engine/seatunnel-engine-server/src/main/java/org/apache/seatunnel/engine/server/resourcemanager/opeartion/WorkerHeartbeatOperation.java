@@ -27,6 +27,7 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.io.IOException;
+import java.util.UUID;
 
 public class WorkerHeartbeatOperation extends Operation implements IdentifiedDataSerializable {
 
@@ -41,7 +42,13 @@ public class WorkerHeartbeatOperation extends Operation implements IdentifiedDat
     @Override
     public void run() throws Exception {
         SeaTunnelServer server = getService();
-        server.getCoordinatorService().getResourceManager().heartbeat(workerProfile);
+        // The legacy WorkerProfile payload has no member identity field on the wire. Bind the
+        // operation's actual sender identity here so the master can reject a delayed heartbeat
+        // from a member incarnation that has already been replaced at the same address.
+        UUID senderMemberUuid = getCallerUuid();
+        server.getCoordinatorService()
+                .getResourceManager()
+                .heartbeat(workerProfile, senderMemberUuid);
     }
 
     @Override

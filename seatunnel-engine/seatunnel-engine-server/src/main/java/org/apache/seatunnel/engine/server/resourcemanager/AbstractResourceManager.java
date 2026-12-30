@@ -29,6 +29,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ResetResourc
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerProfileOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOperationStats;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
@@ -47,6 +48,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -206,15 +208,41 @@ public abstract class AbstractResourceManager implements ResourceManager {
         if (worker == null || nodeEngine == null) {
             return null;
         }
-        if (nodeEngine.getClusterService().getMember(worker) == null) {
+        Member member = nodeEngine.getClusterService().getMember(worker);
+        if (member == null) {
             return null;
         }
+        // Bind the refresh to the member lifetime it started against: the reply can arrive after
+        // that member left and a replacement registered at the same address, and neither the
+        // stale profile nor its load sample may be published to or returned for the replacement.
+        UUID expectedMemberUuid = member.getUuid();
         try {
             WorkerProfile profile =
                     (WorkerProfile) sendToMember(new SyncWorkerProfileOperation(), worker).join();
-            if (profile != null) {
-                heartbeat(profile);
+            if (profile == null) {
+                return null;
             }
+            if (isHeartbeatFromRetiredMember(worker, expectedMemberUuid)) {
+                log.warn(
+                        "Discard the live worker profile from {} because the member {} that"
+                                + " answered is no longer the cluster member at that address",
+                        worker,
+                        expectedMemberUuid);
+                return null;
+            }
+            heartbeat(profile, expectedMemberUuid);
+            // The refresh caller previously copied the raw reply into the registry again,
+            // outside the membership guard, so a worker replaced after the acceptance could be
+            // overwritten with the retired snapshot. Keep that second publication inside the
+            // same guarded compute as the heartbeat, bound to the identity that answered the
+            // sync: if the member left or was replaced in the meantime, the registry value that
+            // replacement installed (or nothing) stays in place.
+            registerWorker.compute(
+                    worker,
+                    (address, previous) ->
+                            isHeartbeatFromRetiredMember(address, expectedMemberUuid)
+                                    ? previous
+                                    : profile);
             return profile;
         } catch (Exception e) {
             log.warn("Failed to sync live worker profile from {}: {}", worker, e.getMessage());
@@ -260,7 +288,16 @@ public abstract class AbstractResourceManager implements ResourceManager {
                         + "Node Address: "
                         + event.getMember().getAddress());
         Address workerAddress = event.getMember().getAddress();
-        registerWorker.remove(workerAddress);
+        if (slotAllocationStrategy instanceof SystemLoadStrategy) {
+            registerWorker.compute(
+                    workerAddress,
+                    (address, previous) -> {
+                        ((SystemLoadStrategy) slotAllocationStrategy).removeWorkerLoad(address);
+                        return null;
+                    });
+        } else {
+            registerWorker.remove(workerAddress);
+        }
         releaseFixedSlotReservationsForWorker(workerAddress);
     }
 
@@ -408,25 +445,58 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public void heartbeat(WorkerProfile workerProfile) {
-        if (!registerWorker.containsKey(workerProfile.getAddress())) {
-            log.info("received new worker register: " + workerProfile.getAddress());
-            sendToMember(new ResetResourceOperation(), workerProfile.getAddress()).join();
-        } else {
-            log.debug("received worker heartbeat from: " + workerProfile.getAddress());
-        }
-        registerWorker.put(workerProfile.getAddress(), workerProfile);
-
-        this.updateWorkerLoad(workerProfile);
+        heartbeat(workerProfile, null);
     }
 
-    /** Update worker load info. */
-    private void updateWorkerLoad(WorkerProfile workerProfile) {
-        if (slotAllocationStrategy instanceof SystemLoadStrategy
-                && Objects.nonNull(workerProfile.getSystemLoadInfo())) {
-            ((SystemLoadStrategy) slotAllocationStrategy)
-                    .updateWorkerLoad(
-                            workerProfile.getAddress(), workerProfile.getSystemLoadInfo());
+    @Override
+    public void heartbeat(WorkerProfile workerProfile, UUID senderMemberUuid) {
+        Address workerAddress = workerProfile.getAddress();
+        boolean registering = !registerWorker.containsKey(workerAddress);
+        if (registering) {
+            log.info("received new worker register: " + workerAddress);
+            sendToMember(new ResetResourceOperation(), workerAddress).join();
+        } else {
+            log.debug("received worker heartbeat from: " + workerAddress);
         }
+
+        SystemLoadInfo load =
+                slotAllocationStrategy instanceof SystemLoadStrategy
+                        ? workerProfile.getSystemLoadInfo()
+                        : null;
+        // Serialize the publication with removal for this address and validate the sender member
+        // inside the same compute: the member at the address can be replaced while the heartbeat
+        // waits for a new worker's reset, and a delayed heartbeat from the retired member must not
+        // overwrite the replacement's capacity view.
+        registerWorker.compute(
+                workerAddress,
+                (address, previous) -> {
+                    if (isHeartbeatFromRetiredMember(address, senderMemberUuid)) {
+                        return previous;
+                    }
+                    // An ordinary heartbeat must not recreate the entry if the worker left in the
+                    // meantime.
+                    if (!registering && previous == null) {
+                        return null;
+                    }
+                    if (load != null) {
+                        ((SystemLoadStrategy) slotAllocationStrategy)
+                                .updateWorkerLoad(address, load);
+                    }
+                    return workerProfile;
+                });
+    }
+
+    /**
+     * Whether the heartbeat sender is no longer the cluster member present at the address. A {@code
+     * null} sender identity keeps the address-only behavior used by internal refresh calls and
+     * tests.
+     */
+    private boolean isHeartbeatFromRetiredMember(Address address, UUID senderMemberUuid) {
+        if (senderMemberUuid == null || nodeEngine == null) {
+            return false;
+        }
+        Member currentMember = nodeEngine.getClusterService().getMember(address);
+        return currentMember == null || !senderMemberUuid.equals(currentMember.getUuid());
     }
 
     @Override

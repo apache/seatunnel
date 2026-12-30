@@ -27,6 +27,8 @@ The random allocation strategy is the default slot allocation strategy of SeaTun
 
 The system load strategy allocates slots based on the system load, dynamically adjusting the slot allocation according to the system load.
 
+When a worker leaves the cluster, the master discards its CPU and memory samples. A new worker at the same address receives the lowest scheduling weight until it reports its own load.
+
 ### 1. **Design of time weight**
 
 Time weight reflects the impact of time on scheduling priority:

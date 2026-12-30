@@ -70,6 +70,50 @@ public class SystemLoadAllocateStrategyIT {
     public static final String DYNAMIC_TEST_PARALLELISM = "dynamic_test_parallelism";
 
     /**
+     * Worker load history belongs to the member that reported it, even if its address is reused.
+     */
+    @Test
+    void discardOnlyDepartedWorkerLoad() throws Exception {
+        SeaTunnelConfig config = ConfigProvider.locateAndGetSeaTunnelConfig();
+        config.getHazelcastConfig().setClusterName(TestUtils.getClusterName("systemLoadDeparture"));
+        config.getHazelcastConfig().getNetworkConfig().setPort(5821);
+        config.getEngineConfig().getHttpConfig().setEnabled(false);
+        SlotServiceConfig slots = config.getEngineConfig().getSlotServiceConfig();
+        slots.setDynamicSlot(false);
+        slots.setSlotNum(4);
+        slots.setAllocateStrategy(AllocateStrategy.SYSTEM_LOAD);
+
+        HazelcastInstanceImpl first = SeaTunnelServerStarter.createHazelcastInstance(config);
+        HazelcastInstanceImpl second = null;
+        try {
+            second = SeaTunnelServerStarter.createHazelcastInstance(config);
+            Address survivor = first.node.address;
+            Address departing = second.node.address;
+            SeaTunnelServer server = first.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+            AbstractResourceManager manager =
+                    (AbstractResourceManager) server.getCoordinatorService().getResourceManager();
+            SystemLoadStrategy strategy = (SystemLoadStrategy) manager.getSlotAllocationStrategy();
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .until(() -> strategy.hasLoadInfo(survivor) && strategy.hasLoadInfo(departing));
+
+            second.shutdown();
+            second = null;
+            Awaitility.await()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .until(() -> !manager.getRegisterWorker().containsKey(departing));
+            Assertions.assertFalse(
+                    strategy.hasLoadInfo(departing), "Left worker still has a load sample");
+            Assertions.assertTrue(strategy.hasLoadInfo(survivor));
+        } finally {
+            if (second != null) {
+                second.shutdown();
+            }
+            first.shutdown();
+        }
+    }
+
+    /**
      * Test steps: <br>
      * 1. Start two tasks and occupy 5 slots on two nodes respectively <br>
      * 2. Start 3 parallel tasks ,occupy 4 slots<br>

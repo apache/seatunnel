@@ -28,6 +28,7 @@ import com.hazelcast.internal.services.MembershipServiceEvent;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentMap;
 
 /**
@@ -152,6 +153,22 @@ public interface ResourceManager {
      * @param workerProfile current worker address, attributes, resources, assignments, and load
      */
     void heartbeat(WorkerProfile workerProfile);
+
+    /**
+     * Registers or refreshes the worker resources reported by one heartbeat, bound to the member
+     * that sent it.
+     *
+     * <p>The sender member identity lets the registry reject a delayed report from a member
+     * incarnation that has already been replaced at the same address. A manager without membership
+     * context may ignore the identity and fall back to {@link #heartbeat(WorkerProfile)}.
+     *
+     * @param workerProfile current worker address, attributes, resources, assignments, and load
+     * @param senderMemberUuid UUID of the cluster member that sent this report, or {@code null}
+     *     when the caller has no member identity
+     */
+    default void heartbeat(WorkerProfile workerProfile, UUID senderMemberUuid) {
+        heartbeat(workerProfile);
+    }
 
     /**
      * Removes a departed member from the master's worker registry.
