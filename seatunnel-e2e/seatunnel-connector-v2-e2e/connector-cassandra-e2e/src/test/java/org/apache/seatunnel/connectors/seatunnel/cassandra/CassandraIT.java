@@ -92,7 +92,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -634,9 +633,6 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
         String sourceCql = "select * from " + SOURCE_TABLE;
         String sinkCql = "select * from " + SINK_TABLE;
 
-        List<String> columnList =
-                Arrays.stream(generateTestDataSet().getKey().getFieldNames())
-                        .collect(Collectors.toList());
         ResultSet sourceResultSet =
                 session.execute(SimpleStatement.builder(sourceCql).setKeyspace(KEYSPACE).build());
         ResultSet sinkResultSet =
@@ -644,20 +640,27 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
         Assertions.assertEquals(
                 sourceResultSet.getColumnDefinitions().size(),
                 sinkResultSet.getColumnDefinitions().size());
-        Iterator<Row> sourceIterator = sourceResultSet.iterator();
-        Iterator<Row> sinkIterator = sinkResultSet.iterator();
-        while (sourceIterator.hasNext()) {
-            Row sourceNext = sourceIterator.next();
-            Assertions.assertTrue(
-                    sinkIterator.hasNext(),
-                    "The sink table has no row for source row id " + sourceNext.getLong("id"));
-            Row sinkNext = sinkIterator.next();
-            for (String column : columnList) {
+        Set<Long> expectedIds =
+                TEST_DATASET.getValue().stream()
+                        .map(row -> (Long) row.getField(0))
+                        .collect(Collectors.toSet());
+        expectedIds.add(NULL_CELLS_ROW_ID);
+        Map<Long, Row> sinkById = new HashMap<>();
+        for (Row row : sinkResultSet) {
+            long id = row.getLong("id");
+            Assertions.assertNull(sinkById.put(id, row), "Duplicate sink id " + id);
+        }
+        Assertions.assertEquals(expectedIds, sinkById.keySet());
+        for (Row sourceNext : sourceResultSet) {
+            long id = sourceNext.getLong("id");
+            Row sinkNext = sinkById.remove(id);
+            Assertions.assertNotNull(sinkNext, "Unexpected or duplicate source id " + id);
+            for (String column : TEST_DATASET.getKey().getFieldNames()) {
                 if ("c_blob".equals(column)) {
                     Assertions.assertEquals(
                             sourceNext.getByteBuffer(column),
                             sinkNext.getByteBuffer(column),
-                            "BLOB mismatch for id " + sourceNext.getLong("id"));
+                            "BLOB mismatch for id " + id);
                     continue;
                 }
                 Object source = sourceNext.getObject(column);
@@ -675,8 +678,7 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
                 }
             }
         }
-        Assertions.assertFalse(
-                sinkIterator.hasNext(), "The sink table has more rows than the source table");
+        Assertions.assertTrue(sinkById.isEmpty(), "Missing source ids " + sinkById.keySet());
     }
 
     private void createKeyspace() {
