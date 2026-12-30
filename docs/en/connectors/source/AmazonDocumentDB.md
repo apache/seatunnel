@@ -87,6 +87,10 @@ You must define the SeaTunnel schema explicitly. BSON values are converted accor
 | Document | MAP / ROW |
 | Null / Undefined / Decimal128 NaN | null |
 
+For `DATE`, `TIME` and `TIMESTAMP`, the source reads BSON Date values as epoch milliseconds
+and BSON Timestamp values as unsigned 32-bit epoch seconds. It ignores the increment within
+each second and converts the instant using the JVM default time zone.
+
 Decimal128 values are rounded to the configured scale. If the resulting precision exceeds the
 declared DECIMAL precision, conversion fails with an error instead of silently producing `null`.
 
@@ -165,7 +169,7 @@ Source plugin common parameters, refer to [Source Common Options](../common-opti
 
 > 1. Use a read-only Amazon DocumentDB user and keep credentials out of checked-in job files.<br/>
 > 2. TLS is enabled by default. Use the current AWS CA bundle and rotate the local file when AWS updates its trust chain.<br/>
-> 3. V1 creates one split. Increasing source parallelism does not parallelize the collection scan.<br/>
+> 3. V1 creates one split. Increasing source parallelism does not parallelize the collection scan. If split assignment fails, the source reports the error to the engine, which retries or fails the job according to its retry policy.<br/>
 > 4. Split state contains the filter and projection, not cursor progress. Recovery restarts the full collection scan from the beginning—even if the failed attempt was almost complete—so downstream writes must be idempotent or use a truncate-and-reload strategy to avoid duplicates.<br/>
 > 5. Push selective predicates into `match.query` and include every schema field you need in `match.projection`.
 
