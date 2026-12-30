@@ -278,4 +278,18 @@ public class HudiIT extends TestSuiteBase {
                             }
                         });
     }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {TestContainerId.SPARK_2_4},
+            type = {EngineType.FLINK},
+            disabledReason = "FLINK do not support local file catalog in hudi.")
+    public void testReadHudi(TestContainer container) throws IOException, InterruptedException {
+        Container.ExecResult writeResult =
+                container.executeJob("/hudi/fake_to_hudi_for_source.conf");
+        Assertions.assertEquals(0, writeResult.getExitCode(), writeResult.getStderr());
+
+        Container.ExecResult readResult = container.executeJob("/hudi/hudi_to_assert.conf");
+        Assertions.assertEquals(0, readResult.getExitCode(), readResult.getStderr());
+    }
 }
