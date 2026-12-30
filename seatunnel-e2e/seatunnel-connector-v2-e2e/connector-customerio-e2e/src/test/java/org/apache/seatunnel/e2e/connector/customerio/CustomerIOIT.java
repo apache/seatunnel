@@ -1674,8 +1674,9 @@ class CustomerIOIT extends TestSuiteBase {
         }
 
         private Container.ExecResult probe(String mode) throws Exception {
-            ContainerUtil.copyAllConnectorJarToContainer(
+            ContainerUtil.copyConnectorJarToContainer(
                     server,
+                    "/customerio-source.conf",
                     getConnectorModulePath(),
                     getConnectorNamePrefix(),
                     getConnectorType(),

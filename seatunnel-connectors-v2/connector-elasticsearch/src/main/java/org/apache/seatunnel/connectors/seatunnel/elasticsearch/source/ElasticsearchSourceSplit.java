@@ -35,6 +35,12 @@ public class ElasticsearchSourceSplit implements SourceSplit {
 
     @Getter private ElasticsearchConfig elasticsearchConfig;
 
+    @Getter private String configIndexKey;
+
+    public ElasticsearchSourceSplit(String splitId, ElasticsearchConfig elasticsearchConfig) {
+        this(splitId, elasticsearchConfig, null);
+    }
+
     public SeaTunnelRowType getSeaTunnelRowType() {
         return elasticsearchConfig.getCatalogTable().getSeaTunnelRowType();
     }
