@@ -154,6 +154,26 @@ public class GraphQLSinkWriterTest {
     }
 
     @Test
+    void anExplicitNullVariableIsSerializedAsJsonNull() throws Exception {
+        respond(200, "{\"data\":{\"insert_sink\":{\"affected_rows\":1}}}");
+        GraphQLSinkWriter writer = newWriter();
+        try {
+            writer.write(
+                    new SeaTunnelRow(
+                            new Object[] {
+                                null,
+                                LocalDateTime.of(2020, 2, 2, 2, 2),
+                                LocalDate.of(2020, 2, 2),
+                                LocalTime.of(10, 15, 30, 123_000_000)
+                            }));
+        } finally {
+            writer.close();
+        }
+        JsonNode variables = JsonUtils.stringToJsonNode(requestBody).get("variables");
+        Assertions.assertTrue(variables.path("id").isNull(), requestBody);
+    }
+
+    @Test
     void anEmptyErrorsArrayIsNotAFailure() throws Exception {
         respond(200, "{\"data\":{\"insert_sink\":{\"affected_rows\":1}},\"errors\":[]}");
         GraphQLSinkWriter writer = newWriter();
@@ -201,7 +221,7 @@ public class GraphQLSinkWriterTest {
         config.put("url", "http://127.0.0.1:" + server.getAddress().getPort() + "/graphql");
         config.put(
                 "query",
-                "mutation M($id: Int!) { insert_sink(objects: {id: $id}) { affected_rows } }");
+                "mutation M($id: Int = 7) { insert_sink(objects: {id: $id}) { affected_rows } }");
         if (withVariables) {
             config.put("variables", new HashMap<>());
         }
