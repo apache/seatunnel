@@ -23,6 +23,10 @@ import java.util.Map;
 final class RenameUtils {
     private RenameUtils() {}
 
+    /**
+     * FieldRename and TableRename use {@link Locale#ROOT} for case conversion, including database
+     * and schema names. A {@code null} conversion mode returns the original name.
+     */
     static String convertCase(String name, ConvertCase convertCase) {
         if (convertCase == null) {
             return name;
