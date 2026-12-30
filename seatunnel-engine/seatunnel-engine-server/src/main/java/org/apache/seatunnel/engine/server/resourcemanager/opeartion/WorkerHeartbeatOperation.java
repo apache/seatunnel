@@ -27,8 +27,16 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.io.IOException;
+import java.util.UUID;
 
 public class WorkerHeartbeatOperation extends Operation implements IdentifiedDataSerializable {
+
+    /**
+     * Codec capability advertised in the response to a legacy heartbeat. A legacy master returns no
+     * response, so a new worker keeps using the legacy format until a master advertises this
+     * version.
+     */
+    public static final int SUPPORTED_PROFILE_VERSION = 1;
 
     private WorkerProfile workerProfile;
 
@@ -41,6 +49,13 @@ public class WorkerHeartbeatOperation extends Operation implements IdentifiedDat
     @Override
     public void run() throws Exception {
         SeaTunnelServer server = getService();
+        // A legacy heartbeat has no member identity on the WorkerProfile wire payload. Bind the
+        // actual operation sender so a delayed legacy heartbeat from a retired member incarnation
+        // is rejected after a replacement has registered at the same address during negotiation.
+        UUID senderMemberUuid = getCallerUuid();
+        if (workerProfile != null && senderMemberUuid != null) {
+            workerProfile.setProfileMemberUuid(senderMemberUuid.toString());
+        }
         server.getCoordinatorService().getResourceManager().heartbeat(workerProfile);
     }
 
@@ -52,6 +67,11 @@ public class WorkerHeartbeatOperation extends Operation implements IdentifiedDat
     @Override
     protected void readInternal(ObjectDataInput in) throws IOException {
         workerProfile = in.readObject();
+    }
+
+    @Override
+    public Object getResponse() {
+        return SUPPORTED_PROFILE_VERSION;
     }
 
     @Override

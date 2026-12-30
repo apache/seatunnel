@@ -27,8 +27,11 @@ import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ReleaseSlotO
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ResetResourceOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerProfileOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.VersionedSyncWorkerProfileOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.VersionedWorkerHeartbeatOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.WorkerHeartbeatOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.VersionedWorkerProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 
@@ -64,6 +67,12 @@ public class ResourceDataSerializerHook implements DataSerializerHook {
     public static final int JOB_CLEANUP_RECORD_TYPE = 12;
 
     public static final int GET_WORKER_RESOURCES_TYPE = 13;
+
+    public static final int VERSIONED_WORKER_PROFILE_TYPE = 14;
+
+    public static final int VERSIONED_WORKER_HEARTBEAT_TYPE = 15;
+
+    public static final int VERSIONED_SYNC_WORKER_PROFILE_TYPE = 16;
 
     public static final int FACTORY_ID =
             FactoryIdHelper.getFactoryId(
@@ -111,6 +120,12 @@ public class ResourceDataSerializerHook implements DataSerializerHook {
                     return new JobCleanupRecord();
                 case GET_WORKER_RESOURCES_TYPE:
                     return new GetWorkerResourcesOperation();
+                case VERSIONED_WORKER_PROFILE_TYPE:
+                    return new VersionedWorkerProfile();
+                case VERSIONED_WORKER_HEARTBEAT_TYPE:
+                    return new VersionedWorkerHeartbeatOperation();
+                case VERSIONED_SYNC_WORKER_PROFILE_TYPE:
+                    return new VersionedSyncWorkerProfileOperation();
                 default:
                     throw new IllegalArgumentException("Unknown type id " + typeId);
             }

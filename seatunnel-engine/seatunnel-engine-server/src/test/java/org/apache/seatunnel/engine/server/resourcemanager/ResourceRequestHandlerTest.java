@@ -724,6 +724,40 @@ class ResourceRequestHandlerTest {
     }
 
     @Test
+    void staleRefreshResultCannotOverwriteAcceptedProfileWithOrWithoutTagFilter() throws Exception {
+        for (boolean filteredView : new boolean[] {false, true}) {
+            Address workerAddress = new Address("localhost", 5801);
+            SlotProfile slot = slot(workerAddress, 0);
+            WorkerProfile stale = profileWithUnassignedSlots(workerAddress, 3, new SlotProfile[0]);
+            WorkerProfile accepted =
+                    profileWithUnassignedSlots(workerAddress, 4, new SlotProfile[] {slot});
+            StaleProfileReturningResourceManager resourceManager =
+                    new StaleProfileReturningResourceManager(workerAddress, stale, accepted, slot);
+
+            // Without a tag filter the handler shares the resource manager's registry. A filtered
+            // view is a copy that must be merged from the accepted registry state instead of being
+            // overwritten by the raw (stale) response that syncLiveWorkerProfile happened to see.
+            ConcurrentMap<Address, WorkerProfile> view =
+                    filteredView
+                            ? new ConcurrentHashMap<>(resourceManager.getRegisterWorker())
+                            : resourceManager.getRegisterWorker();
+            CompletableFuture<List<SlotProfile>> request =
+                    new ResourceRequestHandler(
+                                    900L,
+                                    Collections.singletonList(new ResourceProfile()),
+                                    view,
+                                    resourceManager,
+                                    new RandomStrategy())
+                            .request(Collections.emptyMap());
+
+            assertEquals(Collections.singletonList(slot), request.get(10, TimeUnit.SECONDS));
+            assertEquals(1, resourceManager.requestSends.get());
+            assertEquals(4, view.get(workerAddress).getProfileVersion());
+            assertSame(accepted, view.get(workerAddress));
+        }
+    }
+
+    @Test
     void liveProfileRefreshRunsOncePerPreApplyRoundAcrossTaskGroups() throws Exception {
         Address workerA = new Address("localhost", 5801);
         Address workerB = new Address("localhost", 5802);
@@ -855,6 +889,22 @@ class ResourceRequestHandlerTest {
         ConcurrentMap<Address, WorkerProfile> workers = new ConcurrentHashMap<>();
         workers.put(address, worker);
         return workers;
+    }
+
+    private static WorkerProfile profileWithUnassignedSlots(
+            Address address, long profileVersion, SlotProfile[] unassignedSlots) {
+        WorkerProfile worker =
+                new WorkerProfile(
+                        address,
+                        new ResourceProfile(),
+                        new ResourceProfile(),
+                        false,
+                        new SlotProfile[0],
+                        unassignedSlots,
+                        Collections.emptyMap());
+        worker.setProfileVersion(profileVersion);
+        worker.setProfileIncarnation("regression-incarnation");
+        return worker;
     }
 
     private static SlotProfile slot(Address address, int id) {
@@ -1203,5 +1253,39 @@ class ResourceRequestHandlerTest {
 
         @Override
         public void heartbeat(WorkerProfile workerProfile) {}
+    }
+
+    private static final class StaleProfileReturningResourceManager
+            extends AbstractResourceManager {
+        private final WorkerProfile stale;
+        private final WorkerProfile accepted;
+        private final SlotProfile slot;
+        private final AtomicInteger requestSends = new AtomicInteger();
+
+        private StaleProfileReturningResourceManager(
+                Address worker, WorkerProfile stale, WorkerProfile accepted, SlotProfile slot) {
+            super(null, new EngineConfig());
+            this.stale = stale;
+            this.accepted = accepted;
+            this.slot = slot;
+            registerWorker.put(worker, stale);
+        }
+
+        @Override
+        WorkerProfile syncLiveWorkerProfile(Address worker) {
+            // The live refresh installs version 4, but the RPC return value was captured from
+            // version 3 before the newer snapshot became visible to this handler.
+            heartbeat(accepted);
+            return stale;
+        }
+
+        @Override
+        protected <E> CompletableFuture<E> sendToMember(Operation operation, Address address) {
+            if (!(operation instanceof RequestSlotOperation)) {
+                return completed(null);
+            }
+            requestSends.incrementAndGet();
+            return completed(new SlotAndWorkerProfile(accepted, slot));
+        }
     }
 }
