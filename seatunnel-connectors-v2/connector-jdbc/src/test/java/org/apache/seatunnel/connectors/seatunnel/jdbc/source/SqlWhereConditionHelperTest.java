@@ -1811,4 +1811,38 @@ public class SqlWhereConditionHelperTest {
                                 + "') as extra, t.* from(select id,name from t) t"),
                 "t.* after a long string literal should be detected");
     }
+
+    @Test
+    public void testHasTopLevelSelectWildcard_UnicodeQuotedAndParenthesizedQualifier() {
+        // PostgreSQL accepts U&"t".* and (t).* as qualified wildcards; missing
+        // either makes the rewrite add an ambiguous second column.
+        Assertions.assertTrue(
+                SqlWhereConditionHelper.hasTopLevelSelectWildcard(
+                        "select U&\"t\".* from(select id,name from t) t"),
+                "U&\"t\".* should be detected as a qualified wildcard");
+        Assertions.assertTrue(
+                SqlWhereConditionHelper.hasTopLevelSelectWildcard(
+                        "select (t).* from(select id,name from t) t"),
+                "(t).* should be detected as a qualified wildcard");
+        String sql = "select U&\"t\".* from(select id,name from t) t";
+        Assertions.assertEquals(
+                "SELECT * FROM (" + sql + ") tmp WHERE name = 'x'",
+                SqlWhereConditionHelper.applyWhereConditionWithWrap(sql, "name = 'x'", true),
+                "The wildcard projection already provides name, so no field should be added");
+    }
+
+    @Test
+    public void testHasTopLevelSelectWildcard_VeryLongAliasDoesNotOverflow() {
+        // Qualifier recognition must use constant stack space: the old regex
+        // repeated an alternation per identifier character and overflowed on
+        // a 4096-character alias.
+        StringBuilder alias = new StringBuilder();
+        for (int i = 0; i < 4096; i++) {
+            alias.append('a');
+        }
+        Assertions.assertTrue(
+                SqlWhereConditionHelper.hasTopLevelSelectWildcard(
+                        "select " + alias + ".* from(select id,name from t) " + alias),
+                "A qualified wildcard with a very long alias should be detected");
+    }
 }

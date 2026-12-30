@@ -371,14 +371,137 @@ public class SqlWhereConditionHelper {
             // non-ASCII qualifiers such as 表.* (valid unquoted identifiers
             // in PostgreSQL and other databases), including combining marks
             // (for example cafe + U+0301 in café.*)
-            if (trimmed.matches(
-                    "(([\\p{L}_]|[^\\u0000-\\u007F])"
-                            + "([\\p{L}\\p{N}\\p{M}_$]|[^\\u0000-\\u007F])*\\s*\\.\\s*)+\\*")) {
+            if (isQualifiedWildcard(trimmed)) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    // Recognize a qualified wildcard (qualifier.*) with a single iterative
+    // scan. The previous regex repeated an alternation once per identifier
+    // character and overflowed the stack on a very long alias. A qualifier
+    // segment is an unquoted identifier, a quoted identifier (blanked to the
+    // placeholder "x" by blankQuotedText), a Unicode-escaped quoted
+    // identifier (U&"t", blanked to U& x, optionally followed by
+    // UESCAPE ''), or a parenthesized qualifier ((t).*), which PostgreSQL
+    // accepts for composite-type expansion. Segments may be chained with
+    // dots (schema.table.*) and spaces may surround the dots.
+    private static boolean isQualifiedWildcard(String column) {
+        int[] pos = {0, 0};
+        if (!parseQualifier(column, pos)) {
+            return false;
+        }
+        skipSpaces(column, pos);
+        if (pos[0] >= column.length() || column.charAt(pos[0]) != '.') {
+            return false;
+        }
+        pos[0]++;
+        skipSpaces(column, pos);
+        return pos[0] == column.length() - 1 && column.charAt(pos[0]) == '*';
+    }
+
+    // Parse qualifier segments separated by dots, stopping before the final
+    // ".*" (handled by the caller) or at a closing parenthesis.
+    private static boolean parseQualifier(String s, int[] pos) {
+        boolean any = false;
+        while (true) {
+            skipSpaces(s, pos);
+            if (!parseQualifierSegment(s, pos)) {
+                return false;
+            }
+            any = true;
+            int save = pos[0];
+            skipSpaces(s, pos);
+            if (pos[0] < s.length() && s.charAt(pos[0]) == '.') {
+                int afterDot = pos[0] + 1;
+                while (afterDot < s.length() && Character.isWhitespace(s.charAt(afterDot))) {
+                    afterDot++;
+                }
+                if (afterDot < s.length() && s.charAt(afterDot) == '*') {
+                    pos[0] = save;
+                    return any;
+                }
+                pos[0]++;
+                continue;
+            }
+            pos[0] = save;
+            return any;
+        }
+    }
+
+    private static boolean parseQualifierSegment(String s, int[] pos) {
+        skipSpaces(s, pos);
+        if (pos[0] >= s.length()) {
+            return false;
+        }
+        char c = s.charAt(pos[0]);
+        if (c == '(') {
+            // Cap nesting so pathological input cannot overflow the stack;
+            // real qualifiers nest at most a level or two.
+            if (++pos[1] > 32) {
+                return false;
+            }
+            pos[0]++;
+            boolean inner = parseQualifier(s, pos);
+            pos[1]--;
+            if (!inner) {
+                return false;
+            }
+            skipSpaces(s, pos);
+            if (pos[0] >= s.length() || s.charAt(pos[0]) != ')') {
+                return false;
+            }
+            pos[0]++;
+            return true;
+        }
+        // U&"t" is blanked to "U& x"; an optional UESCAPE '' may follow.
+        if ((c == 'U' || c == 'u')
+                && pos[0] + 1 < s.length()
+                && s.charAt(pos[0] + 1) == '&') {
+            int i = pos[0] + 2;
+            while (i < s.length() && Character.isWhitespace(s.charAt(i))) {
+                i++;
+            }
+            if (i < s.length()
+                    && s.charAt(i) == 'x'
+                    && (i + 1 >= s.length() || !isIdentifierContinuation(s.charAt(i + 1)))) {
+                pos[0] = i + 1;
+                int save = pos[0];
+                skipSpaces(s, pos);
+                if (matchesAsciiKeyword(s, pos[0], "UESCAPE")
+                        && hasTokenBoundaryAfter(s, pos[0] + 7)) {
+                    pos[0] += 7;
+                    skipSpaces(s, pos);
+                    if (pos[0] + 1 < s.length()
+                            && s.charAt(pos[0]) == '\''
+                            && s.charAt(pos[0] + 1) == '\'') {
+                        pos[0] += 2;
+                    } else {
+                        return false;
+                    }
+                } else {
+                    pos[0] = save;
+                }
+                return true;
+            }
+            return false;
+        }
+        if (!(c >= 128 || Character.isLetter(c) || c == '_')) {
+            return false;
+        }
+        pos[0]++;
+        while (pos[0] < s.length() && isIdentifierContinuation(s.charAt(pos[0]))) {
+            pos[0]++;
+        }
+        return true;
+    }
+
+    private static void skipSpaces(String s, int[] pos) {
+        while (pos[0] < s.length() && Character.isWhitespace(s.charAt(pos[0]))) {
+            pos[0]++;
+        }
     }
 
     /** Split column list by commas, respecting nested parentheses. */
