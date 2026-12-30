@@ -119,6 +119,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
         disabledReason = "The YARN tests use a Unix container environment")
 @Timeout(value = 10, unit = TimeUnit.MINUTES)
 public class YarnApplicationIT extends TestSuiteBase {
+    private static final Duration APPLICATION_COMPLETION_TIMEOUT = Duration.ofMinutes(5);
+
     @TempDir static File temporary;
     private MiniDFSCluster hdfs;
     private MiniYARNCluster yarn;
@@ -271,7 +273,7 @@ public class YarnApplicationIT extends TestSuiteBase {
                 useHdfsDistribution ? submitFromHdfs(release) : deployApplication("batch");
         try {
             String id = client.getClusterId().toString();
-            await().atMost(Duration.ofMinutes(5))
+            await().atMost(APPLICATION_COMPLETION_TIMEOUT)
                     .pollInterval(Duration.ofMillis(500))
                     .until(() -> rawTerminal(id));
             // The AM must remove staging itself; this client has not yet called getStatus().
@@ -652,9 +654,19 @@ public class YarnApplicationIT extends TestSuiteBase {
                                                         applicationConfig, Collections.emptyMap())
                                                 .get(YarnOptions.CONFIG_DIRECTORY.key()))
                                 .getAbsolutePath());
+        // A blocking submission waits for the entire job, including worker startup and shutdown.
+        boolean waitForJob = "submit".equals(operation) && command.contains("--wait");
+        Duration timeout = waitForJob ? APPLICATION_COMPLETION_TIMEOUT : Duration.ofMinutes(2);
         Process process = builder.redirectErrorStream(true).redirectOutput(output).start();
         try {
-            assertTrue(process.waitFor(2, TimeUnit.MINUTES), "Application CLI did not finish");
+            assertTrue(
+                    process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS),
+                    () ->
+                            "Application CLI "
+                                    + operation
+                                    + " did not finish within "
+                                    + timeout.toSeconds()
+                                    + " seconds");
             String text = new String(Files.readAllBytes(output.toPath()), StandardCharsets.UTF_8);
             assertEquals(0, process.exitValue(), text);
             return text;
@@ -984,7 +996,7 @@ public class YarnApplicationIT extends TestSuiteBase {
 
     private ApplicationStatus awaitTerminal(YarnApplicationClient client) {
         AtomicReference<ApplicationStatus> result = new AtomicReference<>();
-        await().atMost(Duration.ofMinutes(5))
+        await().atMost(APPLICATION_COMPLETION_TIMEOUT)
                 .pollInterval(Duration.ofMillis(500))
                 .until(
                         () -> {
