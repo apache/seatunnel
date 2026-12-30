@@ -285,7 +285,9 @@ public class ExpressionUtilsTest {
         for (String predicate :
                 new String[] {
                     "test.object_id.TRADEDATE >= 20170101",
-                    "test.object_id.tradedate >= 20170101"
+                    "test.object_id.tradedate >= 20170101",
+                    "object_id.TRADEDATE >= 20170101",
+                    "object_id.tradedate >= 20170101"
                 }) {
             Delete delete =
                     (Delete) CCJSqlParserUtil.parse("DELETE FROM test.object_id WHERE " + predicate);
@@ -311,6 +313,30 @@ public class ExpressionUtilsTest {
                                 schema,
                                 true,
                                 exactDelete.getTable().getFullyQualifiedName())
+                        .toString());
+        // A struct column named like the table keeps binding as a nested
+        // reference instead of being stripped as a table qualifier.
+        Schema structSchema =
+                new Schema(
+                        Types.NestedField.optional(
+                                1,
+                                "object_id",
+                                Types.StructType.of(
+                                        Types.NestedField.optional(
+                                                3, "TRADEDATE", Types.IntegerType.get()))),
+                        Types.NestedField.optional(2, "TRADEDATE", Types.IntegerType.get()));
+        Delete structDelete =
+                (Delete)
+                        CCJSqlParserUtil.parse(
+                                "DELETE FROM test.object_id WHERE object_id.TRADEDATE"
+                                        + " >= 20170101");
+        assertEquals(
+                Expressions.greaterThanOrEqual("object_id.TRADEDATE", 20170101L).toString(),
+                ExpressionUtils.convert(
+                                structDelete.getWhere(),
+                                structSchema,
+                                false,
+                                structDelete.getTable().getFullyQualifiedName())
                         .toString());
     }
 

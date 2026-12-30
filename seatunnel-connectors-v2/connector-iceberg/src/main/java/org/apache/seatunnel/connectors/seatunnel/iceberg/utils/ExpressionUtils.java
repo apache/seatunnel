@@ -385,6 +385,19 @@ public class ExpressionUtils {
                 return field;
             }
         }
+        // The predicate may also use only the table segment of the target as
+        // its qualifier (object_id.TRADEDATE for DELETE FROM
+        // test.object_id). Recognize it when the same-named column is a
+        // scalar, so it cannot be a nested path; a struct column of that
+        // name keeps binding as a nested reference.
+        String tableQualified =
+                stripTableOnlyQualifier(schema, columnName, deleteTarget, caseSensitive);
+        if (tableQualified != null) {
+            Types.NestedField field = resolveField(schema, tableQualified, caseSensitive, null);
+            if (field != null) {
+                return field;
+            }
+        }
         Types.NestedField field = schema.findField(columnName);
         if (field != null) {
             return field;
@@ -493,6 +506,40 @@ public class ExpressionUtils {
         return String.join(
                 ".",
                 java.util.Arrays.copyOfRange(segments, targetSegments.length, segments.length));
+    }
+
+    // Returns the reference with a table-only qualifier removed, or null
+    // when the leading segment is not the DELETE target's table segment, or
+    // names a struct column (a genuine nested reference). At least one field
+    // segment must remain.
+    private static String stripTableOnlyQualifier(
+            org.apache.iceberg.Schema schema,
+            String columnName,
+            String deleteTarget,
+            boolean caseSensitive) {
+        if (deleteTarget == null || deleteTarget.isEmpty()) {
+            return null;
+        }
+        String[] targetSegments = deleteTarget.split("\\.");
+        String tableSegment = targetSegments[targetSegments.length - 1];
+        String[] segments = columnName.split("\\.");
+        if (segments.length <= 1) {
+            return null;
+        }
+        boolean matches =
+                caseSensitive
+                        ? segments[0].equals(tableSegment)
+                        : segments[0].equalsIgnoreCase(tableSegment);
+        if (!matches) {
+            return null;
+        }
+        for (Types.NestedField column : schema.columns()) {
+            if (column.name().equalsIgnoreCase(segments[0])
+                    && column.type().isStructType()) {
+                return null;
+            }
+        }
+        return String.join(".", java.util.Arrays.copyOfRange(segments, 1, segments.length));
     }
 
     private static String resolveColumnName(
